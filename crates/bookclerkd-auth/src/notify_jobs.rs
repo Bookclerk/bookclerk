@@ -614,6 +614,8 @@ async fn send_params(
         params: NotifySendParams {
             message,
             destination,
+            theme: bookclerk_control_plane::current_message_theme(&state.library_snapshot().await)
+                .await,
             recipients: match &work.remaining {
                 Remaining::Only(keys) => keys.clone(),
                 Remaining::Everyone | Remaining::Nobody => Vec::new(),

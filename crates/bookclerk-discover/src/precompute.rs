@@ -2900,23 +2900,52 @@ pub(crate) const FOLLOW_ORIGIN: &str = "you follow";
 /// Most works of followed series and people one fetch brings in.
 const MAX_FOLLOWED_WORKS: usize = 80;
 
-/// [`FOLLOW_ORIGIN`] of a followed narrator, whose name comes after it. The
-/// listing found may be another recording of the work, so its own narrators
-/// do not tell.
+/// [`FOLLOW_ORIGIN`] of a work a followed person only reads, whose name
+/// comes after it. The listing found may be another recording of the work,
+/// so its own narrators do not tell.
 const NARRATOR_FOLLOW_ORIGIN: &str = "you follow (narrator)";
 
-/// The origin part of a follow of `kind` named `name`.
-fn follow_origin(kind: bookclerk_library::FollowKind, name: &str) -> String {
-    use bookclerk_library::FollowKind;
-    let start = match kind {
-        FollowKind::Series | FollowKind::Author => FOLLOW_ORIGIN,
-        FollowKind::Narrator => NARRATOR_FOLLOW_ORIGIN,
+/// The origin part of a follow named `name`: `only_read` when it is of a
+/// person who reads the work and did not write it.
+fn follow_origin(only_read: bool, name: &str) -> String {
+    let start = if only_read {
+        NARRATOR_FOLLOW_ORIGIN
+    } else {
+        FOLLOW_ORIGIN
     };
     format!("{start} {name}")
 }
 
-/// Whether a follow of a series or an author brought the candidate, and not
-/// only one of a narrator: a followed narrator reads children's books for
+/// `origin` without the parts whose followed name `scope` hides; `None`
+/// when nothing else is left. A stored origin does not say whether a
+/// follow is of a series or of a person, so a name hidden as either goes.
+///
+/// # Arguments
+///
+/// * `origin` - A stored candidate's origin.
+/// * `scope` - What the subject may see.
+fn without_hidden_follows(origin: &str, scope: &bookclerk_library::WorkScope) -> Option<String> {
+    let names_hidden = |part: &str| {
+        let person = part.strip_prefix(NARRATOR_FOLLOW_ORIGIN);
+        person
+            .or_else(|| part.strip_prefix(FOLLOW_ORIGIN))
+            .is_some_and(|name| {
+                let name = name.trim();
+                scope.hides_person(name) || (person.is_none() && scope.hides_series(name))
+            })
+    };
+    if !origin.split("; ").any(names_hidden) {
+        return Some(origin.to_string());
+    }
+    let rest: Vec<&str> = origin
+        .split("; ")
+        .filter(|part| !part.is_empty() && !names_hidden(part))
+        .collect();
+    (!rest.is_empty()).then(|| rest.join("; "))
+}
+
+/// Whether a follow of a series or of who wrote it brought the candidate,
+/// and not only one of who reads it: a followed narrator reads children's books for
 /// readers who do not.
 pub(crate) fn follows_writer_or_series(origin: &str) -> bool {
     origin
@@ -2935,8 +2964,9 @@ pub(crate) struct FollowedListing {
 }
 
 /// The pool listings of the works the subject's follows name that the
-/// library does not hold, at most [`MAX_FOLLOWED_WORKS`] works. Best
-/// effort: a failed read brings none (`None`), and the fetch goes on.
+/// library does not hold, at most [`MAX_FOLLOWED_WORKS`] works. A follow
+/// whose name the subject's scope hides brings none, as a card would name
+/// it. Best effort: a failed read brings none (`None`), and the fetch goes on.
 async fn followed_listings(
     library: &LibraryStore,
     subject: &DiscoverSubject,
@@ -2944,12 +2974,19 @@ async fn followed_listings(
     let read = async {
         let mut origin_of: HashMap<String, String> = HashMap::new();
         let mut order: Vec<String> = Vec::new();
+        let scope = bookclerk_control_plane::work_scope_for_subject(library, subject).await?;
         for follow in library.list_follows(subject).await? {
+            if scope
+                .as_ref()
+                .is_some_and(|scope| scope.hides_followed(follow.kind, &follow.name))
+            {
+                continue;
+            }
             let Some(followed) = library.followed_works(follow.kind, &follow.id).await? else {
                 continue;
             };
-            let part = follow_origin(follow.kind, &follow.name);
             for work in followed.work_ids {
+                let part = follow_origin(followed.only_read.contains(&work), &follow.name);
                 let known = origin_of.entry(work.clone()).or_insert_with(|| {
                     order.push(work);
                     String::new()
@@ -2970,7 +3007,7 @@ async fn followed_listings(
             .flat_map(|(work, ids)| ids.iter().map(move |id| (id.clone(), work.clone())))
             .collect();
         let listings = library.catalog_listings(&ids).await?;
-        Ok::<_, bookclerk_library::LibraryError>(
+        anyhow::Ok(
             listings
                 .into_iter()
                 .filter_map(|listing| {
@@ -3984,10 +4021,19 @@ async fn rank_feed_once(
     // price can move with no taste revision.
     let queue = library.list_global_request_queue().await?;
     let scored = scored.queued(crate::stored_feed::queue_digest(&queue));
+    // The rows may be older than what the subject may see: a card's reason
+    // names the follow that brought it, so a hidden one goes here too.
+    let visible = bookclerk_control_plane::work_scope_for_subject(library, subject).await?;
     let rows: Vec<StorefrontCandidate> = stored
         .iter()
         .filter(|row| crate::linked::ranked_in(row, scope))
-        .map(|row| candidate_from_stored(row, now))
+        .filter_map(|row| {
+            let mut candidate = candidate_from_stored(row, now);
+            if let Some(visible) = &visible {
+                candidate.origin = without_hidden_follows(&candidate.origin, visible)?;
+            }
+            Some(candidate)
+        })
         .collect();
     // Titles the library already holds stay out, looked up for these
     // candidates only.
@@ -10080,21 +10126,16 @@ mod tests {
             .remove(0);
         let works = [listing.work_id.unwrap()];
         let subject = DiscoverSubject::Operator;
-        for (kind, role, expected) in [
+        for (role, expected) in [
+            (PersonRole::Narrator, "you follow (narrator) Ned Reader"),
             (
-                FollowKind::Narrator,
-                PersonRole::Narrator,
-                "you follow (narrator) Ned Reader",
-            ),
-            (
-                FollowKind::Author,
                 PersonRole::Author,
                 "you follow Ann Author; you follow (narrator) Ned Reader",
             ),
         ] {
             let person = library.people_of_works(&works, role).await.unwrap();
             let choice = FollowChoice {
-                kind,
+                kind: FollowKind::Person,
                 id: &person[0].entity.id,
                 notify: Some(true),
                 wish_track: None,
@@ -10113,24 +10154,165 @@ mod tests {
             assert_eq!(origins, [expected]);
             assert_eq!(
                 follows_writer_or_series(&followed[0].origin),
-                kind == FollowKind::Author
+                role == PersonRole::Author
             );
         }
+    }
+
+    /// A follow of somebody the patron's scope hides in one role brings
+    /// nothing in the other, where a card would name them.
+    #[tokio::test]
+    async fn a_followed_person_the_scope_hides_brings_no_listing() {
+        use bookclerk_control_plane::{
+            set_patron_scope, ExplicitContent, PatronScope, RuleEffect, ScopeField, ScopeRule,
+        };
+        use bookclerk_library::{FollowChoice, FollowKind, PersonRole};
+        use bookclerk_resolve as resolve;
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let draft = resolve::ListingDraft {
+            plugin_key: "rel".into(),
+            marketplace: Some("us".into()),
+            product_id: "P1".into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(resolve::ExpressionKind::Narration),
+            media_kind: Some(resolve::MediaKind::Audio),
+            title: "Book One".into(),
+            credits: vec![
+                ("Ann Author".into(), resolve::CreditRole::Author, None),
+                ("Ned Reader".into(), resolve::CreditRole::Narrator, None),
+            ],
+            ..resolve::ListingDraft::default()
+        };
+        library
+            .record_catalog_listing(&resolve::Listing::from_draft(&draft).unwrap())
+            .await
+            .unwrap();
+        let product = bookclerk_library::ListedProduct::new("rel", "us", "P1");
+        let pooled = library.pooled_products(&[product]).await.unwrap();
+        let listing = pooled.into_values().next().unwrap();
+        let listing = library
+            .catalog_listings(&[listing.id])
+            .await
+            .unwrap()
+            .remove(0);
+        let patron = library
+            .create_user(bookclerk_library::UserRole::Member, Some("Riley"), None)
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::User(patron.id);
+        let person = library
+            .people_of_works(&[listing.work_id.unwrap()], PersonRole::Narrator)
+            .await
+            .unwrap();
+        let choice = FollowChoice {
+            kind: FollowKind::Person,
+            id: &person[0].entity.id,
+            notify: Some(true),
+            wish_track: None,
+        };
+        library
+            .set_follow(
+                &subject,
+                None,
+                &choice,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            followed_listings(&library, &subject).await.unwrap().len(),
+            1
+        );
+        // A card stored before the rule names them in its reason, until the
+        // ranking that follows the rule.
+        let row = CandidateRef {
+            listing_id: listing.id.clone(),
+            origin: "rel deals; you follow (narrator) Ned Reader".into(),
+            seed_title: None,
+            seed_categories: None,
+            starter_genre: None,
+        };
+        let key = CandidateStore {
+            key: "rel",
+            source: "rel",
+        };
+        library
+            .replace_discover_candidates(&subject, key, SeedScope::Household, &[row])
+            .await
+            .unwrap();
+        let ranked = || async {
+            let opts = RecommendOptions::default();
+            let report = rank_subject_feed(&library, &SourceRegistry::new(), &subject, &opts)
+                .await
+                .unwrap();
+            assert!(report.stored && report.cards > 0, "{report:?}");
+            let stored = library.get_discover_feed(&subject).await.unwrap();
+            stored.unwrap().feed_json.contains("Ned Reader")
+        };
+        assert!(ranked().await);
+        let scope = PatronScope {
+            rules: vec![ScopeRule {
+                field: ScopeField::Author,
+                value: "Ned Reader".into(),
+                effect: RuleEffect::Exclude,
+            }],
+            explicit: ExplicitContent::default(),
+        };
+        set_patron_scope(&library, patron.id, Some(scope))
+            .await
+            .unwrap();
+        assert!(followed_listings(&library, &subject)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(!ranked().await);
+    }
+
+    /// A stored reason loses the follows whose name the patron may no
+    /// longer see, and keeps the rest.
+    #[test]
+    fn a_stored_origin_drops_the_names_the_scope_hides() {
+        use bookclerk_library::{WorkFacet, WorkScope};
+        let hides = |facet, key: &str| WorkScope {
+            exclude: vec![(facet, key.to_string())],
+            ..WorkScope::default()
+        };
+        let person = hides(WorkFacet::Author, "ned reader");
+        let origin = "rel deals; you follow (narrator) Ned Reader; you follow Ann Author";
+        assert_eq!(
+            without_hidden_follows(origin, &person).as_deref(),
+            Some("rel deals; you follow Ann Author")
+        );
+        assert_eq!(
+            without_hidden_follows("you follow Ned Reader", &person),
+            None
+        );
+        // A seed that shares the name is no follow, and no origin stays none.
+        for kept in ["related to “Ned Reader”", "Ned Reader", ""] {
+            assert_eq!(without_hidden_follows(kept, &person).as_deref(), Some(kept));
+        }
+        let series = hides(WorkFacet::Series, "saga");
+        assert_eq!(without_hidden_follows("you follow Saga", &series), None);
+        assert_eq!(
+            without_hidden_follows("you follow (narrator) Saga", &series).as_deref(),
+            Some("you follow (narrator) Saga")
+        );
     }
 
     /// Only a followed series or author speaks for a children's book, whoever
     /// reads the listing the follow brought.
     #[test]
     fn a_followed_narrator_does_not_speak_for_a_childrens_book() {
-        use bookclerk_library::FollowKind;
-        let narrator = follow_origin(FollowKind::Narrator, "Kenneth Branagh");
-        let author = follow_origin(FollowKind::Author, "C. S. Lewis");
+        let narrator = follow_origin(true, "Kenneth Branagh");
+        let author = follow_origin(false, "C. S. Lewis");
         assert!(from_a_follow(&narrator) && !follows_writer_or_series(&narrator));
         assert!(!follows_writer_or_series(&format!("deals; {narrator}")));
         assert!(follows_writer_or_series(&format!("{narrator}; {author}")));
         assert!(follows_writer_or_series(&format!("deals; {author}")));
         assert!(follows_writer_or_series(&follow_origin(
-            FollowKind::Series,
+            false,
             "The Chronicles of Narnia"
         )));
         assert!(!follows_writer_or_series("related to “You”"));

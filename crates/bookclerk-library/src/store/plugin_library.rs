@@ -10,8 +10,8 @@ use std::collections::{BTreeSet, HashMap};
 use bookclerk_plugin_abi::activity::BookName;
 use bookclerk_plugin_abi::library::{CheckedHoldingQuery, CheckedPage};
 use bookclerk_plugin_abi::{
-    ActivityFollowKind, BookPage, BookSummary, DownloadEntry, DownloadFilter, DownloadPage,
-    DownloadState, HoldingEntry, HoldingPage, LibraryBook, LibraryEdition, LibraryName, NamePage,
+    BookPage, BookSummary, DownloadEntry, DownloadFilter, DownloadPage, DownloadState, HoldingEntry,
+    HoldingPage, LibraryBook, LibraryEdition, LibraryName, LibraryNameKind, NamePage,
     PluginError, MAX_ACTIVITY_CURSOR_BYTES,
 };
 use bookclerk_resolve::{HoldingAccess, IdentifierScheme, MediaKind, WorkKind};
@@ -237,6 +237,16 @@ fn editions_of(work_id: &str) -> SelectStatement {
         .to_owned()
 }
 
+/// Whether `scope` hides a series or person by name: a person named in a
+/// rule about either role is hidden in both, though a book they are in by
+/// the other one may stay.
+fn hides_name(scope: Option<&WorkScope>, kind: LibraryNameKind, name: &str) -> bool {
+    scope.is_some_and(|scope| match kind {
+        LibraryNameKind::Series => scope.hides_series(name),
+        LibraryNameKind::Author | LibraryNameKind::Narrator => scope.hides_person(name),
+    })
+}
+
 impl LibraryStore {
     /// What a plugin's lookup for `patron` may show.
     ///
@@ -390,18 +400,22 @@ impl LibraryStore {
         {
             return Err(unknown_book());
         }
-        self.book_detail(&work_id)
+        self.book_detail(&work_id, scope)
             .await
             .map_err(refusal)?
             .ok_or_else(unknown_book)
     }
 
-    /// Everything a plugin learns of a work.
-    async fn book_detail(&self, work_id: &str) -> Result<Option<LibraryBook>> {
+    /// Everything a plugin learns of a work, without the names `scope` hides.
+    async fn book_detail(
+        &self,
+        work_id: &str,
+        scope: Option<&WorkScope>,
+    ) -> Result<Option<LibraryBook>> {
         let Some(work) = self.library_work_detail(work_id).await? else {
             return Ok(None);
         };
-        let names = self.names_of_work(&work).await?;
+        let names = self.names_of_work(&work, scope).await?;
         let held = !self
             .held_works_among(&[work_id.to_owned()], None)
             .await?
@@ -425,7 +439,12 @@ impl LibraryStore {
 
     /// The series, authors and narrators of a work, in that order: the
     /// series its position is in first, and authors as they are billed.
-    async fn names_of_work(&self, work: &WorkDetail) -> Result<Vec<LibraryName>> {
+    /// Without those `scope` hides by name.
+    async fn names_of_work(
+        &self,
+        work: &WorkDetail,
+        scope: Option<&WorkScope>,
+    ) -> Result<Vec<LibraryName>> {
         let one = [work.id.clone()];
         let mut names = Vec::new();
         let mut series = self.series_of_works(&one, None).await?;
@@ -439,9 +458,9 @@ impl LibraryStore {
         });
         let narrators = self.people_of_works(&one, PersonRole::Narrator).await?;
         for (kind, entries) in [
-            (ActivityFollowKind::Series, series),
-            (ActivityFollowKind::Author, authors),
-            (ActivityFollowKind::Narrator, narrators),
+            (LibraryNameKind::Series, series),
+            (LibraryNameKind::Author, authors),
+            (LibraryNameKind::Narrator, narrators),
         ] {
             names.extend(entries.into_iter().map(|entry| LibraryName {
                 kind,
@@ -449,11 +468,15 @@ impl LibraryStore {
                 name: entry.entity.name,
             }));
         }
+        names.retain(|name| !hides_name(scope, name.kind, &name.name));
         Ok(names)
     }
 
     /// One page of the series, authors or narrators of the library's books,
     /// by name.
+    ///
+    /// Those `scope` hides by name are left out, so a page can hold fewer
+    /// than its limit, or none, and still name a next one.
     ///
     /// # Arguments
     ///
@@ -466,7 +489,7 @@ impl LibraryStore {
     /// As [`Self::plugin_books`].
     pub async fn plugin_names(
         &self,
-        kind: ActivityFollowKind,
+        kind: LibraryNameKind,
         page: CheckedPage<'_>,
         scope: Option<&WorkScope>,
     ) -> Answer<NamePage> {
@@ -476,9 +499,9 @@ impl LibraryStore {
             .transpose()
             .map_err(|_| PluginError::invalid_cursor("unknown cursor"))?;
         let browse = match kind {
-            ActivityFollowKind::Series => BrowseKind::Series,
-            ActivityFollowKind::Author => BrowseKind::Person(PersonRole::Author),
-            ActivityFollowKind::Narrator => BrowseKind::Person(PersonRole::Narrator),
+            LibraryNameKind::Series => BrowseKind::Series,
+            LibraryNameKind::Author => BrowseKind::Person(PersonRole::Author),
+            LibraryNameKind::Narrator => BrowseKind::Person(PersonRole::Narrator),
         };
         let page = self
             .library_entities_page(browse, after.as_ref(), page.limit.into(), scope, None)
@@ -492,6 +515,7 @@ impl LibraryStore {
             names: page
                 .rows
                 .into_iter()
+                .filter(|row| !hides_name(scope, kind, &row.entity.name))
                 .map(|row| LibraryName {
                     kind,
                     id: row.entity.id,

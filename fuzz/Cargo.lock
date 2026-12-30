@@ -1067,6 +1067,7 @@ dependencies = [
  "bookclerk-resolve",
  "bookclerk-sandbox",
  "bookclerk-storefront",
+ "bookclerk-theme",
  "chrono",
  "hex",
  "rand 0.10.5",
@@ -1232,6 +1233,7 @@ dependencies = [
  "bookclerk-storage",
  "bookclerk-storefront",
  "bookclerk-tags",
+ "bookclerk-theme",
  "bookclerk-transcript",
  "bookclerk-tray",
  "bookclerk-window-policy",
@@ -1242,6 +1244,7 @@ dependencies = [
  "chrono",
  "datafusion",
  "flate2",
+ "hex",
  "hmac 0.13.0",
  "html-escape",
  "http",
@@ -1664,6 +1667,7 @@ dependencies = [
  "bookclerk-sandbox",
  "bookclerk-source",
  "bookclerk-storage",
+ "bookclerk-theme",
  "bookclerk-tls",
  "bookclerk-workerd",
  "bytes",
@@ -1928,6 +1932,16 @@ dependencies = [
  "id3",
  "memchr",
  "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "bookclerk-theme"
+version = "0.1.0"
+dependencies = [
+ "hex",
  "serde_json",
  "sha2 0.11.3",
  "thiserror 2.0.21",

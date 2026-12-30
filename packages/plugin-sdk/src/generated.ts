@@ -68,6 +68,7 @@ import type {
   MetricsTemporality,
   FinishedState,
   PersonalWriteStatus,
+  LibraryNameKind,
   DownloadState,
   DownloadFilter,
   DownloadAskOutcome,
@@ -133,6 +134,7 @@ export type {
   MetricsTemporality,
   FinishedState,
   PersonalWriteStatus,
+  LibraryNameKind,
   DownloadState,
   DownloadFilter,
   DownloadAskOutcome,
@@ -6007,6 +6009,71 @@ export interface NotifyDestination {
   addressJson: string;
 }
 
+/**
+ * Logo of a `MessageTheme`: a lockup drawn in place of the Bookclerk mark and
+ * name at the top of a message.
+ */
+export interface MessageThemeLogo {
+  /**
+   * The PNG, at most `maxMessageThemeLogoBytes`; empty when the theme has no
+   * logo. The host checked that it is one still image of `width` by `height`
+   * pixels. Send it inside the message; there is no URL to link to.
+   */
+  png: Uint8Array;
+  /** Width in pixels, at most 1024. */
+  width: number;
+  /** Height in pixels, 30 to 1024. */
+  height: number;
+  /** What the logo says, for readers that do not show it. */
+  alt: string;
+}
+
+/**
+ * How the library's administrator wants messages to look: values the host
+ * read from the library's theme and checked, for a notifier that lays its
+ * messages out. It is the same for every recipient and says nothing about
+ * them.
+ *
+ * Colours are `#rrggbb` in lower case. Font stacks are CSS `font-family`
+ * lists that end in a generic family; no font is fetched for them.
+ */
+export interface MessageTheme {
+  /**
+   * SHA-256 of the frozen theme, in lower-case hex. Empty when the host gives
+   * no theme: every other value is then unset, and the notifier uses its own
+   * look.
+   */
+  revision: string;
+  /** The theme's name. */
+  name: string;
+  /** Behind everything. */
+  page: string;
+  /** Behind the message. */
+  card: string;
+  /** Behind an introduction or aside. */
+  panel: string;
+  /** Body text and headings. */
+  text: string;
+  /** Secondary text and the footer. */
+  mutedText: string;
+  /** The rule across the card's top. */
+  accent: string;
+  /** Hairlines between fields. */
+  line: string;
+  /** The button's fill. */
+  buttonBackground: string;
+  /** The button's label. */
+  buttonText: string;
+  /** Font stack of headings. */
+  headingFont: string;
+  /** Font stack of everything else. */
+  bodyFont: string;
+  /** Corner radius of cards and buttons, in pixels. */
+  cornerRadiusPx: number;
+  /** Logo, when the theme has one. */
+  logo: MessageThemeLogo;
+}
+
 /** Params of `Notifier.send`. */
 export interface NotifySendParams {
   /** What to send. */
@@ -6019,6 +6086,8 @@ export interface NotifySendParams {
    * A plugin that never answers recipients never gets any.
    */
   recipients: string[];
+  /** How the library's messages look. */
+  theme: MessageTheme;
 }
 
 /** What happened to one recipient of a message with several. */
@@ -6176,6 +6245,8 @@ export interface NotifyDeliverabilityParams {
    * checkers score the plugin's real output.
    */
   message: NotificationMessage;
+  /** How the library's messages look, as `Notifier.send` gets it. */
+  theme: MessageTheme;
 }
 
 /** One checker's result. */
@@ -6585,7 +6656,7 @@ export interface WishAdd {
 
 /** One followed series or person. */
 export interface ActivityFollowRef {
-  /** What it is followed as. */
+  /** Whether it is a series or a person. */
   kind: ActivityFollowKind;
   /** The library's series or person id, as events carry it. */
   id: string;
@@ -6711,7 +6782,7 @@ export interface ActivityRemove {
 export type ActivityChange =
   | { kind: "addWish"; value: WishAdd } // Wish for a book (`activity.wishlist:write`).
   | { kind: "removeWish"; value: BookRef } // Stop wishing for a book (`activity.wishlist:write`).
-  | { kind: "addFollow"; value: ActivityFollowRef } // Follow a series, author or narrator (`activity.follows:write`).
+  | { kind: "addFollow"; value: ActivityFollowRef } // Follow a series or a person (`activity.follows:write`).
   | { kind: "removeFollow"; value: ActivityFollowRef } // Stop following one (`activity.follows:write`).
   | { kind: "setPosition"; value: PositionSet } // Set how far the patron is (`activity.progress:write`).
   | { kind: "setFinished"; value: FinishedSet } // Mark a book finished or not (`activity.progress:write`).
@@ -8376,8 +8447,11 @@ export interface LibraryEdition {
 /** A series, author or narrator. */
 export interface LibraryName {
   /** What it is. */
-  kind: ActivityFollowKind;
-  /** The library's id for it, as `ActivityFollowRef` takes it. */
+  kind: LibraryNameKind;
+  /**
+   * The library's id for it, as `ActivityFollowRef` takes it. A person has one
+   * id, whether they are named as an author or as a narrator.
+   */
   id: string;
   /** Its name. */
   name: string;
@@ -8425,7 +8499,7 @@ export type LibraryBookReply =
 /** Params of `Library.names`. */
 export interface NameQuery {
   /** Series, authors or narrators. */
-  kind: ActivityFollowKind;
+  kind: LibraryNameKind;
   /**
    * Only what this patron may see; a patron that is disabled or does not
    * exist is refused. Absent means everything in the library.

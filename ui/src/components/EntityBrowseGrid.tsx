@@ -5,12 +5,18 @@ import { PersonPortrait } from "@/components/PersonAbout";
 import { TasteMatch } from "@/components/TasteMatch";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { Button } from "@/components/ui/button";
-import { fetchLibraryEntities, type EntityKind, type EntityTile, type WorkFormat } from "@/lib/api";
+import {
+  fetchLibraryEntities,
+  type EntityListKind,
+  type EntityTile,
+  type WorkFormat,
+} from "@/lib/api";
 import { watchNearScreen } from "@/lib/nearScreen";
 import { useKeyChanged, useLoadOn } from "@/lib/hooks";
+import { entityRoute } from "@/lib/routes";
 
 /** Empty-list text for each list, of titles called `noun`. */
-const EMPTY: Record<EntityKind, (noun: string) => string> = {
+const EMPTY: Record<EntityListKind, (noun: string) => string> = {
   series: (noun) => `None of the library's ${noun} are in a series.`,
   authors: (noun) => `None of the library's ${noun} name who made them.`,
   narrators: (noun) => `None of the library's ${noun} name a narrator.`,
@@ -31,7 +37,7 @@ export function EntityBrowseGrid({
   noun,
   reload = 0,
 }: {
-  kind: EntityKind;
+  kind: EntityListKind;
   format: WorkFormat | null;
   noun: string;
   reload?: number;
@@ -141,7 +147,7 @@ export function EntityBrowseGrid({
         {items.map((tile) => (
           <li key={tile.id} className="min-w-0">
             <EntityLinkButton
-              route={{ kind, id: tile.id }}
+              route={entityRoute(kind, tile.id)}
               fromLibrary
               className="group flex h-full items-center gap-4 rounded-xl bg-card p-3 shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal"
             >
@@ -149,7 +155,7 @@ export function EntityBrowseGrid({
                 <PersonPortrait
                   name={tile.name}
                   path={tile.picture_path}
-                  className="h-20 w-20 rounded-full"
+                  className="h-24 w-20 rounded-lg"
                 />
               ) : (
                 <CoverStack paths={tile.cover_paths} books={tile.works} className="h-20 w-26" />

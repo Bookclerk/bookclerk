@@ -1594,7 +1594,15 @@ const PATH_FRAGMENTS = [
 ];
 
 /** The website pages the redirect fuzzing serves, as the shell lists them. */
-const FUZZ_PAGES = ["/", "/download", "/privacy", "/security", "/sitemap"];
+const FUZZ_PAGES = [
+  "/",
+  "/download",
+  "/developers",
+  "/principles",
+  "/privacy",
+  "/security",
+  "/sitemap",
+];
 
 /** The origin the render addresses are fuzzed against. */
 const FUZZ_ORIGIN = "https://bookclerk.app";

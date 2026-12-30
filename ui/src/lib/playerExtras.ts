@@ -7,6 +7,7 @@
  * @module
  */
 import type {
+  EntityKind,
   createWishlistItem,
   EntityLink,
   PurchaseHint,
@@ -117,12 +118,12 @@ export interface PlayerActions {
    */
   shareMyPlace(on: boolean): Promise<void>;
   /**
-   * Opens a series' or an author's page.
+   * Opens a series' or a person's page.
    *
    * @param kind - Which.
    * @param id - Its id.
    */
-  openEntity(kind: "series" | "authors", id: string): void;
+  openEntity(kind: EntityKind, id: string): void;
   /**
    * Opens a book's page.
    *

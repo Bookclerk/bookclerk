@@ -24,8 +24,9 @@ use bookclerk_plugin_catalog::{
     safe_join, BookclerkPackageManifest, Installer, PackageCoordinate, TrustPolicy,
 };
 use bookclerk_plugin_host::{
-    approve_version_request, earlier_version_grant, host_artifact, install_version, InstallRequest,
-    PluginError, PluginGrant, TcpGrant, AUTHORIZED_PACKAGE_DIR,
+    approve_version_request, earlier_version_grant, host_artifact, install_version,
+    version_is_approved, InstallRequest, PluginError, PluginGrant, TcpGrant,
+    AUTHORIZED_PACKAGE_DIR,
 };
 use serde::{Deserialize, Serialize};
 
@@ -61,7 +62,7 @@ fn install_error(err: PluginError) -> Response {
 /// it.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct PluginArtifactSummary {
-    /// Bookclerk target (`linux-x64-gnu`, …; `any` for workerd packages).
+    /// Bookclerk target (`linux-x64-gnu`, …; `any` for packages without platform files).
     #[schema(example = "linux-x64-gnu")]
     target: String,
     /// Where nodes fetch the archive: `https:`, `file:`, or
@@ -91,7 +92,8 @@ pub(crate) struct PluginVersionSummary {
     /// True when this is the plugin's active version.
     #[schema(example = true)]
     active: bool,
-    /// True once an operator approved the version's consent request.
+    /// True once an operator approved the version's consent request; always
+    /// true for a theme, which asks for nothing.
     #[schema(example = true)]
     approved: bool,
     /// True when the publisher was verified at install time.
@@ -123,7 +125,7 @@ impl PluginVersionSummary {
             id: version.manifest_id.clone(),
             version: version.version.clone(),
             active,
-            approved: !version.grant_json.is_empty(),
+            approved: version_is_approved(version),
             publisher_verified: version.publisher_verified,
             coordinate: version.coordinate.clone(),
             installed_at: version.installed_at.clone(),
@@ -242,9 +244,10 @@ pub struct PluginInstalled {
     /// version with the same artifacts was installed already.
     #[schema(example = true)]
     created: bool,
-    /// Id of the plugin's default instance.
+    /// Id of the plugin's default instance; `null` for a theme, which has
+    /// none.
     #[schema(example = "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b")]
-    plugin_instance_id: String,
+    plugin_instance_id: Option<String>,
     /// The installed version.
     version: PluginVersionSummary,
 }
@@ -540,7 +543,7 @@ pub async fn post_plugin_install(
     .map_err(install_error)?;
     Ok(Json(PluginInstalled {
         created: installed.created,
-        plugin_instance_id: installed.instance.id.to_string(),
+        plugin_instance_id: installed.instance.map(|instance| instance.id.to_string()),
         version: PluginVersionSummary::from_row(&installed.version, installed.active),
     }))
 }

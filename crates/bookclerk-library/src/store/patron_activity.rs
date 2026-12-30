@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use super::catalog_intake::IntakeKind;
 use super::follows::{FollowChoice, FollowKind};
-use super::library_index::{UnheldItem, WorkFacet, WorkScope};
+use super::library_index::{UnheldItem, WorkScope};
 use super::listening::ListeningIdentifiers;
 use super::personal_events::ChangeOrigin;
 use super::personal_merge::{
@@ -411,12 +411,11 @@ fn wish_title(wish: &WishAdd, name: BookName<'_>, caller_key: &str) -> String {
     }
 }
 
-/// How a follow of `kind` is stored, and the facet that can hide it.
-fn follow_kind(kind: ActivityFollowKind) -> (FollowKind, WorkFacet) {
+/// How a follow of `kind` is stored.
+fn follow_kind(kind: ActivityFollowKind) -> FollowKind {
     match kind {
-        ActivityFollowKind::Series => (FollowKind::Series, WorkFacet::Series),
-        ActivityFollowKind::Author => (FollowKind::Author, WorkFacet::Author),
-        ActivityFollowKind::Narrator => (FollowKind::Narrator, WorkFacet::Narrator),
+        ActivityFollowKind::Series => FollowKind::Series,
+        ActivityFollowKind::Person => FollowKind::Person,
     }
 }
 
@@ -1240,7 +1239,7 @@ impl LibraryStore {
         actor: &Actor<'_>,
         follow: &ActivityFollowRef,
     ) -> std::result::Result<super::entity_pages::EntityRef, PluginError> {
-        let (kind, facet) = follow_kind(follow.kind);
+        let kind = follow_kind(follow.kind);
         let unknown = || PluginError::not_found("the library has no such series or person");
         let Some(scope) = actor.scope.as_ref() else {
             return self
@@ -1253,7 +1252,7 @@ impl LibraryStore {
             .followed_works(kind, &follow.id)
             .await
             .map_err(refusal)?
-            .filter(|followed| !scope.hides_name(facet, &followed.entity.name))
+            .filter(|followed| !scope.hides_followed(kind, &followed.entity.name))
             .ok_or_else(unknown)?;
         if self
             .hides_all_works(&followed.work_ids, scope)
@@ -1272,7 +1271,7 @@ impl LibraryStore {
         follow: &ActivityFollowRef,
     ) -> std::result::Result<Applied, PluginError> {
         let entity = self.followed_for(actor, follow).await?;
-        let (kind, _) = follow_kind(follow.kind);
+        let kind = follow_kind(follow.kind);
         let subject = DiscoverSubject::User(actor.user.id);
         let outcome = if self
             .follow_of(&subject, kind, &entity.id)
@@ -1312,7 +1311,7 @@ impl LibraryStore {
         actor: &Actor<'_>,
         follow: &ActivityFollowRef,
     ) -> std::result::Result<Applied, PluginError> {
-        let (kind, _) = follow_kind(follow.kind);
+        let kind = follow_kind(follow.kind);
         let entity = self
             .resolve_followed(kind, &follow.id)
             .await

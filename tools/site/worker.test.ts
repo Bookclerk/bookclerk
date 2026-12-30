@@ -565,7 +565,7 @@ test("the CSP lets only the site's own scripts and Cloudflare's analytics beacon
 
 test("a Markdown request for a page gets its Markdown version", async () => {
   for (const [path, heading, canonical] of [
-    ["/", "# Bookclerk: every purchase, properly placed", "/"],
+    ["/", "# Bookclerk: your personal book clerk", "/"],
     ["/download", "# Get Bookclerk", "/download"],
     ["/docs", "# ", "/docs"],
     ["/docs/guide/getting-started", "# ", "/docs/guide/getting-started"],

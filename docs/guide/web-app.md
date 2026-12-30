@@ -91,7 +91,7 @@ Bookclerk remembers your choice on every device you sign in on.
 
 **Titles**, **Series**, **Authors** and **Narrators** browse the library, or
 the format you picked, by each of those; a tile opens its
-[page](discover.md#series-author-and-narrator-pages). Formats you read have no
+[page](discover.md#series-and-person-pages). Formats you read have no
 **Narrators**, comics have **Creators** in place of **Authors**, and podcasts
 have only **Shows** and **Hosts**. When the page has format tabs, these are a
 second row of tabs under them.
@@ -279,7 +279,7 @@ Settings is a list of pages in four groups. You see the ones you can use:
 | --- | --- | --- |
 | You | **Your account**, **Devices and apps**, **Other libraries** | Everyone |
 | Patrons | **All patrons**, **What patrons can do**, **Signing in**, **Book messages** | Administrators, Owners and the operator |
-| Library | **Getting books**, **Files and names**, **Branches** | The operator; **Branches** also for Owners and people who own a branch |
+| Library | **Getting books**, **Files and names**, **Look**, **Branches** | The operator; **Look** also for Administrators and Owners; **Branches** also for Owners and people who own a branch |
 | Server | **Plugins**, **Address and safety**, **Problem reports** | The operator |
 
 - Not sure where something is? Type it in **Find a setting** at the top of

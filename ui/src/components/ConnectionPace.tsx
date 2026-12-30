@@ -114,7 +114,7 @@ export function ConnectionPace({
           <label className="grid gap-1 text-xs text-ink/70">
             Pace
             <select
-              className="h-9 rounded border border-ink/20 bg-card px-2 text-sm text-ink"
+              className="h-9 rounded-sm border border-ink/20 bg-card px-2 text-sm text-ink"
               value={mode}
               onChange={(e) => setMode(e.target.value as PortalPaceMode)}
             >

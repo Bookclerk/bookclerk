@@ -59,7 +59,7 @@ function useNamedPages(titles: readonly CatalogTitle[], q: string): NamedPage[] 
       const pages = answers.flatMap((answer) =>
         answer.status === "fulfilled"
           ? [
-              ...answer.value.authors.map((link) => ({ kind: "authors" as const, ...link })),
+              ...answer.value.authors.map((link) => ({ kind: "people" as const, ...link })),
               ...answer.value.series.map((link) => ({ kind: "series" as const, ...link })),
             ]
           : [],
