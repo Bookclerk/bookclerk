@@ -27,8 +27,8 @@ use bookclerk_library::notifications::{
 };
 use bookclerk_library::{
     DiscoverSubject, EndedPrice, EnqueueJobSpec, JobKind, JobPayload, JobTrigger, LibraryError,
-    LibraryStore, ListedProduct, PriceAlert, RequestStatus, TitleRequestRecord, ToldPrice,
-    UserStatus, MAX_TOLD_PRICES,
+    LibraryStore, ListedProduct, PriceAlert, RequestStatus, RoutedPrices, TitleRequestRecord,
+    ToldPrice, UserStatus, MAX_TOLD_PRICES,
 };
 use bookclerk_plugin_abi::{
     NotificationAlertAction, MAX_NOTIFICATION_TEXT_BYTES, MAX_NOTIFICATION_TITLE_BYTES,
@@ -751,6 +751,10 @@ fn news<'a>(
     )
 }
 
+/// Times one patron's news is worked out again because another node told them
+/// of prices meanwhile; what is left then waits for the next watch.
+const TELL_TRIES: usize = 4;
+
 /// Tells one patron of the lower prices they were not told of yet.
 ///
 /// # Returns
@@ -768,32 +772,49 @@ async fn tell_patron(
     now: DateTime<Utc>,
 ) -> anyhow::Result<usize> {
     let cards: Vec<PricedCard> = patron.books.iter().map(|book| book.card.clone()).collect();
-    let prices = bookclerk_discover::price_drops(registry, library, &cards, now).await?;
-    let listings: BTreeSet<ListedProduct> = prices
-        .iter()
-        .flat_map(|prices| prices.listings.iter().cloned())
-        .collect();
-    let alerts = library.price_alerts(patron.id, &listings).await?;
-    let (news, over) = news(&patron.books, prices, &alerts, now);
-    library.end_price_alerts(patron.id, &over, now).await?;
-    let (wished, recommended): (Vec<_>, Vec<_>) = news
-        .into_iter()
-        .partition(|found| found.book.from == Watched::Wish);
-    let mut notices = wish_notices(&wished, patron.id);
-    notices.extend(recommendation_notice(&recommended, patron.id));
     let limits = notify_queue_limits(state).await;
     let mut raised = 0;
-    for (notice, told, quiet) in notices {
-        match library
-            .route_price_alert(&notice, &told, quiet, limits)
-            .await
-        {
-            Ok(routed) => raised += usize::from(routed.is_some()),
-            // Another try would be refused the same way.
-            Err(err @ (LibraryError::Invalid(_) | LibraryError::NotFound(_))) => {
-                warn!(error = %err, "a price notice was refused");
+    for _ in 0..TELL_TRIES {
+        // Before the read of what they were told: whatever is told after it
+        // is then noticed.
+        let mut last = library.last_price_alert(patron.id).await?;
+        let prices = bookclerk_discover::price_drops(registry, library, &cards, now).await?;
+        let listings: BTreeSet<ListedProduct> = prices
+            .iter()
+            .flat_map(|prices| prices.listings.iter().cloned())
+            .collect();
+        let alerts = library.price_alerts(patron.id, &listings).await?;
+        let (news, over) = news(&patron.books, prices, &alerts, now);
+        library.end_price_alerts(patron.id, &over, now).await?;
+        let (wished, recommended): (Vec<_>, Vec<_>) = news
+            .into_iter()
+            .partition(|found| found.book.from == Watched::Wish);
+        let mut notices = wish_notices(&wished, patron.id);
+        notices.extend(recommendation_notice(&recommended, patron.id));
+        let mut is_changed = false;
+        for (notice, told, quiet) in notices {
+            match library
+                .route_price_alert(&notice, &told, last, quiet, limits)
+                .await
+            {
+                Ok(RoutedPrices::Told { at, .. }) => {
+                    raised += 1;
+                    last = Some(at);
+                }
+                Ok(RoutedPrices::Quiet) => {}
+                Ok(RoutedPrices::Changed) => {
+                    is_changed = true;
+                    break;
+                }
+                // Another try would be refused the same way.
+                Err(err @ (LibraryError::Invalid(_) | LibraryError::NotFound(_))) => {
+                    warn!(error = %err, "a price notice was refused");
+                }
+                Err(err) => return Err(err.into()),
             }
-            Err(err) => return Err(err.into()),
+        }
+        if !is_changed {
+            break;
         }
     }
     Ok(raised)

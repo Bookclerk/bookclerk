@@ -4,8 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use chrono::{DateTime, Utc};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
+use chrono::{DateTime, SecondsFormat, Utc};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect, Set,
+};
 
 use bookclerk_plugin_abi::TypedDbStatement;
 
@@ -13,6 +16,7 @@ use super::catalog_listings::ListedProduct;
 use super::library_model::{find_chunked, find_chunked_paged};
 use super::write_batches::WriteBatches;
 use super::{parse_dt, parse_dt_opt, LibraryStore};
+use crate::column_read::SelectColumnExt;
 use crate::entities::{editions, expressions, price_alerts, price_watches, title_requests};
 use crate::error::{EntityKind, LibraryError, Result};
 use crate::models::{TargetPrice, TitleRequestRecord};
@@ -102,19 +106,33 @@ pub struct PriceAlert {
     pub ended_at: Option<DateTime<Utc>>,
 }
 
-/// The two statements that keep what `patron` is told at `at` (canonical
-/// SQL-v1 has no `DO UPDATE`).
-pub(super) fn told_statements(patron: i64, told: &ToldPrice, at: &str) -> [TypedDbStatement; 2] {
+/// When a patron was told, as `price_alerts` keeps it: always with nine
+/// decimals, so that later times also sort later as text.
+pub(super) fn alert_time(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Nanos, false)
+}
+
+/// The two statements that keep what `patron` is told at `at` by the
+/// notification `notice`, where that is stored (canonical SQL-v1 has no
+/// `DO UPDATE`).
+pub(super) fn told_statements(
+    patron: i64,
+    told: &ToldPrice,
+    at: DateTime<Utc>,
+    notice: &str,
+) -> [TypedDbStatement; 2] {
+    let at = alert_time(at);
     let values = || {
         vec![
             batch::int(told.price_cents),
             batch::int_opt(told.target_cents),
-            batch::text(at),
+            batch::text(&at),
             batch::int(patron),
             batch::text(&told.product.plugin_key),
             batch::text(&told.product.marketplace),
             batch::text(&told.product.product_id),
             batch::text(&told.currency),
+            batch::text(notice),
         ]
     };
     [
@@ -122,16 +140,55 @@ pub(super) fn told_statements(patron: i64, told: &ToldPrice, at: &str) -> [Typed
             "UPDATE price_alerts SET price_cents = ?, target_cents = ?, alerted_at = ?, \
              ended_at = NULL \
              WHERE user_id = ? AND plugin_key = ? AND marketplace = ? AND product_id = ? \
-             AND currency = ?",
+             AND currency = ? AND EXISTS (SELECT 1 FROM notifications WHERE id = ?)",
             values(),
         ),
         batch::exec(
             "INSERT OR IGNORE INTO price_alerts \
              (price_cents, target_cents, alerted_at, user_id, plugin_key, marketplace, \
-             product_id, currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+             product_id, currency) SELECT ?, ?, ?, ?, ?, ?, ?, ? \
+             WHERE EXISTS (SELECT 1 FROM notifications WHERE id = ?)",
             values(),
         ),
     ]
+}
+
+/// Checks the rules of a price a wish waits for.
+///
+/// # Errors
+///
+/// [`LibraryError::Invalid`] for a negative price or a currency that is no
+/// three capital letters.
+fn check_target_price(target: &TargetPrice) -> Result<()> {
+    let code = target.currency.as_bytes();
+    if target.price_cents < 0 {
+        return Err(LibraryError::Invalid("a price is not negative".into()));
+    }
+    if code.len() != 3 || !code.iter().all(u8::is_ascii_uppercase) {
+        return Err(LibraryError::Invalid(
+            "a currency is three capital letters, such as USD".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Parses and checks the body of `PUT /api/wishlist/{uuid}/target-price`
+/// (sans-IO, so the fuzz target and the route run the same code): one JSON
+/// object with a whole, non-negative `price_cents` and a `currency` of three
+/// capital letters, and no other or repeated key.
+///
+/// # Errors
+///
+/// [`LibraryError::Invalid`] naming the first rule the body breaks.
+pub fn parse_target_price_request(body: &[u8]) -> Result<TargetPrice> {
+    let invalid =
+        |err: serde_json::Error| LibraryError::Invalid(format!("target price body: {err}"));
+    let mut reader = serde_json::Deserializer::from_slice(body);
+    let target: TargetPrice =
+        crate::store_support::json::from_object(&mut reader, "a JSON object").map_err(invalid)?;
+    reader.end().map_err(invalid)?;
+    check_target_price(&target)?;
+    Ok(target)
 }
 
 impl LibraryStore {
@@ -348,6 +405,26 @@ impl LibraryStore {
             .collect())
     }
 
+    /// When patron `patron` was last told of any price; `None` when they
+    /// never were. Read before [`Self::price_alerts`], it says whether they
+    /// were told of more since
+    /// ([`route_price_alert`](Self::route_price_alert)).
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn last_price_alert(&self, patron: i64) -> Result<Option<DateTime<Utc>>> {
+        let last: Option<String> = price_alerts::Entity::find()
+            .filter(price_alerts::Column::UserId.eq(patron))
+            .order_by_desc(price_alerts::Column::AlertedAt)
+            .limit(1)
+            .into_column(price_alerts::Column::AlertedAt)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(parse_dt_opt(last.as_deref()))
+    }
+
     /// What patron `patron` was last told about the prices of `products`,
     /// given in their stored spelling.
     ///
@@ -464,15 +541,7 @@ impl LibraryStore {
         target: Option<&TargetPrice>,
     ) -> Result<TitleRequestRecord> {
         if let Some(target) = target {
-            let code = target.currency.as_bytes();
-            if target.price_cents < 0 {
-                return Err(LibraryError::Invalid("a price is not negative".into()));
-            }
-            if code.len() != 3 || !code.iter().all(u8::is_ascii_uppercase) {
-                return Err(LibraryError::Invalid(
-                    "a currency is three capital letters, such as USD".into(),
-                ));
-            }
+            check_target_price(target)?;
         }
         let missing = || LibraryError::not_found(EntityKind::TitleRequest, uuid);
         let mut row: title_requests::ActiveModel = title_requests::Entity::find()

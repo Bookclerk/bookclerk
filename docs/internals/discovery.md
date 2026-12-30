@@ -608,10 +608,13 @@ The job:
    a book the store does not sell after 164. A stored price younger than 20
    hours counts as asked, and so does a question the store did not answer.
    When more books are due, wishes go first, the ones asked about longest ago
-   before the others;
+   before the others. The `price_watch.<PluginKey>` [lease](jobs.md) lets one
+   node ask a store at a time; another node leaves that store to it;
 3. compares the stored prices of every store with what each usually asks,
    and raises a [sale notice](../server/notifications.md#sales) for each
-   patron with news, at most 30 books in one.
+   patron with news, at most 30 books in one. A notice is stored only if the
+   patron was told of no price since the job read what they know; else the job
+   works out again what is still news.
 
 `price_watches` holds when a store was last asked about a book, whether it
 sells it and the product it named, for 30 days. That product says which

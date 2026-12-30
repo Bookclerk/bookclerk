@@ -166,6 +166,34 @@ async fn a_store_is_asked_about_no_more_than_its_budget_in_a_day() {
         .unwrap());
 }
 
+/// Two nodes that sell from one store share its budget.
+#[tokio::test]
+async fn a_store_another_node_is_asking_is_left_to_it() {
+    let library = library().await;
+    let (registry, calls) = one_store("watch-shared", Answer::Priced);
+    let key = registry
+        .get("watch-shared")
+        .unwrap()
+        .plugin_key()
+        .to_string();
+    let cards = [card("watch-shared", "a")];
+    let now = Utc::now();
+    let name = format!("price_watch.{key}");
+    let other = acquire_lease(&library, &name, "another-node", STORE_LEASE)
+        .await
+        .unwrap()
+        .unwrap();
+    let watch = || watch_prices(&registry, &library, &cards, &never, now);
+    assert_eq!(watch().await.unwrap(), WatchReport::default());
+    assert_eq!(calls.load(SeqCst), 0);
+    assert!(due_cards(&registry, &library, &cards, now).await.unwrap());
+
+    release_lease(&library, &other).await.unwrap();
+    assert_eq!(watch().await.unwrap().answered, 1);
+    let next = acquire_lease(&library, &name, "another-node", STORE_LEASE).await;
+    assert!(next.unwrap().is_some(), "given back after the pass");
+}
+
 /// A price someone else's lookup brought today is not asked for again.
 #[tokio::test]
 async fn a_price_from_today_is_not_asked_for() {

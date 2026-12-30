@@ -8168,7 +8168,9 @@ pub use follows::{
     Follow, FollowChoice, FollowKind, FollowRow, FollowSet, FollowedWorks, WishBacklog, MAX_FOLLOWS,
 };
 pub use holdings::{HoldingSelection, NodeHoldingSelection};
-pub use notifications::{FollowSeen, NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
+pub use notifications::{
+    FollowSeen, NotifyCursor, NotifyPage, NotifyQueueLimits, RoutedPrices, MAX_NOTIFY_PAGE,
+};
 pub use person_profiles::{
     parse_biography_request, BiographyBody, BiographyText, PersonProfile, PersonStoreId,
     PersonToLookUp, WrittenBiography, MAX_WRITTEN_BIOGRAPHY_BYTES, PERSON_REFRESH,

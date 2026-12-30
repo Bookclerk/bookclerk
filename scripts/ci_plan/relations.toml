@@ -447,6 +447,8 @@ paths = [
     "fuzz/oracles/passkey_claim.rs",
     "fuzz/corpus/queue_entry_request/**",
     "fuzz/oracles/queue_entry_request.rs",
+    "fuzz/corpus/target_price_request/**",
+    "fuzz/oracles/target_price_request.rs",
     "fuzz/corpus/pace_request/**",
     "fuzz/oracles/pace_request.rs",
     "fuzz/corpus/account_mail_request/**",

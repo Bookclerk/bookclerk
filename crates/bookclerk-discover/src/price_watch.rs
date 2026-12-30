@@ -13,6 +13,9 @@ use chrono::{DateTime, Duration, Utc};
 
 use futures::future::BoxFuture;
 
+use bookclerk_library::store_support::leases::{
+    acquire_lease, release_lease, renew_lease, LibraryLease,
+};
 use bookclerk_library::{LibraryStore, ListedProduct, WatchedAnswer};
 use bookclerk_source::SourceRegistry;
 
@@ -42,6 +45,10 @@ const UNSOLD_EVERY: Duration = Duration::hours(164);
 
 /// A stored price this young counts as asked today, whoever asked.
 const PRICED_TODAY: Duration = Duration::hours(20);
+
+/// How long a node that stopped in the middle of asking a store keeps the
+/// others from it; renewed before each lookup, which takes seconds.
+const STORE_LEASE: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// A book whose prices are watched.
 #[derive(Debug, Clone)]
@@ -268,6 +275,122 @@ async fn list_found(
     Ok(())
 }
 
+/// What one store's pass of [`watch_prices`] works with.
+struct Asking<'p> {
+    /// The stores deployed here.
+    registry: &'p SourceRegistry,
+    /// Keeps the prices, and when each store was asked.
+    library: &'p LibraryStore,
+    /// The prices stored before the pass.
+    stored: &'p StoredPrices,
+    /// The store.
+    source: std::sync::Arc<dyn bookclerk_source::ContentSource>,
+    /// Its PluginKey.
+    key: &'p str,
+    /// The watched books.
+    cards: &'p [WatchCard],
+    /// The time the pass began.
+    now: DateTime<Utc>,
+}
+
+/// Asks one store about the books that are due there, while this node holds
+/// the store's `lease`.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn watch_one_store<'a>(
+    asking: Asking<'_>,
+    mut lease: LibraryLease,
+    cancelled: &(dyn Fn() -> BoxFuture<'a, bool> + Sync),
+) -> Result<WatchReport> {
+    let Asking {
+        registry,
+        library,
+        stored,
+        source,
+        key,
+        cards,
+        now,
+    } = asking;
+    let mut report = WatchReport::default();
+    let budget = budget_left(library, key, now).await?;
+    let mut ask = Vec::new();
+    for (index, card) in due_at(library, key, cards, now).await? {
+        // Everyone's price, or a member's where the store named no
+        // other: either says the store answered today.
+        let price = stored.price_of(index, source.id(), key, true, PRICED_TODAY, now);
+        if price.is_some_and(|price| price.fresh) {
+            // Not asked, so it costs nothing of the day's budget. It
+            // stays due, and is asked about once this price is old.
+            report.fresh += 1;
+        } else if ask.len() < budget {
+            ask.push(card);
+        }
+    }
+    let mut asked = 0;
+    for chunk in ask.chunks(WATCH_CHUNK) {
+        if cancelled().await || store_breaker_open(source.id(), std::time::Instant::now()) {
+            break;
+        }
+        // Another node may ask by now if this one was held up for long.
+        let Some(held) = renew_lease(library, &lease, STORE_LEASE).await? else {
+            break;
+        };
+        lease = held;
+        asked += chunk.len();
+        let queries = chunk
+            .iter()
+            .map(|card| (card.query.clone(), card.work.clone()))
+            .collect();
+        let mut sold: BTreeMap<usize, bool> = BTreeMap::new();
+        let mut named: BTreeMap<usize, String> = BTreeMap::new();
+        let mut found = Vec::new();
+        for answer in watch_store(source.clone(), registry, library, queries).await {
+            sold.insert(answer.card, answer.sold);
+            let Some((card, hint)) = chunk.get(answer.card).zip(answer.hint) else {
+                continue;
+            };
+            let asked = product_at(&card.query, source.id());
+            // Also for a book that names the product itself: another
+            // patron's wish for the same recording may not. A product
+            // the store names in its place may be another recording.
+            if asked
+                .as_ref()
+                .is_none_or(|asked| asked.trim().eq_ignore_ascii_case(hint.product_id.trim()))
+            {
+                named.insert(answer.card, hint.product_id.clone());
+            }
+            if asked.is_none() {
+                found.push((query_region(&card.query), hint));
+            }
+        }
+        list_found(registry, library, source.as_ref(), found).await?;
+        // Also the ones it did not answer about: they count against
+        // the day's budget, or a slow store would be asked without
+        // end.
+        let answers: Vec<WatchedAnswer> = chunk
+            .iter()
+            .enumerate()
+            .map(|(index, card)| WatchedAnswer {
+                card_key: card.key.clone(),
+                sold: sold.get(&index).copied(),
+                product_id: named.remove(&index),
+            })
+            .collect();
+        library
+            .record_price_watches(key, &answers, Utc::now())
+            .await?;
+        report.answered += sold.len();
+        if sold.is_empty() {
+            // The store is down; the rest would wait for it in vain.
+            break;
+        }
+    }
+    report.unanswered = asked.saturating_sub(report.answered);
+    Ok(report)
+}
+
 /// Asks the stores about the watched books that are due, and waits until
 /// the prices they gave are kept.
 ///
@@ -302,77 +425,29 @@ pub async fn watch_prices<'a>(
     let passes = stores(registry).into_iter().map(|source| {
         let stored = &stored;
         async move {
-            let mut report = WatchReport::default();
             let key = source.plugin_key().to_string();
-            let budget = budget_left(library, &key, now).await?;
-            let mut ask = Vec::new();
-            for (index, card) in due_at(library, &key, cards, now).await? {
-                // Everyone's price, or a member's where the store named no
-                // other: either says the store answered today.
-                let price = stored.price_of(index, source.id(), &key, true, PRICED_TODAY, now);
-                if price.is_some_and(|price| price.fresh) {
-                    // Not asked, so it costs nothing of the day's budget. It
-                    // stays due, and is asked about once this price is old.
-                    report.fresh += 1;
-                } else if ask.len() < budget {
-                    ask.push(card);
-                }
+            // One node at a time: two that sell from the same store would
+            // each spend the day's budget on the same books.
+            let name = format!("price_watch.{key}");
+            let holder = uuid::Uuid::new_v4().to_string();
+            let Some(lease) = acquire_lease(library, &name, &holder, STORE_LEASE).await? else {
+                return Ok(WatchReport::default());
+            };
+            let asking = Asking {
+                registry,
+                library,
+                stored,
+                source,
+                key: &key,
+                cards,
+                now,
+            };
+            let report = watch_one_store(asking, lease.clone(), cancelled).await;
+            // The token stays the same however often the lease was renewed.
+            if let Err(err) = release_lease(library, &lease).await {
+                tracing::warn!(store = %key, error = %err, "a price watch lease was not released");
             }
-            let mut asked = 0;
-            for chunk in ask.chunks(WATCH_CHUNK) {
-                if cancelled().await || store_breaker_open(source.id(), std::time::Instant::now()) {
-                    break;
-                }
-                asked += chunk.len();
-                let queries = chunk
-                    .iter()
-                    .map(|card| (card.query.clone(), card.work.clone()))
-                    .collect();
-                let mut sold: BTreeMap<usize, bool> = BTreeMap::new();
-                let mut named: BTreeMap<usize, String> = BTreeMap::new();
-                let mut found = Vec::new();
-                for answer in watch_store(source.clone(), registry, library, queries).await {
-                    sold.insert(answer.card, answer.sold);
-                    let Some((card, hint)) = chunk.get(answer.card).zip(answer.hint) else {
-                        continue;
-                    };
-                    let asked = product_at(&card.query, source.id());
-                    // Also for a book that names the product itself: another
-                    // patron's wish for the same recording may not. A product
-                    // the store names in its place may be another recording.
-                    if asked.as_ref().is_none_or(|asked| {
-                        asked.trim().eq_ignore_ascii_case(hint.product_id.trim())
-                    }) {
-                        named.insert(answer.card, hint.product_id.clone());
-                    }
-                    if asked.is_none() {
-                        found.push((query_region(&card.query), hint));
-                    }
-                }
-                list_found(registry, library, source.as_ref(), found).await?;
-                // Also the ones it did not answer about: they count against
-                // the day's budget, or a slow store would be asked without
-                // end.
-                let answers: Vec<WatchedAnswer> = chunk
-                    .iter()
-                    .enumerate()
-                    .map(|(index, card)| WatchedAnswer {
-                        card_key: card.key.clone(),
-                        sold: sold.get(&index).copied(),
-                        product_id: named.remove(&index),
-                    })
-                    .collect();
-                library
-                    .record_price_watches(&key, &answers, Utc::now())
-                    .await?;
-                report.answered += sold.len();
-                if sold.is_empty() {
-                    // The store is down; the rest would wait for it in vain.
-                    break;
-                }
-            }
-            report.unanswered = asked.saturating_sub(report.answered);
-            Ok::<_, crate::error::DiscoverError>(report)
+            report
         }
     });
     let mut total = WatchReport::default();

@@ -7,7 +7,7 @@ use bookclerk_plugin_abi::{NotificationAlertAction, NotificationAudience, Notifi
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 
 use super::catalog_listings::ListedProduct;
-use super::notifications::NotifyQueueLimits;
+use super::notifications::{NotifyQueueLimits, RoutedPrices};
 use super::price_watch::{
     EndedPrice, PriceAlert, ToldPrice, WatchedAnswer, MAX_TOLD_PRICES, PRICE_ALERT_DAYS,
     PRICE_WATCH_DAYS,
@@ -172,15 +172,17 @@ async fn a_price_notice_keeps_what_it_told_under_every_profile() {
         };
 
         let nobody = notice(None, "a");
-        let wrong = store.route_price_alert(&nobody, &[], day, LIMITS);
+        let wrong = store.route_price_alert(&nobody, &[], None, day, LIMITS);
         assert!(
             matches!(wrong.await, Err(LibraryError::Invalid(_))),
             "{name}: for nobody"
         );
         let both = [told("emma", 499), told("dune", 799)];
         let new = notice(Some(patron), "a");
-        let routed = store.route_price_alert(&new, &both, day, LIMITS).await;
-        assert!(routed.unwrap().is_some(), "{name}");
+        let routed = store
+            .route_price_alert(&new, &both, None, day, LIMITS)
+            .await;
+        assert!(is_told(&routed.unwrap()), "{name}");
         let kept = store.price_alerts(patron, &books).await.unwrap();
         assert_eq!(kept.len(), 2, "{name}");
         assert_eq!(of(&kept, "emma"), (499, None, None), "{name}");
@@ -189,21 +191,26 @@ async fn a_price_notice_keeps_what_it_told_under_every_profile() {
 
         let most = |more| vec![told("emma", 1); MAX_TOLD_PRICES + more];
         let many = notice(Some(patron), "many");
-        let refused = store.route_price_alert(&many, &most(1), day, LIMITS).await;
+        let refused = store
+            .route_price_alert(&many, &most(1), None, day, LIMITS)
+            .await;
         assert!(
             matches!(refused, Err(LibraryError::Invalid(_))),
             "{name}: more than a batch takes"
         );
         let other_many = notice(Some(other), "many");
         let routed = store
-            .route_price_alert(&other_many, &most(0), day, LIMITS)
+            .route_price_alert(&other_many, &most(0), None, day, LIMITS)
             .await;
-        assert!(routed.unwrap().is_some(), "{name}");
+        assert!(is_told(&routed.unwrap()), "{name}");
 
         // A notice held back in its quiet time tells nothing.
         let lower = [told("emma", 299)];
-        let routed = store.route_price_alert(&new, &lower, day, LIMITS).await;
-        assert!(routed.unwrap().is_none(), "{name}");
+        let last = store.last_price_alert(patron).await.unwrap();
+        let routed = store
+            .route_price_alert(&new, &lower, last, day, LIMITS)
+            .await;
+        assert_eq!(routed.unwrap(), RoutedPrices::Quiet, "{name}");
         let kept = store.price_alerts(patron, &books).await.unwrap();
         assert_eq!(of(&kept, "emma"), (499, None, None), "{name}: still");
 
@@ -222,8 +229,11 @@ async fn a_price_notice_keeps_what_it_told_under_every_profile() {
         assert_eq!(of(&kept, "emma").2, Some(at), "{name}: when first");
         assert_eq!(of(&kept, "dune").2, None, "{name}");
         let next = notice(Some(patron), "b");
-        let routed = store.route_price_alert(&next, &lower, day, LIMITS).await;
-        assert!(routed.unwrap().is_some(), "{name}");
+        let last = store.last_price_alert(patron).await.unwrap();
+        let routed = store
+            .route_price_alert(&next, &lower, last, day, LIMITS)
+            .await;
+        assert!(is_told(&routed.unwrap()), "{name}");
         let kept = store.price_alerts(patron, &books).await.unwrap();
         assert_eq!(of(&kept, "emma"), (299, None, None), "{name}");
 
@@ -241,8 +251,11 @@ async fn a_price_notice_keeps_what_it_told_under_every_profile() {
             },
         ];
         let next = notice(Some(patron), "c");
-        let routed = store.route_price_alert(&next, &more, day, LIMITS).await;
-        assert!(routed.unwrap().is_some(), "{name}");
+        let last = store.last_price_alert(patron).await.unwrap();
+        let routed = store
+            .route_price_alert(&next, &more, last, day, LIMITS)
+            .await;
+        assert!(is_told(&routed.unwrap()), "{name}");
         let kept = store.price_alerts(patron, &books).await.unwrap();
         assert_eq!(kept.len(), 3, "{name}: not the other store's");
         assert_eq!(of(&kept, "emma"), (299, None, None), "{name}: as it was");
@@ -384,5 +397,62 @@ async fn a_wish_waits_for_a_price_under_every_profile() {
         );
         let cleared = store.set_wish_target_price(&wish.uuid, None).await.unwrap();
         assert_eq!(cleared.target_price, None, "{name}");
+    }
+}
+
+/// Whether a notice was stored.
+fn is_told(routed: &RoutedPrices) -> bool {
+    matches!(routed, RoutedPrices::Told { .. })
+}
+
+/// Two nodes that worked out the news before either told it.
+#[tokio::test]
+async fn a_price_told_meanwhile_stores_no_second_notice_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let patron = member(&store, "reader").await;
+        let day = Duration::hours(24);
+        let books = BTreeSet::from([product("libro", "emma"), product("libro", "dune")]);
+        let inbox = || async {
+            let unread = store.inbox_unread(patron).await;
+            unread.unwrap()
+        };
+
+        assert_eq!(store.last_price_alert(patron).await.unwrap(), None);
+        let one = notice(Some(patron), "one");
+        let first = store
+            .route_price_alert(&one, &[told("emma", 499)], None, day, LIMITS)
+            .await
+            .unwrap();
+        let RoutedPrices::Told { at, .. } = first else {
+            panic!("{name}: {first:?}");
+        };
+        assert_eq!(store.last_price_alert(patron).await.unwrap(), Some(at));
+
+        // The other node counts more books, so its notice is of another group.
+        let both = [told("emma", 499), told("dune", 799)];
+        let two = notice(Some(patron), "two");
+        let second = store.route_price_alert(&two, &both, None, day, LIMITS);
+        assert_eq!(second.await.unwrap(), RoutedPrices::Changed, "{name}");
+        assert_eq!(inbox().await, 1, "{name}: no second notice");
+        let kept = store.price_alerts(patron, &books).await.unwrap();
+        assert_eq!(kept.len(), 1, "{name}: and nothing kept as told");
+
+        // It looks again, and tells what is left. A clock that is behind the
+        // first node's still tells later.
+        let ahead = Utc::now() + Duration::hours(1);
+        let left = [told("dune", 799)];
+        let second = store
+            .route_price_alert(&two, &left, Some(ahead), day, LIMITS)
+            .await
+            .unwrap();
+        let RoutedPrices::Told { at: later, .. } = second else {
+            panic!("{name}: {second:?}");
+        };
+        assert!(later > ahead, "{name}");
+        let last = store.last_price_alert(patron).await.unwrap();
+        assert_eq!(last, Some(later), "{name}");
+        assert_eq!(inbox().await, 2, "{name}");
     }
 }

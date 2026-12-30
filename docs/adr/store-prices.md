@@ -83,8 +83,9 @@ Discover stored prices, and only the newest one. So:
    and each recommended one every third day, at most 200 books per store and
    day. One question serves every patron who waits for the book. A price
    that anyone's lookup brought in the last 20 hours is not asked for
-   again. `price_watches` keeps when each store was asked, so a restart or a
-   second node asks nothing twice. A question the store did not answer counts
+   again. `price_watches` keeps when each store was asked, so a restart asks
+   nothing twice, and one node at a time asks a store (a lease), so two that
+   sell from the same one share its 200 books. A question the store did not answer counts
    too, and the book is asked about again when it is next due. When more
    books are due than a day allows, wishes come first, and among them the
    ones the store was asked about longest ago.
@@ -103,7 +104,9 @@ Discover stored prices, and only the newest one. So:
 
 10. **A sale is told once.** `price_alerts` keeps the last price each patron
     was told of per store product and currency, written in the batch that
-    stores the notice. What was told of one listing counts for every listing of
+    stores the notice. That batch stores nothing when the patron was told of
+    a price since the node looked; the node then looks again, so two that find
+    a sale at the same moment tell it once. What was told of one listing counts for every listing of
     the same recording, so a second wish for it, a wish moved to another
     edition or another store with the same price tells nothing again. The same
     sale is told again only when the price falls further, or when it ended and

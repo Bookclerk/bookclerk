@@ -277,8 +277,8 @@ pub use store::price_history::{
     PriceStretch, PricedListingRow, PRICE_HISTORY_DAYS, SAME_QUOTE_LAG,
 };
 pub use store::price_watch::{
-    EndedPrice, PriceAlert, PriceWatch, ToldPrice, WatchedAnswer, MAX_TOLD_PRICES,
-    PRICE_ALERT_DAYS, PRICE_WATCH_DAYS,
+    parse_target_price_request, EndedPrice, PriceAlert, PriceWatch, ToldPrice, WatchedAnswer,
+    MAX_TOLD_PRICES, PRICE_ALERT_DAYS, PRICE_WATCH_DAYS,
 };
 pub use store::taste_rows::TASTE_ROWS_LAYOUT;
 pub use store::work_detail::{
@@ -491,7 +491,8 @@ pub use store::{
     RECOVERY_NOTICE_INTERVAL,
 };
 pub use store::{
-    FollowSeen, NotifyCursor, NotifyPage, NotifyQueueLimits, WishBacklog, MAX_NOTIFY_PAGE,
+    FollowSeen, NotifyCursor, NotifyPage, NotifyQueueLimits, RoutedPrices, WishBacklog,
+    MAX_NOTIFY_PAGE,
 };
 pub use store::{
     LibraryPrior, TasteAxisChange, TasteAxisChoice, TasteAxisId, TasteChoices, TasteImportance,
