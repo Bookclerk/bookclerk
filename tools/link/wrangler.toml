@@ -26,6 +26,14 @@ class_name = "LinkSession"
 tag = "v1-link-session"
 new_sqlite_classes = ["LinkSession"]
 
+# Daily totals of visits by country and by language (arrivals.ts), kept by the
+# diagnostics Worker behind a private link with no public route. Without the
+# binding nothing is counted.
+[[services]]
+binding = "VISITS"
+service = "bookclerk-diagnostics"
+entrypoint = "DemoRuns"
+
 # Rate limits (requests per 60 s). Counters are keyed by the client's
 # IPv4 address or IPv6 /64 network in Cloudflare's rate limiter; no IP is
 # stored.

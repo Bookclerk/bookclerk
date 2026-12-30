@@ -26,6 +26,7 @@ import { all, first, run } from "./dashboard/db.ts";
 import { announceChange } from "./dashboard/live.ts";
 import type { Env } from "./env.ts";
 import { isObject } from "./json.ts";
+import { parseVisit, recordVisit } from "./visits.ts";
 
 /** Why a run ended, as the demo records it (`end_reason` in its database). */
 export const DEMO_END_REASONS = [
@@ -309,9 +310,12 @@ export async function liveDemoRuns(db: D1Database, nowSeconds: number): Promise<
 }
 
 /**
- * The private entrypoint the demo Worker's `USAGE` service binding names
- * (`entrypoint = "DemoRuns"`). It has no route, so only Workers bound to it
- * can call it.
+ * The private entrypoint the other Workers' service bindings name
+ * (`entrypoint = "DemoRuns"`): `USAGE` in the demo, `VISITS` in the website
+ * and the sign-in relay. It has no route, so only Workers bound to it can
+ * call it. Visits are a method here rather than an entrypoint of their own
+ * because the Workers deploy side by side: a method that is not deployed yet
+ * only fails its calls, which the callers drop.
  */
 export class DemoRuns extends WorkerEntrypoint<Env> {
   /**
@@ -336,6 +340,29 @@ export class DemoRuns extends WorkerEntrypoint<Env> {
       return true;
     } catch (err) {
       console.error(`demo run not stored: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  }
+
+  /**
+   * Adds one visit to its site's daily totals. A refused visit or a
+   * database failure is logged, without the visit, and dropped.
+   *
+   * @param visit - The visit (see {@link parseVisit}).
+   * @returns Whether it was counted; false also once the site reached its
+   *   daily limit.
+   */
+  async visit(visit: unknown): Promise<boolean> {
+    const db = this.env.DASHBOARD_DB;
+    const parsed = parseVisit(visit);
+    if (!db || !parsed) {
+      if (!parsed) console.error("visit refused");
+      return false;
+    }
+    try {
+      return await recordVisit(db, parsed, Date.now());
+    } catch (err) {
+      console.error(`visit not counted: ${err instanceof Error ? err.name : "error"}`);
       return false;
     }
   }

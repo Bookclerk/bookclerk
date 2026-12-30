@@ -35,7 +35,6 @@ import {
   MAX_TAG_CHARS,
   requestCountry,
 } from "../src/alerts.ts";
-import { countedLanguage } from "../src/visitor-totals.ts";
 import {
   loadsDocument,
   routedSession,
@@ -1058,8 +1057,6 @@ describe("demo input boundaries", () => {
         const got = acceptedLanguages(input);
         assert.deepEqual(got, want, label);
         for (const tag of got) assert.ok(tag.length <= MAX_TAG_CHARS, label);
-        // The daily totals keep only a short code, whatever the header says.
-        assert.match(countedLanguage(got), /^(?:[a-z]{2,3}|zh-Han[st]|pt-(?:BR|PT))$/, label);
       },
     );
     assert.deepEqual(acceptedLanguages(null), []);

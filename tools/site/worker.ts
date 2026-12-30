@@ -67,7 +67,9 @@
 //
 // The script reads only the request's method, path, Accept and
 // Accept-Encoding headers (and conditional headers it passes on), and
-// fetches only from its own assets and the docs repository.
+// fetches only from its own assets and the docs repository. Besides that,
+// the entry point reads the Fetch Metadata, User-Agent and Accept-Language
+// headers and the country to count visits (arrivals.ts).
 
 import {
   GENERATED_FILE,
@@ -99,6 +101,7 @@ import {
 import type { DocsShell, DocsVersion, SearchPage, SitemapPageLink } from "./render.ts";
 import { MAX_SITEMAP_URLS, sitemapIndexXml, sitemapXml } from "./sitemap.ts";
 import { catalogCards, catalogSample } from "./catalog.ts";
+import type { CountVisit } from "./arrivals.ts";
 import { CACHE_CONTROL, shared } from "./cache-control.ts";
 import type { SitemapEntry } from "./sitemap.ts";
 
@@ -121,6 +124,11 @@ export type CachedPages = (request: Request) => Promise<Response>;
 export interface Env {
   /** The static assets: dist/. */
   ASSETS: Assets;
+  /**
+   * The diagnostics Worker's private entrypoint, which keeps daily totals of
+   * visits by country and by language (arrivals.ts). Unset, nothing is counted.
+   */
+  VISITS?: { visit: CountVisit };
 }
 
 /** What the docs route needs from the entry point: see route(). */

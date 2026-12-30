@@ -29,6 +29,16 @@ import {
 import { fmtDay, fmtInt, fmtTime, html, isoTime, raw, type SafeHtml } from "./html.ts";
 import type { UsageStats } from "../checkin.ts";
 import type { DemoStats } from "../demo-runs.ts";
+import {
+  UNKNOWN_COUNTRY,
+  UNKNOWN_LANGUAGE,
+  VISIT_DAILY_LIMITS,
+  VISIT_SITES,
+  type SiteCounts,
+  type VisitRow,
+  type VisitSite,
+  type VisitStats,
+} from "../visits.ts";
 import { storedTriggerSummary, type EventGroup } from "./signature.ts";
 import type { SignatureMute } from "./triage-state.ts";
 import type { Proposal } from "./triage-now.ts";
@@ -277,7 +287,7 @@ export function layout(p: {
   const header = p.member
     ? html`<header class="band"><div class="wrap band-row">
         <a class="brand" href="/dash">${MARK}<span>Bookclerk</span> <small>Diagnostics</small></a>
-        <nav aria-label="Dashboard">${navItem("overview", "Overview", "/dash")}${navItem("reports", "Reports", "/reports")}${navItem("issues", "Issues", "/issues")}${navItem("demo", "Demo", "/demo")}</nav>
+        <nav aria-label="Dashboard">${navItem("overview", "Overview", "/dash")}${navItem("reports", "Reports", "/reports")}${navItem("issues", "Issues", "/issues")}${navItem("demo", "Demo", "/demo")}${navItem("visits", "Visits", "/visits")}</nav>
         <span class="spacer"></span>
         <span class="live" id="live" hidden title="This page updates on its own when reports or issue links change">Live</span>
         <div class="who"><span>${p.member.login}${p.member.role === "admin" ? " · owner" : ""}</span>
@@ -1775,6 +1785,128 @@ export function demoPage(d: DemoData): SafeHtml {
               )
             : html`<tr><td colspan="7" class="empty">No demo runs in the last 14 days.</td></tr>`
         }</tbody></table></div></section>
+      </div></div>`,
+  });
+}
+
+/** Day ranges the Visits page offers. */
+export const VISIT_RANGES = [30, 90, 365] as const;
+
+/** Most countries or languages listed; the rest are added up in one row. */
+const MAX_VISIT_ROWS = 40;
+
+/** How each site is named and drawn on the Visits page. */
+const VISIT_SITE_LOOK: Record<VisitSite, { label: string; cls: string }> = {
+  website: { label: "Website", cls: "fill-teal" },
+  demo: { label: "Demo", cls: "fill-ink" },
+  "sign-in": { label: "Sign-in relay", cls: "fill-amber" },
+  reports: { label: "Report lookup", cls: "fill-muted" },
+};
+
+/** What the Visits page needs. */
+export type VisitsData = {
+  /** Signed-in member. */
+  member: Member;
+  /** Current time, Unix ms. */
+  now: number;
+  /** Days shown, one of {@link VISIT_RANGES}. */
+  days: number;
+  /** The totals. */
+  stats: VisitStats;
+};
+
+/**
+ * The English name of a counted country or language.
+ *
+ * @param kind - What the code is.
+ * @param code - The stored code.
+ * @returns The name, or the code when it has none.
+ */
+function visitName(kind: "region" | "language", code: string): string {
+  if (code === (kind === "region" ? UNKNOWN_COUNTRY : UNKNOWN_LANGUAGE)) return "Unknown";
+  if (kind === "region" && code === "T1") return "Tor network";
+  try {
+    return new Intl.DisplayNames(["en"], { type: kind }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/**
+ * One table of the Visits page.
+ *
+ * @param kind - What the rows are.
+ * @param rows - The rows, most visits first.
+ * @returns The table.
+ */
+function visitTable(kind: "region" | "language", rows: readonly VisitRow[]): SafeHtml {
+  const total = rows.reduce((acc, r) => acc + r.total, 0);
+  const most = rows[0]?.total ?? 1;
+  const rest = rows.slice(MAX_VISIT_ROWS);
+  const restOf = (pick: (r: VisitRow) => number): number =>
+    rest.reduce((acc, r) => acc + pick(r), 0);
+  const share = (n: number): string => `${((n / Math.max(1, total)) * 100).toFixed(1)}%`;
+  return html`<div class="tbl" tabindex="0"><table><thead><tr><th>${kind === "region" ? "Country" : "Language"}</th>${VISIT_SITES.map((s) => html`<th class="r">${VISIT_SITE_LOOK[s].label}</th>`)}<th class="r">All</th><th class="r">Share</th><th></th></tr></thead><tbody>${
+    rows.length
+      ? rows
+          .slice(0, MAX_VISIT_ROWS)
+          .map(
+            (r) =>
+              html`<tr><td>${visitName(kind, r.value)} <span class="mono">${r.value}</span></td>${VISIT_SITES.map((s) => html`<td class="r num">${fmtInt(r.sites[s])}</td>`)}<td class="r num">${fmtInt(r.total)}</td><td class="r num">${share(r.total)}</td><td class="bar-cell">${meter(r.total / most)}</td></tr>`,
+          )
+      : html`<tr><td colspan="${VISIT_SITES.length + 4}" class="empty">No visits counted in this range.</td></tr>`
+  }${
+    rest.length
+      ? html`<tr><td>${fmtInt(rest.length)} more</td>${VISIT_SITES.map((s) => html`<td class="r num">${fmtInt(restOf((r) => r.sites[s]))}</td>`)}<td class="r num">${fmtInt(restOf((r) => r.total))}</td><td class="r num">${share(restOf((r) => r.total))}</td><td></td></tr>`
+      : ""
+  }</tbody></table></div>`;
+}
+
+/**
+ * Visits to the public sites: per day, by language and by country.
+ *
+ * @param d - Query results assembled by routes.ts.
+ * @returns The document.
+ */
+export function visitsPage(d: VisitsData): SafeHtml {
+  const dayMs = 86_400_000;
+  const list = Array.from({ length: d.days }, (_, i) => d.now - (d.days - 1 - i) * dayMs);
+  const on = (ms: number): SiteCounts | undefined =>
+    d.stats.days.get(new Date(ms).toISOString().slice(0, 10));
+  const total = (site: VisitSite): number =>
+    list.reduce((acc, ms) => acc + (on(ms)?.[site] ?? 0), 0);
+  const capped = (site: VisitSite): number =>
+    list.filter((ms) => (on(ms)?.[site] ?? 0) >= VISIT_DAILY_LIMITS[site]).length;
+  const series = VISIT_SITES.map((key) => ({ key, ...VISIT_SITE_LOOK[key] }));
+  const picker = html`<nav class="picker" aria-label="Time range">${VISIT_RANGES.map(
+    (n) =>
+      html`<a href="/visits?days=${n}"${n === d.days ? raw(' aria-current="true"') : ""}>${n} days</a>`,
+  )}</nav>`;
+  return layout({
+    title: "Visits",
+    member: d.member,
+    nav: "visits",
+    body: html`<div class="wrap">
+      <div class="toolbar"><h1>Visits</h1>${picker}</div>
+      <div class="grid">
+        ${series.map((s) => {
+          const days = capped(s.key);
+          return html`<section class="panel stat s6"><h2>${s.label}, ${d.days} days</h2><div class="v">${fmtInt(total(s.key))}</div><div class="d">${
+            days
+              ? html`reached the daily limit of ${fmtInt(VISIT_DAILY_LIMITS[s.key])} on ${fmtInt(days)} ${days === 1 ? "day" : "days"}, so more came`
+              : s.key === "demo"
+                ? "demos started"
+                : "arrivals from outside the site"
+          }</div></section>`;
+        })}
+        <section class="panel s12"><h2>Visits per day <span class="legend">${series.map((s) => html`<span><i class="${s.cls}"></i>${s.label}</span>`)}</span></h2>
+          ${stackedBars(
+            list.map((ms) => ({ label: fmtDay(ms), values: { ...on(ms) } })),
+            series,
+            "Stacked bars of visits per day by site",
+          )}</section>
+        <section class="panel s12"><h2>By browser language</h2>${visitTable("language", d.stats.languages)}</section>
+        <section class="panel s12"><h2>By country</h2>${visitTable("region", d.stats.countries)}</section>
       </div></div>`,
   });
 }

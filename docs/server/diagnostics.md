@@ -922,6 +922,7 @@ in with GitHub, and these pages are member-only:
 | `/issues` | Diagnostics issues, their pull requests, the version each fix shipped in, and reports that keep arriving from that version on |
 | `/issues/<number>` | One issue's reports, with the [corrections](#corrections) below, a **Copy branch command** button, and for owners the [close buttons](#closing-issues) |
 | `/demo` | The [hosted demo's runs](#hosted-demo-runs): runs open now, and runs, hours of use, run length and startup time per day over 30, 90 or 365 days |
+| `/visits` | [Visits by country and language](#visits-by-country-and-language) to the public sites, per day and in total, over 30, 90 or 365 days |
 | `/sealed` | [Sealed CI reports](#sealed-ci-reports), for repository maintainers only: private output of the fuzzing and OSV advisory workflows by kind, each with its run, its deletion date and a download link |
 
 The overview and the reports list show every report by default. A
@@ -1148,14 +1149,15 @@ old reports even on a day the public endpoint fills its quota.
 | Expired queue receipts removed | 2,500 | 10,000 |
 | Dashboard entries and sender access codes (`DASHBOARD_INDEX_DAILY_ROWS`) | 2,000 each | 16,002 |
 | Usage check-ins (`CHECKIN_DAILY_ROWS`) | 5,000 | 20,000 |
+| Visits (`VISIT_DAILY_LIMITS` in `visits.ts`) | 3,250 | 6,500 |
 
 A queue admission budgets seven writes: the row, the unique object key,
 three further indexes, SQLite's sequence and the quota ledger. Acknowledging
 or removing an entry budgets four writes: the row, two indexes and the ledger.
 Each of these two daily limits equals the sum of the upload and repair caps.
 The dashboard budgets six writes per indexed report and two per access code,
-plus the two daily counter indexes on first use. Each check-in budgets four.
-These defaults total 73,502 writes. Raising either queue cap also raises the
+plus the two daily counter indexes on first use. Each check-in budgets four, and each visit two.
+These defaults total 80,002 writes. Raising either queue cap also raises the
 acknowledgement and expiry limits. Recalculate the table when changing them.
 
 The remainder covers the sweep's bucket-name checkpoint (at most 48 scheduled
@@ -1241,6 +1243,46 @@ Reporting never holds the demo up: without the binding nothing is sent,
 and a refused event, a failure or an answer slower than two seconds is
 logged and dropped. Events are parsed strictly
 (`parseDemoRunEvent` in `demo-runs.ts`, fuzzed in `demo-runs.fuzz.test.ts`).
+
+### Visits by country and language
+
+To show which languages to translate first, the collector keeps daily
+totals of visits to the public sites, by country and, separately, by
+browser language (`visits.ts`, the `visits` table).
+
+| Site | What counts as a visit |
+| --- | --- |
+| `website` | A browser arriving at `bookclerk.app` or its docs from outside the site |
+| `demo` | A demo started |
+| `sign-in` | The [sign-in relay](../adr/sign-in-relay.md)'s confirm screen opened |
+| `reports` | The report lookup page (`/lookup`) opened from outside the collector |
+
+- **Arrivals, not people.** Following a link within a site isn't another
+  visit, but coming back later is. The Workers tell the two apart by the
+  browser's own `Sec-Fetch-Site` header (`arrivals.ts`), so counting needs
+  no cookie or identifier. Prefetches, crawlers that name themselves and
+  clients that send no such headers aren't counted.
+- **Totals only.** A visit adds one to that UTC day's row for its site and
+  country, and one to the row for its site and language. No row pairs the
+  two or holds a page, address, browser or time of day.
+- **Language** is the first one in `Accept-Language`, reduced to the
+  translation its reader would use: `de-AT` counts as `de`, Chinese as
+  `zh-Hans` or `zh-Hant`, and Portuguese as `pt-BR` or `pt-PT`. A missing or
+  unknown language counts as `und`, so no text a visitor chose is stored.
+- **Country** is Cloudflare's `cf.country`: `XX` for unknown, `T1` for Tor.
+
+The other Workers send each visit over a service binding to the `visit`
+method of the collector's `DemoRuns` entrypoint, after the page has been
+answered; it has no public route. A failure is logged without the visit and
+dropped. Each site has a daily limit (2,000 for the website, 500 for the
+demo, 500 for sign-ins and 250 for report lookups). Visits past it aren't
+counted, and the `/visits` page says on how many days that happened. The
+cron deletes totals after 400 days.
+
+A new site or Worker that counts visits adds its name and limit to
+`VISIT_DAILY_LIMITS`, a line to the budget table above and to the privacy
+page ([HTML](../../tools/site/src/privacy.html) and
+[Markdown](../../tools/site/src/privacy.md)).
 
 ### Report ledger
 

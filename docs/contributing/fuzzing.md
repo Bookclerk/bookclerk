@@ -3358,6 +3358,16 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     six hours later, a whole startup of 0 to 600 seconds, a stop between
     the start and a day after the hard stop, and one of the demo's six end
     reasons.
+- **Visit to a public site** (`parseVisit` and `countedLanguage` in
+  `visits.ts`). It is what the other Workers pass to the `visit` method of
+  the same entrypoint. The country and language come from visitors'
+  requests, and the result decides which `visits` rows grow.
+  - Test and corpus: `visits.fuzz.test.ts`, `corpus/visit/`.
+  - Oracle: a visit exactly when the value is an object with exactly its
+    three keys and a counted site. The country is the one sent when it is an
+    uppercase letter and an uppercase letter or digit, else `XX`. The
+    language is `und`, a two- or three-letter code, `zh-Hans`, `zh-Hant`,
+    `pt-BR` or `pt-PT`, and agrees with the canonical tag's first subtag.
 
 ### Global catalog Worker
 
@@ -4227,17 +4237,14 @@ inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts`,
   `live_request/`, `live_message/`. Oracle: a socket only for a GET whose
   `Upgrade` is `websocket` in ASCII letters of either case, from this
   origin, with a session; a command only for exactly the text `sync`.
-- **New-session alert and total inputs** (`acceptedLanguages`,
-  `requestCountry`, `countedLanguage`).
+- **New-session alert inputs** (`acceptedLanguages`, `requestCountry`).
   The visitor's `Accept-Language` header and the request's `cf.country`
-  choose what a Discord alert names and which daily totals grow. Corpora `accept_language/`,
+  choose what a Discord alert names. Corpora `accept_language/`,
   `cf_country/`. Oracle: a separate walk's tags (subtags of 1–8 letters,
   then letters or digits; at most 35 characters), with weights checked
   character by character, zero weights, `*` and repeats dropped, ordered
   by weight and cut to three; a country only when `country` is a string of
-  an uppercase letter and an uppercase letter or digit. The language
-  counted is always a two- or three-letter code, `zh-Hans`, `zh-Hant`,
-  `pt-BR` or `pt-PT`.
+  an uppercase letter and an uppercase letter or digit.
 - **Cloudflare API answers at deploy time** (`decodeApiResponse`,
   `findWidget`, `widgetKeys` in `scripts/worker-secrets.ts`). Corpus
   `cf_api/`. Oracle: `result` only on a 2xx with `success: true`, otherwise

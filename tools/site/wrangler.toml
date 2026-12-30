@@ -30,6 +30,14 @@ html_handling = "drop-trailing-slash"
 not_found_handling = "404-page"
 run_worker_first = ["/", "/index.html", "/index.md", "/download", "/download/", "/download.html", "/download.md", "/privacy", "/privacy/", "/privacy.html", "/privacy.md", "/security", "/security/", "/security.html", "/security.md", "/404.md", "/sitemap", "/sitemap/", "/sitemap.md", "/sitemap.xml", "/sitemap-*", "/docs", "/docs/*"]
 
+# Daily totals of visits by country and by language (arrivals.ts), kept by the
+# diagnostics Worker behind a private link with no public route. Without the
+# binding nothing is counted.
+[[services]]
+binding = "VISITS"
+service = "bookclerk-diagnostics"
+entrypoint = "DemoRuns"
+
 # Workers Cache: a shared, tiered cache in front of an entry point, which
 # keeps its answers by path and query for as long as their Cache-Control
 # says. It is on for `CachedPages` (entry.ts), which renders docs pages, the

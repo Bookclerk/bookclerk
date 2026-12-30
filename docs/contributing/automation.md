@@ -1299,9 +1299,9 @@ work on either plan.
    made again.
 2. Deploy `bookclerk-diagnostics` first, then `bookclerk-demo`, then
    `bookclerk-site` into the new account on its workers.dev subdomain,
-   while the old account keeps serving. The demo's `USAGE` service
-   binding only reaches a Worker in the same account, so the diagnostics
-   Worker must be there first. A first deploy needs the Admin role (see
+   while the old account keeps serving. The demo's `USAGE` and the
+   website's `VISITS` service bindings only reach a Worker in the same
+   account, so the diagnostics Worker must be there first. A first deploy needs the Admin role (see
    [First deploy of a new Worker](#first-deploy-of-a-new-worker)), so the
    staging deploys are made by hand rather than by the workflows. Deploy
    the demo with `--var MAX_LIVE_SESSIONS:0` so it starts no containers.

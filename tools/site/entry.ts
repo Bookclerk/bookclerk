@@ -19,6 +19,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 
 import shell from "./generated/docs-shell.json" with { type: "json" };
+import { countArrival } from "./arrivals.ts";
 import { handle, render } from "./worker.ts";
 import type { Env } from "./worker.ts";
 
@@ -52,14 +53,19 @@ export default {
    * Handles one request.
    *
    * @param request - The incoming request.
-   * @param env - Bindings: the static assets.
-   * @param ctx - The request context.
+   * @param env - Bindings: the static assets and the visit counter.
+   * @param ctx - The request context; the visit is counted after the response.
    * @returns The response.
    */
-  fetch(request, env, ctx) {
-    return handle(request, env, {
+  async fetch(request, env, ctx) {
+    const response = await handle(request, env, {
       shell,
       pages: (address) => ctx.exports.CachedPages.fetch(address),
     });
+    const visits = env.VISITS;
+    ctx.waitUntil(
+      countArrival("website", request, response, visits && ((visit) => visits.visit(visit))),
+    );
+    return response;
   },
 } satisfies ExportedHandler<Env>;

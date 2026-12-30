@@ -50,9 +50,8 @@ import {
 } from "./pages.ts";
 import { LIVE_PATH, liveRequest, NO_SESSION, siteUrl } from "./live.ts";
 import { timed } from "./timing.ts";
-import { reportRun, stopEvent } from "./usage.ts";
+import { reportRun, reportVisit, stopEvent } from "./usage.ts";
 import { acceptedLanguages, requestCountry, sendAlert } from "./alerts.ts";
-import { countVisitor, pruneTotals } from "./visitor-totals.ts";
 
 /** Turnstile's server-side check. */
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
@@ -459,14 +458,14 @@ async function start(request: Request, url: URL, env: Env, deps: Deps): Promise<
     ends_at: admitted.endsAt,
     version: version.slice(0, 64),
   });
-  // One daily count and one Discord alert per admitted session, after the
-  // redirect.
+  // One visit in the daily totals and one Discord alert per admitted
+  // session, after the redirect.
   const country = requestCountry((request as { cf?: unknown }).cf);
   const languages = acceptedLanguages(request.headers.get("Accept-Language"));
   await afterResponse(
     deps,
     Promise.all([
-      countVisitor(env.DB, { country, languages, now }),
+      reportVisit(env, { site: "demo", country, language: languages[0] ?? null }),
       sendAlert(
         env,
         {
@@ -876,6 +875,5 @@ export async function sweep(env: Env, deps: Deps = DEFAULT_DEPS): Promise<number
     await reportRun(env, stopEvent(ended, now, "sweep"));
   }
   await prune(env.DB, now);
-  await pruneTotals(env.DB, now);
   return rows.length;
 }

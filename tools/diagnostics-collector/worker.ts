@@ -100,6 +100,8 @@ import {
 } from "./checkin.ts";
 import { BURST_SHARE, withinSenderLimit } from "./client-network.ts";
 import { sweepDemoRuns } from "./demo-runs.ts";
+import { countArrival } from "./arrivals.ts";
+import { parseVisit, pruneVisits, recordVisit } from "./visits.ts";
 import { lookupFetch } from "./lookup.ts";
 import { authorizationServer, cleanupRevoked, mcpOAuthFetch } from "./mcp-oauth.ts";
 import { sealedFetch } from "./dashboard/sealed.ts";
@@ -399,7 +401,7 @@ Content-Signal: search=no, ai-input=no, ai-train=no, use=immediate
 Disallow: /
 `;
 
-// The demo Worker's private entrypoint for live run events (no route).
+// The private entrypoint for the demo's run events and other Workers' visits (no route).
 export { DemoRuns } from "./demo-runs.ts";
 
 export default {
@@ -434,6 +436,11 @@ export default {
         ctx.waitUntil(
           pruneAccess(db, now).catch((err: unknown) => {
             console.error(`access prune failed: ${errorText(err)}`);
+          }),
+        );
+        ctx.waitUntil(
+          pruneVisits(db, now).catch((err: unknown) => {
+            console.error(`visit prune failed: ${errorText(err)}`);
           }),
         );
       }
@@ -521,7 +528,16 @@ async function respond(request: Request, env: Env, ctx: Background): Promise<Res
     if (page) return page;
 
     const lookup = await lookupFetch(request, env, path, b2Access(env));
-    if (lookup) return lookup;
+    if (lookup) {
+      // The one page here meant for people outside the project.
+      ctx.waitUntil(
+        countArrival("reports", request, lookup, async (report) => {
+          const visit = parseVisit(report);
+          if (visit && env.DASHBOARD_DB) await recordVisit(env.DASHBOARD_DB, visit, Date.now());
+        }),
+      );
+      return lookup;
+    }
 
     const sealedCi = await sealedCiFetch(request, env, path, b2SealedStore(env));
     if (sealedCi) return sealedCi;

@@ -31,10 +31,12 @@ import {
   reportsPage,
   sealedReportsPage,
   signInPage,
+  visitsPage,
 } from "../dashboard/pages.ts";
 import { agentsPage, consentPage } from "../dashboard/mcp-pages.ts";
 import type { Member } from "../dashboard/session.ts";
 import { SEALED_KINDS } from "../sealed-reports.ts";
+import type { VisitRow } from "../visits.ts";
 import { VISUAL_PAGES } from "./pages.ts";
 
 /** The collector package (tools/diagnostics-collector). */
@@ -86,6 +88,30 @@ const TRIPPED: TriggerSummary = {
     },
   ],
 };
+
+/**
+ * One sample row of the Visits page.
+ *
+ * @param value - Country or language code.
+ * @param website - Website visits.
+ * @param demo - Demos started.
+ * @param signIn - Sign-in relay visits.
+ * @param reports - Report lookup visits.
+ * @returns The row.
+ */
+function visits(
+  value: string,
+  website: number,
+  demo: number,
+  signIn: number,
+  reports: number,
+): VisitRow {
+  return {
+    value,
+    sites: { website, demo, "sign-in": signIn, reports },
+    total: website + demo + signIn + reports,
+  };
+}
 
 /**
  * A sample indexed report.
@@ -441,6 +467,40 @@ function renderers(): Record<string, () => SafeHtml> {
             startupSum: 12 + i,
             startups: 3,
           })),
+        },
+      }),
+    "/visits": () =>
+      visitsPage({
+        member: MEMBER,
+        now: NOW,
+        days: 30,
+        stats: {
+          languages: [
+            visits("en", 210, 24, 6, 9),
+            visits("de", 48, 9, 2, 1),
+            visits("pt-BR", 31, 7, 0, 0),
+            visits("zh-Hans", 12, 1, 0, 0),
+            visits("und", 4, 0, 0, 0),
+          ],
+          countries: [
+            visits("US", 160, 18, 5, 8),
+            visits("DE", 61, 10, 2, 2),
+            visits("GB", 45, 5, 0, 0),
+            visits("BR", 34, 8, 1, 0),
+            visits("XX", 5, 0, 0, 0),
+          ],
+          // The website reached its daily limit on one day.
+          days: new Map(
+            Array.from({ length: 12 }, (_, i) => [
+              new Date(NOW - i * DAY_MS).toISOString().slice(0, 10),
+              {
+                website: i === 9 ? 2000 : 300 + (i % 5) * 60,
+                demo: 40 + (i % 3) * 20,
+                "sign-in": 20,
+                reports: 10,
+              },
+            ]),
+          ),
         },
       }),
     "/sealed": () =>

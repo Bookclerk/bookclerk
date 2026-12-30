@@ -18,6 +18,7 @@
 // - POST /v1/sessions/<id>/pickup: a library presents the finish code its
 //   person typed in, and gets the sealed code for it.
 
+import { countArrival, type CountVisit } from "./arrivals.ts";
 import { clientNetwork } from "./client-network.ts";
 import { STYLE_HASH, confirmPage, errorPage, finishPage, groupFinishCode } from "./pages.ts";
 import {
@@ -89,6 +90,11 @@ export interface Env {
   readonly LIMIT_PICKUP: RateLimiter;
   /** All registrations together. */
   readonly LIMIT_TOTAL: RateLimiter;
+  /**
+   * The diagnostics Worker's private entrypoint, which keeps daily totals of
+   * visits by country and by language (arrivals.ts). Unset, nothing is counted.
+   */
+  readonly VISITS?: { visit: CountVisit };
 }
 
 /**
@@ -523,9 +529,22 @@ export default {
    *
    * @param request - The request.
    * @param env - Bindings.
+   * @param ctx - The request context; the visit is counted after the response.
    * @returns The response.
    */
-  fetch(request: Request, env: Env): Promise<Response> {
-    return handle(request, env);
+  async fetch(
+    request: Request,
+    env: Env,
+    ctx: Pick<ExecutionContext, "waitUntil">,
+  ): Promise<Response> {
+    const response = await handle(request, env);
+    // Only the confirm screen: the provider's callback is the same visit.
+    if (new URL(request.url).pathname.startsWith(START_PREFIX)) {
+      const visits = env.VISITS;
+      ctx.waitUntil(
+        countArrival("sign-in", request, response, visits && ((visit) => visits.visit(visit))),
+      );
+    }
+    return response;
   },
 } satisfies ExportedHandler<Env>;

@@ -28,6 +28,7 @@ export const VISUAL_PAGES: readonly CollectorPage[] = [
   { name: "issues", path: "/issues" },
   { name: "issue", path: "/issue" },
   { name: "demo", path: "/demo" },
+  { name: "visits", path: "/visits" },
   { name: "sealed", path: "/sealed" },
   { name: "agent-consent", path: "/oauth/authorize" },
   { name: "connected-agents", path: "/agents" },

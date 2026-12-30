@@ -439,8 +439,35 @@ describe("relay", () => {
     assert.equal((await call("/v1/hardcover", { method: "POST" })).status, 405);
     const id = "A".repeat(22);
     assert.equal((await call(`/v1/sessions/${id}/pickup`)).status, 405);
-    const viaDefault = await worker.fetch(new Request(ORIGIN + "/robots.txt"), env);
+    const viaDefault = await worker.fetch(new Request(ORIGIN + "/robots.txt"), env, {
+      waitUntil: () => assert.fail("only the confirm screen is counted"),
+    });
     assert.equal(viaDefault.status, 200);
+  });
+
+  it("counts the confirm screen as a visit, with nothing about the sign-in", async () => {
+    const { session } = await register();
+    const visits: unknown[] = [];
+    const later: Promise<unknown>[] = [];
+    const visit = async (path: string): Promise<number> => {
+      const headers = {
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Site": "cross-site",
+        "Accept-Language": "nl-NL,nl;q=0.9",
+      };
+      const answer = await worker.fetch(
+        new Request(ORIGIN + path, { headers }),
+        { ...env, VISITS: { visit: async (v) => visits.push(v) } },
+        { waitUntil: (work) => void later.push(work) },
+      );
+      await Promise.all(later);
+      return answer.status;
+    };
+    assert.equal(await visit(`/v1/start/${session}`), 200);
+    assert.deepEqual(visits, [{ site: "sign-in", country: null, language: "nl-NL" }]);
+    assert.equal(await visit(`/v1/start/${"A".repeat(22)}`), 404, "a link that has expired");
+    assert.equal(visits.length, 1);
   });
 
   it("reads cookies and escapes page text", () => {

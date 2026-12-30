@@ -4,9 +4,11 @@ import {
   REPORT_TIMEOUT_MS,
   readyEvent,
   reportRun,
+  reportVisit,
   runFields,
   stopEvent,
   type RunEvent,
+  type UsageService,
 } from "../src/usage.ts";
 
 /** A session row as `finish` and `recordStartup` return it. */
@@ -58,6 +60,27 @@ describe("run events", () => {
   });
 });
 
+/** A collector that takes everything. */
+const COLLECTOR: UsageService = { record: async () => true, visit: async () => true };
+
+describe("reportVisit", () => {
+  const visit = { site: "demo", country: "DE", language: "de-AT" } as const;
+
+  it("sends the visit as it is, and nothing without the binding", async () => {
+    const sent: unknown[] = [];
+    await reportVisit({}, visit);
+    await reportVisit({ USAGE: { ...COLLECTOR, visit: async (v) => (sent.push(v), true) } }, visit);
+    assert.deepEqual(sent, [visit]);
+  });
+
+  it("never rejects when the collector fails", async () => {
+    const down = async (): Promise<boolean> => {
+      throw new Error("down");
+    };
+    await reportVisit({ USAGE: { ...COLLECTOR, visit: down } }, visit);
+  });
+});
+
 describe("reportRun", () => {
   const event: RunEvent = { kind: "start", ...ROW };
 
@@ -69,6 +92,7 @@ describe("reportRun", () => {
     await reportRun(
       {
         USAGE: {
+          ...COLLECTOR,
           record: async () => {
             throw new Error("down");
           },
@@ -80,7 +104,10 @@ describe("reportRun", () => {
 
   it("stops waiting after the timeout", async () => {
     const started = Date.now();
-    await reportRun({ USAGE: { record: () => new Promise<boolean>(() => {}) } }, event);
+    await reportRun(
+      { USAGE: { ...COLLECTOR, record: () => new Promise<boolean>(() => {}) } },
+      event,
+    );
     assert.ok(Date.now() - started < REPORT_TIMEOUT_MS + 1000);
   });
 });
