@@ -611,12 +611,14 @@ The job:
    before the others;
 3. compares the stored prices of every store with what each usually asks,
    and raises a [sale notice](../server/notifications.md#sales) for each
-   patron with news, at most 40 books in one.
+   patron with news, at most 30 books in one.
 
-`price_watches` holds when a store was last asked about a book and whether
-it sells it, for 30 days. `price_alerts` holds the last price each patron was
-told of per work and currency, for a year, with the store that asked it and
-whether that store's sale is over.
+`price_watches` holds when a store was last asked about a book, whether it
+sells it and the product it named, for 30 days. A wish that names no product at
+a store is priced by that product, so one made before any store sold the book
+is told of too. `price_alerts` holds the last price each patron was told of per
+recording and currency, for a year, with the store that asked it, the price the
+patron waited for and whether that store's sale is over.
 
 `GET /api/wishlist` reads the same comparison for the caller's wishes and
 answers `sale` on each wish whose book is on sale. It asks no store.

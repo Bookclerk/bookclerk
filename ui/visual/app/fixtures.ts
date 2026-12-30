@@ -2339,6 +2339,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         language: "en",
         sources: [],
         ...storeMatch(s.key),
+        identity_id: 1,
         store_editions: [{ source: "echo", product_id: `p-${s.key}` }],
         purchase_hints: [
           {

@@ -500,7 +500,10 @@ export function WishlistPage({
                     busy={busy}
                     onOpen={() => open(title)}
                     onTarget={
-                      wish && !wish.arrival && pricesVisible() ? () => setTargeted(wish) : undefined
+                      // The operator's own wishes have no identity, and nobody to tell.
+                      wish && wish.identity_id != null && !wish.arrival && pricesVisible()
+                        ? () => setTargeted(wish)
+                        : undefined
                     }
                     onRemove={() => remove(title)}
                   />

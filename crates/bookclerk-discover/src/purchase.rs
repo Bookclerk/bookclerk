@@ -1092,6 +1092,14 @@ pub async fn resolve_purchase_hints_batch(
     out
 }
 
+/// Whether the card itself names a product at the store `source`, so the
+/// store is asked about that one.
+pub(crate) fn names_product_at(query: &PurchaseHintsQuery, source: &str) -> bool {
+    card_editions(query)
+        .iter()
+        .any(|(named, _)| named.eq_ignore_ascii_case(source))
+}
+
 /// A card as the pool knows it: its own store products, in `region`.
 pub(crate) fn stored_card(
     registry: &SourceRegistry,
@@ -1294,6 +1302,8 @@ pub(crate) struct WatchAnswer {
     pub card: usize,
     /// Whether the store sells it.
     pub sold: bool,
+    /// The product it named, the cheapest of several.
+    pub hint: Option<PurchaseHint>,
 }
 
 /// Asks one store what books cost now, to keep the prices rather than show
@@ -1326,6 +1336,7 @@ pub(crate) async fn watch_store(
             Some(kept) => out.push(WatchAnswer {
                 card,
                 sold: !kept.is_empty(),
+                hint: best_purchase_hint(&kept).cloned(),
             }),
             None => missing.push((card, key)),
         }
@@ -1354,6 +1365,7 @@ pub(crate) async fn watch_store(
                 card: a.card,
                 // A record that could not be placed yet is one the store sells.
                 sold: !a.hints.is_empty() || a.unplaced.is_some(),
+                hint: best_purchase_hint(&a.hints).cloned(),
             }),
     );
     out

@@ -277,8 +277,8 @@ pub use store::price_history::{
     PriceStretch, PricedListingRow, PRICE_HISTORY_DAYS, SAME_QUOTE_LAG,
 };
 pub use store::price_watch::{
-    EndedPrice, PriceAlert, PriceWatch, ToldPrice, MAX_TOLD_PRICES, PRICE_ALERT_DAYS,
-    PRICE_WATCH_DAYS,
+    EndedPrice, PriceAlert, PriceWatch, ToldPrice, WatchedAnswer, MAX_TOLD_PRICES,
+    PRICE_ALERT_DAYS, PRICE_WATCH_DAYS,
 };
 pub use store::taste_rows::TASTE_ROWS_LAYOUT;
 pub use store::work_detail::{

@@ -8,7 +8,7 @@ use chrono::{DateTime, Duration, SubsecRound, Utc};
 
 use super::notifications::NotifyQueueLimits;
 use super::price_watch::{
-    EndedPrice, ToldPrice, MAX_TOLD_PRICES, PRICE_ALERT_DAYS, PRICE_WATCH_DAYS,
+    EndedPrice, ToldPrice, WatchedAnswer, MAX_TOLD_PRICES, PRICE_ALERT_DAYS, PRICE_WATCH_DAYS,
 };
 use super::retention::RecordPruneStep;
 use super::LibraryStore;
@@ -78,9 +78,20 @@ fn notice(patron: Option<i64>, group: &str) -> NewNotification {
 fn told(work: &str, cents: i64) -> ToldPrice {
     ToldPrice {
         work_id: work.into(),
+        edition_id: None,
         currency: "USD".into(),
         plugin_key: "libro".into(),
         price_cents: cents,
+        target_cents: None,
+    }
+}
+
+/// What a store said about the book `card`.
+fn said(card: &str, sold: Option<bool>, product: Option<&str>) -> WatchedAnswer {
+    WatchedAnswer {
+        card_key: card.into(),
+        sold,
+        product_id: product.map(str::to_owned),
     }
 }
 
@@ -88,6 +99,7 @@ fn told(work: &str, cents: i64) -> ToldPrice {
 fn over(work: &str, currency: &str, store: &str) -> EndedPrice {
     EndedPrice {
         work_id: work.into(),
+        edition_id: None,
         currency: currency.into(),
         plugin_key: store.into(),
     }
@@ -100,7 +112,7 @@ async fn a_store_s_last_answer_about_a_watched_book_is_kept_under_every_profile(
         let store = memory(profile).await.into_store();
         let (old, new) = (now() - Duration::hours(30), now());
         let cards: Vec<String> = (0..40).map(|n| format!("isbn:{n}")).collect();
-        let first: Vec<_> = cards.iter().map(|c| (c.clone(), Some(true))).collect();
+        let first: Vec<_> = cards.iter().map(|c| said(c, Some(true), None)).collect();
         store
             .record_price_watches("libro", &first, old)
             .await
@@ -110,8 +122,8 @@ async fn a_store_s_last_answer_about_a_watched_book_is_kept_under_every_profile(
             .await
             .unwrap();
         let again = [
-            (cards[0].clone(), Some(false)),
-            ("isbn:new".to_owned(), None),
+            said(&cards[0], Some(false), Some("p-0")),
+            said("isbn:new", None, None),
         ];
         store
             .record_price_watches("libro", &again, new)
@@ -131,7 +143,7 @@ async fn a_store_s_last_answer_about_a_watched_book_is_kept_under_every_profile(
         store.record_price_watches("libro", &[], new).await.unwrap();
         // No answer leaves what the store said before.
         let later = new + Duration::hours(1);
-        let silent = [(cards[0].clone(), None)];
+        let silent = [said(&cards[0], None, None)];
         store
             .record_price_watches("libro", &silent, later)
             .await
@@ -141,6 +153,13 @@ async fn a_store_s_last_answer_about_a_watched_book_is_kept_under_every_profile(
         let one = kept[&cards[0]];
         assert_eq!((one.asked_at, one.sold), (later, false), "{name}");
         assert!(kept["isbn:new"].sold, "{name}: until the store says no");
+        let named = store.watched_products(&asked).await.unwrap();
+        let product = vec![("libro".to_owned(), "p-0".to_owned())];
+        assert_eq!(
+            named,
+            HashMap::from([(cards[0].clone(), product)]),
+            "{name}: the last one named stays"
+        );
 
         let later = new + Duration::days(PRICE_WATCH_DAYS) - Duration::hours(1);
         let gone = store
@@ -177,8 +196,8 @@ async fn a_price_notice_keeps_what_it_told_under_every_profile() {
         assert!(routed.unwrap().is_some(), "{name}");
         let kept = store.price_alerts(patron, &works).await.unwrap();
         assert_eq!(kept.len(), 2, "{name}");
-        assert_eq!(kept[&key("emma")].price_cents, 499, "{name}");
-        assert_eq!(kept[&key("emma")].ended_at, None, "{name}");
+        assert_eq!(kept[&key("emma")][0].price_cents, 499, "{name}");
+        assert_eq!(kept[&key("emma")][0].ended_at, None, "{name}");
         let theirs = store.price_alerts(other, &works).await.unwrap();
         assert_eq!(theirs, HashMap::new(), "{name}: each patron's own");
 
@@ -200,7 +219,7 @@ async fn a_price_notice_keeps_what_it_told_under_every_profile() {
         let routed = store.route_price_alert(&new, &lower, day, LIMITS).await;
         assert!(routed.unwrap().is_none(), "{name}");
         let kept = store.price_alerts(patron, &works).await.unwrap();
-        assert_eq!(kept[&key("emma")].price_cents, 499, "{name}: still");
+        assert_eq!(kept[&key("emma")][0].price_cents, 499, "{name}: still");
 
         // A sale that ended, and the next one.
         let at = now();
@@ -214,14 +233,45 @@ async fn a_price_notice_keeps_what_it_told_under_every_profile() {
         let later = at + Duration::hours(1);
         store.end_price_alerts(patron, &ended, later).await.unwrap();
         let kept = store.price_alerts(patron, &works).await.unwrap();
-        assert_eq!(kept[&key("emma")].ended_at, Some(at), "{name}: when first");
-        assert_eq!(kept[&key("dune")].ended_at, None, "{name}");
+        assert_eq!(
+            kept[&key("emma")][0].ended_at,
+            Some(at),
+            "{name}: when first"
+        );
+        assert_eq!(kept[&key("dune")][0].ended_at, None, "{name}");
         let next = notice(Some(patron), "b");
         let routed = store.route_price_alert(&next, &lower, day, LIMITS).await;
         assert!(routed.unwrap().is_some(), "{name}");
         let kept = store.price_alerts(patron, &works).await.unwrap();
-        let emma = &kept[&key("emma")];
+        let emma = &kept[&key("emma")][0];
         assert_eq!((emma.price_cents, emma.ended_at), (299, None), "{name}");
+
+        // Another recording of the work is told, and ends, by itself.
+        let drama = ToldPrice {
+            edition_id: Some("drama".into()),
+            target_cents: Some(900),
+            ..told("emma", 899)
+        };
+        let next = notice(Some(patron), "c");
+        let routed = store.route_price_alert(&next, &[drama], day, LIMITS).await;
+        assert!(routed.unwrap().is_some(), "{name}");
+        let ended = [EndedPrice {
+            edition_id: Some("drama".into()),
+            ..over("emma", "USD", "libro")
+        }];
+        store.end_price_alerts(patron, &ended, at).await.unwrap();
+        let mut kept = store.price_alerts(patron, &works).await.unwrap();
+        let mut both = kept.remove(&key("emma")).unwrap();
+        both.sort_by_key(|alert| alert.price_cents);
+        let both: Vec<_> = both
+            .iter()
+            .map(|a| (a.price_cents, a.target_cents, a.ended_at))
+            .collect();
+        assert_eq!(
+            both,
+            [(299, None, None), (899, Some(900), Some(at))],
+            "{name}"
+        );
 
         let late = now() + Duration::days(PRICE_ALERT_DAYS);
         let step = RecordPruneStep::PriceAlerts;
@@ -234,7 +284,7 @@ async fn a_price_notice_keeps_what_it_told_under_every_profile() {
         let late = late + Duration::hours(1);
         assert_eq!(
             store.prune_record_step(step, late).await.unwrap(),
-            3,
+            4,
             "{name}"
         );
     }

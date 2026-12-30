@@ -113,13 +113,14 @@ says when a sale ends, a notice about one book gives that time in UTC.
 
 - `wish_price_drop` goes to the patron's inbox with nothing to set up. Up to
   five books that go on sale together get a notice each; more get one that
-  counts up to 40 of them. An offer also sends it to the patron's own address.
+  counts up to 30 of them. An offer also sends it to the patron's own address.
 - `recommended_price_drop` is off, in the inbox too, until the patron turns
   it on under **Your notifications**. It then comes at most once a day, in
   one notice. An offer that is on by default also turns it on for patrons
   who have an address there, also while that address is paused.
 - The same sale is told once. It is told again only when the price falls
-  further, or when a new sale starts at least a week later.
+  further, or when a new sale starts at least a week later. A price a patron
+  waits for is told once more, even after a notice of a cheaper sale.
 - A patron who [may not see prices](../guide/sharing.md#limit-what-a-patron-may-do)
   gets neither, and a book outside their
   [scope](../guide/sharing.md#limit-what-a-patron-sees) is never named.

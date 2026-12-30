@@ -17,6 +17,8 @@ pub struct Model {
     pub asked_at: String,
     /// `0` when the store last said that it does not sell the book, else `1`.
     pub sold: i64,
+    /// The product the store last named for the book; `None` until it did.
+    pub product_id: Option<String>,
 }
 
 /// Declared SeaORM relations (none unless FK edges are modeled).

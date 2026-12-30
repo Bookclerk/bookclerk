@@ -765,6 +765,32 @@ async fn a_patron_sets_the_price_their_own_wish_waits_for() {
     assert_eq!(status, StatusCode::OK);
     let (status, _) = send(&app, "PUT", &path, &member_cookie, Some(price)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The operator has no inbox to be told in.
+    let own = library
+        .create_title_request(&bookclerk_library::NewTitleRequest {
+            uuid: None,
+            identity_id: None,
+            title: "The Dispossessed".into(),
+            authors: None,
+            asin: None,
+            isbn: None,
+            notes: None,
+            status: bookclerk_library::RequestStatus::Open,
+            resolved_edition_id: None,
+            cover_url: None,
+        })
+        .await
+        .unwrap();
+    let request = Request::builder()
+        .method("PUT")
+        .uri(format!("/api/wishlist/{}/target-price", own.uuid))
+        .header(header::AUTHORIZATION, "Bearer op-token-target-price")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(price))
+        .expect("request");
+    let answer = app.clone().oneshot(request).await.expect("response");
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

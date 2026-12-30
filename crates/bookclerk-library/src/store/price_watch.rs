@@ -15,6 +15,7 @@ use super::{parse_dt, parse_dt_opt, LibraryStore};
 use crate::entities::{price_alerts, price_watches, title_requests};
 use crate::error::{EntityKind, LibraryError, Result};
 use crate::models::{TargetPrice, TitleRequestRecord};
+use crate::notifications::MAX_ROUTES_PER_TYPE;
 use crate::store_support::batch;
 
 /// Days it is kept when a store was last asked about a watched book.
@@ -24,8 +25,18 @@ pub const PRICE_WATCH_DAYS: i64 = 30;
 pub const PRICE_ALERT_DAYS: i64 = 365;
 
 /// Most prices one notice tells of. Each takes two statements of the batch
-/// that stores the notice, and every database takes at least a hundred.
-pub const MAX_TOLD_PRICES: usize = 40;
+/// that stores the notice, which every database must take also when the
+/// notice goes to as many addresses as a type may have.
+pub const MAX_TOLD_PRICES: usize = 30;
+
+/// Statements that batch holds beside the prices and the deliveries: the
+/// patron's choices locked, the notice, its inbox row and the live counter.
+const NOTICE_STATEMENTS: usize = 6;
+
+const _: () = assert!(
+    2 * MAX_TOLD_PRICES + NOTICE_STATEMENTS + MAX_ROUTES_PER_TYPE
+        <= bookclerk_plugin_abi::HOST_MIN_STATEMENTS as usize
+);
 
 /// When a store was last asked about a watched book.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,17 +48,33 @@ pub struct PriceWatch {
     pub sold: bool,
 }
 
+/// What a store said when it was asked about a watched book.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchedAnswer {
+    /// Names the book ([`price_watches`](LibraryStore::price_watches)).
+    pub card_key: String,
+    /// Whether the store sells it; `None` when it did not answer, which
+    /// leaves what it said before.
+    pub sold: Option<bool>,
+    /// The product it named for the book; `None` leaves the one before.
+    pub product_id: Option<String>,
+}
+
 /// A price a patron is told of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToldPrice {
     /// The work (`works.id`).
     pub work_id: String,
+    /// The recording it is watched in (`editions.id`); `None` for any.
+    pub edition_id: Option<String>,
     /// ISO 4217 currency code.
     pub currency: String,
     /// PluginKey of the store that asks it.
     pub plugin_key: String,
     /// The price, in minor units of [`Self::currency`].
     pub price_cents: i64,
+    /// The price the patron waited for, when that is why they are told.
+    pub target_cents: Option<i64>,
 }
 
 /// A price a patron was told of that its store asks no more.
@@ -55,19 +82,25 @@ pub struct ToldPrice {
 pub struct EndedPrice {
     /// The work (`works.id`).
     pub work_id: String,
+    /// The recording they were told of ([`PriceAlert::edition_id`]).
+    pub edition_id: Option<String>,
     /// ISO 4217 currency code.
     pub currency: String,
     /// PluginKey of the store that asked it.
     pub plugin_key: String,
 }
 
-/// What a patron was last told about a work's price in one currency.
+/// What a patron was last told about a recording's price in one currency.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PriceAlert {
+    /// The recording it was watched in (`editions.id`); `None` for any.
+    pub edition_id: Option<String>,
     /// PluginKey of the store that asked the price.
     pub plugin_key: String,
     /// The price told, in minor units.
     pub price_cents: i64,
+    /// The price the patron waited for, when that was why; `None` for a sale.
+    pub target_cents: Option<i64>,
     /// When.
     pub alerted_at: DateTime<Utc>,
     /// When that store was next seen to ask its usual price; `None` while
@@ -82,23 +115,25 @@ pub(super) fn told_statements(patron: i64, told: &ToldPrice, at: &str) -> [Typed
         vec![
             batch::text(&told.plugin_key),
             batch::int(told.price_cents),
+            batch::int_opt(told.target_cents),
             batch::text(at),
             batch::int(patron),
             batch::text(&told.work_id),
+            batch::text(told.edition_id.as_deref().unwrap_or_default()),
             batch::text(&told.currency),
         ]
     };
     [
         batch::exec(
-            "UPDATE price_alerts SET plugin_key = ?, price_cents = ?, alerted_at = ?, \
-             ended_at = NULL \
-             WHERE user_id = ? AND work_id = ? AND currency = ?",
+            "UPDATE price_alerts SET plugin_key = ?, price_cents = ?, target_cents = ?, \
+             alerted_at = ?, ended_at = NULL \
+             WHERE user_id = ? AND work_id = ? AND edition_id = ? AND currency = ?",
             values(),
         ),
         batch::exec(
             "INSERT OR IGNORE INTO price_alerts \
-             (plugin_key, price_cents, alerted_at, user_id, work_id, currency) \
-             VALUES (?, ?, ?, ?, ?, ?)",
+             (plugin_key, price_cents, target_cents, alerted_at, user_id, work_id, edition_id, \
+             currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             values(),
         ),
     ]
@@ -139,6 +174,36 @@ impl LibraryStore {
         )
     }
 
+    /// The products stores named for the watched books `card_keys`, when a
+    /// watch asked them.
+    ///
+    /// # Returns
+    ///
+    /// PluginKey and product id of each store's, by the book's key.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn watched_products(
+        &self,
+        card_keys: &[String],
+    ) -> Result<HashMap<String, Vec<(String, String)>>> {
+        let rows = find_chunked::<price_watches::Entity, _>(self, card_keys, |part| {
+            price_watches::Entity::find()
+                .filter(price_watches::Column::ProductId.is_not_null())
+                .filter(price_watches::Column::CardKey.is_in(part.iter().cloned()))
+        })
+        .await?;
+        let mut out: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        for row in rows {
+            if let Some(product) = row.product_id {
+                let named = out.entry(row.card_key).or_default();
+                named.push((row.plugin_key, product));
+            }
+        }
+        Ok(out)
+    }
+
     /// How many watched books one store was asked about since `since`.
     ///
     /// # Errors
@@ -153,14 +218,13 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)
     }
 
-    /// Keeps that a store was asked about watched books, and whether it said
-    /// that it sells each.
+    /// Keeps that a store was asked about watched books, and what it said
+    /// about each.
     ///
     /// # Arguments
     ///
     /// * `plugin_key` - The store.
-    /// * `asked` - Each book's key, and whether the store sells it; `None`
-    ///   when it did not answer, which leaves what it said before.
+    /// * `asked` - The books, with the store's answers.
     /// * `at` - When it was asked.
     ///
     /// # Errors
@@ -169,37 +233,40 @@ impl LibraryStore {
     pub async fn record_price_watches(
         &self,
         plugin_key: &str,
-        asked: &[(String, Option<bool>)],
+        asked: &[WatchedAnswer],
         at: DateTime<Utc>,
     ) -> Result<()> {
         let at = at.to_rfc3339();
         let mut batches = WriteBatches::new(self.db_capabilities(), "price watch");
-        for (card, sold) in asked {
+        for answer in asked {
             let mut moved = vec![batch::text(&at)];
-            let set_sold = match sold {
-                Some(sold) => {
-                    moved.push(batch::int(i64::from(*sold)));
-                    ", sold = ?"
-                }
-                None => "",
-            };
-            moved.extend([batch::text(plugin_key), batch::text(card)]);
+            let mut set = String::new();
+            if let Some(sold) = answer.sold {
+                moved.push(batch::int(i64::from(sold)));
+                set.push_str(", sold = ?");
+            }
+            if let Some(product) = &answer.product_id {
+                moved.push(batch::text(product));
+                set.push_str(", product_id = ?");
+            }
+            moved.extend([batch::text(plugin_key), batch::text(&answer.card_key)]);
             let group = vec![
                 batch::exec(
                     &format!(
-                        "UPDATE price_watches SET asked_at = ?{set_sold} \
+                        "UPDATE price_watches SET asked_at = ?{set} \
                          WHERE plugin_key = ? AND card_key = ?"
                     ),
                     moved,
                 ),
                 batch::exec(
-                    "INSERT OR IGNORE INTO price_watches (asked_at, sold, plugin_key, card_key) \
-                     VALUES (?, ?, ?, ?)",
+                    "INSERT OR IGNORE INTO price_watches \
+                     (asked_at, sold, product_id, plugin_key, card_key) VALUES (?, ?, ?, ?, ?)",
                     vec![
                         batch::text(&at),
-                        batch::int(i64::from(sold.unwrap_or(true))),
+                        batch::int(i64::from(answer.sold.unwrap_or(true))),
+                        batch::text_opt(answer.product_id.as_deref()),
                         batch::text(plugin_key),
-                        batch::text(card),
+                        batch::text(&answer.card_key),
                     ],
                 ),
             ];
@@ -226,7 +293,7 @@ impl LibraryStore {
     }
 
     /// What patron `patron` was last told about the prices of `work_ids`, by
-    /// work and currency.
+    /// work and currency: one entry per recording they watch.
     ///
     /// # Errors
     ///
@@ -235,32 +302,33 @@ impl LibraryStore {
         &self,
         patron: i64,
         work_ids: &[String],
-    ) -> Result<HashMap<(String, String), PriceAlert>> {
+    ) -> Result<HashMap<(String, String), Vec<PriceAlert>>> {
         let work_ids: Vec<String> = work_ids
             .iter()
             .collect::<BTreeSet<_>>()
             .into_iter()
             .cloned()
             .collect();
-        Ok(
-            find_chunked::<price_alerts::Entity, _>(self, &work_ids, |part| {
-                price_alerts::Entity::find()
-                    .filter(price_alerts::Column::UserId.eq(patron))
-                    .filter(price_alerts::Column::WorkId.is_in(part.iter().cloned()))
-            })
-            .await?
-            .into_iter()
-            .map(|row| {
-                let alert = PriceAlert {
+        let rows = find_chunked::<price_alerts::Entity, _>(self, &work_ids, |part| {
+            price_alerts::Entity::find()
+                .filter(price_alerts::Column::UserId.eq(patron))
+                .filter(price_alerts::Column::WorkId.is_in(part.iter().cloned()))
+        })
+        .await?;
+        let mut out: HashMap<(String, String), Vec<PriceAlert>> = HashMap::new();
+        for row in rows {
+            out.entry((row.work_id, row.currency))
+                .or_default()
+                .push(PriceAlert {
+                    edition_id: Some(row.edition_id).filter(|id| !id.is_empty()),
                     plugin_key: row.plugin_key,
                     price_cents: row.price_cents,
+                    target_cents: row.target_cents,
                     alerted_at: parse_dt(&row.alerted_at),
                     ended_at: parse_dt_opt(row.ended_at.as_deref()),
-                };
-                ((row.work_id, row.currency), alert)
-            })
-            .collect(),
-        )
+                });
+        }
+        Ok(out)
     }
 
     /// Keeps that prices patron `patron` was told of are over, so the next
@@ -287,12 +355,14 @@ impl LibraryStore {
         for ended in over {
             let statement = batch::exec(
                 "UPDATE price_alerts SET ended_at = ? \
-                 WHERE user_id = ? AND work_id = ? AND currency = ? AND plugin_key = ? \
+                 WHERE user_id = ? AND work_id = ? AND edition_id = ? AND currency = ? \
+                 AND plugin_key = ? \
                  AND ended_at IS NULL",
                 vec![
                     batch::text(&at),
                     batch::int(patron),
                     batch::text(&ended.work_id),
+                    batch::text(ended.edition_id.as_deref().unwrap_or_default()),
                     batch::text(&ended.currency),
                     batch::text(&ended.plugin_key),
                 ],

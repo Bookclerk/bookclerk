@@ -10,16 +10,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Duration, Utc};
 
 use bookclerk_library::{
-    LibraryStore, ListingOffer, OfferAudience, PriceStretch, PricedListingRow,
+    LibraryStore, ListingOffer, OfferAudience, PriceStretch, PricedListingRow, SAME_QUOTE_LAG,
 };
 use bookclerk_source::{minor_digits, money_label, SourceRegistry};
 
 use crate::error::Result;
 use crate::price_history::member_stretches;
-use crate::purchase::{
-    preferred_source_set, query_region, source_is_preferred, stored_card, PurchaseHintsQuery,
-};
-use crate::stored_prices::{is_current, named_offer, price_paid, StoredPrices, OFFER_MAX_AGE};
+use crate::price_watch::watched_prices;
+use crate::purchase::{preferred_source_set, source_is_preferred, PurchaseHintsQuery};
+use crate::stored_prices::{is_current, named_offer, price_paid, OFFER_MAX_AGE};
 
 /// How far back a store's usual price is looked for, before the sale began.
 /// A price that held as long is the usual one itself.
@@ -31,6 +30,9 @@ const LEAST_PERCENT: i64 = 15;
 /// A book as its prices are judged for one patron.
 #[derive(Debug, Clone)]
 pub struct PricedCard {
+    /// Names the book in the stores' record of what they were asked
+    /// ([`WatchCard::key`](crate::WatchCard::key)).
+    pub key: String,
     /// The book, with the stores the patron has an account at in
     /// `preferred_sources`: only there a member's price is theirs.
     pub query: PurchaseHintsQuery,
@@ -73,6 +75,8 @@ pub struct PriceDrop {
     pub price_label: String,
     /// What the store usually asks, as text, when that is known and higher.
     pub usual_label: Option<String>,
+    /// When the store began to ask it.
+    pub began_at: DateTime<Utc>,
     /// When the sale ends, when the store said so.
     pub ends_at: Option<DateTime<Utc>>,
 }
@@ -223,6 +227,26 @@ fn named_offers(listing: &PricedListingRow) -> Vec<&ListingOffer> {
         .collect()
 }
 
+/// `member` (an account holder's prices) with the regular price the store
+/// named in the same quote: it stands on everyone's price in `all`, also
+/// when a member pays another.
+fn with_regular_prices(mut member: Vec<PriceStretch>, all: &[PriceStretch]) -> Vec<PriceStretch> {
+    for own in &mut member {
+        if own.regular_price_cents.is_none() {
+            own.regular_price_cents = all
+                .iter()
+                .rev()
+                .filter(|s| s.audience == OfferAudience::NonMember && s.currency == own.currency)
+                .find(|s| {
+                    s.first_seen_at <= own.last_seen_at + SAME_QUOTE_LAG
+                        && own.last_seen_at <= s.last_seen_at + SAME_QUOTE_LAG
+                })
+                .and_then(|s| s.regular_price_cents);
+        }
+    }
+    member
+}
+
 /// The best lower price among `quotes` of one card in one currency.
 ///
 /// It must beat every store that asks its usual price: a sale that is still
@@ -260,6 +284,7 @@ fn best_drop(quotes: &[&StoreQuote<'_>], card: &PricedCard) -> Option<CardDrop> 
                 .usual_cents
                 .filter(|usual| *usual > quote.price_cents)
                 .map(label),
+            began_at: quote.began_at,
             ends_at: named_offers(best.listing)
                 .iter()
                 .find_map(|offer| offer.terms.sale_ends_at),
@@ -291,15 +316,11 @@ pub async fn price_drops(
     cards: &[PricedCard],
     now: DateTime<Utc>,
 ) -> Result<Vec<CardPrices>> {
-    let stored = StoredPrices::read(
-        library,
-        cards
-            .iter()
-            .map(|card| stored_card(registry, &card.query, &query_region(&card.query)))
-            .enumerate()
-            .collect(),
-    )
-    .await?;
+    let books = cards
+        .iter()
+        .map(|card| (card.key.as_str(), &card.query))
+        .collect();
+    let stored = watched_prices(registry, library, books).await?;
     let sources = registry.all();
     let mut seen = BTreeSet::new();
     let sources: Vec<_> = sources
@@ -344,7 +365,7 @@ pub async fn price_drops(
             continue;
         };
         let own: Vec<PriceStretch> = if as_member {
-            member_stretches(stretches)
+            with_regular_prices(member_stretches(stretches), stretches)
         } else {
             stretches
                 .iter()

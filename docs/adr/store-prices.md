@@ -100,12 +100,15 @@ Discover stored prices, and only the newest one. So:
    price for a wish, and any store that asks no more is then worth telling.
 
 10. **A sale is told once.** `price_alerts` keeps the last price each patron
-    was told of per work and currency, written in the batch that stores the
+    was told of per recording and currency, written in the batch that stores the
     notice. The same sale is told again only when the price falls further,
     or when it ended and a new one starts a week or more later. The sale has
     ended when the store that had it asks its usual price again, so a node
-    without that store does not end it. A price the patron saw when they
-    made the wish is not news.
+    without that store does not end it. A store that stops selling the book
+    never asks its usual price again, so after 30 days any lower price that
+    began since is told too. A price the patron waits for is told once for
+    each price they name, whatever sale they heard of before. A price the
+    patron saw when they made the wish is not news.
 
 11. **Wishes are told without asking, recommendations only on request.**
     A wish says that its patron wants the book, so a sale of it goes to

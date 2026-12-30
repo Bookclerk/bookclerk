@@ -564,15 +564,16 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_listing_price_history_seen ON listing_price_history(last_seen_at)",
     ),
-    // When a store was last asked what a watched book costs, and whether
-    // it sells the book (docs/adr/store-prices.md). `card_key` names the
-    // wished or recommended recording.
+    // When a store was last asked what a watched book costs, whether it
+    // sells the book and as which product (docs/adr/store-prices.md).
+    // `card_key` names the wished or recommended recording.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS price_watches (
         plugin_key TEXT NOT NULL,
         card_key TEXT NOT NULL,
         asked_at TEXT NOT NULL,
         sold INTEGER NOT NULL CHECK (sold IN (0, 1)),
+        product_id TEXT,
         PRIMARY KEY (plugin_key, card_key)
     )",
     ),
@@ -3303,20 +3304,24 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         PRIMARY KEY (notification_type, plugin_instance_id)
     )",
     ),
-    // The last lower price a patron was told of, per work and currency
-    // (docs/adr/store-prices.md), so a sale is told once. `plugin_key` is
-    // the store that asked it, and `ended_at` when that store was next seen
-    // to ask its usual price.
+    // The last lower price a patron was told of, per recording and currency
+    // (docs/adr/store-prices.md), so a sale is told once. `edition_id` is
+    // empty for a book watched in any recording, `plugin_key` is the store
+    // that asked the price, `target_cents` the price the patron waited for
+    // when that was why, and `ended_at` when that store was next seen to ask
+    // its usual price.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS price_alerts (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+        edition_id TEXT NOT NULL DEFAULT '',
         currency TEXT NOT NULL,
         plugin_key TEXT NOT NULL,
         price_cents INTEGER NOT NULL,
+        target_cents INTEGER,
         alerted_at TEXT NOT NULL,
         ended_at TEXT,
-        PRIMARY KEY (user_id, work_id, currency)
+        PRIMARY KEY (user_id, work_id, edition_id, currency)
     )",
     ),
     MigrationOp::Schema(

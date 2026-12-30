@@ -8637,7 +8637,8 @@ async fn own_open_wish(
 /// Sets the price an open wish waits for: the caller is told once a store
 /// asks no more than it, sale or not.
 ///
-/// Access: the wish's owner, when they may see prices.
+/// Access: the wish's owner, when they may see prices. The operator has no
+/// inbox to be told in, so their own wishes wait for no price.
 #[utoipa::path(
     put,
     path = "/api/wishlist/{uuid}/target-price",
@@ -8710,6 +8711,18 @@ async fn set_target_price(
         return Err((
             StatusCode::FORBIDDEN,
             String::from("this library does not show you prices"),
+        )
+            .into());
+    }
+    // The operator owns the wishes without an identity, and has no inbox.
+    if target.is_some()
+        && auth::caller_portal_identity(state, headers)
+            .await?
+            .is_none()
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            String::from("only a patron's wish can wait for a price"),
         )
             .into());
     }

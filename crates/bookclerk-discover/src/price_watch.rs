@@ -13,14 +13,16 @@ use chrono::{DateTime, Duration, Utc};
 
 use futures::future::BoxFuture;
 
-use bookclerk_library::LibraryStore;
+use bookclerk_library::{LibraryStore, ListedProduct, WatchedAnswer};
 use bookclerk_source::SourceRegistry;
 
 use crate::error::Result;
 use crate::purchase::{
-    query_region, store_breaker_open, stored_card, watch_store, PurchaseHintsQuery,
+    names_product_at, query_region, store_breaker_open, stored_card, watch_store, PurchaseHint,
+    PurchaseHintsQuery,
 };
 use crate::stored_prices::StoredPrices;
+use crate::wish_pool::{pool_wish_editions, MAX_WISH_EDITIONS};
 
 /// Most books one store is asked about in a day.
 pub const WATCH_DAILY_BUDGET: u64 = 200;
@@ -157,6 +159,99 @@ pub async fn due_cards(
     Ok(false)
 }
 
+/// The stored prices of watched books, each given as its key and query. A
+/// book that names no product at a store has the one the store named when it
+/// was asked ([`LibraryStore::watched_products`]), so a book that no store
+/// sold when it was wished for is priced once one does.
+///
+/// # Errors
+///
+/// Returns the library read error.
+pub(crate) async fn watched_prices(
+    registry: &SourceRegistry,
+    library: &LibraryStore,
+    books: Vec<(&str, &PurchaseHintsQuery)>,
+) -> Result<StoredPrices> {
+    let keys: Vec<String> = books
+        .iter()
+        .map(|(key, _)| *key)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let found = library.watched_products(&keys).await?;
+    let cards = books
+        .into_iter()
+        .map(|(key, query)| {
+            let region = query_region(query);
+            let mut card = stored_card(registry, query, &region);
+            let named: BTreeSet<String> = card
+                .products
+                .iter()
+                .map(|product| product.plugin_key.clone())
+                .collect();
+            card.products.extend(
+                found
+                    .get(key)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(store, _)| !named.contains(store))
+                    .map(|(store, product)| ListedProduct::new(store.clone(), &region, product)),
+            );
+            card
+        })
+        .enumerate()
+        .collect();
+    StoredPrices::read(library, cards).await
+}
+
+/// Lists in the pool what the store `source` named for books that name no
+/// product there, where the pool lacks it: only a listed product keeps
+/// prices.
+///
+/// # Arguments
+///
+/// * `registry` - The stores.
+/// * `library` - Holds the pool.
+/// * `source` - The store.
+/// * `found` - What it named, with the marketplace it was asked in.
+///
+/// # Errors
+///
+/// Returns the library read error. A product the store tells nothing about
+/// is left out, and tried again when its book is next due.
+async fn list_found(
+    registry: &SourceRegistry,
+    library: &LibraryStore,
+    source: &dyn bookclerk_source::ContentSource,
+    found: Vec<(String, PurchaseHint)>,
+) -> Result<()> {
+    let product = |region: &str, hint: &PurchaseHint| {
+        ListedProduct::new(source.plugin_key(), region, &hint.product_id)
+    };
+    let named: Vec<ListedProduct> = found
+        .iter()
+        .map(|(region, hint)| product(region, hint))
+        .collect();
+    let listed = library.listing_expressions(&named).await?;
+    let mut missing: BTreeMap<String, Vec<PurchaseHint>> = BTreeMap::new();
+    for (region, hint) in found {
+        if !listed.contains_key(&product(&region, &hint)) {
+            missing.entry(region).or_default().push(hint);
+        }
+    }
+    for (region, hints) in missing {
+        for part in hints.chunks(MAX_WISH_EDITIONS) {
+            let editions: Vec<(String, String)> = part
+                .iter()
+                .map(|hint| (source.id().to_owned(), hint.product_id.clone()))
+                .collect();
+            pool_wish_editions(library, registry, &editions, part, &region).await;
+        }
+    }
+    Ok(())
+}
+
 /// Asks the stores about the watched books that are due, and waits until
 /// the prices they gave are kept.
 ///
@@ -179,15 +274,11 @@ pub async fn watch_prices<'a>(
     cancelled: &(dyn Fn() -> BoxFuture<'a, bool> + Sync),
     now: DateTime<Utc>,
 ) -> Result<WatchReport> {
-    let stored = StoredPrices::read(
-        library,
-        cards
-            .iter()
-            .map(|card| stored_card(registry, &card.query, &query_region(&card.query)))
-            .enumerate()
-            .collect(),
-    )
-    .await?;
+    let books = cards
+        .iter()
+        .map(|card| (card.key.as_str(), &card.query))
+        .collect();
+    let stored = watched_prices(registry, library, books).await?;
     let passes = stores(registry).into_iter().map(|source| {
         let stored = &stored;
         async move {
@@ -214,19 +305,31 @@ pub async fn watch_prices<'a>(
                 }
                 asked += chunk.len();
                 let queries = chunk.iter().map(|card| card.query.clone()).collect();
-                let sold: BTreeMap<usize, bool> =
-                    watch_store(source.clone(), registry, library, queries)
-                        .await
-                        .into_iter()
-                        .map(|answer| (answer.card, answer.sold))
-                        .collect();
+                let mut sold: BTreeMap<usize, bool> = BTreeMap::new();
+                let mut named: BTreeMap<usize, String> = BTreeMap::new();
+                let mut found = Vec::new();
+                for answer in watch_store(source.clone(), registry, library, queries).await {
+                    sold.insert(answer.card, answer.sold);
+                    let Some((card, hint)) = chunk.get(answer.card).zip(answer.hint) else {
+                        continue;
+                    };
+                    if !names_product_at(&card.query, source.id()) {
+                        named.insert(answer.card, hint.product_id.clone());
+                        found.push((query_region(&card.query), hint));
+                    }
+                }
+                list_found(registry, library, source.as_ref(), found).await?;
                 // Also the ones it did not answer about: they count against
                 // the day's budget, or a slow store would be asked without
                 // end.
-                let answers: Vec<(String, Option<bool>)> = chunk
+                let answers: Vec<WatchedAnswer> = chunk
                     .iter()
                     .enumerate()
-                    .map(|(index, card)| (card.key.clone(), sold.get(&index).copied()))
+                    .map(|(index, card)| WatchedAnswer {
+                        card_key: card.key.clone(),
+                        sold: sold.get(&index).copied(),
+                        product_id: named.remove(&index),
+                    })
                     .collect();
                 library
                     .record_price_watches(&key, &answers, Utc::now())

@@ -18,6 +18,15 @@ fn card(store: &str, name: &str) -> WatchCard {
     }
 }
 
+/// That a store sells the book `card`.
+fn sold(card: impl Into<String>) -> WatchedAnswer {
+    WatchedAnswer {
+        card_key: card.into(),
+        sold: Some(true),
+        product_id: None,
+    }
+}
+
 /// What a watch that nobody cancels is told.
 fn never() -> BoxFuture<'static, bool> {
     Box::pin(async { false })
@@ -99,11 +108,7 @@ async fn books_asked_about_longest_ago_come_first_and_wishes_before_all() {
     let now = Utc::now();
     for (name, days) in [("w-1", 1), ("w-9", 9)] {
         library
-            .record_price_watches(
-                "shop",
-                &[(name.into(), Some(true))],
-                now - Duration::days(days),
-            )
+            .record_price_watches("shop", &[sold(name)], now - Duration::days(days))
             .await
             .unwrap();
     }
@@ -140,8 +145,8 @@ async fn a_store_is_asked_about_no_more_than_its_budget_in_a_day() {
         .plugin_key()
         .to_string();
     let now = Utc::now();
-    let asked: Vec<(String, Option<bool>)> = (1..WATCH_DAILY_BUDGET)
-        .map(|n| (format!("old-{n}"), Some(true)))
+    let asked: Vec<WatchedAnswer> = (1..WATCH_DAILY_BUDGET)
+        .map(|n| sold(format!("old-{n}")))
         .collect();
     library
         .record_price_watches(&key, &asked, now - Duration::hours(2))

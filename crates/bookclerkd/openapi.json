@@ -40722,7 +40722,7 @@
           "Wishlist"
         ],
         "summary": "Sets the price an open wish waits for: the caller is told once a store\nasks no more than it, sale or not.",
-        "description": "Access: the wish's owner, when they may see prices.",
+        "description": "Access: the wish's owner, when they may see prices. The operator has no\ninbox to be told in, so their own wishes wait for no price.",
         "operationId": "put_target_price",
         "parameters": [
           {

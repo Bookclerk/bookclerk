@@ -143,6 +143,34 @@ fn a_price_that_held_for_a_month_is_the_usual_one() {
     );
 }
 
+/// A store names its regular price once, beside everyone's price; it counts
+/// for a member, who pays another.
+#[test]
+fn a_member_s_price_is_judged_by_the_regular_price_too() {
+    let mut everyone = usd(2, 0, 500);
+    everyone.regular_price_cents = Some(2_000);
+    let member = |from, until| PriceStretch {
+        audience: OfferAudience::Member,
+        ..usd(from, until, 400)
+    };
+    let read = |own: PriceStretch, everyone: &PriceStretch| {
+        judged(&with_regular_prices(
+            vec![own],
+            std::slice::from_ref(everyone),
+        ))
+    };
+    assert_eq!(
+        read(member(2, 0), &everyone),
+        Some((400, Some(2_000), Some(DropReason::Lower)))
+    );
+    // One from another time, or in another currency, says nothing.
+    let mut old = everyone.clone();
+    old.last_seen_at = now() - Duration::days(1);
+    assert_eq!(read(member(1, 0), &old), Some((400, None, None)));
+    everyone.currency = Some("EUR".into());
+    assert_eq!(read(member(2, 0), &everyone), Some((400, None, None)));
+}
+
 /// Stored prices of one book at two stores, read as one patron's.
 #[tokio::test]
 async fn stored_prices_tell_the_best_drop_once_per_currency() {
@@ -209,6 +237,7 @@ async fn stored_prices_tell_the_best_drop_once_per_currency() {
         ..PurchaseHintsQuery::default()
     };
     let card = |since_hours: i64| PricedCard {
+        key: "sunlit".into(),
         query: query.clone(),
         since: now - Duration::hours(since_hours),
         target: None,

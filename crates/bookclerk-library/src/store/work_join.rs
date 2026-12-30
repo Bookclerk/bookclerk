@@ -95,7 +95,7 @@ const KEYED_BY_WORK: [(&str, &[&str]); 11] = [
     ("discover_taste_exclusions", &["subject_key"]),
     ("person_held_works", &["user_id"]),
     ("person_notified_works", &["user_id"]),
-    ("price_alerts", &["user_id", "currency"]),
+    ("price_alerts", &["user_id", "currency", "edition_id"]),
 ];
 
 /// The tables that only point at a work, each with the column that does.
