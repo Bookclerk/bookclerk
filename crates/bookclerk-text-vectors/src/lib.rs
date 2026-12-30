@@ -20,6 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use bookclerk_search_words::model::{Block, Files, Loading, SearchModel, WordsError};
+use bookclerk_text_model::text::Role;
 use serde::Deserialize;
 use tokio::sync::Semaphore;
 
@@ -100,7 +101,8 @@ impl TextModel {
         })
     }
 
-    /// The vector of a text, scaled to length one. Runs on one core.
+    /// The vector of a text to be found, scaled to length one. Search words
+    /// are read another way and go to the search Worker. Runs on one core.
     ///
     /// # Errors
     ///
@@ -110,7 +112,7 @@ impl TextModel {
         for Block {
             offset,
             bytes: length,
-        } in self.model.plan(text)?
+        } in self.model.plan(text, Role::Document)?
         {
             let block = usize::try_from(offset)
                 .ok()
@@ -118,7 +120,7 @@ impl TextModel {
                 .ok_or(WordsError::Blocks)?;
             bytes.extend_from_slice(block);
         }
-        self.model.vector(text, &bytes)
+        self.model.vector(text, Role::Document, &bytes)
     }
 }
 

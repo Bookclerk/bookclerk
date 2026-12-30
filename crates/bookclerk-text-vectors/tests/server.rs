@@ -15,10 +15,11 @@ use tower::ServiceExt;
 #[path = "../../bookclerk-plugins/platform/ai-embedder/tests/support/tiny_model.rs"]
 mod tiny_model;
 
-/// The routes over the tiny model.
+/// The routes over the tiny model. It has a prefix for search words, which
+/// the texts embedded here must not get.
 fn server() -> Router {
     let dir = tempfile::tempdir().unwrap();
-    let written = tiny_model::write_whole_model(dir.path(), "tiny", Pooling::Mean, "");
+    let written = tiny_model::write_whole_model(dir.path(), "tiny", Pooling::Mean, "Query: ");
     routes(TextModel::read(&written.dir).unwrap(), 1)
 }
 

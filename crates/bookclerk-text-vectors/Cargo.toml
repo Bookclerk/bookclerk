@@ -12,6 +12,7 @@ publish = false
 [dependencies]
 axum.workspace = true
 bookclerk-search-words.workspace = true
+bookclerk-text-model.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
