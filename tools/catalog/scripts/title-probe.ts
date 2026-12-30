@@ -16,6 +16,9 @@ import { memoryBucket } from "../test-support/memory-bucket.ts";
 /** Never use a request, caller's data or a workflow parameter to choose a key. */
 const PROBE = "titles/probes/v2/";
 
+/** Last operation, for safe diagnostics without request or response bodies. */
+let stage = "initialization";
+
 /** Compare complete plugin answers. Use the shipped build so no plugin SDK install is needed. */
 async function measure(bucket: Pick<CatalogBucket, "get" | "put">, title: string, author: string) {
   const modulePath = "../../../crates/bookclerk-plugins/optional/metadata-catalog/modules/books.js";
@@ -37,8 +40,10 @@ async function measure(bucket: Pick<CatalogBucket, "get" | "put">, title: string
     fetch: async (url, init) => {
       const headers = new Headers(init.headers);
       headers.delete("x-catalog-view");
+      stage = url.endsWith("/session") ? "session" : url.endsWith("/lookup") ? "lookup" : "records";
       const start = performance.now();
       const response = await fetch(url, { ...init, headers, signal: AbortSignal.timeout(30000) });
+      console.log(stage, response.status);
       if (url.endsWith("/session")) return response;
       assert.equal(response.status, 200);
       const data = await response.arrayBuffer();
@@ -94,6 +99,7 @@ async function measure(bucket: Pick<CatalogBucket, "get" | "put">, title: string
       await client.records(missing.slice(i, i + 50), kind, []);
     }
   }
+  stage = "packing";
   const page = pageBytes("v2", prefix, rows, (id) => docs.get(id));
   assert.ok(page);
   const shard = packShard(new Map([[Number.parseInt(prefix.slice(3), 16), page]]));
@@ -106,12 +112,18 @@ async function measure(bucket: Pick<CatalogBucket, "get" | "put">, title: string
     [object, shard],
     [mapKey, directory],
   ] as const) {
-    if (!(await bucket.get(key))) await bucket.put(key, file);
+    stage = "checking existing B2 object";
+    if (!(await bucket.get(key))) {
+      stage = "writing B2 object";
+      await bucket.put(key, new Uint8Array(file));
+    }
+    stage = "verifying B2 upload";
     assert.ok(file.equals((await bucket.get(key)) ?? new Uint8Array()));
   }
   const indexed = [];
   const maps = new TitleMapCache();
   for (let run = 0; run < 3; run++) {
+    stage = "B2 range read";
     let ranges = 0,
       elapsed = 0;
     const fast = new CatalogClient({
@@ -140,7 +152,9 @@ async function measure(bucket: Pick<CatalogBucket, "get" | "put">, title: string
         return Response.json(result);
       },
     });
-    assert.deepEqual(await search(fast, { title, author }), expected);
+    const actual = await search(fast, { title, author });
+    stage = "comparing answers";
+    assert.deepEqual(actual, expected);
     indexed.push({ ranges, readMs: Math.round(elapsed) });
   }
   console.log(
@@ -165,11 +179,24 @@ console.log(
     : "Direct B2 ranges from the runner, live legacy API",
 );
 try {
+  stage = "B2 manifest preflight";
+  if (!local) assert.ok(await bucket.get("manifest.json"));
+  console.log("Storage ready");
   await measure(bucket, "Dune", "Frank Herbert");
   await measure(bucket, "Pride and Prejudice", "Jane Austen");
 } catch (error) {
   if (local) throw error;
-  throw new Error(
-    "Title probe failed. Verify the catalog snapshot, benchmark answers and bucket permissions.",
-  );
+  const status =
+    error instanceof Error && "status" in error && typeof error.status === "number"
+      ? error.status
+      : undefined;
+  const location =
+    error instanceof Error
+      ? error.stack
+          ?.split("\n")
+          .slice(1)
+          .flatMap((line) => line.match(/(?:title-probe|bucket|client)\.ts:\d+/g) ?? [])
+      : [];
+  console.error({ stage, status, location });
+  throw new Error("Title probe failed");
 }
