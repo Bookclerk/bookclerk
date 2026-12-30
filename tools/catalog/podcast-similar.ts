@@ -161,9 +161,9 @@ export async function similarPodcasts(
   // A set another model made cannot be compared with it.
   if (vector === undefined || vector.revision !== set.search.revision) return "no_vector";
   // One more than wanted, since the show itself is the nearest.
-  const near = (await nearPodcasts(vector, limit + 1, set, readRange, cache))
-    .filter(({ show }) => show !== own.podcast.podcastIndex)
-    .slice(0, limit);
+  const nearest = await nearPodcasts(vector, limit + 1, set, readRange, cache);
+  if (nearest === undefined) return "no_vector";
+  const near = nearest.filter(({ show }) => show !== own.podcast.podcastIndex).slice(0, limit);
   const found = await Promise.all(
     near.map(async ({ show, score }) => {
       // One that left the list since the set was built has no record.

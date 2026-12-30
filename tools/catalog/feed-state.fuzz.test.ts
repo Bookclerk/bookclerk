@@ -222,6 +222,14 @@ describe("feed state fuzz", () => {
     }
   });
 
+  it("sees an episode become video, and remembers any other as before that was read", async () => {
+    const { known } = await compared(undefined, [episode(1)]);
+    assert.equal(known.episodes, "711430f6164e9380665aacaf2f12665aacaf2f12");
+    const after = await compared(known, [{ ...episode(1), video: true }]);
+    assert.deepEqual(after.changed, ["g1"]);
+    assert.deepEqual((await compared(after.known, [{ ...episode(1), video: true }])).changed, []);
+  });
+
   it("finds what a comparison of whole lists finds", async () => {
     for (let s = 1; s <= 300; s++) {
       const rand = rng(s);

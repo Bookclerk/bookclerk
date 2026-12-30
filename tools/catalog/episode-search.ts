@@ -245,11 +245,13 @@ async function weighShows(
     ],
     BOOK_READS,
   );
-  const podcasts = candidates.slice(0, wanted).flatMap(({ rows, at, score }) => {
-    const row = rows.work(at);
-    if (row === undefined) return [];
-    return [{ show: episodeOf(rows.key(at)).show, title: row.title, score: roundScore(score) }];
-  });
+  const podcasts: FoundPodcast[] = [];
+  for (const { rows, at, score } of candidates) {
+    if (podcasts.length === wanted) break;
+    const title = rows.work(at)?.title;
+    if (title === undefined) continue;
+    podcasts.push({ show: episodeOf(rows.key(at)).show, title, score: roundScore(score) });
+  }
   return { podcasts, meaning };
 }
 
@@ -278,12 +280,13 @@ export async function searchPodcasts(
 /**
  * Finds the shows nearest in meaning to a vector.
  *
- * @param vector - The vector; one another revision made finds nothing.
+ * @param vector - The vector.
  * @param most - Most shows wanted.
  * @param set - The live set of the shows.
  * @param readRange - Reads object ranges.
  * @param cache - What this isolate keeps.
- * @returns The shows, nearest first.
+ * @returns The shows, nearest first; undefined when none could be compared,
+ *   because another revision made the vector or the set's centers are damaged.
  */
 export async function nearPodcasts(
   vector: SearchVector,
@@ -291,8 +294,11 @@ export async function nearPodcasts(
   set: EpisodeSet,
   readRange: RangeReader,
   cache: SetCache,
-): Promise<readonly FoundPodcast[]> {
-  const { podcasts } = await weighShows("", most, Promise.resolve(vector), set, readRange, cache);
+): Promise<readonly FoundPodcast[] | undefined> {
+  if (set.search.works === 0) return [];
+  const made = Promise.resolve(vector);
+  const { podcasts, meaning } = await weighShows("", most, made, set, readRange, cache);
+  if (!meaning) return undefined;
   // Words are half of a search's score, and there are none here.
   return podcasts.map((found) => ({ ...found, score: roundScore(2 * found.score) }));
 }

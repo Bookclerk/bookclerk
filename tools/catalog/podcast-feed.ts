@@ -270,8 +270,8 @@ class FeedReader implements XmlHandler {
   #media: string | undefined;
   /** Whether that item can be watched. */
   #video = false;
-  /** What the live item being read says of its times. */
-  #live: ReadonlyMap<string, string> | undefined;
+  /** The live item being read: what it says of its times, and how deep it is. */
+  #live: { readonly attributes: ReadonlyMap<string, string>; readonly depth: number } | undefined;
   /** The element whose text is being kept. */
   #kept:
     | {
@@ -310,14 +310,15 @@ class FeedReader implements XmlHandler {
       this.#video = false;
     } else if (name === "podcast:liveitem" && parent === "channel" && this.#item === undefined) {
       // It is written like an item, of which its title is kept.
-      this.#live = attributes;
+      this.#live = { attributes, depth };
       this.#item = new Map();
       this.#itemTags = new Map();
     } else if (name === "podcast:remoteitem") {
       if (parent !== undefined && LINK_ELEMENTS.has(parent) && this.#item === undefined)
         this.#tag(parent, { attributes, text: "" });
     } else if (this.#live !== undefined) {
-      if (parent === "podcast:liveitem" && name === "title") this.#kept = { depth, name, text: "" };
+      if (depth === this.#live.depth + 1 && name === "title")
+        this.#kept = { depth, name, text: "" };
     } else if (parent !== "item" && parent !== "channel") {
       return;
     } else if (parent === "channel" && attributes.has("rel") && /^(?:atom:)?link$/.test(name)) {
@@ -387,11 +388,11 @@ class FeedReader implements XmlHandler {
       }
       return;
     }
-    if (name === "podcast:liveitem" && this.#live !== undefined) {
-      const tag = { attributes: this.#live, text: this.#item?.get("title") ?? "" };
+    if (this.#live?.depth === depth) {
+      const tag = { attributes: this.#live.attributes, text: this.#item?.get("title") ?? "" };
       this.#live = this.#item = undefined;
       // Hosts leave those that are over in the feed; they must not crowd out the next.
-      if (!unfinished && !isOver(tag)) this.#tag(name, tag);
+      if (!unfinished && !isOver(tag)) this.#tag("podcast:liveitem", tag);
       return;
     }
     if (

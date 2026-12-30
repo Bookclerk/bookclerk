@@ -239,7 +239,7 @@ function knownTags(
         { title, on: false, start: 1_799_000_000 },
       ],
       `<q:liveItem status="ended" start="2026-01-01T00:00:00Z"><title>Over</title></q:liveItem>`,
-      `<q:liveItem status="LIVE" start="${new Date(1_798_000_000_000).toISOString()}" end="${new Date(1_798_003_600_000).toISOString()}"><enclosure type="audio/mpeg" url="https://cdn.example.com/live"/><title>${written(rand, name)}</title><guid>live</guid><q:person>Not the show's</q:person></q:liveItem>`,
+      `<q:liveItem status="LIVE" start="${new Date(1_798_000_000_000).toISOString()}" end="${new Date(1_798_003_600_000).toISOString()}"><enclosure type="audio/mpeg" url="https://cdn.example.com/live"/><q:liveItem status="live"><title>Inner</title></q:liveItem><title>${written(rand, name)}</title><guid>live</guid><q:person>Not the show's</q:person></q:liveItem>`,
       `<q:liveItem status="pending" start="${new Date(1_799_000_000_000).toISOString()}"><title>${written(rand, title)}</title></q:liveItem>`,
     );
     add("publisher", { guid }, `<q:publisher><q:remoteItem feedGuid="${guid}"/></q:publisher>`);

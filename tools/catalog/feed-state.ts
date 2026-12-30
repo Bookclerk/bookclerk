@@ -141,7 +141,9 @@ async function hashOf(text: string, bytes: number): Promise<string> {
 async function entryOf(episode: FeedEpisode): Promise<KnownEpisode> {
   const { guid, notes, written, tags, ...said } = episode;
   const { title, at, seconds, season, number, kind, page, explicit, video } = said;
-  const facts: unknown[] = [title, at, seconds, season, number, kind, page, explicit, video];
+  const facts: unknown[] = [title, at, seconds, season, number, kind, page, explicit];
+  // Only when set, so that the hash of any other episode stays what it was.
+  if (video === true) facts.push("video");
   if (tags !== undefined) facts.push(comparedTags(tags));
   const [id, asWritten, own] = await Promise.all([
     hashOf(guid, 8),
