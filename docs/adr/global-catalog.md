@@ -120,21 +120,24 @@ nothing in B2. The cost is latency: a block that misses the cache takes
 50 to 150 ms longer from B2 than from R2.
 
 Because of that latency, a request never reads one piece after another
-when it can help it. Manifests, prefixes, sources and the blocks of a
-range are read side by side, eight prefixes at a time, since an
-invocation waits for at most six connections; a block two of them need
-is read once. The first live requests, which read one piece at a time,
-took 5 to 9 seconds for a handful of records. The Worker also runs next
-to the bucket (`[placement]` in `wrangler.toml`), not next to the caller:
-a request crosses the distance once instead of on every read, and the
-block cache, kept per data centre, is then shared by all callers.
+when it can help it. Manifests, prefixes and sources are read side by
+side, eight prefixes at a time, since an invocation waits for at most six
+connections. That limit also covers lookups in the cache, so what counts is
+how many reads there are, not their bytes: the blocks of a footer or a row
+group are one read and one cached answer. A block a read, as it was at
+first, made 250 reads of B2 and 150 of the cache for the records under 50
+prefixes, which took 6 to 8 seconds. Reading one piece after another took 5
+to 9 seconds for a handful of records. The Worker also runs next to the
+bucket (`[placement]` in `wrangler.toml`), not next to the caller: a request
+crosses the distance once instead of on every read, and the block cache, kept
+per data centre, is then shared by all callers.
 Parsed footers stay in an isolate's memory up to about 32 MB.
 
 B2 answers 503 when the server a file is on is busy, and wants the call
 made again. So a call that fails for a moment is repeated up to three times,
 after about 0.1, 0.4 and 1.2 seconds. An answer that read blocks carries a
-`Server-Timing` header: how many blocks the cache held and how many came
-from B2, how long both took together, and the slowest read from B2. It
+`Server-Timing` header: how many reads the cache answered and how many went
+to B2, how long both took together, and the slowest read from B2. It
 names no file.
 
 B2 does not accept conditional writes, so the one

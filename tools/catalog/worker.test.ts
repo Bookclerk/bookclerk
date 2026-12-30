@@ -274,11 +274,11 @@ let blocksRead = 0;
 const deps: Deps = {
   bucket: manifests(),
   readRange: memoryRanges(files),
-  readBlock: async (path, index) => {
+  readBlock: async (path, index, _size, count) => {
     blocksRead++;
     const bytes = files.get(path);
     if (bytes === undefined) throw new Error("missing");
-    return bytes.subarray(index * BLOCK, (index + 1) * BLOCK);
+    return bytes.subarray(index * BLOCK, (index + count) * BLOCK);
   },
   now: () => NOW,
 };
@@ -810,7 +810,12 @@ describe("worker", () => {
     // Every read under way ends at the same time: one wait.
     let waits = 0;
     let gate: Promise<void> | undefined;
-    const read = async (path: string, index: number): Promise<Uint8Array> => {
+    const read = async (
+      path: string,
+      index: number,
+      _size: number,
+      count: number,
+    ): Promise<Uint8Array> => {
       gate ??= new Promise((resolve) =>
         setTimeout(() => {
           waits++;
@@ -819,7 +824,7 @@ describe("worker", () => {
         }, 5),
       );
       await gate;
-      return (local.get(path) ?? new Uint8Array()).subarray(index * BLOCK, (index + 1) * BLOCK);
+      return (local.get(path) ?? new Uint8Array()).subarray(index * BLOCK, (index + count) * BLOCK);
     };
     const layers = [source("g-b"), source("g-c")];
     const footers = new FooterCache();
@@ -836,8 +841,12 @@ describe("worker", () => {
     );
     const footers = new FooterCache();
     const request = (): (() => Promise<unknown>) => {
-      const read = async (_: string, index: number): Promise<Uint8Array> =>
-        bytes.subarray(index * BLOCK, (index + 1) * BLOCK);
+      const read = async (
+        _: string,
+        index: number,
+        _size: number,
+        count: number,
+      ): Promise<Uint8Array> => bytes.subarray(index * BLOCK, (index + count) * BLOCK);
       return () => footers.get("a", blockFile("a", bytes.length, read));
     };
     const [one, other] = [request(), request()];
@@ -910,8 +919,13 @@ describe("worker", () => {
       names: { names: [], sounds: [] },
       records: list,
     };
-    const read = async (path: string, index: number): Promise<Uint8Array> =>
-      (local.get(path) ?? new Uint8Array()).subarray(index * BLOCK, (index + 1) * BLOCK);
+    const read = async (
+      path: string,
+      index: number,
+      _size: number,
+      count: number,
+    ): Promise<Uint8Array> =>
+      (local.get(path) ?? new Uint8Array()).subarray(index * BLOCK, (index + count) * BLOCK);
     const got = await lookupRecords([0xaaaaa, 0xbbbbb], manifest, read, new FooterCache());
     const denseAnswer = got.get(0xaaaaa);
     assert.equal(denseAnswer?.records.length, RECORD_LAYOUT.rowGroup * RECORD_GROUPS_PER_PREFIX);

@@ -209,8 +209,16 @@ export function indexPath(generation: string, shard: number): string {
   return `index/${generation}/${shard.toString(16).padStart(3, "0")}.parquet`;
 }
 
-/** Reads one block of a file: bytes [index * BLOCK, min(size, (index + 1) * BLOCK)). */
-export type BlockReader = (path: string, index: number, size: number) => Promise<Uint8Array>;
+/**
+ * Reads some blocks of a file that follow each other, in one read: bytes
+ * [index * BLOCK, min(size, (index + count) * BLOCK)).
+ */
+export type BlockReader = (
+  path: string,
+  index: number,
+  size: number,
+  count: number,
+) => Promise<Uint8Array>;
 
 /** The files blockFile made, by the reader they are read with, then by key and size. */
 const blockFiles = new WeakMap<BlockReader, Map<string, AsyncBuffer>>();
@@ -237,17 +245,13 @@ export function blockFile(path: string, size: number, readBlock: BlockReader): A
       const from = Math.max(0, start);
       const to = Math.min(size, end);
       const out = new Uint8Array(Math.max(0, to - from));
-      const copy = async (block: number): Promise<void> => {
-        const bytes = await readBlock(path, block, size);
-        const blockStart = block * BLOCK;
-        const copyFrom = Math.max(from, blockStart);
-        const copyTo = Math.min(to, blockStart + bytes.length);
-        out.set(bytes.subarray(copyFrom - blockStart, copyTo - blockStart), copyFrom - from);
-      };
-      const blocks: Promise<void>[] = [];
-      for (let block = Math.floor(from / BLOCK); block * BLOCK < to; block++)
-        blocks.push(copy(block));
-      await Promise.all(blocks);
+      if (out.length === 0) return out.buffer;
+      // One read however many blocks: a footer and a row group are always
+      // asked for whole, so the cache holds each as one answer.
+      const first = Math.floor(from / BLOCK);
+      const bytes = await readBlock(path, first, size, Math.ceil(to / BLOCK) - first);
+      const skip = first * BLOCK;
+      out.set(bytes.subarray(from - skip, to - skip));
       return out.buffer;
     },
   };
@@ -263,9 +267,9 @@ export type Defer = (work: Promise<unknown>) => void;
  * side, so they may pass the request's own time.
  */
 export class ReadTimes {
-  /** Blocks the cache held, and the milliseconds its answers took, misses included. */
+  /** Reads the cache answered, and the milliseconds its answers took, misses included. */
   readonly cache = { count: 0, ms: 0 };
-  /** Blocks read from the bucket, and their milliseconds. */
+  /** Reads of the bucket, and their milliseconds. */
   readonly bucket = { count: 0, ms: 0 };
   /** The slowest bucket read, in milliseconds. */
   slowest = 0;
@@ -300,10 +304,10 @@ export class ReadTimes {
 
 /**
  * A block reader backed by the catalog bucket and Cloudflare's cache.
- * Files under a generation never change, so blocks are cached for a year.
- * Reads of one block share one bucket read until the cache holds it, which
- * is why a reader serves one request only: a Worker may not wait for
- * another request's read.
+ * Files under a generation never change, so blocks are cached for a year,
+ * those of one read as one answer. Equal reads share one bucket read until
+ * the cache holds it, which is why a reader serves one request only: a
+ * Worker may not wait for another request's read.
  *
  * @param bucket - The catalog bucket.
  * @param cache - The cache to keep blocks in (`caches.default`).
@@ -324,6 +328,7 @@ export function bucketBlocks(
     path: string,
     index: number,
     size: number,
+    count: number,
   ): Promise<Uint8Array> => {
     let keeping = false;
     try {
@@ -337,7 +342,10 @@ export function bucketBlocks(
         return held;
       }
       const offset = index * BLOCK;
-      const bytes = await bucket.get(path, { offset, length: Math.min(BLOCK, size - offset) });
+      const bytes = await bucket.get(path, {
+        offset,
+        length: Math.min(count * BLOCK, size - offset),
+      });
       times.addBucketRead(Date.now() - missed);
       if (bytes === undefined) throw new Error(`missing catalog file ${path}`);
       const kept = cache.put(
@@ -357,11 +365,12 @@ export function bucketBlocks(
       if (!keeping) running.delete(url);
     }
   };
-  return (path, index, size) => {
-    const url = `https://catalog-blocks.invalid/${path}?block=${index}`;
+  return (path, index, size, count) => {
+    const run = count === 1 ? "" : `&count=${count}`;
+    const url = `https://catalog-blocks.invalid/${path}?block=${index}${run}`;
     const shared = running.get(url);
     if (shared !== undefined) return shared;
-    const started = read(url, path, index, size);
+    const started = read(url, path, index, size, count);
     running.set(url, started);
     return started;
   };

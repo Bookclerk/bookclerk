@@ -113,8 +113,8 @@ async function vectorsUnder(head: string) {
   );
   const live = manifest?.models[EMBED_MODEL];
   assert.ok(live);
-  const readBlock: BlockReader = async (path, index, size) =>
-    (await store.get(path, { offset: index * 65_536, length: size })) ?? new Uint8Array();
+  const readBlock: BlockReader = async (path, index, _size, count) =>
+    (await store.get(path, { offset: index * 65_536, length: count * 65_536 })) ?? new Uint8Array();
   assert.ok(blockFile("x", 1, readBlock));
   const prefix = Number.parseInt(keyOf(head).slice(0, 5), 16);
   const found = await lookupVectors([prefix], live, readBlock, new FooterCache());

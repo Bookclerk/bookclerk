@@ -235,10 +235,10 @@ function live(store: MemoryStore): Manifest {
  * @returns The reader.
  */
 function blocks(store: MemoryStore): BlockReader {
-  return async (path, index) => {
+  return async (path, index, _size, count) => {
     const bytes = store.objects.get(path);
     assert.ok(bytes, path);
-    return bytes.slice(index * 65_536, (index + 1) * 65_536);
+    return bytes.slice(index * 65_536, (index + count) * 65_536);
   };
 }
 

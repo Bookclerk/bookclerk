@@ -150,10 +150,10 @@ let objects: Map<string, Uint8Array>;
 let bucket: CatalogBucket;
 
 /** Reads blocks from the bucket's objects. */
-const readBlock: BlockReader = async (path, index) => {
+const readBlock: BlockReader = async (path, index, _size, count) => {
   const bytes = objects.get(path);
   if (bytes === undefined) throw new Error(`missing ${path}`);
-  return bytes.subarray(index * BLOCK, (index + 1) * BLOCK);
+  return bytes.subarray(index * BLOCK, (index + count) * BLOCK);
 };
 
 /**

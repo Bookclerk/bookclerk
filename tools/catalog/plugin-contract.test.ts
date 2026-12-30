@@ -270,10 +270,10 @@ async function publish(): Promise<Published> {
     deps: {
       bucket: memoryBucket(objects),
       readRange: memoryRanges(),
-      readBlock: (path, index) => {
+      readBlock: (path, index, _size, count) => {
         const bytes = objects.get(path);
         assert.ok(bytes !== undefined, `missing ${path}`);
-        return Promise.resolve(bytes.subarray(index * BLOCK, (index + 1) * BLOCK));
+        return Promise.resolve(bytes.subarray(index * BLOCK, (index + count) * BLOCK));
       },
       now: () => NOW,
     },
