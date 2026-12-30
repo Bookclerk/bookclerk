@@ -2650,6 +2650,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
               min_gap_seconds: 120,
               downloads_last_day: 0,
             },
+            permissions: [],
           },
         ],
       },
