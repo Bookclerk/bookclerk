@@ -9,13 +9,8 @@ import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloud
 
 import type { CatalogBucket } from "./bucket.ts";
 import { CLAIMS_MANIFEST_KEY, parseClaimManifest } from "./claim-files.ts";
-import {
-  embedChanges,
-  EMBED_MODEL,
-  unembedded,
-  type EmbedSummary,
-  type TextVectorsService,
-} from "./embed-changes.ts";
+import { embedChanges, EMBED_MODEL, unembedded, type EmbedSummary } from "./embed-changes.ts";
+import type { TextVectorsService } from "./episode-embed.ts";
 import { importStore, STEP_CONFIG, type ImportEnv } from "./import-workflow.ts";
 import { LIBRIVOX_MANIFEST_KEY, parseLibrivoxManifest } from "./librivox-records.ts";
 import type { NameFile } from "./name-files.ts";

@@ -16,6 +16,7 @@
 // memory; embed-workflow.ts runs them as a Workflow.
 
 import { overlayRecords } from "./changes.ts";
+import type { TextVectorsService } from "./episode-embed.ts";
 import type { NameFile } from "./name-files.ts";
 import type { NameEntry } from "./name-runs.ts";
 import type { StepRunner, Store } from "./ol-import.ts";
@@ -57,22 +58,6 @@ export const BATCH_CHARS = 400_000;
 
 /** Calls to the model at one time. */
 const PARALLEL = 4;
-
-/** What the model's Worker answers (tools/search-words, TextVectors). */
-export type EmbedReply =
-  | {
-      readonly ok: true;
-      readonly model: string;
-      readonly revision: string;
-      readonly vectors: readonly Float32Array[];
-    }
-  | { readonly ok: false; readonly reason: string };
-
-/** The binding to the model's Worker. */
-export interface TextVectorsService {
-  /** The vectors of some texts, in their order. */
-  embed(texts: readonly string[]): Promise<EmbedReply>;
-}
 
 /** What a range's step did. */
 export interface RangeResult {

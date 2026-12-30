@@ -116,7 +116,7 @@ import {
 import type { TextVectorsService } from "./episode-embed.ts";
 import type { PodcastNotices } from "./podcast-notices.ts";
 import { importEnabled } from "./import-switch.ts";
-import type { TextVectorsService } from "./embed-changes.ts";
+import type { TextVectorsService } from "./episode-embed.ts";
 import { startEmbedding, type EmbedParams } from "./embed-workflow.ts";
 import { startOpenLibrary, type ImportStarter } from "./ol-schedule.ts";
 import {

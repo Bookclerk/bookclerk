@@ -12,10 +12,9 @@ import {
   EMBED_MODEL,
   embedRange,
   publishVectors,
-  type EmbedReply,
-  type TextVectorsService,
 } from "./embed-changes.ts";
 import { runEmbedding, startEmbedding, type EmbedParams } from "./embed-workflow.ts";
+import type { TextVectorsService } from "./episode-embed.ts";
 import { INDEX_SHARDS } from "./identifiers.ts";
 import { formatId } from "./ids.ts";
 import { RECORD_LAYOUT, writeNameFile } from "./name-files.ts";
@@ -40,6 +39,9 @@ import {
 import { scheduleEmbedding } from "./worker.ts";
 
 const DIMS = 16;
+
+/** What the model's Worker answers. */
+type EmbedReply = Awaited<ReturnType<TextVectorsService["embed"]>>;
 
 /** A work's key from its first bytes. */
 const keyOf = (head: string): string => head.padEnd(32, "0");
