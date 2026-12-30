@@ -90,11 +90,31 @@ const MESSAGE: NotificationMessage = {
   sensitive: false,
 };
 
+/** A send without a look; a webhook has no use for one. */
+const NO_THEME: NotifySendParams["theme"] = {
+  revision: "",
+  name: "",
+  page: "",
+  card: "",
+  panel: "",
+  text: "",
+  mutedText: "",
+  accent: "",
+  line: "",
+  buttonBackground: "",
+  buttonText: "",
+  headingFont: "",
+  bodyFont: "",
+  cornerRadiusPx: 0,
+  logo: { png: new Uint8Array(), width: 0, height: 0, alt: "" },
+};
+
 /** Params for a channel send. */
 const SEND: NotifySendParams = {
   message: MESSAGE,
   destination: { kind: "channel", destinationId: "d1", addressJson: "" },
   recipients: [],
+  theme: NO_THEME,
 };
 
 /**
@@ -177,6 +197,7 @@ test("a personal send posts to the patron's own webhook", async () => {
       message: MESSAGE,
       destination: { kind: "personal", destinationId: "p1", addressJson },
       recipients: [],
+      theme: NO_THEME,
     });
   await send(JSON.stringify({ webhook_url: own }));
   assert.match(seen[0]?.url ?? "", /webhooks\/100000000000000007\//);

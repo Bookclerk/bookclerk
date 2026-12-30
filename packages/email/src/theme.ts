@@ -1,37 +1,79 @@
 /**
- * Bookclerk's mail theme: colours and type from the website's and web app's
- * palette (`tools/site/src/site.css`, `ui/src/index.css`). A library index
- * card on paper, ink text, a brick rule across the card's top and the
- * site's ink primary button. Fonts are stacks every mail client has; no web
- * font is fetched.
+ * The look of Bookclerk's mail. The library chooses a theme and the host
+ * hands its email colours, fonts and logo to the notifier with each message;
+ * without one, mail uses the classic look: a library index card on paper,
+ * ink text, a brick rule across the card's top and an ink button. Fonts are
+ * stacks a mail client already has; no web font is fetched.
+ *
+ * Every value goes into inline styles, never into a style sheet or a CSS
+ * variable, which mail clients drop.
  *
  * @module
  */
 
-/** Brand colours. */
-export const palette = {
-  /** Page background (`--paper`). */
-  paper: "#fbf7ee",
-  /** Card background (`--index-card`). */
-  card: "#fffdf7",
-  /** Introduction panel (`--parchment`). */
-  parchment: "#f3e5c6",
-  /** Body text and the button's fill (`--ink`); paper on ink is 13:1. */
-  ink: "#0b3553",
-  /** Secondary text on paper, 7:1. */
-  muted: "#4a5d6b",
-  /** The card's top rule (`--brick`). */
-  brick: "#c84a34",
-  /** Hairlines (`--fold`). */
-  line: "#e7d3ac",
-} as const;
+import { CLASSIC } from "./classic.generated.ts";
 
-/** The serif the website sets headings in (Literata), then serifs every mail client has. */
-export const SERIF_STACK = "Literata, Georgia, 'Times New Roman', serif";
+/** A theme's logo, drawn in place of the mark and the name. */
+export interface EmailLogo {
+  /** Width in pixels as drawn. */
+  readonly width: number;
+  /** Height in pixels as drawn. */
+  readonly height: number;
+  /** What it says. */
+  readonly alt: string;
+}
 
-/** The website's body face (Source Sans 3), then sans-serifs every mail client has. */
-export const FONT_STACK =
-  "'Source Sans 3', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+/** The values the layout is drawn with. Colours are `#rrggbb`. */
+export interface EmailTheme {
+  /** Behind everything. */
+  readonly page: string;
+  /** Behind the message. */
+  readonly card: string;
+  /** Behind the introduction. */
+  readonly panel: string;
+  /** Body text and headings. */
+  readonly text: string;
+  /** Secondary text and the footer. */
+  readonly mutedText: string;
+  /** The rule across the card's top. */
+  readonly accent: string;
+  /** Hairlines between fields. */
+  readonly line: string;
+  /** The button's fill. */
+  readonly buttonBackground: string;
+  /** The button's label. */
+  readonly buttonText: string;
+  /** `font-family` of headings. */
+  readonly headingFont: string;
+  /** `font-family` of everything else. */
+  readonly bodyFont: string;
+  /** Corner radius of cards and buttons, in pixels. */
+  readonly cornerRadiusPx: number;
+  /** The logo; the Bookclerk mark and name when absent. */
+  readonly logo?: EmailLogo | undefined;
+}
+
+/** Bookclerk's own look, used when the host names no theme. */
+export const CLASSIC_THEME: EmailTheme = CLASSIC;
+
+/** Height the header draws the mark or a theme's logo at, in pixels. */
+export const LOGO_HEIGHT = 30;
+
+/** Width of the largest logo the header has room for, in pixels. */
+const LOGO_MAX_WIDTH = 240;
+
+/**
+ * The size a logo is drawn at: {@link LOGO_HEIGHT} high, or lower when it
+ * would be too wide for the header.
+ *
+ * @param width - The image's width in pixels.
+ * @param height - The image's height in pixels.
+ * @returns The drawn size, in whole pixels.
+ */
+export function logoSize(width: number, height: number): { width: number; height: number } {
+  const scale = Math.min(LOGO_HEIGHT / height, LOGO_MAX_WIDTH / width);
+  return { width: Math.round(width * scale), height: Math.round(height * scale) };
+}
 
 /** Width of the message column, in pixels. */
 export const CONTENT_WIDTH = 560;

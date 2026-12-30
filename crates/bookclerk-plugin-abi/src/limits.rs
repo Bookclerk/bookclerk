@@ -239,6 +239,9 @@ pub const MAX_NOTIFICATION_FIELD_BYTES: u32 = crate::plugin_capnp::MAX_NOTIFICAT
 /// Longest notifier destination address document, in UTF-8 bytes.
 pub const MAX_NOTIFIER_ADDRESS_BYTES: u32 = crate::plugin_capnp::MAX_NOTIFIER_ADDRESS_BYTES;
 
+/// Largest `MessageThemeLogo.png`, in bytes.
+pub const MAX_MESSAGE_THEME_LOGO_BYTES: u32 = crate::plugin_capnp::MAX_MESSAGE_THEME_LOGO_BYTES;
+
 /// Most recipients one `Notifier.send` answers, and most recipient keys
 /// [`crate::NotifySendParams::recipients`] names.
 pub const MAX_NOTIFY_RECIPIENTS: u32 = crate::plugin_capnp::MAX_NOTIFY_RECIPIENTS;

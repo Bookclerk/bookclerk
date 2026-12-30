@@ -361,6 +361,12 @@ impl Installer {
                 "archive missing plugin.toml after extract",
             ));
         }
+        if artifact.executable.is_empty() {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(CatalogError::message(
+                "a theme is installed into the library, not into a plugin folder",
+            ));
+        }
         let exe = safe_join(&plugin_src, Path::new(&artifact.executable))?;
         if !exe.is_file() {
             let _ = fs::remove_dir_all(&staging);

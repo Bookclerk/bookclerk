@@ -8033,6 +8033,7 @@ test_visible_mod! {
     mod follow_request;
     mod follows;
     mod cdm_consent;
+    mod themes;
     mod library_stats;
     mod link_codes;
     mod listening;

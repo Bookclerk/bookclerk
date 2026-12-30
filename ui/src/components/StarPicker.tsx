@@ -35,7 +35,7 @@ export function StarPicker({ label, value, disabled, onChange }: StarPickerProps
             aria-pressed={current === n || current === n - 0.5}
             aria-label={next == null ? `Clear ${label} rating` : `${label}: ${next} of 5`}
             onClick={() => onChange(next)}
-            className="inline-flex h-10 w-9 items-center justify-center rounded text-ink/70 hover:text-teal-text focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-50"
+            className="inline-flex h-10 w-9 items-center justify-center rounded-sm text-ink/70 hover:text-teal-text focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-50"
           >
             {fill === "half" ? (
               <StarHalf className="h-6 w-6 stroke-[2.25] fill-teal text-teal-text" />

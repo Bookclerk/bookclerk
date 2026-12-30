@@ -201,6 +201,18 @@ pub fn package_plugin(plugin_dir: &Path, out_dir: &Path) -> Result<PathBuf> {
             // module at runtime.
             format!("bookclerk-plugin-{id}-{version}-workerd")
         }
+        PluginRuntimeKind::Data => {
+            for file in crate::check::packaged_theme(&root, &manifest)?.files {
+                let source = require_existing_source_under(&root, Path::new(&file))?;
+                let dest = join_relative_under(&staging, Path::new(&file))?;
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent).map_err(SdkError::from)?;
+                }
+                std::fs::copy(&source, &dest).map_err(SdkError::from)?;
+            }
+            // Nothing in it depends on the computer it runs on.
+            format!("bookclerk-plugin-{id}-{version}-any")
+        }
     };
 
     let archive_name = format!("{archive_stem}.tar.gz");
