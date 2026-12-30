@@ -13,6 +13,9 @@ CREATE TABLE clubs (
   vote INTEGER NOT NULL DEFAULT 0,
   -- When the newest vote started, Unix ms.
   voted_at INTEGER NOT NULL DEFAULT 0,
+  -- A random name of the newest vote's start, which tells two starts in one
+  -- moment apart; null before the first.
+  started_by TEXT,
   -- The channel and message of the newest poll; null when unknown.
   poll_channel TEXT,
   poll_message TEXT,

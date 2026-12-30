@@ -286,16 +286,18 @@ export class Clubs {
   async startVote(guild: string, ids: readonly number[]): Promise<Vote | undefined> {
     const chosen = "id IN (SELECT value FROM json_each(?2))";
     const now = this.#now();
+    const start = crypto.randomUUID();
     const [started, books] = await this.#db.batch([
       this.#db
         .prepare(
           `UPDATE clubs
-           SET voting = 1, vote = vote + 1, voted_at = ?4, poll_channel = NULL, poll_message = NULL
+           SET voting = 1, vote = vote + 1, voted_at = ?4, started_by = ?6,
+             poll_channel = NULL, poll_message = NULL
            WHERE guild_id = ?1 AND (voting = 0 OR (poll_message IS NULL AND voted_at <= ?5))
              AND (SELECT COUNT(*) FROM nominations WHERE guild_id = ?1 AND ${chosen}) = ?3
            RETURNING vote`,
         )
-        .bind(guild, JSON.stringify(ids), ids.length, now, now - START_MS),
+        .bind(guild, JSON.stringify(ids), ids.length, now, now - START_MS, start),
       // Only when the statement before started this vote.
       this.#db
         .prepare(
@@ -304,11 +306,10 @@ export class Clubs {
            WHERE guild_id = ?1
              AND (SELECT COUNT(*) FROM nominations WHERE guild_id = ?1 AND ${chosen}) = ?3
              AND EXISTS (SELECT 1 FROM clubs
-                         WHERE guild_id = ?1 AND voting = 1 AND poll_message IS NULL
-                           AND voted_at = ?4)
+                         WHERE guild_id = ?1 AND started_by = ?4)
            RETURNING id, title, authors, in_poll`,
         )
-        .bind(guild, JSON.stringify(ids), ids.length, now),
+        .bind(guild, JSON.stringify(ids), ids.length, start),
     ]);
     const number = (started?.results[0] as { vote: number } | undefined)?.vote;
     if (number === undefined) return undefined;

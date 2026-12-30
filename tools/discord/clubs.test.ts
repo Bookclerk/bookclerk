@@ -577,6 +577,17 @@ describe("a vote", () => {
     await clubs.setPoll(ID.guild, 2, place);
     assert.deepEqual((await clubs.round(ID.guild)).poll, place);
   });
+
+  it("keeps its books when another manager starts one in the same moment", async () => {
+    await fill(3);
+    const position = await offset();
+    now = Date.now();
+    const first = await clubs.startVote(ID.guild, [position(1), position(2)]);
+    assert.equal(first?.books.length, 2);
+    assert.equal(await clubs.startVote(ID.guild, [position(2), position(3)]), undefined);
+    assert.equal(await clubs.pick(ID.guild, position(3)), undefined);
+    assert.equal((await clubs.pick(ID.guild, position(1)))?.title, "Book 1");
+  });
 });
 
 describe("picking", () => {
