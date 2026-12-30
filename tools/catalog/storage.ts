@@ -259,6 +259,46 @@ export function blockFile(path: string, size: number, readBlock: BlockReader): A
 export type Defer = (work: Promise<unknown>) => void;
 
 /**
+ * How long a request's file reads took. Sums are of reads that ran side by
+ * side, so they may pass the request's own time.
+ */
+export class ReadTimes {
+  /** Blocks the cache held, and the milliseconds its answers took, misses included. */
+  readonly cache = { count: 0, ms: 0 };
+  /** Blocks read from the bucket, and their milliseconds. */
+  readonly bucket = { count: 0, ms: 0 };
+  /** The slowest bucket read, in milliseconds. */
+  slowest = 0;
+
+  /**
+   * Counts one bucket read.
+   *
+   * @param ms - How long it took.
+   */
+  addBucketRead(ms: number): void {
+    this.bucket.count++;
+    this.bucket.ms += ms;
+    this.slowest = Math.max(this.slowest, ms);
+  }
+
+  /**
+   * The times as a Server-Timing header.
+   *
+   * @param total - The whole request's milliseconds.
+   * @returns The header's value.
+   */
+  header(total: number): string {
+    const { cache, bucket, slowest } = this;
+    return [
+      `total;dur=${total}`,
+      `cache;dur=${cache.ms};desc="${cache.count}"`,
+      `bucket;dur=${bucket.ms};desc="${bucket.count}"`,
+      `slowest;dur=${slowest}`,
+    ].join(", ");
+  }
+}
+
+/**
  * A block reader backed by the catalog bucket and Cloudflare's cache.
  * Files under a generation never change, so blocks are cached for a year.
  * Reads of one block share one bucket read until the cache holds it, which
@@ -269,9 +309,15 @@ export type Defer = (work: Promise<unknown>) => void;
  * @param cache - The cache to keep blocks in (`caches.default`).
  * @param defer - Finishes writing to the cache after the answer; left out,
  *   a read waits for the write.
+ * @param times - Counts the reads and how long they took.
  * @returns The reader.
  */
-export function bucketBlocks(bucket: CatalogBucket, cache: Cache, defer?: Defer): BlockReader {
+export function bucketBlocks(
+  bucket: CatalogBucket,
+  cache: Cache,
+  defer?: Defer,
+  times: ReadTimes = new ReadTimes(),
+): BlockReader {
   const running = new Map<string, Promise<Uint8Array>>();
   const read = async (
     url: string,
@@ -281,10 +327,18 @@ export function bucketBlocks(bucket: CatalogBucket, cache: Cache, defer?: Defer)
   ): Promise<Uint8Array> => {
     let keeping = false;
     try {
+      const asked = Date.now();
       const hit = await cache.match(url);
-      if (hit !== undefined) return new Uint8Array(await hit.arrayBuffer());
+      const held = hit === undefined ? undefined : new Uint8Array(await hit.arrayBuffer());
+      const missed = Date.now();
+      times.cache.ms += missed - asked;
+      if (held !== undefined) {
+        times.cache.count++;
+        return held;
+      }
       const offset = index * BLOCK;
       const bytes = await bucket.get(path, { offset, length: Math.min(BLOCK, size - offset) });
+      times.addBucketRead(Date.now() - missed);
       if (bytes === undefined) throw new Error(`missing catalog file ${path}`);
       const kept = cache.put(
         url,

@@ -130,6 +130,13 @@ a request crosses the distance once instead of on every read, and the
 block cache, kept per data centre, is then shared by all callers.
 Parsed footers stay in an isolate's memory up to about 32 MB.
 
+B2 answers 503 when the server a file is on is busy, and wants the call
+made again. So a call that fails for a moment is repeated up to three times,
+after about 0.1, 0.4 and 1.2 seconds. An answer that read blocks carries a
+`Server-Timing` header: how many blocks the cache held and how many came
+from B2, how long both took together, and the slowest read from B2. It
+names no file.
+
 B2 does not accept conditional writes, so the one
 write that must succeed only once, an import's claim on a generation
 name, goes through a Durable Object (`CatalogClaims`) that serializes

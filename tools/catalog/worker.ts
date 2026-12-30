@@ -161,6 +161,7 @@ import {
   parseManifest,
   bucketBlocks,
   bucketRanges,
+  ReadTimes,
   type BlockReader,
   type Manifest,
   manifestVersion,
@@ -1717,17 +1718,18 @@ let deployed: { settings: string; bucket: CatalogBucket } | undefined;
  * @param env - Bindings.
  * @param ctx - The request's context, which lets a block be written to the
  *   cache after the answer.
+ * @param times - Counts the block reads and how long they took.
  * @returns The dependencies.
  * @throws Error naming a missing or malformed bucket setting.
  */
-function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">): Deps {
+function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, times?: ReadTimes): Deps {
   const config = bucketConfig(env);
   const settings = JSON.stringify([config.bucket, config.keyId, config.key]);
   if (deployed?.settings !== settings) deployed = { settings, bucket: b2Bucket(config) };
   const { bucket } = deployed;
   return {
     bucket,
-    readBlock: bucketBlocks(bucket, caches.default, (work) => ctx.waitUntil(work)),
+    readBlock: bucketBlocks(bucket, caches.default, (work) => ctx.waitUntil(work), times),
     readRange: bucketRanges(bucket, caches.default),
     now: () => Math.floor(Date.now() / 1000),
   };
@@ -1899,8 +1901,14 @@ export async function runCleanup(
 }
 
 export default {
-  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    return handle(request, env, () => deployedDeps(env, ctx));
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const times = new ReadTimes();
+    const start = Date.now();
+    const response = await handle(request, env, () => deployedDeps(env, ctx, times));
+    // What a slow answer waited for shows in the answer, not in a log.
+    if (times.cache.count + times.bucket.count > 0)
+      response.headers.set("server-timing", times.header(Date.now() - start));
+    return response;
   },
   // The import's cron fires every four months and starts a run only when
   // SCHEDULED_IMPORTS names the source; the object ignores a start while a
