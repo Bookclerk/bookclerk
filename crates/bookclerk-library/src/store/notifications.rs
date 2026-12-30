@@ -630,7 +630,7 @@ impl LibraryStore {
     /// # Arguments
     ///
     /// * `new` - The notice, already rendered, with its patron and group key.
-    /// * `told` - The price of every work it names or counts, at most
+    /// * `told` - The price of every book it names or counts, at most
     ///   [`MAX_TOLD_PRICES`](super::price_watch::MAX_TOLD_PRICES): they are
     ///   written in one batch.
     /// * `quiet` - How long an earlier notice of the group keeps it quiet.

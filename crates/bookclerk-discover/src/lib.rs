@@ -128,7 +128,7 @@ pub use precompute::{
     STORE_CALL_MAX_AGE, STORE_CALL_TIMEOUT, STORE_FETCH_DEADLINE,
 };
 pub use price_drops::{
-    price_drops, CardDrop, CardPrices, DropReason, PriceDrop, PricedCard, UsualPrice,
+    price_drops, CardDrop, CardPrices, DropReason, PriceDrop, PricedCard, PricedProduct,
 };
 pub use price_history::{price_history, PriceHistory, PricePeriod, StorePriceHistory};
 pub use price_watch::{
@@ -140,7 +140,7 @@ pub use purchase::{
     parse_money_label_to_cents, purchase_hints_for, resolve_purchase_hints,
     resolve_purchase_hints_batch, retain_card_recording, retain_card_recordings,
     seed_purchase_hint, PurchaseHint, PurchaseHintsQuery, PurchaseHintsResponse, StoreWait,
-    BATCH_DEADLINE, BREAKER_OPEN_FOR, BREAKER_TRIP_TIMEOUTS, FIRST_PRICES_WAIT,
+    WatchedWork, BATCH_DEADLINE, BREAKER_OPEN_FOR, BREAKER_TRIP_TIMEOUTS, FIRST_PRICES_WAIT,
     RATE_LIMIT_FIRST_PAUSE, RATE_LIMIT_MAX_PAUSE,
 };
 pub use recommend::{

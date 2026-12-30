@@ -3304,28 +3304,25 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         PRIMARY KEY (notification_type, plugin_instance_id)
     )",
     ),
-    // The last lower price a patron was told of, per recording and currency
-    // (docs/adr/store-prices.md), so a sale is told once. `edition_id` is
-    // empty for a book watched in any recording, `plugin_key` is the store
-    // that asked the price, `target_cents` the price the patron waited for
-    // when that was why, and `ended_at` when that store was next seen to ask
-    // its usual price.
+    // The last lower price a patron was told of, per store product and
+    // currency (docs/adr/store-prices.md), so a sale is told once. The
+    // product is named as `store_listings` does, without a reference: a
+    // listing the pool dropped and found again has the same sale.
+    // `target_cents` is the price the patron waited for when that was why,
+    // and `ended_at` when the store was next seen to ask its usual price.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS price_alerts (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
-        edition_id TEXT NOT NULL DEFAULT '',
-        currency TEXT NOT NULL,
         plugin_key TEXT NOT NULL,
+        marketplace TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        currency TEXT NOT NULL,
         price_cents INTEGER NOT NULL,
         target_cents INTEGER,
         alerted_at TEXT NOT NULL,
         ended_at TEXT,
-        PRIMARY KEY (user_id, work_id, edition_id, currency)
+        PRIMARY KEY (user_id, plugin_key, marketplace, product_id, currency)
     )",
-    ),
-    MigrationOp::Schema(
-        r"CREATE INDEX IF NOT EXISTS idx_price_alerts_work ON price_alerts(work_id)",
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_price_alerts_alerted ON price_alerts(alerted_at)",

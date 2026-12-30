@@ -614,11 +614,14 @@ The job:
    patron with news, at most 30 books in one.
 
 `price_watches` holds when a store was last asked about a book, whether it
-sells it and the product it named, for 30 days. A wish that names no product at
-a store is priced by that product, so one made before any store sold the book
-is told of too. `price_alerts` holds the last price each patron was told of per
-recording and currency, for a year, with the store that asked it, the price the
-patron waited for and whether that store's sale is over.
+sells it and the product it named, for 30 days. That product says which
+recording a wish without a product at the store is for, so one made before any
+store sold the book is told of too. A wish that names only a title is for any
+recording of its work: the listings of all of them count, and a store's search
+results are compared with the work. Another wish's are compared with its
+edition. `price_alerts` holds the last price each patron was told of per
+store product and currency, for a year, with the price the patron waited for
+and whether the store's sale is over.
 
 `GET /api/wishlist` reads the same comparison for the caller's wishes and
 answers `sale` on each wish whose book is on sale. It asks no store.

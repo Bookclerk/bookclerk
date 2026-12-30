@@ -144,31 +144,46 @@ fn a_price_that_held_for_a_month_is_the_usual_one() {
 }
 
 /// A store names its regular price once, beside everyone's price; it counts
-/// for a member, who pays another.
+/// for a member, who may pay another, when their price is part of the sale.
 #[test]
 fn a_member_s_price_is_judged_by_the_regular_price_too() {
-    let mut everyone = usd(2, 0, 500);
-    everyone.regular_price_cents = Some(2_000);
-    let member = |from, until| PriceStretch {
+    let named = |stretch: PriceStretch, regular| PriceStretch {
+        regular_price_cents: Some(regular),
+        ..stretch
+    };
+    let member = |from, until, cents| PriceStretch {
         audience: OfferAudience::Member,
-        ..usd(from, until, 400)
+        ..usd(from, until, cents)
     };
-    let read = |own: PriceStretch, everyone: &PriceStretch| {
-        judged(&with_regular_prices(
-            vec![own],
-            std::slice::from_ref(everyone),
-        ))
+    let read = |own: &[PriceStretch], everyone: &[PriceStretch]| {
+        judged(&with_regular_prices(own.to_vec(), everyone))
     };
-    assert_eq!(
-        read(member(2, 0), &everyone),
-        Some((400, Some(2_000), Some(DropReason::Lower)))
-    );
+    let sale = named(usd(2, 0, 500), 2_000);
+    let lower = |cents| Some((cents, Some(2_000), Some(DropReason::Lower)));
+    let unknown = |cents| Some((cents, None, None));
+    // Members pay the sale price too.
+    let one = std::slice::from_ref(&sale);
+    assert_eq!(read(&[member(2, 0, 500)], one), lower(500));
+    // They pay less, and nothing says since when.
+    assert_eq!(read(&[member(2, 0, 400)], one), unknown(400));
     // One from another time, or in another currency, says nothing.
-    let mut old = everyone.clone();
+    let mut old = sale.clone();
     old.last_seen_at = now() - Duration::days(1);
-    assert_eq!(read(member(1, 0), &old), Some((400, None, None)));
-    everyone.currency = Some("EUR".into());
-    assert_eq!(read(member(2, 0), &everyone), Some((400, None, None)));
+    assert_eq!(read(&[member(1, 0, 500)], &[old]), unknown(500));
+    let euros = named(held(2, 0, 500, "EUR"), 2_000);
+    assert_eq!(read(&[member(2, 0, 500)], &[euros]), unknown(500));
+
+    // The store asked everyone more before the sale. A member's price that
+    // changed with it is part of it, also a month later; one that is as it
+    // was is what a member always pays.
+    let long = [usd(90, 41, 2_000), named(usd(40, 0, 500), 2_000)];
+    let changed = [member(90, 41, 1_400), member(40, 0, 400)];
+    assert_eq!(read(&changed, &long), lower(400));
+    let split = [member(90, 41, 1_400), member(40, 0, 1_400)];
+    assert_eq!(read(&split, &long), unknown(1_400), "as it was");
+    // One that changed during the sale is no part of it either.
+    let later = [member(90, 21, 1_400), member(20, 0, 1_450)];
+    assert_eq!(read(&later, &long), Some((1_450, Some(1_400), None)));
 }
 
 /// Stored prices of one book at two stores, read as one patron's.
@@ -184,12 +199,12 @@ async fn stored_prices_tell_the_best_drop_once_per_currency() {
             registry.register(source);
         }
     }
-    let at = |store: usize| UsualPrice {
-        plugin_key: registry
-            .get(["drop-a", "drop-b"][store])
-            .unwrap()
-            .plugin_key()
-            .to_string(),
+    let at = |store: usize| PricedProduct {
+        product: {
+            let id = ["drop-a", "drop-b"][store];
+            let key = registry.get(id).unwrap().plugin_key().to_string();
+            ListedProduct::new(key, "us", format!("{id}-1"))
+        },
         currency: "USD".into(),
     };
     let mut ids = Vec::new();
@@ -239,6 +254,7 @@ async fn stored_prices_tell_the_best_drop_once_per_currency() {
     let card = |since_hours: i64| PricedCard {
         key: "sunlit".into(),
         query: query.clone(),
+        work: None,
         since: now - Duration::hours(since_hours),
         target: None,
     };
@@ -252,7 +268,8 @@ async fn stored_prices_tell_the_best_drop_once_per_currency() {
         }
     };
     use OfferAudience::{Member, NonMember};
-    assert_eq!(read(vec![card(0)]).await, CardPrices::default());
+    let nothing = read(vec![card(0)]).await;
+    assert!(nothing.lower.is_empty() && nothing.at_usual.is_empty());
 
     // Both stores ask their usual price.
     quote(0, NonMember, 1_499, 72, None).await;
@@ -268,17 +285,21 @@ async fn stored_prices_tell_the_best_drop_once_per_currency() {
     let dearer = read(vec![card(100)]).await;
     assert!(dearer.drops.is_empty());
     assert_eq!(dearer.at_usual, [at(1)], "the sale goes on");
+    assert_eq!(dearer.lower, [at(0)]);
+    let both = [at(0).product, at(1).product];
+    assert_eq!(dearer.listings, BTreeSet::from(both));
 
     let ends = DateTime::from_timestamp((now + Duration::days(2)).timestamp(), 0);
     quote(0, NonMember, 499, 3, ends).await;
     let on_sale = read(vec![card(100)]).await;
     assert_eq!(on_sale.at_usual, [at(1)]);
+    assert_eq!(on_sale.lower, [at(0)]);
     let [told] = on_sale.drops.as_slice() else {
         panic!("one drop: {on_sale:?}");
     };
     assert!(told.is_news);
     assert_eq!(told.drop.source, "drop-a");
-    assert_eq!(told.drop.product_id, "drop-a-1");
+    assert_eq!(told.drop.product.product_id, "drop-a-1");
     assert_eq!(told.drop.reason, DropReason::Lower);
     assert_eq!(told.drop.price_label, "$4.99");
     assert_eq!(told.drop.usual_label.as_deref(), Some("$14.99"));

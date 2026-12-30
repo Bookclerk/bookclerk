@@ -18,8 +18,8 @@ use bookclerk_source::SourceRegistry;
 
 use crate::error::Result;
 use crate::purchase::{
-    names_product_at, query_region, store_breaker_open, stored_card, watch_store, PurchaseHint,
-    PurchaseHintsQuery,
+    product_at, query_region, store_breaker_open, stored_card, watch_store, PurchaseHint,
+    PurchaseHintsQuery, WatchedWork,
 };
 use crate::stored_prices::StoredPrices;
 use crate::wish_pool::{pool_wish_editions, MAX_WISH_EDITIONS};
@@ -50,6 +50,11 @@ pub struct WatchCard {
     pub key: String,
     /// The book, as for a price lookup.
     pub query: PurchaseHintsQuery,
+    /// What the library knows the book as: its listings count beside those of
+    /// the products it names, and a store's search results are compared with
+    /// it. `None` when only a product or an identifier says which recording
+    /// it is.
+    pub work: Option<WatchedWork>,
     /// How often a store that sells it is asked.
     pub every: Duration,
 }
@@ -159,10 +164,20 @@ pub async fn due_cards(
     Ok(false)
 }
 
-/// The stored prices of watched books, each given as its key and query. A
-/// book that names no product at a store has the one the store named when it
-/// was asked ([`LibraryStore::watched_products`]), so a book that no store
-/// sold when it was wished for is priced once one does.
+/// A watched book as [`watched_prices`] reads it.
+pub(crate) struct WatchedBook<'a> {
+    /// [`WatchCard::key`].
+    pub key: &'a str,
+    /// The book, as for a price lookup.
+    pub query: &'a PurchaseHintsQuery,
+    /// [`WatchCard::work`].
+    pub work: Option<&'a WatchedWork>,
+}
+
+/// The stored prices of watched books. A
+/// product a store named when it was asked about the book
+/// ([`LibraryStore::watched_products`]) also says which recording it is, so a
+/// book that no store sold when it was wished for is priced once one does.
 ///
 /// # Errors
 ///
@@ -170,34 +185,35 @@ pub async fn due_cards(
 pub(crate) async fn watched_prices(
     registry: &SourceRegistry,
     library: &LibraryStore,
-    books: Vec<(&str, &PurchaseHintsQuery)>,
+    books: Vec<WatchedBook<'_>>,
 ) -> Result<StoredPrices> {
     let keys: Vec<String> = books
         .iter()
-        .map(|(key, _)| *key)
+        .map(|book| book.key)
         .collect::<BTreeSet<_>>()
         .into_iter()
         .map(str::to_owned)
         .collect();
     let found = library.watched_products(&keys).await?;
+    let known: Vec<(String, Option<String>)> = books
+        .iter()
+        .filter_map(|book| book.work)
+        .map(|work| (work.work_id.clone(), work.edition_id.clone()))
+        .collect();
+    // One answer per book that has a work, in their order.
+    let mut recordings = library.watched_recordings(&known).await?.into_iter();
     let cards = books
         .into_iter()
-        .map(|(key, query)| {
+        .map(|WatchedBook { key, query, work }| {
             let region = query_region(query);
             let mut card = stored_card(registry, query, &region);
-            let named: BTreeSet<String> = card
-                .products
-                .iter()
-                .map(|product| product.plugin_key.clone())
+            card.found = found
+                .get(key)
+                .into_iter()
+                .flatten()
+                .map(|(store, product)| ListedProduct::new(store.clone(), &region, product))
                 .collect();
-            card.products.extend(
-                found
-                    .get(key)
-                    .into_iter()
-                    .flatten()
-                    .filter(|(store, _)| !named.contains(store))
-                    .map(|(store, product)| ListedProduct::new(store.clone(), &region, product)),
-            );
+            card.recordings = work.and_then(|_| recordings.next()).unwrap_or_default();
             card
         })
         .enumerate()
@@ -276,7 +292,11 @@ pub async fn watch_prices<'a>(
 ) -> Result<WatchReport> {
     let books = cards
         .iter()
-        .map(|card| (card.key.as_str(), &card.query))
+        .map(|card| WatchedBook {
+            key: &card.key,
+            query: &card.query,
+            work: card.work.as_ref(),
+        })
         .collect();
     let stored = watched_prices(registry, library, books).await?;
     let passes = stores(registry).into_iter().map(|source| {
@@ -304,7 +324,10 @@ pub async fn watch_prices<'a>(
                     break;
                 }
                 asked += chunk.len();
-                let queries = chunk.iter().map(|card| card.query.clone()).collect();
+                let queries = chunk
+                    .iter()
+                    .map(|card| (card.query.clone(), card.work.clone()))
+                    .collect();
                 let mut sold: BTreeMap<usize, bool> = BTreeMap::new();
                 let mut named: BTreeMap<usize, String> = BTreeMap::new();
                 let mut found = Vec::new();
@@ -313,8 +336,16 @@ pub async fn watch_prices<'a>(
                     let Some((card, hint)) = chunk.get(answer.card).zip(answer.hint) else {
                         continue;
                     };
-                    if !names_product_at(&card.query, source.id()) {
+                    let asked = product_at(&card.query, source.id());
+                    // Also for a book that names the product itself: another
+                    // patron's wish for the same recording may not. A product
+                    // the store names in its place may be another recording.
+                    if asked.as_ref().is_none_or(|asked| {
+                        asked.trim().eq_ignore_ascii_case(hint.product_id.trim())
+                    }) {
                         named.insert(answer.card, hint.product_id.clone());
+                    }
+                    if asked.is_none() {
                         found.push((query_region(&card.query), hint));
                     }
                 }

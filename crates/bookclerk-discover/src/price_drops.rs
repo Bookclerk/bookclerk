@@ -10,14 +10,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Duration, Utc};
 
 use bookclerk_library::{
-    LibraryStore, ListingOffer, OfferAudience, PriceStretch, PricedListingRow, SAME_QUOTE_LAG,
+    LibraryStore, ListedProduct, ListingOffer, OfferAudience, PriceStretch, PricedListingRow,
+    SAME_QUOTE_LAG,
 };
 use bookclerk_source::{minor_digits, money_label, SourceRegistry};
 
 use crate::error::Result;
 use crate::price_history::member_stretches;
-use crate::price_watch::watched_prices;
-use crate::purchase::{preferred_source_set, source_is_preferred, PurchaseHintsQuery};
+use crate::price_watch::{watched_prices, WatchedBook};
+use crate::purchase::{preferred_source_set, source_is_preferred, PurchaseHintsQuery, WatchedWork};
 use crate::stored_prices::{is_current, named_offer, price_paid, OFFER_MAX_AGE};
 
 /// How far back a store's usual price is looked for, before the sale began.
@@ -36,6 +37,9 @@ pub struct PricedCard {
     /// The book, with the stores the patron has an account at in
     /// `preferred_sources`: only there a member's price is theirs.
     pub query: PurchaseHintsQuery,
+    /// What the library knows the book as
+    /// ([`WatchCard::work`](crate::WatchCard::work)).
+    pub work: Option<WatchedWork>,
     /// Only a price that began after this is news: before it, the patron
     /// saw the price when they wished for the book.
     pub since: DateTime<Utc>,
@@ -59,10 +63,8 @@ pub enum DropReason {
 pub struct PriceDrop {
     /// Storefront id.
     pub source: String,
-    /// The store's PluginKey.
-    pub plugin_key: String,
-    /// The store's product.
-    pub product_id: String,
+    /// The product that costs it, and its store.
+    pub product: ListedProduct,
     /// The store's page of it.
     pub url: Option<String>,
     /// Why it is worth telling.
@@ -87,15 +89,20 @@ pub struct CardPrices {
     /// The best lower price, in each currency the book has one in. It holds
     /// also when the price is no news to the patron any more.
     pub drops: Vec<CardDrop>,
-    /// The stores that ask what they usually do.
-    pub at_usual: Vec<UsualPrice>,
+    /// The listings with a lower price, also those that are not the best.
+    pub lower: Vec<PricedProduct>,
+    /// The listings whose store asks what it usually does.
+    pub at_usual: Vec<PricedProduct>,
+    /// Every listing of the book's recordings, also at stores that are not
+    /// deployed here: a sale the patron was told of may be one of them.
+    pub listings: BTreeSet<ListedProduct>,
 }
 
-/// One entry of [`CardPrices::at_usual`].
+/// A store's product and the currency it has a price in.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct UsualPrice {
-    /// The store's PluginKey.
-    pub plugin_key: String,
+pub struct PricedProduct {
+    /// The product, and its store.
+    pub product: ListedProduct,
     /// ISO 4217 currency code of its price.
     pub currency: String,
 }
@@ -209,7 +216,16 @@ impl Quote {
     }
 }
 
-/// One store's quote, and the listing it is of.
+/// The product `listing` is of.
+fn product_of(listing: &PricedListingRow) -> ListedProduct {
+    ListedProduct::new(
+        &listing.plugin_key,
+        &listing.marketplace,
+        &listing.product_id,
+    )
+}
+
+/// One listing's quote.
 struct StoreQuote<'a> {
     /// Storefront id.
     source: &'a str,
@@ -227,30 +243,66 @@ fn named_offers(listing: &PricedListingRow) -> Vec<&ListingOffer> {
         .collect()
 }
 
+/// When the price of `stretches[at]` began: the start of the first of the
+/// stretches before it that name the same price, one after the other.
+fn began(stretches: &[&PriceStretch], at: usize) -> Option<DateTime<Utc>> {
+    let last = stretches.get(at)?;
+    stretches
+        .get(..=at)?
+        .iter()
+        .rev()
+        .take_while(|s| s.price_cents == last.price_cents && s.currency == last.currency)
+        .last()
+        .map(|s| s.first_seen_at)
+}
+
 /// `member` (an account holder's prices) with the regular price the store
 /// named in the same quote: it stands on everyone's price in `all`, also
 /// when a member pays another.
+///
+/// It says what a member usually pays only when their price is part of the
+/// sale: it is everyone's sale price, or it changed when the sale began. A
+/// member price from before the sale is the store's standing one.
 fn with_regular_prices(mut member: Vec<PriceStretch>, all: &[PriceStretch]) -> Vec<PriceStretch> {
-    for own in &mut member {
-        if own.regular_price_cents.is_none() {
-            own.regular_price_cents = all
-                .iter()
-                .rev()
-                .filter(|s| s.audience == OfferAudience::NonMember && s.currency == own.currency)
-                .find(|s| {
-                    s.first_seen_at <= own.last_seen_at + SAME_QUOTE_LAG
-                        && own.last_seen_at <= s.last_seen_at + SAME_QUOTE_LAG
-                })
-                .and_then(|s| s.regular_price_cents);
-        }
+    let everyone: Vec<&PriceStretch> = all
+        .iter()
+        .filter(|s| s.audience == OfferAudience::NonMember && s.price_cents.is_some())
+        .collect();
+    let regular_of = |at: usize, own: &PriceStretch| {
+        let stood: Vec<&PriceStretch> = member.iter().collect();
+        let sale = everyone.iter().rposition(|s| {
+            s.currency == own.currency
+                && s.first_seen_at <= own.last_seen_at + SAME_QUOTE_LAG
+                && own.last_seen_at <= s.last_seen_at + SAME_QUOTE_LAG
+        })?;
+        let named = everyone.get(sale)?;
+        let sale_began = began(&everyone, sale)?;
+        // Without an earlier price of the store's nothing says when the
+        // sale began, nor that the member price came with it.
+        let saw_it_begin = everyone
+            .first()
+            .is_some_and(|first| first.first_seen_at < sale_began);
+        let own_began = began(&stood, at)?;
+        let came_with_it = saw_it_begin && (own_began - sale_began).abs() <= SAME_QUOTE_LAG;
+        (own.price_cents == named.price_cents || came_with_it)
+            .then_some(named.regular_price_cents)
+            .flatten()
+    };
+    let regular: Vec<Option<i64>> = member
+        .iter()
+        .enumerate()
+        .map(|(at, own)| own.regular_price_cents.or_else(|| regular_of(at, own)))
+        .collect();
+    for (own, regular) in member.iter_mut().zip(regular) {
+        own.regular_price_cents = regular;
     }
     member
 }
 
 /// The best lower price among `quotes` of one card in one currency.
 ///
-/// It must beat every store that asks its usual price: a sale that is still
-/// dearer than the shop next door is no news. A price the patron waits for
+/// It must beat every listing whose store asks its usual price: a sale that
+/// is still dearer than the shop next door is no news. A price the patron waits for
 /// needs to beat none.
 fn best_drop(quotes: &[&StoreQuote<'_>], card: &PricedCard) -> Option<CardDrop> {
     let reason_of = |q: &StoreQuote<'_>| q.quote.reason(card.target.as_ref());
@@ -273,8 +325,7 @@ fn best_drop(quotes: &[&StoreQuote<'_>], card: &PricedCard) -> Option<CardDrop> 
         is_news: is_target || quote.began_at > card.since,
         drop: PriceDrop {
             source: best.source.to_string(),
-            plugin_key: best.listing.plugin_key.clone(),
-            product_id: best.listing.product_id.clone(),
+            product: product_of(best.listing),
             url: best.listing.url.clone(),
             reason,
             price_cents: quote.price_cents,
@@ -318,7 +369,11 @@ pub async fn price_drops(
 ) -> Result<Vec<CardPrices>> {
     let books = cards
         .iter()
-        .map(|card| (card.key.as_str(), &card.query))
+        .map(|card| WatchedBook {
+            key: &card.key,
+            query: &card.query,
+            work: card.work.as_ref(),
+        })
         .collect();
     let stored = watched_prices(registry, library, books).await?;
     let sources = registry.all();
@@ -328,28 +383,24 @@ pub async fn price_drops(
         // Two instances of one store share its listings.
         .filter(|source| seen.insert(source.plugin_key().to_string()))
         .collect();
-    // The listing that counts for each card at each store: the one the card
-    // names there, else the cheapest of its recording.
+    // The listings that count for each card at each store: the one the card
+    // names there, else every one of its recording.
     let mut listings: Vec<(usize, &str, bool, &PricedListingRow)> = Vec::new();
     for (index, card) in cards.iter().enumerate() {
         let preferred = preferred_source_set(&card.query.preferred_sources);
         for source in &sources {
             let as_member = source_is_preferred(source.id(), &preferred);
-            let cheapest = stored
+            let current = stored
                 .listings_at(index, source.plugin_key())
                 .filter(|row| {
                     // An old price, or one of a sale that is over, says
-                    // nothing about today, and must not hide a listing whose
-                    // price does.
+                    // nothing about today.
                     named_offers(row)
                         .into_iter()
                         .all(|offer| is_current(offer, OFFER_MAX_AGE, now))
                 })
-                .filter_map(|row| Some((price_paid(row, as_member)?, row)))
-                .min_by_key(|(price, _)| *price);
-            if let Some((_, row)) = cheapest {
-                listings.push((index, source.id(), as_member, row));
-            }
+                .filter(|row| price_paid(row, as_member).is_some());
+            listings.extend(current.map(|row| (index, source.id(), as_member, row)));
         }
     }
     let ids: Vec<String> = listings
@@ -384,24 +435,31 @@ pub async fn price_drops(
     Ok(cards
         .iter()
         .zip(&quotes)
-        .map(|(card, quotes)| {
+        .enumerate()
+        .map(|(index, (card, quotes))| {
             let currencies: BTreeSet<&str> =
                 quotes.iter().map(|q| q.quote.currency.as_str()).collect();
-            let mut out = CardPrices::default();
+            let mut out = CardPrices {
+                listings: stored.listings_of(index).iter().map(product_of).collect(),
+                ..CardPrices::default()
+            };
             for currency in currencies {
                 let here: Vec<&StoreQuote<'_>> = quotes
                     .iter()
                     .filter(|q| q.quote.currency == currency)
                     .collect();
                 out.drops.extend(best_drop(&here, card));
-                out.at_usual.extend(
-                    here.iter()
-                        .filter(|q| q.quote.reason(card.target.as_ref()).is_none())
-                        .map(|q| UsualPrice {
-                            plugin_key: q.listing.plugin_key.clone(),
-                            currency: currency.to_string(),
-                        }),
-                );
+                for q in here {
+                    let priced = PricedProduct {
+                        product: product_of(q.listing),
+                        currency: currency.to_string(),
+                    };
+                    if q.quote.reason(card.target.as_ref()).is_some() {
+                        out.lower.push(priced);
+                    } else {
+                        out.at_usual.push(priced);
+                    }
+                }
             }
             out
         })

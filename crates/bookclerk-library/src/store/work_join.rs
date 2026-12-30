@@ -84,7 +84,7 @@ const WORK_KINDS: [PersonKind; 6] = [
 /// The tables whose rows for the joined work go to the survivor, each with
 /// the other columns of its key: a row the survivor already has stays, and
 /// the joined work's twin is deleted with it.
-const KEYED_BY_WORK: [(&str, &[&str]); 11] = [
+const KEYED_BY_WORK: [(&str, &[&str]); 10] = [
     ("user_title_state", &["user_id"]),
     ("user_reviews", &["user_id"]),
     ("removed_reviews", &["user_id"]),
@@ -95,7 +95,6 @@ const KEYED_BY_WORK: [(&str, &[&str]); 11] = [
     ("discover_taste_exclusions", &["subject_key"]),
     ("person_held_works", &["user_id"]),
     ("person_notified_works", &["user_id"]),
-    ("price_alerts", &["user_id", "currency", "edition_id"]),
 ];
 
 /// The tables that only point at a work, each with the column that does.

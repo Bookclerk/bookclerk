@@ -3,7 +3,7 @@
 
 use sea_orm::entity::prelude::*;
 
-/// What one patron was last told about one recording's price
+/// What one patron was last told about the price of one store's product
 /// (`DeriveEntityModel`).
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "price_alerts")]
@@ -11,17 +11,18 @@ pub struct Model {
     /// The patron (`users.id`).
     #[sea_orm(primary_key, auto_increment = false)]
     pub user_id: i64,
-    /// The work on sale (`works.id`).
+    /// PluginKey of the store that asked the price.
     #[sea_orm(primary_key, auto_increment = false)]
-    pub work_id: String,
-    /// The recording it was watched in (`editions.id`); empty for any.
+    pub plugin_key: String,
+    /// The marketplace it was asked in, as in `store_listings`.
     #[sea_orm(primary_key, auto_increment = false)]
-    pub edition_id: String,
+    pub marketplace: String,
+    /// The store's product, as in `store_listings`.
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub product_id: String,
     /// ISO 4217 code of the price.
     #[sea_orm(primary_key, auto_increment = false)]
     pub currency: String,
-    /// PluginKey of the store that asked the price.
-    pub plugin_key: String,
     /// The price told, in minor units of [`Self::currency`].
     pub price_cents: i64,
     /// The price the patron waited for, in the same units, when that was why

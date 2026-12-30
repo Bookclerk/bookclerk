@@ -27,6 +27,9 @@ struct Shop {
     cents: i64,
     /// The product it names for a book it is asked about without one.
     finds: Option<&'static str>,
+    /// Whether it answers a title search with the records it found, as most
+    /// stores do, rather than with one pick.
+    lists: bool,
 }
 
 #[async_trait::async_trait]
@@ -99,6 +102,35 @@ impl ContentSource for Shop {
         }))
     }
 
+    async fn purchase_hint_answers(
+        &self,
+        opts: &[PurchaseHintOpts],
+    ) -> bookclerk_source::Result<Vec<bookclerk_source::PricedAnswer>> {
+        let mut answers = Vec::new();
+        for (opts, hint) in opts.iter().zip(self.purchase_hints(opts).await?) {
+            let mut answer = bookclerk_source::PricedAnswer::from(hint);
+            if let Some(hint) = answer.hint.clone().filter(|_| self.lists) {
+                let title = opts.title.clone().unwrap_or_default();
+                let author = opts.authors.as_deref().unwrap_or_default();
+                let role = bookclerk_source::records::CreditRole::Author;
+                let record = bookclerk_source::CatalogHit {
+                    product_id: hint.product_id.clone(),
+                    title,
+                    work_kind: bookclerk_source::records::WorkKind::Book,
+                    expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+                    media_kind: bookclerk_source::records::MediaKind::Audio,
+                    credits: bookclerk_source::records::credit(author, role)
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                };
+                answer.records = vec![bookclerk_source::PricedListing { record, hint }];
+            }
+            answers.push(answer);
+        }
+        Ok(answers)
+    }
+
     async fn purchase_hint(
         &self,
         opts: &PurchaseHintOpts,
@@ -135,12 +167,17 @@ struct World {
 impl World {
     /// A library whose store `shop` asks `cents` for everything.
     async fn new(shop: &'static str, cents: i64) -> Self {
-        Self::finding(shop, cents, None).await
+        Self::finding(shop, cents, None, false).await
     }
 
     /// [`Self::new`], whose store names `finds` for a book it is asked about
-    /// without a product.
-    async fn finding(shop: &'static str, cents: i64, finds: Option<&'static str>) -> Self {
+    /// without a product; with `lists`, among the records of a title search.
+    async fn finding(
+        shop: &'static str,
+        cents: i64,
+        finds: Option<&'static str>,
+        lists: bool,
+    ) -> Self {
         let files = tempfile::tempdir().unwrap();
         let (state, library) = crate::node_api::tests::test_state(&files).await;
         let asked = Arc::<Mutex<Vec<String>>>::default();
@@ -150,6 +187,7 @@ impl World {
             asked: asked.clone(),
             cents,
             finds,
+            lists,
         }));
         *state.sources.write().await = registry;
         Self {
@@ -387,12 +425,10 @@ async fn a_wished_book_on_sale_is_told_once() {
     assert_eq!(world.told(patron).await.len(), 2);
     world.priced("A1", 1_499).await;
     assert_eq!(world.told(patron).await.len(), 2);
-    let alerts = world.library.price_alerts(patron, &[work]).await.unwrap();
+    let listed = BTreeSet::from([ListedProduct::new("watchshop-a", "us", "A1")]);
+    let alerts = world.library.price_alerts(patron, &listed).await.unwrap();
     assert_eq!(alerts.len(), 1);
-    assert!(alerts
-        .values()
-        .flatten()
-        .all(|alert| alert.ended_at.is_some()));
+    assert!(alerts[0].ended_at.is_some());
     world.priced("A1", 199).await;
     assert_eq!(world.told(patron).await.len(), 2);
 }
@@ -476,9 +512,19 @@ async fn a_price_waited_for_after_a_cheaper_sale_is_told() {
 
 /// A book no store sold when it was wished for is priced, and told of, once
 /// a store names a product for it.
+///
+/// A store that lists what a title search found is no different: the wish's
+/// own work says which of the records is the book.
 #[tokio::test]
 async fn a_book_a_store_began_to_sell_is_told() {
-    let world = World::finding("watchshop-h", 499, Some("H1")).await;
+    for (shop, lists) in [("watchshop-h", false), ("watchshop-j", true)] {
+        began_to_sell(shop, lists).await;
+    }
+}
+
+/// [`a_book_a_store_began_to_sell_is_told`] at one store.
+async fn began_to_sell(shop: &'static str, lists: bool) {
+    let world = World::finding(shop, 499, Some("H1"), lists).await;
     let (patron, identity) = world.patron("Reader").await;
     let wish = world
         .library
@@ -501,9 +547,25 @@ async fn a_book_a_store_began_to_sell_is_told() {
         .await
         .unwrap();
     world.wait_for(&wish, 500).await;
+    // A page of cards that asked first could not tell which record it is, and
+    // that answer is not the wish's.
+    let registry = world.state.sources.read().await.clone();
+    let page = PurchaseHintsQuery {
+        title: "Book H1".into(),
+        authors: Some("Ann".into()),
+        ..PurchaseHintsQuery::default()
+    };
+    let wait = bookclerk_discover::StoreWait::AllStores;
+    let shown =
+        bookclerk_discover::resolve_purchase_hints(&registry, Some(&world.library), &page, wait)
+            .await
+            .unwrap();
+    assert_eq!(shown.hints.is_empty(), lists, "{shop}");
     let told = world.told(patron).await;
-    assert_eq!(titles(&told), ["At your price: Book H1"]);
-    assert_eq!(*world.asked.lock().unwrap(), ["H1"]);
+    assert_eq!(titles(&told), ["At your price: Book H1"], "{shop}");
+    // The page listed the record with its price, which is of the wish's work.
+    let asked = world.asked.lock().unwrap().len();
+    assert_eq!(asked, if lists { 1 } else { 2 }, "{shop}");
     // The Wishlist shows it too.
     let wishes = world.library.list_wishlist(Some(identity)).await.unwrap();
     let sales = wish_sales(&world.state, &world.library, &wishes, &[])
@@ -512,32 +574,43 @@ async fn a_book_a_store_began_to_sell_is_told() {
     assert_eq!(sales[&wish.uuid].price_cents, 499);
 }
 
-/// Two wishes for one recording wait for one price, so neither is told
-/// because the other was.
-#[test]
-fn wishes_for_one_recording_share_the_price_waited_for() {
-    let waiting = |edition, price_cents, currency: &str| {
-        let mut book = recording(edition);
-        let currency = currency.into();
-        book.card.target = Some(TargetPrice {
-            price_cents,
-            currency,
-        });
-        book
+/// What a wish says about which recording it is for.
+#[tokio::test]
+async fn a_wish_is_known_as_what_it_names() {
+    let world = World::new("watchshop-k", 499).await;
+    let work = world.listed("K1", "Ann").await;
+    let (_, identity) = world.patron("Reader").await;
+    world.wish(Some(identity), "K1", &work).await;
+    let wishes = world.library.list_wishlist(Some(identity)).await.unwrap();
+    let named = &wishes[0];
+    let known = |edition: Option<&str>| {
+        Some(WatchedWork {
+            work_id: work.clone(),
+            edition_id: edition.map(str::to_owned),
+        })
     };
-    let mut books = [
-        waiting(None, 500, "USD"),
-        waiting(None, 600, "USD"),
-        waiting(None, 900, "EUR"),
-        waiting(Some("drama"), 700, "USD"),
-        recording(None),
-    ];
-    share_targets(&mut books);
-    let cents: Vec<Option<i64>> = books
-        .iter()
-        .map(|book| book.card.target.as_ref().map(|t| t.price_cents))
-        .collect();
-    assert_eq!(cents, [Some(600), Some(600), Some(900), Some(700), None]);
+    assert_eq!(known_as(named), None, "its product says it");
+    let placed = TitleRequestRecord {
+        edition_id: Some("e".into()),
+        ..named.clone()
+    };
+    assert_eq!(known_as(&placed), known(Some("e")));
+    let titled = TitleRequestRecord {
+        sources: Vec::new(),
+        ..placed.clone()
+    };
+    assert_eq!(known_as(&titled), known(None), "any recording");
+    let coded = TitleRequestRecord {
+        isbn: Some("9780441478125".into()),
+        ..titled.clone()
+    };
+    assert_eq!(known_as(&coded), known(Some("e")));
+    let unplaced = TitleRequestRecord {
+        edition_id: None,
+        named_as: serde_json::from_value(serde_json::json!([{ "asin": "B00EMMA123" }])).unwrap(),
+        ..titled
+    };
+    assert_eq!(known_as(&unplaced), None, "nobody knows which yet");
 }
 
 /// Two patrons wish for two recordings nobody placed yet: each is priced.
@@ -649,10 +722,10 @@ fn book(work: &str) -> Book {
     Book {
         from: Watched::Wish,
         work_id: work.into(),
-        edition_id: None,
         title: format!("Book {work}"),
         card: PricedCard {
             key: work.into(),
+            work: None,
             query: PurchaseHintsQuery::default(),
             since: Utc::now(),
             target: None,
@@ -660,12 +733,16 @@ fn book(work: &str) -> Book {
     }
 }
 
+/// The product `id` at Audible.
+fn product(id: &str) -> ListedProduct {
+    ListedProduct::new("audible-key", "us", id)
+}
+
 /// A price of `cents` at Audible, usually $14.99.
 fn price(cents: i64) -> PriceDrop {
     PriceDrop {
         source: "audible".into(),
-        plugin_key: "audible-key".into(),
-        product_id: "p".into(),
+        product: product("p"),
         url: None,
         reason: if cents == 0 {
             DropReason::Free
@@ -723,12 +800,12 @@ fn many_books_at_once_make_one_notice() {
     assert!(recommendation_notice(&[], 7).is_none());
 }
 
-/// What a patron was told of the work `w`: `cents` at Audible, `days` ago.
-fn alert(edition: Option<&str>, cents: i64, days: i64, ended: bool) -> PriceAlert {
+/// What a patron was told of the product `id`: `cents`, `days` ago.
+fn alert(id: &str, cents: i64, days: i64, ended: bool) -> PriceAlert {
     let at = Utc::now() - chrono::Duration::days(days);
     PriceAlert {
-        edition_id: edition.map(str::to_owned),
-        plugin_key: "audible-key".into(),
+        product: product(id),
+        currency: "USD".into(),
         price_cents: cents,
         target_cents: None,
         alerted_at: at,
@@ -736,123 +813,175 @@ fn alert(edition: Option<&str>, cents: i64, days: i64, ended: bool) -> PriceAler
     }
 }
 
-/// The work `w` watched in the recording `edition`.
-fn recording(edition: Option<&str>) -> Book {
-    Book {
-        edition_id: edition.map(str::to_owned),
-        ..book("w")
+/// What a patron was told of `id` because they waited for `target`.
+fn awaited(id: &str, cents: i64, target: i64) -> PriceAlert {
+    PriceAlert {
+        target_cents: Some(target),
+        ..alert(id, cents, 1, false)
     }
 }
 
-/// Prices of a book: those at Audible that are lower, with whether each is
-/// news, or its usual one there.
-fn prices(drops: &[(i64, bool)], at_usual: bool) -> CardPrices {
+/// A book of the recording that `ids` list, whose first one is at a lower
+/// price of `cents`, or at its usual one without.
+fn asks(ids: &[&str], cents: Option<i64>) -> CardPrices {
+    let first = PricedProduct {
+        product: product(ids[0]),
+        currency: "USD".into(),
+    };
     CardPrices {
-        drops: drops
-            .iter()
-            .map(|(cents, is_news)| bookclerk_discover::CardDrop {
-                drop: price(*cents),
-                is_news: *is_news,
-            })
-            .collect(),
-        at_usual: at_usual
-            .then(|| UsualPrice {
-                plugin_key: "audible-key".into(),
-                currency: "USD".into(),
+        drops: cents
+            .map(|cents| bookclerk_discover::CardDrop {
+                drop: PriceDrop {
+                    product: first.product.clone(),
+                    ..price(cents)
+                },
+                is_news: true,
             })
             .into_iter()
             .collect(),
+        lower: cents.map(|_| first.clone()).into_iter().collect(),
+        at_usual: cents.is_none().then_some(first).into_iter().collect(),
+        listings: ids.iter().map(|id| product(id)).collect(),
     }
 }
 
-/// The prices told of `books`, and the recordings whose sale is over, for a
-/// patron who was told `alerts` of the work `w` before.
-fn judged(
-    books: &[Book],
-    prices: Vec<CardPrices>,
-    alerts: Vec<PriceAlert>,
-) -> (Vec<i64>, Vec<Option<String>>) {
-    let alerts = HashMap::from([(("w".to_owned(), "USD".to_owned()), alerts)]);
-    let (news, over) = news(books, prices, &alerts, Utc::now());
+/// [`asks`] for a book the patron waits for at `target`, which it meets.
+fn meets(ids: &[&str], cents: i64) -> CardPrices {
+    let mut prices = asks(ids, Some(cents));
+    prices.drops[0].drop.reason = DropReason::Target;
+    prices
+}
+
+/// A book the patron waits for at `target` cents.
+fn waiting(target: i64) -> Book {
+    let mut book = book("w");
+    book.card.target = Some(TargetPrice {
+        price_cents: target,
+        currency: "USD".into(),
+    });
+    book
+}
+
+/// The products told of, each with its price and the one waited for, and
+/// the products whose sale is over, for a patron who was told `alerts`.
+type Judged = (Vec<(String, i64, Option<i64>)>, Vec<String>);
+
+/// What [`news`] makes of `books`.
+fn judged(books: Vec<(Book, CardPrices)>, alerts: &[PriceAlert]) -> Judged {
+    let (books, prices): (Vec<Book>, Vec<CardPrices>) = books.into_iter().unzip();
+    let (news, over) = news(&books, prices, alerts, Utc::now());
+    let told = news.iter().map(News::told);
     (
-        news.iter().map(|n| n.price.price_cents).collect(),
-        over.into_iter().map(|ended| ended.edition_id).collect(),
+        told.map(|t| (t.product.product_id, t.price_cents, t.target_cents))
+            .collect(),
+        over.into_iter().map(|o| o.product.product_id).collect(),
     )
+}
+
+/// [`judged`], when the patron has one book: whether it is told.
+fn is_told(book: Book, prices: CardPrices, alerts: &[PriceAlert]) -> bool {
+    !judged(vec![(book, prices)], alerts).0.is_empty()
 }
 
 #[test]
 fn a_sale_is_news_once() {
-    let books = [book("w"), book("w")];
-    let both = || vec![prices(&[(500, true)], false), prices(&[(400, true)], false)];
-    let told = |alerts| judged(&books, both(), alerts).0;
-    assert_eq!(told(vec![]), [400], "one book, at its lowest price");
-    assert!(told(vec![alert(None, 400, 1, false)]).is_empty());
-    assert_eq!(told(vec![alert(None, 401, 1, false)]), [400]);
+    let told = |alerts: &[PriceAlert]| is_told(book("w"), asks(&["p"], Some(400)), alerts);
+    assert!(told(&[]));
+    assert!(!told(&[alert("p", 400, 1, false)]));
+    assert!(told(&[alert("p", 401, 1, false)]), "lower still");
     // A sale that ended is news again after a week.
-    assert!(told(vec![alert(None, 400, 6, true)]).is_empty());
-    assert_eq!(told(vec![alert(None, 400, 7, true)]), [400]);
+    assert!(!told(&[alert("p", 400, 6, true)]));
+    assert!(told(&[alert("p", 400, 7, true)]));
+    // Unless it is another store's, which began before that one ended.
+    let mut other = alert("q", 400, 8, true);
+    other.ended_at = Some(Utc::now());
+    let both = asks(&["p", "q"], Some(400));
+    assert!(!is_told(book("w"), both, &[other]), "it ran all along");
     // One nobody saw end is, after a month, when another price began since.
-    assert!(told(vec![alert(None, 299, 29, false)]).is_empty());
-    assert_eq!(told(vec![alert(None, 299, 30, false)]), [400]);
-    let mut same = both();
-    for prices in &mut same {
-        prices.drops[0].drop.began_at = Utc::now() - chrono::Duration::days(40);
-    }
-    let told = judged(&books, same, vec![alert(None, 400, 31, false)]);
-    assert!(told.0.is_empty(), "the sale they were told of goes on");
+    assert!(!told(&[alert("p", 299, 29, false)]));
+    assert!(told(&[alert("p", 299, 30, false)]));
+    let mut same = asks(&["p"], Some(400));
+    same.drops[0].drop.began_at = Utc::now() - chrono::Duration::days(40);
+    let goes_on = is_told(book("w"), same, &[alert("p", 400, 31, false)]);
+    assert!(!goes_on, "the sale they were told of");
+    let mut euros = alert("p", 400, 1, false);
+    euros.currency = "EUR".into();
+    assert!(told(&[euros]), "another currency says nothing");
+}
+
+/// What was told of one listing counts for every other of the recording, so
+/// the next shop with the same price is no news.
+#[test]
+fn a_recording_is_told_once_whichever_store_has_the_sale() {
+    let told = |alerts: &[PriceAlert]| is_told(book("w"), asks(&["p", "q"], Some(400)), alerts);
+    assert!(!told(&[alert("q", 400, 1, false)]));
+    assert!(told(&[alert("q", 500, 1, false)]));
+    assert!(
+        told(&[alert("other", 100, 1, false)]),
+        "another recording hides no sale"
+    );
+    // The newest of several is not what counts: any that says it is enough.
+    let both = [alert("p", 400, 3, false), alert("q", 900, 1, false)];
+    assert!(!told(&both));
+}
+
+/// Two wishes of one patron for one recording make one notice, and nothing
+/// about it is told again the next day.
+#[test]
+fn wishes_for_one_recording_are_told_once() {
+    let two = || {
+        vec![
+            (book("w"), asks(&["p", "q"], Some(499))),
+            (waiting(500), meets(&["p", "q"], 499)),
+            (waiting(600), meets(&["q", "p"], 499)),
+        ]
+    };
+    let (told, _) = judged(two(), &[]);
+    assert_eq!(told, [("q".to_owned(), 499, Some(600))]);
+    let after = judged(two(), &[awaited("q", 499, 600)]);
+    assert_eq!(after, (vec![], vec![]));
+    // The lowest price goes first.
+    let lowest = vec![
+        (book("w"), asks(&["p", "q"], Some(500))),
+        (book("w"), asks(&["q", "p"], Some(400))),
+    ];
+    assert_eq!(judged(lowest, &[]).0, [("q".to_owned(), 400, None)]);
+    // Two recordings of a work are two, in the order of the books.
+    let recordings = || {
+        vec![
+            (book("w"), asks(&["drama"], Some(899))),
+            (book("w"), asks(&["plain"], Some(299))),
+        ]
+    };
+    let told: Vec<i64> = judged(recordings(), &[]).0.iter().map(|t| t.1).collect();
+    assert_eq!(told, [899, 299]);
+    let both = [alert("plain", 299, 1, false), alert("drama", 899, 1, false)];
+    assert!(judged(recordings(), &both).0.is_empty());
+}
+
+#[test]
+fn a_price_waited_for_is_told_once() {
+    let told = |alerts: &[PriceAlert]| is_told(waiting(800), meets(&["p"], 700), alerts);
+    assert!(told(&[]));
+    assert!(told(&[alert("p", 299, 1, false)]), "told of a sale before");
+    assert!(!told(&[awaited("p", 700, 800)]));
+    assert!(!told(&[awaited("p", 700, 900)]), "the target was changed");
+    assert!(
+        told(&[awaited("p", 499, 500)]),
+        "they waited for less than this then"
+    );
 }
 
 #[test]
 fn a_sale_is_over_when_its_own_store_asks_the_usual_price() {
-    let two = [book("w"), book("w")];
-    let one_on_sale = vec![prices(&[], true), prices(&[(400, true)], false)];
-    let last = vec![alert(None, 400, 1, false)];
-    assert!(judged(&two, one_on_sale, last).1.is_empty());
-    let one = [book("w")];
-    let over = |last| judged(&one, vec![prices(&[], true)], vec![last]).1;
-    assert_eq!(over(alert(None, 400, 1, false)), [None]);
-    assert!(over(alert(None, 400, 1, true)).is_empty(), "already");
-    // Another store's usual price ends nothing: this node may not have the
-    // store that has the sale.
-    let elsewhere = PriceAlert {
-        plugin_key: "libro-key".into(),
-        ..alert(None, 400, 1, false)
-    };
-    assert!(over(elsewhere).is_empty());
-}
-
-/// A cheap recording the patron knows the price of hides no sale of another
-/// one, and each keeps what was told of it.
-#[test]
-fn each_recording_of_a_work_has_its_own_news() {
-    let books = [recording(Some("plain")), recording(Some("drama"))];
-    let seen = || {
-        vec![
-            prices(&[(500, false)], false),
-            prices(&[(800, true)], false),
-        ]
-    };
-    assert_eq!(judged(&books, seen(), vec![]).0, [800]);
-    let cheap = || vec![alert(Some("plain"), 500, 1, false)];
-    assert_eq!(judged(&books, seen(), cheap()).0, [800]);
-    let both = || {
-        let mut told = cheap();
-        told.push(alert(Some("drama"), 800, 1, false));
-        told
-    };
-    assert!(judged(&books, seen(), both()).0.is_empty());
-    let one_over = vec![prices(&[], true), prices(&[(800, true)], false)];
-    assert_eq!(
-        judged(&books, one_over, both()),
-        (vec![], vec![Some("plain".into())])
-    );
-    // Told before the recording was known: not told again.
-    let early = vec![alert(None, 800, 1, false)];
-    assert!(judged(&books[1..], seen().split_off(1), early).0.is_empty());
-    // A book watched in any recording goes by the last one told, and ends
-    // no other recording's sale.
-    let any = [recording(None)];
-    let told = judged(&any, vec![prices(&[(800, true)], false)], both()).0;
-    assert!(told.is_empty());
-    assert!(judged(&any, vec![prices(&[], true)], both()).1.is_empty());
+    let over = |books, alerts: &[PriceAlert]| judged(books, alerts).1;
+    let usual = |id: &str| (book("w"), asks(&[id], None));
+    let last = [alert("p", 400, 1, false)];
+    assert_eq!(over(vec![usual("p")], &last), ["p"]);
+    assert!(over(vec![usual("q")], &last).is_empty(), "another listing");
+    let ended = [alert("p", 400, 1, true)];
+    assert!(over(vec![usual("p")], &ended).is_empty(), "already");
+    // It is a sale still for the wish that waits for more.
+    let one_waits = vec![usual("p"), (waiting(500), meets(&["p"], 400))];
+    assert!(over(one_waits, &last).is_empty());
 }

@@ -1,14 +1,16 @@
 //! Watched prices, what patrons were told of them and the prices wishes wait
 //! for, under every database profile.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use bookclerk_plugin_abi::{NotificationAlertAction, NotificationAudience, NotificationSeverity};
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 
+use super::catalog_listings::ListedProduct;
 use super::notifications::NotifyQueueLimits;
 use super::price_watch::{
-    EndedPrice, ToldPrice, WatchedAnswer, MAX_TOLD_PRICES, PRICE_ALERT_DAYS, PRICE_WATCH_DAYS,
+    EndedPrice, PriceAlert, ToldPrice, WatchedAnswer, MAX_TOLD_PRICES, PRICE_ALERT_DAYS,
+    PRICE_WATCH_DAYS,
 };
 use super::retention::RecordPruneStep;
 use super::LibraryStore;
@@ -38,24 +40,6 @@ async fn member(store: &LibraryStore, name: &str) -> i64 {
     user.unwrap().id
 }
 
-/// A work with this id.
-async fn work(store: &LibraryStore, id: &str) {
-    use crate::entities::works;
-    use sea_orm::{ActiveModelTrait, ActiveValue::Set};
-    let at = now().to_rfc3339();
-    works::ActiveModel {
-        id: Set(id.into()),
-        kind: Set("book".into()),
-        title: Set(id.into()),
-        created_at: Set(at.clone()),
-        updated_at: Set(at),
-        ..Default::default()
-    }
-    .insert(store.db())
-    .await
-    .unwrap();
-}
-
 /// A price notice to `patron` in `group`.
 fn notice(patron: Option<i64>, group: &str) -> NewNotification {
     NewNotification {
@@ -74,13 +58,16 @@ fn notice(patron: Option<i64>, group: &str) -> NewNotification {
     }
 }
 
-/// `cents` US dollar cents for `work`.
-fn told(work: &str, cents: i64) -> ToldPrice {
+/// The product `id` at `store`.
+fn product(store: &str, id: &str) -> ListedProduct {
+    ListedProduct::new(store, "us", id)
+}
+
+/// `cents` US dollar cents for Libro.fm's product `id`.
+fn told(id: &str, cents: i64) -> ToldPrice {
     ToldPrice {
-        work_id: work.into(),
-        edition_id: None,
+        product: product("libro", id),
         currency: "USD".into(),
-        plugin_key: "libro".into(),
         price_cents: cents,
         target_cents: None,
     }
@@ -95,13 +82,11 @@ fn said(card: &str, sold: Option<bool>, product: Option<&str>) -> WatchedAnswer 
     }
 }
 
-/// The price of `work` at `store`, over.
-fn over(work: &str, currency: &str, store: &str) -> EndedPrice {
+/// The price of `store`'s product `id`, over.
+fn over(id: &str, currency: &str, store: &str) -> EndedPrice {
     EndedPrice {
-        work_id: work.into(),
-        edition_id: None,
+        product: product(store, id),
         currency: currency.into(),
-        plugin_key: store.into(),
     }
 }
 
@@ -177,12 +162,14 @@ async fn a_price_notice_keeps_what_it_told_under_every_profile() {
         let store = memory(profile).await.into_store();
         let patron = member(&store, "reader").await;
         let other = member(&store, "other").await;
-        for id in ["emma", "dune"] {
-            work(&store, id).await;
-        }
-        let works = vec!["emma".to_owned(), "dune".to_owned()];
+        let books = BTreeSet::from([product("libro", "emma"), product("libro", "dune")]);
         let day = Duration::hours(24);
-        let key = |work: &str| (work.to_owned(), "USD".to_owned());
+        // What they were told of one of Libro.fm's products, in dollars.
+        let of = |kept: &[PriceAlert], id: &str| {
+            let is_it = |a: &&PriceAlert| a.product.product_id == id && a.currency == "USD";
+            let alert = kept.iter().find(is_it).unwrap();
+            (alert.price_cents, alert.target_cents, alert.ended_at)
+        };
 
         let nobody = notice(None, "a");
         let wrong = store.route_price_alert(&nobody, &[], day, LIMITS);
@@ -194,12 +181,11 @@ async fn a_price_notice_keeps_what_it_told_under_every_profile() {
         let new = notice(Some(patron), "a");
         let routed = store.route_price_alert(&new, &both, day, LIMITS).await;
         assert!(routed.unwrap().is_some(), "{name}");
-        let kept = store.price_alerts(patron, &works).await.unwrap();
+        let kept = store.price_alerts(patron, &books).await.unwrap();
         assert_eq!(kept.len(), 2, "{name}");
-        assert_eq!(kept[&key("emma")][0].price_cents, 499, "{name}");
-        assert_eq!(kept[&key("emma")][0].ended_at, None, "{name}");
-        let theirs = store.price_alerts(other, &works).await.unwrap();
-        assert_eq!(theirs, HashMap::new(), "{name}: each patron's own");
+        assert_eq!(of(&kept, "emma"), (499, None, None), "{name}");
+        let theirs = store.price_alerts(other, &books).await.unwrap();
+        assert_eq!(theirs, [], "{name}: each patron's own");
 
         let most = |more| vec![told("emma", 1); MAX_TOLD_PRICES + more];
         let many = notice(Some(patron), "many");
@@ -218,8 +204,8 @@ async fn a_price_notice_keeps_what_it_told_under_every_profile() {
         let lower = [told("emma", 299)];
         let routed = store.route_price_alert(&new, &lower, day, LIMITS).await;
         assert!(routed.unwrap().is_none(), "{name}");
-        let kept = store.price_alerts(patron, &works).await.unwrap();
-        assert_eq!(kept[&key("emma")][0].price_cents, 499, "{name}: still");
+        let kept = store.price_alerts(patron, &books).await.unwrap();
+        assert_eq!(of(&kept, "emma"), (499, None, None), "{name}: still");
 
         // A sale that ended, and the next one.
         let at = now();
@@ -232,46 +218,39 @@ async fn a_price_notice_keeps_what_it_told_under_every_profile() {
         store.end_price_alerts(patron, &ended, at).await.unwrap();
         let later = at + Duration::hours(1);
         store.end_price_alerts(patron, &ended, later).await.unwrap();
-        let kept = store.price_alerts(patron, &works).await.unwrap();
-        assert_eq!(
-            kept[&key("emma")][0].ended_at,
-            Some(at),
-            "{name}: when first"
-        );
-        assert_eq!(kept[&key("dune")][0].ended_at, None, "{name}");
+        let kept = store.price_alerts(patron, &books).await.unwrap();
+        assert_eq!(of(&kept, "emma").2, Some(at), "{name}: when first");
+        assert_eq!(of(&kept, "dune").2, None, "{name}");
         let next = notice(Some(patron), "b");
         let routed = store.route_price_alert(&next, &lower, day, LIMITS).await;
         assert!(routed.unwrap().is_some(), "{name}");
-        let kept = store.price_alerts(patron, &works).await.unwrap();
-        let emma = &kept[&key("emma")][0];
-        assert_eq!((emma.price_cents, emma.ended_at), (299, None), "{name}");
+        let kept = store.price_alerts(patron, &books).await.unwrap();
+        assert_eq!(of(&kept, "emma"), (299, None, None), "{name}");
 
-        // Another recording of the work is told, and ends, by itself.
-        let drama = ToldPrice {
-            edition_id: Some("drama".into()),
-            target_cents: Some(900),
-            ..told("emma", 899)
-        };
+        // Another store's product with the same id, and another currency,
+        // are told by themselves.
+        let more = [
+            ToldPrice {
+                product: product("chirp", "emma"),
+                ..told("emma", 899)
+            },
+            ToldPrice {
+                currency: "CAD".into(),
+                target_cents: Some(900),
+                ..told("emma", 799)
+            },
+        ];
         let next = notice(Some(patron), "c");
-        let routed = store.route_price_alert(&next, &[drama], day, LIMITS).await;
+        let routed = store.route_price_alert(&next, &more, day, LIMITS).await;
         assert!(routed.unwrap().is_some(), "{name}");
-        let ended = [EndedPrice {
-            edition_id: Some("drama".into()),
-            ..over("emma", "USD", "libro")
-        }];
-        store.end_price_alerts(patron, &ended, at).await.unwrap();
-        let mut kept = store.price_alerts(patron, &works).await.unwrap();
-        let mut both = kept.remove(&key("emma")).unwrap();
-        both.sort_by_key(|alert| alert.price_cents);
-        let both: Vec<_> = both
-            .iter()
-            .map(|a| (a.price_cents, a.target_cents, a.ended_at))
-            .collect();
-        assert_eq!(
-            both,
-            [(299, None, None), (899, Some(900), Some(at))],
-            "{name}"
-        );
+        let kept = store.price_alerts(patron, &books).await.unwrap();
+        assert_eq!(kept.len(), 3, "{name}: not the other store's");
+        assert_eq!(of(&kept, "emma"), (299, None, None), "{name}: as it was");
+        let canadian = kept.iter().find(|a| a.currency == "CAD").unwrap();
+        assert_eq!(canadian.target_cents, Some(900), "{name}");
+        let theirs = BTreeSet::from([product("chirp", "emma")]);
+        let kept = store.price_alerts(patron, &theirs).await.unwrap();
+        assert_eq!(kept[0].price_cents, 899, "{name}");
 
         let late = now() + Duration::days(PRICE_ALERT_DAYS);
         let step = RecordPruneStep::PriceAlerts;
@@ -284,7 +263,7 @@ async fn a_price_notice_keeps_what_it_told_under_every_profile() {
         let late = late + Duration::hours(1);
         assert_eq!(
             store.prune_record_step(step, late).await.unwrap(),
-            4,
+            5,
             "{name}"
         );
     }

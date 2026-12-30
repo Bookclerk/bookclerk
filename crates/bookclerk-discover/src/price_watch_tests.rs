@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering::SeqCst;
 
 use super::*;
-use crate::purchase::tests::{batch_query, one_store, Answer};
+use crate::purchase::tests::{batch_query, one_store, sunlit_record, Answer};
 
 /// A watched book of its own title, named by a product of `store`.
 fn card(store: &str, name: &str) -> WatchCard {
@@ -14,6 +14,7 @@ fn card(store: &str, name: &str) -> WatchCard {
             candidate_product_id: Some(format!("{store}-{name}")),
             ..batch_query(&format!("{store} {name}"), &[])
         },
+        work: None,
         every: WISH_EVERY,
     }
 }
@@ -198,4 +199,75 @@ async fn a_price_from_today_is_not_asked_for() {
     assert_eq!(calls.load(SeqCst), 0);
     let later = watch(now + Duration::hours(9)).await.unwrap();
     assert_eq!((later.answered, later.fresh), (1, 0));
+}
+
+/// A product one patron's wish names is found for another's wish for the
+/// same recording, which names none. Of that recording every listing of the
+/// store counts, not only the one the store named.
+#[tokio::test]
+async fn a_product_a_wish_names_prices_the_others_for_its_recording() {
+    let library = library().await;
+    let (registry, _) = one_store("watch-shared", Answer::Priced);
+    let source = registry.get("watch-shared").unwrap();
+    let now = Utc::now();
+    let kind = bookclerk_source::records::ExpressionKind::Narration;
+    for (name, cents) in [("a", 2_000), ("b", 1_200)] {
+        let quoted = now - Duration::hours(23);
+        let product = format!("watch-shared-{name}");
+        let hit = sunlit_record(&product, kind, None, cents).record;
+        let listing = crate::pool::catalog_listing(source.plugin_key(), "us", &hit, quoted);
+        library.record_catalog_listings(&[listing]).await.unwrap();
+    }
+    let named = card("watch-shared", "a");
+    watch_prices(
+        &registry,
+        &library,
+        std::slice::from_ref(&named),
+        &never,
+        now,
+    )
+    .await
+    .unwrap();
+    let silent = PurchaseHintsQuery {
+        candidate_source: None,
+        candidate_product_id: None,
+        ..named.query.clone()
+    };
+    let books = [&named.query, &silent].map(|query| WatchedBook {
+        key: "a",
+        query,
+        work: None,
+    });
+    let books = Vec::from(books);
+    let stored = watched_prices(&registry, &library, books).await.unwrap();
+    let products = |index| -> Vec<&str> {
+        stored
+            .listings_at(index, source.plugin_key())
+            .map(|row| row.product_id.as_str())
+            .collect()
+    };
+    assert_eq!(products(0), ["watch-shared-a"]);
+    let both = ["watch-shared-a", "watch-shared-b"];
+    assert_eq!(products(1), both);
+    drop(stored);
+
+    // A book watched in any recording has the listings of them all.
+    let drama = bookclerk_source::records::ExpressionKind::Dramatisation;
+    let hit = sunlit_record("watch-shared-c", drama, None, 900).record;
+    let listing = crate::pool::catalog_listing(source.plugin_key(), "us", &hit, now);
+    let ids = library.record_catalog_listings(&[listing]).await.unwrap();
+    let ids: Vec<String> = ids.ids.into_iter().flatten().collect();
+    let work = WatchedWork {
+        work_id: library.works_of_listings(&ids).await.unwrap().remove(0),
+        edition_id: None,
+    };
+    let any = WatchedBook {
+        key: "any",
+        query: &silent,
+        work: Some(&work),
+    };
+    let stored = watched_prices(&registry, &library, vec![any])
+        .await
+        .unwrap();
+    assert_eq!(stored.listings_of(0).len(), 3);
 }

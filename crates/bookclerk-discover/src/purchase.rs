@@ -397,6 +397,30 @@ fn store_answer_key(
     ])
 }
 
+/// [`store_answer_key`] of a watched book. What a store's search results come
+/// to for one that names no product there also depends on the `work` they are
+/// compared with, so its answers are kept apart from every other card's.
+fn watched_answer_key(
+    store: &dyn bookclerk_source::ContentSource,
+    query: &PurchaseHintsQuery,
+    region: &str,
+    work: Option<&WatchedWork>,
+) -> String {
+    let key = store_answer_key(store, query, region);
+    match work.filter(|_| product_at(query, store.id()).is_none()) {
+        Some(WatchedWork {
+            work_id,
+            edition_id,
+        }) => crate::ttl_cache::cache_key(&[
+            "watched",
+            &key,
+            work_id,
+            edition_id.as_deref().unwrap_or(""),
+        ]),
+        None => key,
+    }
+}
+
 /// Resolve every catalog match and attach live prices (view-time).
 ///
 /// One query through [`resolve_purchase_hints_batch`], so a single card
@@ -947,6 +971,7 @@ pub async fn resolve_purchase_hints_batch(
         library: library.cloned(),
         queries: queries.to_vec(),
         regions,
+        works: Vec::new(),
         deadline,
         additions: std::sync::atomic::AtomicUsize::new(0),
     });
@@ -1092,12 +1117,13 @@ pub async fn resolve_purchase_hints_batch(
     out
 }
 
-/// Whether the card itself names a product at the store `source`, so the
-/// store is asked about that one.
-pub(crate) fn names_product_at(query: &PurchaseHintsQuery, source: &str) -> bool {
+/// The product the card itself names at the store `source`, which the store
+/// is asked about.
+pub(crate) fn product_at(query: &PurchaseHintsQuery, source: &str) -> Option<String> {
     card_editions(query)
-        .iter()
-        .any(|(named, _)| named.eq_ignore_ascii_case(source))
+        .into_iter()
+        .find(|(named, _)| named.eq_ignore_ascii_case(source))
+        .map(|(_, product)| product)
 }
 
 /// A card as the pool knows it: its own store products, in `region`.
@@ -1115,6 +1141,8 @@ pub(crate) fn stored_card(
         .collect();
     StoredCard {
         products,
+        found: Vec::new(),
+        recordings: BTreeSet::new(),
         marketplace: region.to_string(),
     }
 }
@@ -1160,6 +1188,9 @@ struct Batch {
     queries: Vec<PurchaseHintsQuery>,
     /// Each card's marketplace, by index.
     regions: Vec<String>,
+    /// What the library knows each card as, by index; empty for a page of
+    /// cards, whose own products say it.
+    works: Vec<Option<WatchedWork>>,
     /// When a store still working counts as timed out.
     deadline: tokio::time::Instant,
     /// How many times a store's records were added to the pool for this
@@ -1168,6 +1199,13 @@ struct Batch {
 }
 
 impl Batch {
+    /// Names what `store` answers about the card at `index`
+    /// ([`watched_answer_key`]).
+    fn answer_key(&self, store: &dyn bookclerk_source::ContentSource, index: usize) -> String {
+        let work = self.works.get(index).and_then(Option::as_ref);
+        watched_answer_key(store, &self.queries[index], &self.regions[index], work)
+    }
+
     /// Counts one more time that a store's records reached the pool.
     fn note_addition(&self) {
         self.additions
@@ -1204,7 +1242,7 @@ async fn join_lookups(
             let Ok(ended) = ended.map(|ended| ended.is_ok()) else {
                 return out;
             };
-            let key = store_answer_key(source.as_ref(), &batch.queries[card], &batch.regions[card]);
+            let key = batch.answer_key(source.as_ref(), card);
             if let Some(hints) = kept_answer(&key) {
                 // The other batch may have added its records to the pool.
                 batch.note_addition();
@@ -1296,6 +1334,16 @@ async fn ask_store_now(
     settle_answers(source, batch, store, PoolRecords::New).await
 }
 
+/// What the library knows a watched book as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchedWork {
+    /// The work (`works.id`).
+    pub work_id: String,
+    /// The edition it is watched in (`editions.id`); `None` when any
+    /// recording of the work will do.
+    pub edition_id: Option<String>,
+}
+
 /// What a store said when it was asked about a watched book.
 pub(crate) struct WatchAnswer {
     /// The book's index among the ones asked about.
@@ -1325,13 +1373,14 @@ pub(crate) async fn watch_store(
     source: std::sync::Arc<dyn bookclerk_source::ContentSource>,
     registry: &SourceRegistry,
     library: &bookclerk_library::LibraryStore,
-    queries: Vec<PurchaseHintsQuery>,
+    books: Vec<(PurchaseHintsQuery, Option<WatchedWork>)>,
 ) -> Vec<WatchAnswer> {
+    let (queries, works): (Vec<_>, Vec<_>) = books.into_iter().unzip();
     let regions: Vec<String> = queries.iter().map(query_region).collect();
     let mut out = Vec::new();
     let mut missing = Vec::new();
-    for (card, (query, region)) in queries.iter().zip(&regions).enumerate() {
-        let key = store_answer_key(source.as_ref(), query, region);
+    for (card, ((query, region), work)) in queries.iter().zip(&regions).zip(&works).enumerate() {
+        let key = watched_answer_key(source.as_ref(), query, region, work.as_ref());
         match kept_answer(&key) {
             Some(kept) => out.push(WatchAnswer {
                 card,
@@ -1346,6 +1395,7 @@ pub(crate) async fn watch_store(
         library: Some(library.clone()),
         queries,
         regions,
+        works,
         deadline: tokio::time::Instant::now() + BATCH_DEADLINE,
         additions: std::sync::atomic::AtomicUsize::new(0),
     });
@@ -1538,10 +1588,7 @@ async fn settle_answers(
         let missed = unresolved && tally.record_not_pooled > records_missing;
         let finished = !answer.incomplete && !unread && !missed;
         if finished && !unplaced_card {
-            store_answer_cache().insert(
-                store_answer_key(source.as_ref(), query, region),
-                hints.clone(),
-            );
+            store_answer_cache().insert(batch.answer_key(source.as_ref(), card), hints.clone());
         }
         out.push(CardAnswer {
             store: store_of(source.as_ref()),
@@ -1913,6 +1960,16 @@ fn spawn_placement(
             (i, own)
         })
         .collect();
+    // The cards the library knows by their work, once their own products
+    // say nothing.
+    let by_work: Vec<(usize, (String, Option<String>))> = store
+        .asked
+        .iter()
+        .filter_map(|&i| {
+            let known = batch.works.get(i)?.clone()?;
+            Some((i, (known.work_id, known.edition_id)))
+        })
+        .collect();
     let regions = batch.regions.clone();
     Some(bookclerk_config::task::spawn(async move {
         if listings.is_empty() {
@@ -1932,7 +1989,7 @@ fn spawn_placement(
         pairs.sort();
         pairs.dedup();
         let expressions = library.listing_expressions(&pairs).await?;
-        let cards = card_pairs
+        let mut cards: HashMap<usize, BTreeSet<String>> = card_pairs
             .into_iter()
             .filter_map(|(i, own)| {
                 let recordings: BTreeSet<String> = own
@@ -1944,6 +2001,18 @@ fn spawn_placement(
                 (!recordings.is_empty()).then_some((i, recordings))
             })
             .collect();
+        // After the records were stored: they may be the work's first.
+        let (known, books): (Vec<usize>, Vec<_>) = by_work
+            .into_iter()
+            .filter(|(i, _)| !cards.contains_key(i))
+            .unzip();
+        let recordings = library.watched_recordings(&books).await?;
+        cards.extend(
+            known
+                .into_iter()
+                .zip(recordings)
+                .filter(|(_, recordings)| !recordings.is_empty()),
+        );
         Ok(Placement {
             cards,
             expressions,
@@ -3094,7 +3163,7 @@ pub(crate) mod tests {
 
     /// A Sunlit Man listing `product` of `kind`, credited like the
     /// narration, with `isbn` when given.
-    fn sunlit_record(
+    pub(crate) fn sunlit_record(
         product: &str,
         kind: bookclerk_source::records::ExpressionKind,
         isbn: Option<&str>,
@@ -3802,6 +3871,30 @@ pub(crate) mod tests {
         assert_eq!(best.priced_at, Some(quoted));
     }
 
+    /// A watched book's answers are kept apart by the work its search results
+    /// are compared with, unless it names the store's own product.
+    #[test]
+    fn a_watched_book_s_answers_are_its_work_s() {
+        let (registry, _) = one_store("watched-key", Answer::Priced);
+        let store = registry.get("watched-key").unwrap();
+        let work = |edition: Option<&str>| WatchedWork {
+            work_id: "w".into(),
+            edition_id: edition.map(str::to_owned),
+        };
+        let mut query = batch_query("watched key", &[]);
+        let keys = |query: &PurchaseHintsQuery| {
+            [None, Some(work(None)), Some(work(Some("drama")))]
+                .iter()
+                .map(|work| watched_answer_key(store.as_ref(), query, "us", work.as_ref()))
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(keys(&query).len(), 3);
+        query.candidate_source = Some("watched-key".into());
+        query.candidate_product_id = Some("P1".into());
+        let page = store_answer_key(store.as_ref(), &query, "us");
+        assert_eq!(keys(&query), BTreeSet::from([page]));
+    }
+
     /// A kept answer stops counting when its sale ends: the store is asked
     /// again.
     #[tokio::test]
@@ -3858,6 +3951,7 @@ pub(crate) mod tests {
             library: Some(library),
             queries: vec![first, query],
             regions: vec!["us".into(), "us".into()],
+            works: Vec::new(),
             deadline: tokio::time::Instant::now() + BATCH_DEADLINE,
             additions: std::sync::atomic::AtomicUsize::new(0),
         });

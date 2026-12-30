@@ -9,16 +9,17 @@
 //! A wish raises `wish_price_drop`: one notice per book, or one that counts
 //! them when many are on sale at once. Recommendations raise
 //! `recommended_price_drop`, one notice a day at most, and only for patrons
-//! who asked for it. What a patron was told is kept with the notice, so a
-//! sale is told once.
+//! who asked for it. What a patron was told is kept with the notice, by the
+//! store's product, so a sale is told once whichever wish found it.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 use bookclerk_control_plane::MemberControl;
 use bookclerk_discover::{
-    CardPrices, DropReason, PriceDrop, PricedCard, PurchaseHintsQuery, StoreEdition, UsualPrice,
-    WatchCard,
+    CardPrices, DropReason, PriceDrop, PricedCard, PricedProduct, PurchaseHintsQuery, StoreEdition,
+    WatchCard, WatchedWork,
 };
 use bookclerk_library::notifications::{
     host_notification_type, NewNotification, RECOMMENDED_PRICE_DROP_NOTIFICATION_TYPE,
@@ -26,8 +27,8 @@ use bookclerk_library::notifications::{
 };
 use bookclerk_library::{
     DiscoverSubject, EndedPrice, EnqueueJobSpec, JobKind, JobPayload, JobTrigger, LibraryError,
-    LibraryStore, PriceAlert, RequestStatus, TitleRequestRecord, ToldPrice, UserStatus,
-    MAX_TOLD_PRICES,
+    LibraryStore, ListedProduct, PriceAlert, RequestStatus, TitleRequestRecord, ToldPrice,
+    UserStatus, MAX_TOLD_PRICES,
 };
 use bookclerk_plugin_abi::{
     NotificationAlertAction, MAX_NOTIFICATION_TEXT_BYTES, MAX_NOTIFICATION_TITLE_BYTES,
@@ -97,8 +98,6 @@ struct Book {
     from: Watched,
     /// The work (`works.id`).
     work_id: String,
-    /// The recording it is watched in (`editions.id`); `None` for any.
-    edition_id: Option<String>,
     /// Its title, on one line.
     title: String,
     /// The book as its prices are judged for the patron.
@@ -111,6 +110,7 @@ impl Book {
         WatchCard {
             key: self.card.key.clone(),
             query: self.card.query.clone(),
+            work: self.card.work.clone(),
             every: match self.from {
                 Watched::Wish => bookclerk_discover::WISH_EVERY,
                 Watched::Recommendation => bookclerk_discover::RECOMMENDATION_EVERY,
@@ -355,7 +355,7 @@ async fn wished_books(
 ) -> anyhow::Result<Vec<Book>> {
     let ids: Vec<String> = wishes.iter().map(|wish| wish.work_id.clone()).collect();
     let held = library.held_editions(&ids, None).await?;
-    let mut books: Vec<Book> = wishes
+    Ok(wishes
         .iter()
         .filter(|wish| {
             !held.get(&wish.work_id).is_some_and(|editions| {
@@ -365,38 +365,7 @@ async fn wished_books(
             })
         })
         .map(|wish| wished_book(wish, stores))
-        .collect();
-    share_targets(&mut books);
-    Ok(books)
-}
-
-/// Gives the books of one recording one price to wait for, the highest. A
-/// patron with two sign-ins may have wished for it with each, and is told of
-/// it once.
-fn share_targets(books: &mut [Book]) {
-    let key = |book: &Book, currency: &str| {
-        let (work, edition) = (book.work_id.clone(), book.edition_id.clone());
-        (work, edition, currency.to_owned())
-    };
-    let mut highest = HashMap::new();
-    for book in books.iter() {
-        if let Some(target) = &book.card.target {
-            let most = highest
-                .entry(key(book, &target.currency))
-                .or_insert(target.price_cents);
-            *most = target.price_cents.max(*most);
-        }
-    }
-    for book in books {
-        let shared = book
-            .card
-            .target
-            .as_ref()
-            .and_then(|target| highest.get(&key(book, &target.currency)).copied());
-        if let (Some(target), Some(most)) = (&mut book.card.target, shared) {
-            target.price_cents = most;
-        }
-    }
+        .collect())
 }
 
 /// Names the recording a wish is for in the stores' schedule. Two wishes
@@ -419,15 +388,34 @@ fn wish_key(wish: &TitleRequestRecord) -> String {
     format!("{}:-:{}", wish.work_id, named.join(","))
 }
 
+/// What the library knows `wish` as. One that names nothing but a title is
+/// for any recording of its work: an edition it has is one the library made
+/// up for it. One a plugin named that no store has placed yet may be for a
+/// recording the library does not know, so it is known as nothing. One that
+/// names a product, ISBN or ASIN is for its edition
+/// alone, as another recording of the work is not the one meant.
+fn known_as(wish: &TitleRequestRecord) -> Option<WatchedWork> {
+    let is_any = wish.recording.is_none()
+        && (wish.named_as.is_empty() || wish.edition_id.is_some())
+        && wish.sources.is_empty()
+        && wish.asin.is_none()
+        && wish.isbn.is_none();
+    let edition_id = wish.edition_id.clone().filter(|_| !is_any);
+    (is_any || edition_id.is_some()).then(|| WatchedWork {
+        work_id: wish.work_id.clone(),
+        edition_id,
+    })
+}
+
 /// One wish as a watched book.
 fn wished_book(wish: &TitleRequestRecord, stores: &[String]) -> Book {
     Book {
         from: Watched::Wish,
         work_id: wish.work_id.clone(),
-        edition_id: wish.edition_id.clone(),
         title: one_line(&wish.title),
         card: PricedCard {
             key: wish_key(wish),
+            work: known_as(wish),
             query: PurchaseHintsQuery {
                 title: wish.title.clone(),
                 authors: wish.authors.clone(),
@@ -577,9 +565,9 @@ async fn recommended_books(
         books.push(Book {
             from: Watched::Recommendation,
             title: one_line(&card.title),
-            edition_id: None,
             card: PricedCard {
                 key: format!("{work_id}:{source}:{product_id}"),
+                work: None,
                 query: PurchaseHintsQuery {
                     title: card.title,
                     authors: card.authors,
@@ -619,10 +607,8 @@ impl News<'_> {
     /// The price as `price_alerts` keeps it.
     fn told(&self) -> ToldPrice {
         ToldPrice {
-            work_id: self.book.work_id.clone(),
-            edition_id: self.book.edition_id.clone(),
+            product: self.price.product.clone(),
             currency: self.price.currency.clone(),
-            plugin_key: self.price.plugin_key.clone(),
             price_cents: self.price.price_cents,
             target_cents: waited_for(self.book, &self.price),
         }
@@ -635,36 +621,37 @@ fn waited_for(book: &Book, price: &PriceDrop) -> Option<i64> {
     (price.reason == DropReason::Target).then_some(target.price_cents)
 }
 
-/// What the patron was last told of `book` among `alerts`, the ones of its
-/// work in one currency: of its recording, else of the work before the
-/// recording was known. For a book watched in any recording it is the last
-/// one of them all.
-fn last_told<'a>(book: &Book, alerts: &'a [PriceAlert]) -> Option<&'a PriceAlert> {
-    match &book.edition_id {
-        Some(_) => alerts
-            .iter()
-            .find(|alert| alert.edition_id == book.edition_id)
-            .or_else(|| alerts.iter().find(|alert| alert.edition_id.is_none())),
-        None => alerts.iter().max_by_key(|alert| alert.alerted_at),
-    }
-}
-
-/// Whether `price` is one the patron was not told of: they were told of
-/// none, of a higher one, or of an earlier sale that is over. A price they
-/// wait for is also told when they were last told for another reason.
-fn is_untold(
-    book: &Book,
+/// Whether a patron who was told `last` has heard of `price`, which is of the
+/// same recording and in the same currency: it is no lower, and the sale they
+/// were told of is not an earlier one. A price they wait for (`waited`) is
+/// news when they were last told of a sale, or waited for less than it.
+fn has_heard(
+    last: &PriceAlert,
     price: &PriceDrop,
-    last: Option<&PriceAlert>,
+    waited: Option<i64>,
     now: DateTime<Utc>,
 ) -> bool {
-    last.is_none_or(|last| {
-        let waited = waited_for(book, price);
-        price.price_cents < last.price_cents
-            || (waited.is_some() && waited != last.target_cents)
-            || (last.ended_at.is_some() && last.alerted_at + NEXT_SALE <= now)
-            || (price.began_at > last.alerted_at && last.alerted_at + FORGOTTEN_SALE <= now)
-    })
+    let is_lower = price.price_cents < last.price_cents;
+    let is_awaited = waited.is_some()
+        && last
+            .target_cents
+            .is_none_or(|before| before < price.price_cents);
+    // Another store's sale that ran at the same time is the one they know.
+    let is_next_sale = last.ended_at.is_some_and(|ended| price.began_at > ended)
+        && last.alerted_at + NEXT_SALE <= now;
+    let is_forgotten = price.began_at > last.alerted_at && last.alerted_at + FORGOTTEN_SALE <= now;
+    !(is_lower || is_awaited || is_next_sale || is_forgotten)
+}
+
+/// The best price of one of the patron's books that is news, before it is
+/// known whether another of their books tells it too.
+struct Candidate<'a> {
+    /// The book's place among the patron's.
+    index: usize,
+    /// The news.
+    news: News<'a>,
+    /// Every listing of the book's recordings.
+    listings: BTreeSet<ListedProduct>,
 }
 
 /// What of `prices` a patron is told of, and which sales they were told of
@@ -674,80 +661,94 @@ fn is_untold(
 ///
 /// * `books` - The patron's books.
 /// * `prices` - What the stored prices say about each, in the same order.
-/// * `alerts` - What the patron was told before, by work and currency.
+/// * `alerts` - What the patron was told before of any listing of them.
 /// * `now` - The time.
 ///
 /// # Returns
 ///
-/// The news, one a book at most, and each sale that is over. A sale is over
-/// once its own store asks the usual price again: a node without that store
-/// can't tell.
+/// The news, one a book at most and in the order of `books`, and each sale
+/// that is over. A sale is over once its own store asks the usual price
+/// again: a node without that store can't tell.
 fn news<'a>(
     books: &'a [Book],
     prices: Vec<CardPrices>,
-    alerts: &HashMap<(String, String), Vec<PriceAlert>>,
+    alerts: &[PriceAlert],
     now: DateTime<Utc>,
 ) -> (Vec<News<'a>>, Vec<EndedPrice>) {
-    // Two wishes of one patron may be for one recording, or for two not known
-    // yet: that is one book, at its lowest price.
-    let mut news: BTreeMap<(&str, Option<&str>), News<'a>> = BTreeMap::new();
-    let mut over = BTreeSet::new();
-    let on_sale: BTreeSet<(&str, Option<&str>, String)> = books
+    // One patron can wait for a price that another of their wishes for the
+    // same product does not reach: it is over for none of them.
+    let lower: BTreeSet<&PricedProduct> = prices.iter().flat_map(|p| &p.lower).collect();
+    let at_usual: BTreeSet<&PricedProduct> = prices.iter().flat_map(|p| &p.at_usual).collect();
+    let over = alerts
         .iter()
-        .zip(&prices)
-        .flat_map(|(book, prices)| {
-            prices.drops.iter().map(|found| {
-                let currency = found.drop.currency.clone();
-                (book.work_id.as_str(), book.edition_id.as_deref(), currency)
-            })
+        .filter(|last| last.ended_at.is_none())
+        .map(|last| PricedProduct {
+            product: last.product.clone(),
+            currency: last.currency.clone(),
         })
+        .filter(|priced| at_usual.contains(priced) && !lower.contains(priced))
+        .map(|PricedProduct { product, currency }| EndedPrice { product, currency })
         .collect();
-    for (book, prices) in books.iter().zip(prices) {
-        let told = |currency: &str| {
-            let key = (book.work_id.clone(), currency.to_owned());
-            last_told(book, alerts.get(&key).map_or(&[], Vec::as_slice))
-        };
-        for UsualPrice {
-            plugin_key,
-            currency,
-        } in prices.at_usual
-        {
-            let recording = (
-                book.work_id.as_str(),
-                book.edition_id.as_deref(),
-                currency.clone(),
-            );
-            let ended = told(&currency).filter(|last| {
-                !on_sale.contains(&recording)
-                    && last.ended_at.is_none()
-                    && last.plugin_key == plugin_key
-                    // Another recording's sale is not this book's to end.
-                    && (last.edition_id.is_none() || last.edition_id == book.edition_id)
+
+    let heard = |alerts: &[PriceAlert],
+                 book: &Book,
+                 price: &PriceDrop,
+                 listings: &BTreeSet<ListedProduct>| {
+        alerts
+            .iter()
+            .filter(|last| last.currency == price.currency && listings.contains(&last.product))
+            .any(|last| has_heard(last, price, waited_for(book, price), now))
+    };
+    let mut candidates: Vec<Candidate<'a>> = Vec::new();
+    for (index, (book, prices)) in books.iter().zip(prices).enumerate() {
+        let CardPrices {
+            drops, listings, ..
+        } = prices;
+        let untold = drops
+            .into_iter()
+            .find(|found| found.is_news && !heard(alerts, book, &found.drop, &listings));
+        if let Some(found) = untold {
+            let price = found.drop;
+            candidates.push(Candidate {
+                index,
+                news: News { book, price },
+                listings,
             });
-            if let Some(last) = ended {
-                over.insert(EndedPrice {
-                    work_id: book.work_id.clone(),
-                    edition_id: last.edition_id.clone(),
-                    currency,
-                    plugin_key,
-                });
-            }
-        }
-        let untold = prices.drops.into_iter().find(|found| {
-            found.is_news && is_untold(book, &found.drop, told(&found.drop.currency), now)
-        });
-        let Some(price) = untold.map(|found| found.drop) else {
-            continue;
-        };
-        let key = (book.work_id.as_str(), book.edition_id.as_deref());
-        if news
-            .get(&key)
-            .is_none_or(|kept| price.price_cents < kept.price.price_cents)
-        {
-            news.insert(key, News { book, price });
         }
     }
-    (news.into_values().collect(), over.into_iter().collect())
+    // Several wishes of one patron can be for one recording: it is told once,
+    // at its lowest price, and as the highest price waited for that it meets.
+    candidates.sort_by_key(|found| {
+        let waited = waited_for(found.news.book, &found.news.price);
+        (found.news.price.price_cents, Reverse(waited))
+    });
+    let mut told: Vec<PriceAlert> = Vec::new();
+    candidates.retain(|found| {
+        let News { book, price } = &found.news;
+        if heard(&told, book, price, &found.listings) {
+            return false;
+        }
+        let ToldPrice {
+            product,
+            currency,
+            price_cents,
+            target_cents,
+        } = found.news.told();
+        told.push(PriceAlert {
+            product,
+            currency,
+            price_cents,
+            target_cents,
+            alerted_at: now,
+            ended_at: None,
+        });
+        true
+    });
+    candidates.sort_by_key(|found| found.index);
+    (
+        candidates.into_iter().map(|found| found.news).collect(),
+        over,
+    )
 }
 
 /// Tells one patron of the lower prices they were not told of yet.
@@ -768,12 +769,11 @@ async fn tell_patron(
 ) -> anyhow::Result<usize> {
     let cards: Vec<PricedCard> = patron.books.iter().map(|book| book.card.clone()).collect();
     let prices = bookclerk_discover::price_drops(registry, library, &cards, now).await?;
-    let ids: Vec<String> = patron
-        .books
+    let listings: BTreeSet<ListedProduct> = prices
         .iter()
-        .map(|book| book.work_id.clone())
+        .flat_map(|prices| prices.listings.iter().cloned())
         .collect();
-    let alerts = library.price_alerts(patron.id, &ids).await?;
+    let alerts = library.price_alerts(patron.id, &listings).await?;
     let (news, over) = news(&patron.books, prices, &alerts, now);
     library.end_price_alerts(patron.id, &over, now).await?;
     let (wished, recommended): (Vec<_>, Vec<_>) = news
@@ -820,9 +820,10 @@ fn wish_notices(news: &[News<'_>], patron: i64) -> Vec<PriceNotice> {
                     single_text(&found.price),
                     format!("/books/{}", found.book.work_id),
                     format!(
-                        "price_drop:{}:{}:{}:{}",
-                        found.book.work_id,
-                        found.book.edition_id.as_deref().unwrap_or("-"),
+                        "price_drop:{}:{}:{}:{}:{}",
+                        found.price.product.plugin_key,
+                        found.price.product.marketplace,
+                        found.price.product.product_id,
                         found.price.currency,
                         found.price.price_cents
                     ),
