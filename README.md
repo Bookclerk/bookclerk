@@ -10,11 +10,9 @@
 <p align="center">
   <strong>Your personal book clerk.</strong>
   <br/>
-  The freedom to discover, buy, organize
+  The freedom to discover, buy, organize&nbsp;and&nbsp;enjoy&nbsp;books
   <br/>
-  and enjoy books across formats, stores
-  <br/>
-  and devices, starting with audiobooks.
+  across formats, stores and devices, starting&nbsp;with&nbsp;audiobooks.
 </p>
 
 <div align="center">
