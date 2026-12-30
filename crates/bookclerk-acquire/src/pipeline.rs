@@ -2,13 +2,12 @@
 //!
 //! DRM decrypt happens inside content-source plugins; this crate never sees keys.
 
-use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use bookclerk_config::task::boxed;
 use bookclerk_config::{DestinationId, FileTimestampMode, OutputCopy};
 use bookclerk_enrich::{
     asin_identifier, chapter_info_from_layout, MetadataProviders, ProvidedChapters,
@@ -347,17 +346,6 @@ pub enum CopyResult {
         /// The last write's error.
         error: String,
     },
-}
-
-/// Boxes the future `make` builds, building it in a stack frame of its own.
-///
-/// `Box::pin(call(..))` written inside an async function leaves room for the
-/// whole unboxed future in that function's frame in a debug build, for as long
-/// as it runs. An acquire nests several of its largest futures, which came to
-/// nearly all of a 2 MiB thread stack. Here that room goes when this returns.
-#[inline(never)]
-fn boxed<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
-    Box::pin(make())
 }
 
 /// Run the acquire pipeline for one book.
