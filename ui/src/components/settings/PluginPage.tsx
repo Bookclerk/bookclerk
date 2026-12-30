@@ -1,4 +1,5 @@
 import { Bell, Globe, HardDrive, Layers, Shield } from "lucide-react";
+import { NotifierMessagesGroup } from "@/components/DeliveryLog";
 import { DeliverabilityPanel } from "@/components/DeliverabilityPanel";
 import { GuidedSetupPanel } from "@/components/GuidedSetupPanel";
 import { PlacementPanel } from "@/components/PlacementPanel";
@@ -254,6 +255,7 @@ function PluginDetail({
             onChanged={changed}
             onSessionExpired={onSessionExpired}
           />
+          <NotifierMessagesGroup plugin={plugin} onSessionExpired={onSessionExpired} />
           <DeliverabilityPanel plugin={plugin} onSessionExpired={onSessionExpired} />
           <PlacementPanel plugin={plugin} busy={server.busy} run={server.run} />
         </>

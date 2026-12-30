@@ -8041,6 +8041,7 @@ test_visible_mod! {
     mod listing_ids;
     mod listing_reads;
     mod notifications;
+    mod notify_reports;
     mod oidc_grants;
     mod overrides;
     mod pacing;

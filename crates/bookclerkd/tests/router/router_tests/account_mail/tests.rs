@@ -501,3 +501,138 @@ fn a_long_inviter_name_is_cut_at_a_character_boundary_within_the_title_limit() {
     assert_eq!(super::cut_to_bytes("aé", 2), "a");
     assert_eq!(super::cut_to_bytes("Alex", 128), "Alex");
 }
+
+#[tokio::test]
+async fn the_logs_say_what_sending_came_to_and_what_was_reported_later() {
+    use bookclerk_library::notifications::{DestinationKind, NewDestination};
+    use bookclerk_plugin_abi::notifications::{SentMessage, SentResult, WholeState};
+    use bookclerk_plugin_abi::{
+        NotifyDeliveryReport, NotifyRecipientResult, NotifyReportKind, NotifySendState,
+    };
+
+    let (state, app, library) = crate::auth::tests::phase2_harness(TOKEN).await;
+    let member = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
+    let member_id = user_of(&library, "member-ext").await;
+    let (instance, _files) = install_mail_notifier(&state, &library).await;
+    let limits = NotifyQueueLimits {
+        max_pending: 100,
+        max_attempts: 3,
+    };
+    library
+        .set_user_email(member_id, Some("sam@example.com"))
+        .await
+        .expect("address");
+    let mail = library
+        .queue_account_mail(
+            AccountMailKind::Invite,
+            member_id,
+            "sam@example.com",
+            &instance,
+            limits,
+        )
+        .await
+        .expect("queued");
+    let sent = SentMessage {
+        message_id: Some("m-1@library.example".into()),
+        ..SentMessage::whole(WholeState::Accepted)
+    };
+    library
+        .record_account_mail_sent(&mail, &sent, None)
+        .await
+        .expect("sent");
+    let log = "/api/notifications/account-mail/messages";
+    let (status, _, _) = call(&app, Some(&member), "GET", log, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, json) = call(&app, None, "GET", log, None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let row = &json["messages"][0];
+    assert_eq!(row["kind"], "invite");
+    assert_eq!(row["user_id"], member_id);
+    // The service took it, which is all that is known.
+    assert_eq!(row["state"], "accepted");
+    assert_eq!(row["report"], serde_json::Value::Null);
+    assert!(!row.to_string().contains("sam@"), "{row}");
+    assert_eq!(json["next_cursor"], serde_json::Value::Null);
+    let (_, _, me) = call(&app, Some(&member), "GET", "/api/auth/me", None).await;
+    assert_eq!(me["user"]["email_problem"], serde_json::Value::Null);
+
+    let bounce = NotifyDeliveryReport {
+        event_id: "ev-1".into(),
+        kind: NotifyReportKind::Bounced,
+        message: "m-1@library.example".into(),
+        code: Some("5.1.1".into()),
+        ..NotifyDeliveryReport::default()
+    };
+    library
+        .record_notify_report(&instance, &bounce, chrono::Utc::now())
+        .await
+        .expect("reported");
+    let (_, _, json) = call(&app, None, "GET", log, None).await;
+    assert_eq!(json["messages"][0]["report"]["kind"], "bounced");
+    assert_eq!(json["messages"][0]["report"]["code"], "5.1.1");
+    let (_, _, me) = call(&app, Some(&member), "GET", "/api/auth/me", None).await;
+    assert_eq!(me["user"]["email_problem"], "bounced");
+    let (_, _, users) = call(&app, None, "GET", "/api/users", None).await;
+    let problems: Vec<_> = users["users"]
+        .as_array()
+        .expect("users")
+        .iter()
+        .filter(|user| !user["email_problem"].is_null())
+        .map(|user| user["id"].clone())
+        .collect();
+    assert_eq!(problems, vec![serde_json::json!(member_id)]);
+
+    // A channel that mails a list answers recipient by recipient.
+    let channel = library
+        .create_notify_destination(&NewDestination {
+            plugin_instance_id: instance.clone(),
+            kind: DestinationKind::Channel,
+            user_id: None,
+            label: "Ops".into(),
+            address_json: String::new(),
+        })
+        .await
+        .expect("channel");
+    let (status, _, json) = call(
+        &app,
+        None,
+        "POST",
+        &format!("/api/notifications/channels/{}/test", channel.id),
+        Some("{}"),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {json}");
+    let deliveries = format!("/api/notifications/deliveries?plugin_instance_id={instance}");
+    let (_, _, json) = call(&app, None, "GET", &deliveries, None).await;
+    let delivery = json["deliveries"][0]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let recipient = |key: &str, state: NotifySendState| NotifyRecipientResult {
+        recipient: key.into(),
+        label: format!("{key}***@example.com"),
+        state,
+        ..NotifyRecipientResult::default()
+    };
+    let split = SentMessage {
+        provider_id: None,
+        message_id: None,
+        place: None,
+        result: SentResult::Recipients(vec![
+            recipient("a", NotifySendState::Accepted),
+            recipient("b", NotifySendState::Rejected),
+        ]),
+    };
+    library
+        .record_notify_sent(&delivery, &split, None)
+        .await
+        .expect("split");
+    let (_, _, json) = call(&app, None, "GET", &deliveries, None).await;
+    let row = &json["deliveries"][0];
+    assert_eq!(row["state"], "accepted");
+    assert_eq!(row["recipients"][1]["label"], "b***@example.com");
+    assert_eq!(row["recipients"][1]["state"], "rejected");
+    let other = "/api/notifications/deliveries?plugin_instance_id=another";
+    let (_, _, json) = call(&app, None, "GET", other, None).await;
+    assert_eq!(json["deliveries"], serde_json::json!([]));
+}

@@ -14,7 +14,7 @@ import {
   PluginError,
   type HealthOk,
   type NotifySendParams,
-  type NotifySent,
+  type NotifySendResult,
   type NotifyValidateParams,
   type NotifyValidated,
   type PluginDescribe,
@@ -88,9 +88,10 @@ export class Notifier extends NotifierEntrypoint<Env> {
    * Posts one message to one destination.
    *
    * @param params - The rendered message and its destination.
-   * @returns Nothing from the receiver; Standard Webhooks has no message id.
+   * @returns `delivered`: the receiver answered 2xx, and it is the message's
+   *   own destination. Standard Webhooks has no message id.
    */
-  override send(params: NotifySendParams): Promise<NotifySent> {
+  override send(params: NotifySendParams): Promise<NotifySendResult> {
     return guarded(async () => {
       const { message, destination } = params;
       const endpoint =
@@ -113,7 +114,7 @@ export class Notifier extends NotifierEntrypoint<Env> {
       // The body is not needed; drop it so the connection can be reused.
       await response.body?.cancel().catch(() => undefined);
       checkResponse(response.status, response.headers.get("retry-after"), Date.now());
-      return {};
+      return { state: "delivered" };
     });
   }
 

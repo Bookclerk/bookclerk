@@ -21,7 +21,7 @@ import {
   type NotifyDeliverabilityParams,
   type NotifyDeliverabilityReport,
   type NotifySendParams,
-  type NotifySent,
+  type NotifySendResult,
   type NotifyValidateParams,
   type NotifyValidated,
   type PluginDescribe,
@@ -86,9 +86,10 @@ export class Notifier extends NotifierEntrypoint<Env> {
    * Sends one message to one destination.
    *
    * @param params - The rendered message and its destination.
-   * @returns No provider id.
+   * @returns The message's id and how far it got, recipient by recipient for
+   *   a channel with several.
    */
-  override send(params: NotifySendParams): Promise<NotifySent> {
+  override send(params: NotifySendParams): Promise<NotifySendResult> {
     return guarded(() => this.#notifier().send(params));
   }
 

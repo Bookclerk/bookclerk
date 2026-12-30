@@ -203,6 +203,7 @@ fn settings(port: u16, security: &str) -> Value {
 /// Sends one channel message.
 async fn send(session: &PluginSession) -> Result<(), PluginError> {
     let params = NotifySendParams {
+        recipients: Vec::new(),
         message: NotificationMessage {
             notification_id: "n-1".into(),
             notification_type: "test".into(),

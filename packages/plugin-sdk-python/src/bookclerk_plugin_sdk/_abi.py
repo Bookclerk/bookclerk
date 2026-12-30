@@ -175,6 +175,20 @@ bytes.
 MAX_NOTIFIER_ADDRESS_BYTES: int = 4096
 """Longest destination address document (`addressJson`), in UTF-8 bytes."""
 
+MAX_NOTIFY_RECIPIENTS: int = 50
+"""Most `NotifyRecipientResult`s one `Notifier.send` answers, and most
+recipient keys `NotifySendParams.recipients` names.
+"""
+
+MAX_NOTIFY_RECIPIENT_KEY_BYTES: int = 64
+"""Longest recipient key, in bytes."""
+
+MAX_NOTIFY_CODE_BYTES: int = 32
+"""Longest diagnostic code (`550 5.1.1`), in bytes."""
+
+MAX_NOTIFY_REPORTS: int = 100
+"""Most `NotifyDeliveryReport`s one `NotificationRaiser.report` takes."""
+
 MAX_DELIVERABILITY_CHECKS: int = 8
 """Most `NotifyDeliverabilityCheck`s one deliverability report lists."""
 
@@ -993,6 +1007,18 @@ NOTIFY_DESTINATION_KINDS: tuple[str, ...] = ("channel", "personal")
 Ordinal-ordered ``NotifyDestinationKind`` wire names (index = Cap'n Proto ordinal).
 """
 
+NOTIFY_SEND_STATES: tuple[str, ...] = ("accepted", "delivered", "ambiguous", "deferred", "rejected")
+"""How far a message, or one recipient's copy, got when `send` returned.
+
+Ordinal-ordered ``NotifySendState`` wire names (index = Cap'n Proto ordinal).
+"""
+
+NOTIFY_REPORT_KINDS: tuple[str, ...] = ("delivered", "delayed", "bounced", "complaint")
+"""What a service reported about a message after it was accepted.
+
+Ordinal-ordered ``NotifyReportKind`` wire names (index = Cap'n Proto ordinal).
+"""
+
 NOTIFY_CHECK_OUTCOMES: tuple[str, ...] = ("passed", "warning", "failed", "skipped")
 """How one deliverability check or piece of advice came out.
 
@@ -1178,6 +1204,10 @@ __all__ = [
     "MAX_NOTIFICATION_FIELDS",
     "MAX_NOTIFICATION_FIELD_BYTES",
     "MAX_NOTIFIER_ADDRESS_BYTES",
+    "MAX_NOTIFY_RECIPIENTS",
+    "MAX_NOTIFY_RECIPIENT_KEY_BYTES",
+    "MAX_NOTIFY_CODE_BYTES",
+    "MAX_NOTIFY_REPORTS",
     "MAX_DELIVERABILITY_CHECKS",
     "MAX_DELIVERABILITY_ADVICE",
     "DELIVERABILITY_CHECK_DEADLINE_MS",
@@ -1362,6 +1392,8 @@ __all__ = [
     "NOTIFICATION_AUDIENCES",
     "NOTIFICATION_ALERT_ACTIONS",
     "NOTIFY_DESTINATION_KINDS",
+    "NOTIFY_SEND_STATES",
+    "NOTIFY_REPORT_KINDS",
     "NOTIFY_CHECK_OUTCOMES",
     "AI_TASKS",
     "AI_TEXT_ROLES",
