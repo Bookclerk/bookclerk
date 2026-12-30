@@ -16,23 +16,24 @@ use crate::generated::{
     read_fingerprint_read, read_holding_page_reply, read_holding_query, read_library_book_reply,
     read_listing_page_reply, read_listing_query, read_name_page_reply, read_name_query,
     read_shelf_list_reply, read_shelf_query, read_store_book_page_reply, read_store_search,
-    write_book_lookup, write_book_page_reply, write_book_search, write_download_ask,
-    write_download_ask_reply, write_download_page_reply, write_download_query,
-    write_fingerprint_bytes_reply, write_fingerprint_page_reply, write_fingerprint_query,
-    write_fingerprint_read, write_holding_page_reply, write_holding_query,
+    read_vector_page_reply, read_vector_query, write_book_lookup, write_book_page_reply,
+    write_book_search, write_download_ask, write_download_ask_reply, write_download_page_reply,
+    write_download_query, write_fingerprint_bytes_reply, write_fingerprint_page_reply,
+    write_fingerprint_query, write_fingerprint_read, write_holding_page_reply, write_holding_query,
     write_library_book_reply, write_listing_page_reply, write_listing_query, write_name_page_reply,
     write_name_query, write_shelf_list_reply, write_shelf_query, write_store_book_page_reply,
-    write_store_search, BookLookup, BookPage, BookSearch, DownloadAsk, DownloadAsked, DownloadPage,
-    DownloadQuery, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
-    HoldingPage, HoldingQuery, LibraryBook, ListingPage, ListingQuery, NamePage, NameQuery,
-    ShelfList, ShelfQuery, StoreBookPage, StoreSearch,
+    write_store_search, write_vector_page_reply, write_vector_query, BookLookup, BookPage,
+    BookSearch, DownloadAsk, DownloadAsked, DownloadPage, DownloadQuery, FingerprintBytes,
+    FingerprintPage, FingerprintQuery, FingerprintRead, HoldingPage, HoldingQuery, LibraryBook,
+    ListingPage, ListingQuery, NamePage, NameQuery, ShelfList, ShelfQuery, StoreBookPage,
+    StoreSearch, VectorPage, VectorQuery,
 };
 use crate::library::{
     check_book_lookup, check_book_page, check_book_search, check_download_ask, check_download_page,
     check_download_query, check_fingerprint_bytes, check_fingerprint_page, check_fingerprint_query,
     check_fingerprint_read, check_holding_page, check_holding_query, check_listing_page,
     check_listing_query, check_name_page, check_name_query, check_shelf_patron, check_shelf_query,
-    check_store_book_page, check_store_search,
+    check_store_book_page, check_store_search, check_vector_page, check_vector_query,
 };
 use crate::plugin_capnp::{discover as discover_capnp, library as library_capnp};
 use crate::{Discover, Library, Result};
@@ -219,6 +220,24 @@ impl library_capnp::Server for LibraryServer {
             })
         )
     }
+
+    async fn vectors(
+        self: Rc<Self>,
+        params: library_capnp::VectorsParams,
+        mut results: library_capnp::VectorsResults,
+    ) -> capnp::Result<()> {
+        serve!(
+            params,
+            results,
+            read_vector_query,
+            write_vector_page_reply,
+            check_vector_query,
+            |ask, checked| self.inner.vectors(ask.clone()).await.and_then(|page| {
+                check_vector_page(&page, checked.limit)?;
+                Ok(page)
+            })
+        )
+    }
 }
 
 /// Runs one client call: checks `$params`, sends them as the request's
@@ -346,6 +365,17 @@ impl Library for LibraryClient {
             check_listing_query,
             write_listing_query,
             read_listing_page_reply
+        )
+    }
+
+    async fn vectors(&self, params: VectorQuery) -> Result<VectorPage> {
+        call!(
+            self.client,
+            vectors_request,
+            params,
+            check_vector_query,
+            write_vector_query,
+            read_vector_page_reply
         )
     }
 }

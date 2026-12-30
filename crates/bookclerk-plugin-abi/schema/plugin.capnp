@@ -251,6 +251,8 @@ const maxSearchTextBytes :UInt32 = 256;
 # Most audio files in one `FingerprintedCopy`. A copy in more files is left
 # out of the listing.
 const maxFingerprintFiles :UInt32 = 2000;
+# Most entries in one `VectorPage`; also what a `limit` of 0 asks for.
+const maxVectorPage :UInt32 = 32;
 # Most bytes one `Library.fingerprint` call answers.
 const maxFingerprintReadBytes :UInt32 = 131072;
 # Most data points one invocation may write across all its
@@ -2579,11 +2581,12 @@ interface Patrons {
 }
 
 # `LIBRARY` binding: looks up the books the library knows, how far their
-# downloads are, who has them, what their stored audio sounds like and what the
-# stores say about them, and asks for a download. Each part belongs to one
-# consent scope (`library.books`, `library.downloads`, `library.holdings`,
-# `library.fingerprints`, `library.listings`); a call whose scope the operator
-# did not approve answers `forbidden`.
+# downloads are, who has them, what their stored audio sounds like, what the
+# stores say about them and what is said in them, and asks for a download. Each
+# part belongs to one consent scope (`library.books`, `library.downloads`,
+# `library.holdings`, `library.fingerprints`, `library.listings`,
+# `library.vectors`); a call whose scope the operator did not approve answers
+# `forbidden`.
 interface Library {
   # Find books by words, or walk all of them. Needs `library.books:read`.
   search @0 (
@@ -2627,6 +2630,11 @@ interface Library {
   listings @8 (
       params :ListingQuery  # The page.
   ) -> (result :ListingPageReply);
+  # What is said in the stored recordings that have a transcript, each as one
+  # vector and never as text. Needs `library.vectors:read`.
+  vectors @9 (
+      params :VectorQuery  # The page.
+  ) -> (result :VectorPageReply);
 }
 
 # `DISCOVER` binding: books in the stores the library is connected to, and
@@ -8316,6 +8324,62 @@ struct ListingPageReply {
   union {
     # One page.
     ok @0 :ListingPage;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `Library.vectors`.
+struct VectorQuery {
+  # The page's cursor of the call before; absent starts over.
+  cursor @0 :Text $optional;
+  # Most entries to return, at most `maxVectorPage`; 0 means that many. A
+  # page can hold fewer while more follow.
+  limit @1 :UInt32 $optional;
+}
+
+# What is said in one stored copy of an audiobook, as the vector a text
+# embedding model made of its transcript. The text cannot be read back from
+# it.
+struct RecordingVector {
+  # The edition the copy is of.
+  editionId @0 :Text;
+  # The store the copy was downloaded from, as its plugin's plain id
+  # (`libro`); absent for an upload or when the library does not know.
+  store @1 :Text $optional;
+  # `AudioFingerprint.digest` of each of its audio files in playing order, at
+  # most `maxFingerprintFiles`: which recording it is.
+  files @2 :List(Text);
+  # Full name of the embedding model (`@embedder/<model id>`). Vectors of two
+  # models cannot be compared.
+  model @3 :Text;
+  # The model's digest of everything that decides its output.
+  revision @4 :Text;
+  # How the vector was put together from the transcript. Vectors of two
+  # formats cannot be compared.
+  format @5 :UInt32;
+  # Whether only samples of the recording were listened to.
+  sampled @6 :Bool;
+  # How much of it was listened to, in milliseconds.
+  coveredMs @7 :UInt64;
+  # The vector's numbers as little-endian 32-bit floats; its length is 1.
+  vector @8 :Data;
+}
+
+# Success payload of `Library.vectors`.
+struct VectorPage {
+  # The recordings, by edition id. One without a fingerprint of every file is
+  # left out.
+  vectors @0 :List(RecordingVector);
+  # Pass it to read the next page; absent on the last one.
+  cursor @1 :Text $optional;
+}
+
+# Result union of `Library.vectors`.
+struct VectorPageReply {
+  union {
+    # One page.
+    ok @0 :VectorPage;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }

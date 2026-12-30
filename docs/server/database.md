@@ -1627,7 +1627,8 @@ library holds as works, expressions and editions:
 - `edition_file_transcripts`: the transcript of a stored audio file, one
   row per `(destination, storage_key)`, made by the `transcribe` job (see
   [Transcripts](media.md#transcripts)). A transcript is of a whole copy,
-  so the rows of a copy's files share a `write_id`, are written with
+  so the rows of a copy's files share a `write_id`, hold how many files
+  the copy had (`copy_files`), are written with
   `complete = 0` and are all set to `complete = 1` in one statement; a
   reader takes only complete rows. `mode` is `sample` or `full`, `status`
   is `ok`, or `unreadable` for a copy the media worker could not decode.

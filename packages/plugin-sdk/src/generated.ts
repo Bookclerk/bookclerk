@@ -2744,11 +2744,12 @@ export interface Patrons {
 
 /**
  * `LIBRARY` binding: looks up the books the library knows, how far their
- * downloads are, who has them, what their stored audio sounds like and what the
- * stores say about them, and asks for a download. Each part belongs to one
- * consent scope (`library.books`, `library.downloads`, `library.holdings`,
- * `library.fingerprints`, `library.listings`); a call whose scope the operator
- * did not approve answers `forbidden`.
+ * downloads are, who has them, what their stored audio sounds like, what the
+ * stores say about them and what is said in them, and asks for a download. Each
+ * part belongs to one consent scope (`library.books`, `library.downloads`,
+ * `library.holdings`, `library.fingerprints`, `library.listings`,
+ * `library.vectors`); a call whose scope the operator did not approve answers
+ * `forbidden`.
  */
 export interface Library {
   /**
@@ -2820,6 +2821,14 @@ export interface Library {
    * @returns {@link ListingPageReply}
    */
   listings(params: ListingQuery): Promise<ListingPageReply>;
+  /**
+   * What is said in the stored recordings that have a transcript, each as one
+   * vector and never as text. Needs `library.vectors:read`.
+   *
+   * @param params - The page.
+   * @returns {@link VectorPageReply}
+   */
+  vectors(params: VectorQuery): Promise<VectorPageReply>;
 }
 
 /**
@@ -8879,6 +8888,79 @@ export interface ListingPage {
 /** Result union of `Library.listings`. */
 export type ListingPageReply =
   | { kind: "ok"; value: ListingPage } // One page.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `Library.vectors`. */
+export interface VectorQuery {
+  /**
+   * The page's cursor of the call before; absent starts over.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+  /**
+   * Most entries to return, at most `maxVectorPage`; 0 means that many. A
+   * page can hold fewer while more follow.
+   * Omitted when absent (wire zero value).
+   */
+  limit?: number;
+}
+
+/**
+ * What is said in one stored copy of an audiobook, as the vector a text
+ * embedding model made of its transcript. The text cannot be read back from
+ * it.
+ */
+export interface RecordingVector {
+  /** The edition the copy is of. */
+  editionId: string;
+  /**
+   * The store the copy was downloaded from, as its plugin's plain id
+   * (`libro`); absent for an upload or when the library does not know.
+   * Omitted when absent (wire zero value).
+   */
+  store?: string;
+  /**
+   * `AudioFingerprint.digest` of each of its audio files in playing order, at
+   * most `maxFingerprintFiles`: which recording it is.
+   */
+  files: string[];
+  /**
+   * Full name of the embedding model (`@embedder/<model id>`). Vectors of two
+   * models cannot be compared.
+   */
+  model: string;
+  /** The model's digest of everything that decides its output. */
+  revision: string;
+  /**
+   * How the vector was put together from the transcript. Vectors of two
+   * formats cannot be compared.
+   */
+  format: number;
+  /** Whether only samples of the recording were listened to. */
+  sampled: boolean;
+  /** How much of it was listened to, in milliseconds. */
+  coveredMs: number;
+  /** The vector's numbers as little-endian 32-bit floats; its length is 1. */
+  vector: Uint8Array;
+}
+
+/** Success payload of `Library.vectors`. */
+export interface VectorPage {
+  /**
+   * The recordings, by edition id. One without a fingerprint of every file is
+   * left out.
+   */
+  vectors: RecordingVector[];
+  /**
+   * Pass it to read the next page; absent on the last one.
+   * Omitted when absent (wire zero value).
+   */
+  cursor?: string;
+}
+
+/** Result union of `Library.vectors`. */
+export type VectorPageReply =
+  | { kind: "ok"; value: VectorPage } // One page.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Params of `Discover.search`. */

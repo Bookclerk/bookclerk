@@ -5,8 +5,8 @@ use std::cell::RefCell;
 use super::*;
 use crate::generated::{
     AudioFingerprint, BookRef, BookSummary, DownloadAskOutcome, DownloadEntry, DownloadFilter,
-    DownloadState, EditionListing, FingerprintedCopy, HoldingEntry, LibraryName, ShelfInfo,
-    StoreBook, StoreListing,
+    DownloadState, EditionListing, FingerprintedCopy, HoldingEntry, LibraryName, RecordingVector,
+    ShelfInfo, StoreBook, StoreListing,
 };
 use crate::{LibraryNameKind, PluginErrorCode};
 
@@ -141,6 +141,22 @@ impl Library for Recording {
         };
         Ok(ListingPage {
             listings: vec![listing; self.entries],
+            cursor: None,
+        })
+    }
+
+    async fn vectors(&self, params: VectorQuery) -> Result<VectorPage> {
+        self.note(format!("vectors {:?}", params.cursor));
+        let entry = RecordingVector {
+            edition_id: "e1".into(),
+            files: vec!["0".repeat(64)],
+            model: "@embedder/tiny".into(),
+            vector: 1f32.to_le_bytes().to_vec(),
+            sampled: true,
+            ..RecordingVector::default()
+        };
+        Ok(VectorPage {
+            vectors: vec![entry; self.entries],
             cursor: None,
         })
     }
@@ -293,6 +309,12 @@ async fn guest_calls_reach_the_host_binding() {
         .await
         .expect("listings");
     assert_eq!(listings.listings[0].narrators, ["Ned"]);
+    let vectors = library
+        .vectors(VectorQuery::default())
+        .await
+        .expect("vectors");
+    assert!(vectors.vectors[0].sampled);
+    assert_eq!(vectors.vectors[0].vector, 1f32.to_le_bytes());
     let found = discover.search(stores(1)).await.expect("stores");
     assert_eq!(found.books[0].listings[0].product_id, "9780000000002");
     let shelves = discover.shelves("7".into()).await.expect("shelves");
@@ -310,6 +332,7 @@ async fn guest_calls_reach_the_host_binding() {
             "fingerprints None",
             "fingerprint 7",
             "listings None",
+            "vectors None",
             "stores tide",
             "shelves 7",
             "shelf new",
@@ -405,6 +428,13 @@ async fn a_page_over_its_limit_never_leaves_the_host() {
             .listings(ListingQuery {
                 limit,
                 ..ListingQuery::default()
+            })
+            .await
+            .map(drop),
+        library
+            .vectors(VectorQuery {
+                limit,
+                ..VectorQuery::default()
             })
             .await
             .map(drop),

@@ -70,8 +70,10 @@ up and paste it in.
    `contribute` setting turns sending off and leaves lookups as they are.
    One setting covers every later kind of contribution. The first is
    [what stores say about editions](global-catalog.md#edition-claims), read
-   through a binding of its own (`library.listings:read`), which an
-   Administrator approves apart. Each works without the other.
+   through a binding of its own (`library.listings:read`), and the second is
+   [what was heard in transcribed books](global-catalog.md#content-vectors)
+   (`library.vectors:read`). An Administrator approves each apart, and each
+   works without the others.
 7. **The contributor key never reads.** Lookups sign in with a throwaway
    key each time. The key's proof of work (about a minute, once) is done
    only after the catalog answers that it does not know the key, so a

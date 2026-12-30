@@ -11153,6 +11153,110 @@ _listing_page_reply_codec = _Codec(1, 1, _write_listing_page_reply, _read_listin
 """Wire codec for ``ListingPageReply`` (1 data words, 1 pointers)."""
 
 
+def _write_vector_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("cursor") is not None:
+        s.set_text(0, v["cursor"])
+    if v.get("limit") is not None:
+        s.set_u32(0, v["limit"])
+
+
+def _read_vector_query(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+    }
+    cursor = s.get_text(0)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    limit = s.get_u32(0)
+    if not (limit == 0):
+        out["limit"] = limit
+    return out
+
+
+_vector_query_codec = _Codec(1, 1, _write_vector_query, _read_vector_query)
+"""Wire codec for ``VectorQuery`` (1 data words, 1 pointers)."""
+
+
+def _write_recording_vector(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["editionId"])
+    if v.get("store") is not None:
+        s.set_text(1, v["store"])
+    s.set_text_list(2, v["files"])
+    s.set_text(3, v["model"])
+    s.set_text(4, v["revision"])
+    s.set_u32(0, v["format"])
+    s.set_bool(32, v["sampled"])
+    s.set_u64(1, v["coveredMs"])
+    s.set_data(5, v["vector"])
+
+
+def _read_recording_vector(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "editionId": s.get_text(0),
+        "files": s.get_text_list(2),
+        "model": s.get_text(3),
+        "revision": s.get_text(4),
+        "format": s.get_u32(0),
+        "sampled": s.get_bool(32),
+        "coveredMs": s.get_u64(1),
+        "vector": s.get_data(5),
+    }
+    store = s.get_text(1)
+    if not (store == ""):
+        out["store"] = store
+    return out
+
+
+_recording_vector_codec = _Codec(2, 6, _write_recording_vector, _read_recording_vector)
+"""Wire codec for ``RecordingVector`` (2 data words, 6 pointers)."""
+
+
+def _write_vector_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["vectors"]), 2, 6)
+    for item, elem in zip(items, v["vectors"], strict=True):
+        _recording_vector_codec.write(item, elem, caps)
+    if v.get("cursor") is not None:
+        s.set_text(1, v["cursor"])
+
+
+def _read_vector_page(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "vectors": [_recording_vector_codec.read(item, caps) for item in s.get_struct_list(0, 2, 6)],
+    }
+    cursor = s.get_text(1)
+    if not (cursor == ""):
+        out["cursor"] = cursor
+    return out
+
+
+_vector_page_codec = _Codec(0, 2, _write_vector_page, _read_vector_page)
+"""Wire codec for ``VectorPage`` (0 data words, 2 pointers)."""
+
+
+def _write_vector_page_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _vector_page_codec.write(s.init_struct(0, 0, 2), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown VectorPageReply union member: {kind}")
+
+
+def _read_vector_page_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _vector_page_codec.read(s.get_struct(0, 0, 2), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown VectorPageReply union member: {disc}")
+
+
+_vector_page_reply_codec = _Codec(1, 1, _write_vector_page_reply, _read_vector_page_reply)
+"""Wire codec for ``VectorPageReply`` (1 data words, 1 pointers)."""
+
+
 def _write_store_search(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["query"])
     if v.get("forPatron") is not None:
@@ -16780,6 +16884,36 @@ def _read_library_listings_results(s: _StructReader, caps: _CapTable) -> Any:
 
 _library_listings_results_codec = _Codec(0, 1, _write_library_listings_results, _read_library_listings_results)
 """Wire codec for ``LibraryListingsResults`` (0 data words, 1 pointers)."""
+
+
+def _write_library_vectors_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _vector_query_codec.write(s.init_struct(0, 1, 1), v["params"], caps)
+
+
+def _read_library_vectors_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _vector_query_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_library_vectors_params_codec = _Codec(0, 1, _write_library_vectors_params, _read_library_vectors_params)
+"""Wire codec for ``LibraryVectorsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_library_vectors_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _vector_page_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_library_vectors_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _vector_page_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_library_vectors_results_codec = _Codec(0, 1, _write_library_vectors_results, _read_library_vectors_results)
+"""Wire codec for ``LibraryVectorsResults`` (0 data words, 1 pointers)."""
 
 
 def _write_discover_search_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

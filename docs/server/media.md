@@ -578,9 +578,11 @@ job turns each transcript into vectors: one for every two minutes that
 were listened to and one for the book. They are stored in the library's
 database beside the vectors of its works, in the same vector space. A
 search by meaning reads the book's beside the vector of its description
-([Library search](../internals/library-search.md#meaning)); those of the
-two-minute windows are for the catalog, which a later release sends them
-to.
+([Library search](../internals/library-search.md#meaning)). A library that
+contributes to the shared catalog sends the book's vector of store
+audiobooks, never the text (see
+[What the plugin contributes](integrations.md#what-the-plugin-contributes)).
+Nothing uses those of the two-minute windows yet.
 
 - A transcript is embedded as soon as the job has stored it. A walk then
   looks for transcripts without vectors, which is how books transcribed

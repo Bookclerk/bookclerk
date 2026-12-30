@@ -1,5 +1,6 @@
 // The `catalog` plugin's contributions against this Worker
-// (docs/adr/global-catalog.md#fingerprint-intake and #edition-claims).
+// (docs/adr/global-catalog.md#fingerprint-intake, #edition-claims and
+// #content-vectors).
 //
 // The plugin signs, offers, uploads and states with code of its own, so this
 // test runs its hourly runs against the Worker's real routes and database,
@@ -21,9 +22,16 @@ import {
   type RunResult,
   type StoredCopy,
 } from "../../crates/bookclerk-plugins/optional/metadata-catalog/src/contribute.ts";
+import {
+  contributeHeard,
+  heardOf,
+  type HeardResult,
+  type StoredVector,
+} from "../../crates/bookclerk-plugins/optional/metadata-catalog/src/heard.ts";
 import * as plugin from "../../crates/bookclerk-plugins/optional/metadata-catalog/src/intake.ts";
 import { ORIGIN } from "../../crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts";
 import { WALK_MS } from "../../crates/bookclerk-plugins/optional/metadata-catalog/src/walk.ts";
+import { CONTENT_SPACES, MAX_CONTENT_VECTORS, parseContentRequest } from "./content-vector.ts";
 import {
   KEY_HEADER,
   REGISTRATION_WORK_BITS,
@@ -57,6 +65,7 @@ import { emptyIntake } from "./test-support/intake-db.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 import {
   CLAIMS_PATH,
+  CONTENT_PATH,
   handle,
   KEYS_PATH,
   OFFER_PATH,
@@ -173,6 +182,28 @@ const LISTING: StoredListing = {
   abridgement: "unabridged",
 };
 
+/**
+ * A recording's vector as a library with the embedder lists it.
+ *
+ * @param values - The vector's numbers.
+ * @param change - What differs from a whole book of two files.
+ * @returns The vector.
+ */
+function heardBook(values: readonly number[], change: Partial<StoredVector> = {}): StoredVector {
+  return {
+    editionId: "e1",
+    revision: "r1",
+    store: "libro",
+    files: ["ab".repeat(32), "cd".repeat(32)],
+    model: `@embedder/${CONTENT_SPACES[0]?.model ?? ""}`,
+    format: CONTENT_SPACES[0]?.format ?? 0,
+    sampled: false,
+    coveredMs: 36_000_000,
+    vector: new Uint8Array(Float32Array.from(values).buffer),
+    ...change,
+  };
+}
+
 beforeEach(async () => {
   objects = new Map();
   clock = NOW * 1000;
@@ -196,8 +227,10 @@ describe("the catalog plugin's contributions", () => {
       offer: OFFER_PATH,
       prints: PRINTS_PATH,
       claims: CLAIMS_PATH,
+      heard: CONTENT_PATH,
     });
     assert.equal(plugin.MAX_CLAIMS, MAX_CLAIMS);
+    assert.equal(plugin.MAX_HEARD, MAX_CONTENT_VECTORS);
     assert.deepEqual(LISTED_LABELS, LABEL_SOURCES);
     assert.deepEqual(CLAIM_LIMITS, {
       ids: MAX_CLAIM_IDS,
@@ -408,6 +441,72 @@ describe("the catalog plugin's contributions", () => {
       assert.deepEqual({ ids, facts }, { ids: claim.ids, facts: claim.data }, where);
     }
     assert.ok(taken > 1000, `${taken} listings were stated`);
+  });
+
+  it("send what was heard once, and again only what changed", async () => {
+    const signer = await plugin.signerOf(SEED);
+    assert.equal((await register(signer, NONCE)).status, 200);
+    const values = Array.from({ length: CONTENT_SPACES[0]?.dims ?? 0 }, (_, i) => Math.sin(i) / 14);
+    const vectors = [
+      heardBook(values, { sampled: true, coveredMs: 1_920_000 }),
+      heardBook(values, { files: ["ef".repeat(32)], model: "@embedder/another" }),
+      heardBook(values, { files: ["01".repeat(32)], store: undefined as unknown as string }),
+    ];
+    const notes = new Map<string, string>();
+    const run = (): Promise<HeardResult> =>
+      contributeHeard({
+        intake: new plugin.Intake({ fetch: send, signer, now: () => clock, sleep }),
+        key: signer.key,
+        vectors: { list: async () => ({ vectors }) },
+        notes: {
+          get: async (key) => notes.get(key) ?? null,
+          put: async (key, value) => void notes.set(key, value),
+        },
+        now: () => clock,
+        sleep,
+        stopped: () => false,
+      });
+    const kept = async (): Promise<Record<string, unknown>[]> => {
+      assert.ok(env.INTAKE !== undefined);
+      const { results } = await env.INTAKE.prepare(
+        "SELECT sampled, covered_ms, parts, length(vector) AS dims FROM content_vectors",
+      ).all<Record<string, unknown>>();
+      return results;
+    };
+    // The one of a model the catalog does not list is refused, not kept.
+    assert.deepEqual(await run(), { end: "walked", sent: 2 });
+    const row = { sampled: 1, covered_ms: 1_920_000, parts: 2, dims: values.length };
+    assert.deepEqual(await kept(), [row]);
+    clock += WALK_MS;
+    assert.deepEqual(await run(), { end: "walked", sent: 0 });
+    vectors[0] = heardBook(values);
+    clock += WALK_MS;
+    assert.deepEqual(await run(), { end: "walked", sent: 1 });
+    const { results } =
+      (await env.INTAKE?.prepare("SELECT sampled, covered_ms FROM content_vectors").all()) ?? {};
+    assert.deepEqual(results, [{ sampled: 0, covered_ms: 36_000_000 }]);
+  });
+
+  it("send only vectors the Worker takes, pointing the same way", () => {
+    const seed = Number(process.env["FUZZ_SEED"] ?? 0x5eed);
+    const dims = CONTENT_SPACES[0]?.dims ?? 0;
+    for (let i = 0; i < 500; i++) {
+      const rand = rng(seed + i);
+      const scale = 10 ** (rand() * 60 - 30);
+      const values = Array.from({ length: dims }, () =>
+        Math.fround((rand() - 0.5) * scale * (rand() < 0.02 ? 40 : 1)),
+      );
+      const heard = heardOf(heardBook(values));
+      assert.ok(heard !== undefined);
+      const parsed = parseContentRequest(JSON.stringify({ v: 1, vectors: [heard] }));
+      const where = `seed ${seed} iteration ${i}`;
+      assert.ok(parsed.ok, where);
+      const [read] = parsed.vectors;
+      assert.ok(read !== undefined && !("fault" in read), where);
+      const dot = values.reduce((sum, value, at) => sum + value * (read.vector[at] ?? 0), 0);
+      const cosine = dot / Math.hypot(...values) / Math.hypot(...read.vector);
+      assert.ok(cosine > 0.97, `${where}: ${cosine}`);
+    }
   });
 
   it("wait while the Worker takes none", async () => {

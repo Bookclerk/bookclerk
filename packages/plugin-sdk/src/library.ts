@@ -29,11 +29,14 @@ import type {
   ListingQuery,
   NamePage,
   NameQuery,
+  RecordingVector,
   ShelfInfo,
   ShelfList,
   ShelfQuery,
   StoreBookPage,
   StoreSearch,
+  VectorPage,
+  VectorQuery,
 } from "./generated.js";
 
 /** `env.LIBRARY.books`: the books the library has. */
@@ -107,6 +110,20 @@ export interface LibraryListings {
 }
 
 /**
+ * `env.LIBRARY.vectors`: what is said in the stored recordings that have a
+ * transcript, each as one vector. The words cannot be read back from it.
+ */
+export interface LibraryVectors {
+  /**
+   * Lists the recordings with a vector.
+   *
+   * @param query - Where to continue.
+   * @returns One page, by edition id.
+   */
+  list(query?: VectorQuery): Promise<VectorPage>;
+}
+
+/**
  * `env.LIBRARY.fingerprints`: what the stored audio sounds like. A
  * fingerprint identifies a recording and cannot be played.
  */
@@ -156,6 +173,8 @@ export interface LibraryBinding {
   fingerprints?: LibraryFingerprints;
   /** What the stores say about the editions held. */
   listings?: LibraryListings;
+  /** What is said in the stored recordings, as vectors. */
+  vectors?: LibraryVectors;
 }
 
 /** `env.DISCOVER.shelves`: what the library recommends to a patron. */
@@ -216,6 +235,7 @@ export const LIBRARY_METHODS = [
   "fingerprints",
   "fingerprint",
   "listings",
+  "vectors",
 ] as const;
 
 /** Runs one of {@link LIBRARY_METHODS} in the adapter. */
@@ -255,6 +275,16 @@ export function libraryTransport(
     shelf: (query) => post("/discover/shelf", query),
     fingerprints: (query) => post("/library/fingerprints", query),
     listings: (query) => post("/library/listings", query),
+    vectors: async (query) => {
+      const { vectors, ...page } = (await post("/library/vectors", query)) as Omit<
+        VectorPage,
+        "vectors"
+      > & { vectors: (Omit<RecordingVector, "vector"> & { vector: string })[] };
+      return {
+        ...page,
+        vectors: vectors.map((entry) => ({ ...entry, vector: fromBase64(entry.vector) })),
+      };
+    },
     fingerprint: async (read) => {
       const answer = (await post("/library/fingerprint", read)) as { bytes?: string; size: number };
       return { bytes: fromBase64(answer.bytes ?? ""), size: answer.size };
@@ -303,6 +333,11 @@ export function libraryBinding(
   if (scopes.includes("library.listings:read")) {
     binding.listings = Object.freeze<LibraryListings>({
       list: async (query = {}) => (await call("listings", query)) as ListingPage,
+    });
+  }
+  if (scopes.includes("library.vectors:read")) {
+    binding.vectors = Object.freeze<LibraryVectors>({
+      list: async (query = {}) => (await call("vectors", query)) as VectorPage,
     });
   }
   return Object.keys(binding).length > 0 ? Object.freeze(binding) : undefined;

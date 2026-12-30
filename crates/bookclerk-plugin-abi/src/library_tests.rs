@@ -3,6 +3,7 @@
 use super::*;
 use crate::generated::{
     AudioFingerprint, BookRef, DownloadEntry, EditionListing, FingerprintedCopy, HoldingEntry,
+    RecordingVector,
 };
 use crate::{PluginErrorCode, MAX_ACTIVITY_PAGE};
 
@@ -272,6 +273,56 @@ fn a_listing_never_says_where_a_plugin_is_installed() {
 }
 
 #[test]
+fn a_recordings_vector_names_its_files_and_is_numbers() {
+    let page = |change: fn(&mut RecordingVector)| {
+        let mut entry = RecordingVector {
+            edition_id: "e1".into(),
+            files: vec!["0".repeat(64)],
+            model: "@embedder/tiny".into(),
+            vector: [0.6_f32, 0.8]
+                .iter()
+                .flat_map(|n| n.to_le_bytes())
+                .collect(),
+            ..RecordingVector::default()
+        };
+        change(&mut entry);
+        VectorPage {
+            vectors: vec![entry],
+            cursor: None,
+        }
+    };
+    check_vector_page(&page(|_| {}), 1).expect("well formed");
+    assert!(check_vector_page(&page(|_| {}), 0).is_err());
+    let changes: [fn(&mut RecordingVector); 8] = [
+        |entry| entry.edition_id.clear(),
+        |entry| entry.model.clear(),
+        |entry| entry.files.clear(),
+        |entry| entry.files = vec!["0".repeat(64); length(MAX_FINGERPRINT_FILES) + 1],
+        |entry| entry.files.push("tide".into()),
+        |entry| entry.vector.clear(),
+        |entry| entry.vector.push(0),
+        |entry| entry.vector.extend(f32::NAN.to_le_bytes()),
+    ];
+    for (at, change) in changes.into_iter().enumerate() {
+        assert_eq!(
+            code(check_vector_page(&page(change), 1)),
+            PluginErrorCode::Internal,
+            "change {at}"
+        );
+    }
+    let ask = |limit| VectorQuery {
+        cursor: None,
+        limit: Some(limit),
+    };
+    let most = check_vector_query(&ask(0)).expect("the most").limit;
+    assert_eq!(most, MAX_VECTOR_PAGE);
+    assert_eq!(
+        code(check_vector_query(&ask(most + 1)).map(drop)),
+        PluginErrorCode::InvalidParams
+    );
+}
+
+#[test]
 fn a_fingerprint_ends_where_it_says() {
     let answer = |bytes: u32, size: u32| FingerprintBytes {
         bytes: vec![0; length(bytes)],
@@ -312,6 +363,7 @@ fn every_area_names_its_scope() {
             "library.holdings:read",
             "library.fingerprints:read",
             "library.listings:read",
+            "library.vectors:read",
             "discover.search:read",
             "discover.shelves:read",
         ]

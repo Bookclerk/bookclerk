@@ -72,6 +72,8 @@ bookclerk-archive = { workspace = true, features = ["fixtures"] }
 # The on-demand storage tests drive a live local change feed.
 bookclerk-storage = { workspace = true, features = ["watch"] }
 bookclerk-node-proto.workspace = true
+# The library binding tests store a transcript.
+bookclerk-transcript.workspace = true
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
 # The delivery-report test signs webhooks the way a mail service does.
 ed25519-dalek = { version = "3.0", default-features = false }

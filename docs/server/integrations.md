@@ -599,7 +599,7 @@ shown with the article they come from.
 
 ### What the plugin contributes
 
-Unless you turn it off, the plugin also sends the catalog two things:
+Unless you turn it off, the plugin also sends the catalog three things:
 
 - **What your stores say about their editions.** Public sources know little
   about audiobooks, and your stores know who reads them and how long they
@@ -615,10 +615,18 @@ Unless you turn it off, the plugin also sends the catalog two things:
   can't be played. It is sent only for books your library downloaded from a
   store that sells it under an ISBN or ASIN, with that number and the
   length of each file.
+- **What your [transcribed](media.md#transcripts) books are about.** For each
+  book your library downloaded from a store and transcribed, the plugin sends
+  one row of 384 small numbers that places the book among others, with its
+  audio fingerprints and how much of it was listened to. Books about the same
+  things get similar numbers, so a library that can't transcribe will be able
+  to find books by what is said in them. The transcript itself never leaves
+  your server. The numbers can still tell a reader roughly what a book is
+  about. The catalog shares them only once two libraries agree.
 
-You approve the two apart, and either works without the other.
+You approve the three apart, and each works without the others.
 
-- It never sends uploads, files, names of people here, accounts, prices or
+- It never sends uploads, files, transcripts, names of people here, accounts, prices or
   what anyone has listened to.
 - It signs what it sends with a key your library makes for this alone. The
   catalog can tell that two contributions came from the same library, not

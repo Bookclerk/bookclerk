@@ -13497,6 +13497,46 @@
         }
       ]
     },
+    "Library.vectors$Params": {
+      "name": "Library.vectors$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "VectorQuery"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Library.vectors$Results": {
+      "name": "Library.vectors$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "VectorPageReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "LibraryBook": {
       "name": "LibraryBook",
       "file": "plugin.capnp",
@@ -24547,6 +24587,100 @@
         }
       ]
     },
+    "RecordingVector": {
+      "name": "RecordingVector",
+      "file": "plugin.capnp",
+      "dataWords": 2,
+      "pointerCount": 6,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "editionId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "store",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "files",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 2
+        },
+        {
+          "name": "model",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "revision",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
+        },
+        {
+          "name": "format",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        },
+        {
+          "name": "sampled",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 32
+        },
+        {
+          "name": "coveredMs",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        },
+        {
+          "name": "vector",
+          "codeOrder": 8,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 5
+        }
+      ]
+    },
     "RedeemCodeParams": {
       "name": "RedeemCodeParams",
       "file": "plugin.capnp",
@@ -28341,6 +28475,96 @@
         }
       ]
     },
+    "VectorPage": {
+      "name": "VectorPage",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "vectors",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "RecordingVector"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "cursor",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "VectorPageReply": {
+      "name": "VectorPageReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "VectorPage"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "VectorQuery": {
+      "name": "VectorQuery",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "cursor",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "limit",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "WantedTitle": {
       "name": "WantedTitle",
       "file": "plugin.capnp",
@@ -30873,6 +31097,12 @@
           "ordinal": 8,
           "params": "Library.listings$Params",
           "results": "Library.listings$Results"
+        },
+        {
+          "name": "vectors",
+          "ordinal": 9,
+          "params": "Library.vectors$Params",
+          "results": "Library.vectors$Results"
         }
       ]
     },
@@ -32332,6 +32562,11 @@
       "name": "maxTxnLocksPerRequest",
       "file": "plugin.capnp",
       "value": 16
+    },
+    "maxVectorPage": {
+      "name": "maxVectorPage",
+      "file": "plugin.capnp",
+      "value": 32
     },
     "maxWantedTitleAuthorBytes": {
       "name": "maxWantedTitleAuthorBytes",

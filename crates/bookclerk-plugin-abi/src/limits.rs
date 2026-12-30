@@ -389,6 +389,9 @@ pub const MAX_SEARCH_TEXT_BYTES: u32 = crate::plugin_capnp::MAX_SEARCH_TEXT_BYTE
 /// Most audio files in one [`crate::FingerprintedCopy`].
 pub const MAX_FINGERPRINT_FILES: u32 = crate::plugin_capnp::MAX_FINGERPRINT_FILES;
 
+/// Most entries on one [`crate::VectorPage`].
+pub const MAX_VECTOR_PAGE: u32 = crate::plugin_capnp::MAX_VECTOR_PAGE;
+
 /// Most bytes one read of a fingerprint on the `LIBRARY` binding answers.
 pub const MAX_FINGERPRINT_READ_BYTES: u32 = crate::plugin_capnp::MAX_FINGERPRINT_READ_BYTES;
 

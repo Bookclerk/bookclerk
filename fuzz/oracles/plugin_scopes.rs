@@ -51,6 +51,7 @@ fn binding_scopes(manifest: &PluginManifest) -> BTreeMap<String, bool> {
         ("library.downloads", &library.downloads),
         ("library.fingerprints", &library.fingerprints),
         ("library.listings", &library.listings),
+        ("library.vectors", &library.vectors),
         ("discover.search", &bindings.discover.search),
         ("discover.shelves", &bindings.discover.shelves),
         ("patrons", &bindings.patrons),

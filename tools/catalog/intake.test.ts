@@ -259,6 +259,13 @@ describe("intake store", () => {
     const other = await randomPrint(5);
     const half = await printOf(first.hashes.subarray(0, 150));
     assert.notEqual(first.digest, twin.digest);
+    // What was heard in each of them is waiting for a second opinion.
+    const files = [first, twin, other, half].map(({ digest }, i) =>
+      db
+        .prepare("INSERT INTO content_files (copy, part, parts, digest) VALUES (?, 0, 1, ?)")
+        .bind(`copy${i}`, digest),
+    );
+    await db.batch(files);
     for (const [key, print] of [
       ["a", first],
       ["b", twin],
@@ -285,6 +292,11 @@ describe("intake store", () => {
     assert.equal(verdict(twin, other), 0);
     // Too short to be the same file: decided without reading it.
     assert.equal(verdict(first, half), 0);
+    // The two that are one recording are weighed together.
+    assert.deepEqual(
+      (await rows(db, "SELECT copy FROM content_queue ORDER BY copy")).map(({ copy }) => copy),
+      ["copy0", "copy1"],
+    );
 
     // A print gone from the inbox, or spoiled there, is not judged.
     const late = await randomPrint(6);

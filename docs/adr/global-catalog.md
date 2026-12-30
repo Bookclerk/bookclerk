@@ -2109,6 +2109,103 @@ people have no claims yet, so there the imports lead.
 A claim nobody has stated for 400 days is deleted from the database; what it
 helped publish stays.
 
+### Content vectors
+
+A library that [transcribes](transcripts.md) its audiobooks makes one vector of
+what each says. It finds a book by its content where a description fails, but
+a small server cannot transcribe. So a library may tell the catalog what it
+heard, and the catalog publishes it for those who hold the same recording. The
+transcript stays at home. A contribution is signed with the same key, headers
+and rate limit as a [fingerprint](#fingerprint-intake).
+
+`POST /catalog/v1/content-vectors` takes up to 32 vectors in a body of at most
+512 KiB:
+
+```json
+{
+  "v": 1,
+  "vectors": [
+    {
+      "files": ["<SHA-256 of a file's fingerprint, base64url>"],
+      "model": "bookclerk-a8m-1",
+      "format": 1,
+      "sampled": true,
+      "covered_ms": 1920000,
+      "vector": "<one signed byte a number, base64>"
+    }
+  ]
+}
+```
+
+- `files` names the recording: the digest of the
+  [audio fingerprint](audio-fingerprints.md) of each of its files, in playing
+  order, at most 2,000. No ISBN, title or store is sent.
+- `model` and `format` say which vectors compare: the embedding model, and how
+  a transcript is cut into the texts embedded (`VECTOR_FORMAT` in
+  `bookclerk-transcript`). The catalog takes a fixed list of the two, those of
+  the model every library runs, because a vector of any other would find no
+  second library to agree with.
+- The model's `revision` is not sent. It changes with the language packs a
+  library has loaded, so it would help to recognise the library, and it does not
+  change what the vectors mean.
+- `vector` is the direction alone, its largest number at 127. All that a
+  library compares is direction, so there is no scale to send.
+- `sampled` and `covered_ms` say whether the whole book was listened to and
+  how much was.
+- The answer is one word a vector, as for
+  [claims](#edition-claims): `accepted`, `known` (16 other keys, none younger,
+  sent this copy's), `later` (this key has 50,000 vectors, or a million files
+  behind them) or `refused`.
+
+**One recording, however it is named.** Two stores' files of one recording have
+different digests. The [comparisons](#fingerprint-intake) of prints already say
+which files are the same recording, so a copy speaks for another that has as
+many files when each was compared with the file at its place and is the same. A
+copy that is split into files differently is not matched. A verdict that comes
+after the vectors has the copies weighed again.
+
+"The same" is never followed from copy to copy. Prints that differ a little are
+the same, so a chain of made-up prints, each a little nearer to another book,
+would lead from any book to any other, and anyone may upload prints. So one
+recording can be published under more than one of its copies. That costs a row,
+and each is weighed again when either is.
+
+**Vesting.** A vector is published when at least two keys, whose weights add up
+to one, made vectors of the copy, or of those the same, with a cosine of 0.9 or
+more. Each library has one voice, whatever number of copies it has. Two speech
+models gave 0.91 to 0.93 for the same passage, and one model hears a recording
+the same way twice. A key whose prints lost it all its weight is not heard. Of
+the vectors that vest, one of a whole book goes before one of samples, then the
+one more libraries agree with, then the one made of more audio. One library's
+vector is published as it was sent, not an average: an average of two models'
+is neither's.
+
+**The fold.** An hourly cron of its own, at 37 past, weighs the copies whose
+vectors changed, 480 at most, under a lease of its own
+(`leases/content-fold`). As for claims, the rows of the published files are
+kept in D1 with a version, at most 128 files are written a run, and the
+manifest is replaced last. Everything is under `content-vectors/`, with 256
+shards a set:
+
+- `files-<shard>-<n>.parquet` leads from the first half of a file's digest,
+  with its place and the number of files, to the copy the vector is under.
+  Every file found the same as one of the copy's is there too, so a library that
+  holds the recording from another store finds the vector.
+- `<model>.<format>-<shard>-<n>.parquet` holds the vectors by copy, in the
+  form of the [work vectors](#vectors).
+
+A published vector is replaced only by one that no longer agrees with it, or by
+one of the whole book when it was made of samples. A vector nobody has stated
+for 400 days is deleted from the database; what it helped publish stays.
+
+No route serves these files yet. It comes with its first reader, the plugin.
+The vectors of two-minute windows (`window-vectors/`) are not taken until
+something reads them.
+
+A vector gives away what a book is about, not its words, though methods that
+guess text from a vector exist and improve. What is published was heard by two
+libraries in a book on sale, so it tells nothing about either of them.
+
 ### Fingerprint files
 
 Vested prints are published as a set of their own, under `fingerprints/`
@@ -2457,8 +2554,9 @@ Discover's ranking, and averages show quality.
   revision for attribution. They are carved out of the terms of service
   like the other descriptions: anyone serving one must credit the
   article and keep the licence.
-- Transcripts are never shared; they stay on the node. Embeddings and
-  fingerprints may be shared later.
+- Transcripts are never shared; they stay on the node. Of store copies,
+  [fingerprints](#fingerprint-intake) and one
+  [vector of what is said](#content-vectors) are shared.
 - Covers and samples are links to public media that the node fetches,
   never hotlinked.
 - Podcast Index's weekly export decides which podcasts are listed (see
@@ -2513,7 +2611,8 @@ their editions ([Edition claims](#edition-claims)). It reads them from
 may not have given: the library keeps one set of identifiers for an edition,
 and a lookup may have added an ASIN it found by the title. The same test
 reads what the plugin states of thousands of altered listings with the
-Worker's own parser.
+Worker's own parser. Last it sends what was heard in transcribed store copies
+([Content vectors](#content-vectors)), from `env.LIBRARY.vectors`.
 
 `lookup` answers a recording's narrators, its length and whether it is
 abridged, from LibriVox or from what stores say.

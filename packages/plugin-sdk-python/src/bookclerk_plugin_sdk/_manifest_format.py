@@ -533,7 +533,15 @@ def _bindings(src: Table) -> Any:
             [
                 (
                     "library",
-                    parts("library", "books", "downloads", "holdings", "fingerprints", "listings"),
+                    parts(
+                        "library",
+                        "books",
+                        "downloads",
+                        "holdings",
+                        "fingerprints",
+                        "listings",
+                        "vectors",
+                    ),
                 ),
                 ("activity", parts("activity", *activity)),
                 ("discover", parts("discover", "search", "shelves")),

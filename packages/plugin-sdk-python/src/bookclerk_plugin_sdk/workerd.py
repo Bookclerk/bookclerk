@@ -190,6 +190,7 @@ __all__ = [
     "LibraryDownloads",
     "LibraryFingerprints",
     "LibraryListings",
+    "LibraryVectors",
     "LibraryHoldings",
     "PatronsBinding",
     "ProgressActivity",
@@ -2258,6 +2259,29 @@ class LibraryListings:
         return await _settle(self._stub, "listings", _sent(cursor=cursor, limit=limit))
 
 
+class LibraryVectors:
+    """``env.LIBRARY.vectors``: what is said in the stored recordings.
+
+    Each recording that has a transcript is one vector. The words cannot be
+    read back from it.
+    """
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def list(self, *, cursor: str | None = None, limit: int | None = None) -> abi.VectorPage:
+        """List the recordings with a vector.
+
+        Args:
+            cursor: ``cursor`` of the page before; ``None`` starts over.
+            limit: Most recordings to return, at most ``MAX_VECTOR_PAGE``.
+
+        Returns:
+            One page, by edition id.
+        """
+        return await _settle(self._stub, "vectors", _sent(cursor=cursor, limit=limit))
+
+
 class LibraryFingerprints:
     """``env.LIBRARY.fingerprints``: what the stored audio sounds like.
 
@@ -2316,6 +2340,7 @@ class LibraryBinding:
         holdings: Who bought or shared which editions.
         fingerprints: What the stored audio sounds like.
         listings: What the stores say about the editions held.
+        vectors: What is said in the stored recordings, as vectors.
     """
 
     def __init__(self, stub: Any, scopes: list[str]) -> None:
@@ -2327,10 +2352,13 @@ class LibraryBinding:
         self.fingerprints = LibraryFingerprints(stub) if prints else None
         listings = "library.listings:read" in scopes
         self.listings = LibraryListings(stub) if listings else None
+        vectors = "library.vectors:read" in scopes
+        self.vectors = LibraryVectors(stub) if vectors else None
 
     def __bool__(self) -> bool:
         """Whether any part is approved."""
-        return any((self.books, self.downloads, self.holdings, self.fingerprints, self.listings))
+        catalog = (self.books, self.downloads, self.holdings)
+        return any((*catalog, self.fingerprints, self.listings, self.vectors))
 
 
 class DiscoverShelves:

@@ -170,8 +170,11 @@ same text from the audio. A transcript never goes to the catalog or to
 any hosted service.
 
 **Vectors may leave.** A library that contributes to the catalog sends,
-for books acquired from a store, one vector for the book and one for each
-two-minute window, keyed by the recording's audio fingerprint.
+for books acquired from a store, one vector for the book, keyed by the
+audio fingerprints of its files
+([Content vectors](global-catalog.md#content-vectors)). The vectors of its
+two-minute windows stay until something reads them: a
+ten-hour book has about 300.
 
 ### Vectors
 
@@ -218,7 +221,7 @@ their windows. Windows are stored a run of the model at a time, and the
 job gives way between runs as it does between stretches of audio; when
 it continues, it makes only the windows that are missing. How they are made has a version number
 (`VECTOR_FORMAT` in `bookclerk-transcript`), which the catalog
-contribution will send with them.
+contribution sends with them.
 
 ### Words
 

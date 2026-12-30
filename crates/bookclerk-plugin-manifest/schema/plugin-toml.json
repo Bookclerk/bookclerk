@@ -750,7 +750,8 @@
               "properties": { "access": { "items": { "const": "read" } } }
             },
             "fingerprints": { "$ref": "#/$defs/LookupBindingRow" },
-            "listings": { "$ref": "#/$defs/LookupBindingRow" }
+            "listings": { "$ref": "#/$defs/LookupBindingRow" },
+            "vectors": { "$ref": "#/$defs/LookupBindingRow" }
           }
         },
         "activity": {

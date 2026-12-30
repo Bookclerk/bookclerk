@@ -25,6 +25,7 @@ const INTAKE_SCHEMA = [
   "0003_marks.sql",
   "0004_claims.sql",
   "0005_apple.sql",
+  "0006_content.sql",
 ]
   .map((name) => readFileSync(new URL(`migrations/${name}`, import.meta.url), "utf8"))
   .join("\n");

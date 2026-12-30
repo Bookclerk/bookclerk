@@ -9668,6 +9668,75 @@ pub struct ListingPage {
     pub cursor: Option<String>,
 }
 
+/// Params of `Library.vectors`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VectorQuery {
+    /// The page's cursor of the call before; absent starts over.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Most entries to return, at most `maxVectorPage`; 0 means that many. A
+    /// page can hold fewer while more follow.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// What is said in one stored copy of an audiobook, as the vector a text
+/// embedding model made of its transcript. The text cannot be read back from
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingVector {
+    /// The edition the copy is of.
+    #[serde(default)]
+    pub edition_id: String,
+    /// The store the copy was downloaded from, as its plugin's plain id
+    /// (`libro`); absent for an upload or when the library does not know.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<String>,
+    /// `AudioFingerprint.digest` of each of its audio files in playing order, at
+    /// most `maxFingerprintFiles`: which recording it is.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Full name of the embedding model (`@embedder/<model id>`). Vectors of two
+    /// models cannot be compared.
+    #[serde(default)]
+    pub model: String,
+    /// The model's digest of everything that decides its output.
+    #[serde(default)]
+    pub revision: String,
+    /// How the vector was put together from the transcript. Vectors of two
+    /// formats cannot be compared.
+    #[serde(default)]
+    pub format: u32,
+    /// Whether only samples of the recording were listened to.
+    #[serde(default)]
+    pub sampled: bool,
+    /// How much of it was listened to, in milliseconds.
+    #[serde(default)]
+    pub covered_ms: u64,
+    /// The vector's numbers as little-endian 32-bit floats; its length is 1.
+    #[serde(default, with = "crate::json_bytes::b64")]
+    pub vector: Vec<u8>,
+}
+
+/// Success payload of `Library.vectors`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VectorPage {
+    /// The recordings, by edition id. One without a fingerprint of every file is
+    /// left out.
+    #[serde(default)]
+    pub vectors: Vec<RecordingVector>,
+    /// Pass it to read the next page; absent on the last one.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
 /// Params of `Discover.search`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23115,6 +23184,155 @@ pub fn read_listing_page_reply(
     }
 }
 
+/// Encode a [`VectorQuery`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_vector_query(
+    mut b: plugin_capnp::vector_query::Builder<'_>,
+    v: &VectorQuery,
+) -> capnp::Result<()> {
+    if let Some(value) = &v.cursor {
+        b.set_cursor(value);
+    }
+    if let Some(value) = v.limit {
+        b.set_limit(value);
+    }
+    Ok(())
+}
+
+/// Decode a [`VectorQuery`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_vector_query(r: plugin_capnp::vector_query::Reader<'_>) -> capnp::Result<VectorQuery> {
+    Ok(VectorQuery {
+        cursor: opt_text(r.get_cursor()?)?,
+        limit: opt_num(r.get_limit()),
+    })
+}
+
+/// Encode a [`RecordingVector`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_recording_vector(
+    mut b: plugin_capnp::recording_vector::Builder<'_>,
+    v: &RecordingVector,
+) -> capnp::Result<()> {
+    b.set_edition_id(&v.edition_id);
+    if let Some(value) = &v.store {
+        b.set_store(value);
+    }
+    {
+        let mut items = b.reborrow().init_files(list_len(v.files.len())?);
+        for (i, item) in v.files.iter().enumerate() {
+            items.set(list_len(i)?, item);
+        }
+    }
+    b.set_model(&v.model);
+    b.set_revision(&v.revision);
+    b.set_format(v.format);
+    b.set_sampled(v.sampled);
+    b.set_covered_ms(v.covered_ms);
+    b.set_vector(&v.vector);
+    Ok(())
+}
+
+/// Decode a [`RecordingVector`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_recording_vector(
+    r: plugin_capnp::recording_vector::Reader<'_>,
+) -> capnp::Result<RecordingVector> {
+    Ok(RecordingVector {
+        edition_id: r.get_edition_id()?.to_string()?,
+        store: opt_text(r.get_store()?)?,
+        files: read_text_list(r.get_files()?)?,
+        model: r.get_model()?.to_string()?,
+        revision: r.get_revision()?.to_string()?,
+        format: r.get_format(),
+        sampled: r.get_sampled(),
+        covered_ms: r.get_covered_ms(),
+        vector: r.get_vector()?.to_vec(),
+    })
+}
+
+/// Encode a [`VectorPage`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_vector_page(
+    mut b: plugin_capnp::vector_page::Builder<'_>,
+    v: &VectorPage,
+) -> capnp::Result<()> {
+    {
+        let mut items = b.reborrow().init_vectors(list_len(v.vectors.len())?);
+        for (i, item) in v.vectors.iter().enumerate() {
+            write_recording_vector(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
+    if let Some(value) = &v.cursor {
+        b.set_cursor(value);
+    }
+    Ok(())
+}
+
+/// Decode a [`VectorPage`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_vector_page(r: plugin_capnp::vector_page::Reader<'_>) -> capnp::Result<VectorPage> {
+    Ok(VectorPage {
+        vectors: r
+            .get_vectors()?
+            .iter()
+            .map(|item| read_recording_vector(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+        cursor: opt_text(r.get_cursor()?)?,
+    })
+}
+
+/// Encode a `VectorPageReply` union from a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a nested field cannot be encoded.
+pub fn write_vector_page_reply(
+    b: plugin_capnp::vector_page_reply::Builder<'_>,
+    v: &Result<VectorPage, crate::PluginError>,
+) -> capnp::Result<()> {
+    match v {
+        Ok(ok) => write_vector_page(b.init_ok(), ok),
+        Err(err) => {
+            crate::rpc::write_error(b.init_err(), err);
+            Ok(())
+        }
+    }
+}
+
+/// Decode a `VectorPageReply` union into a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
+pub fn read_vector_page_reply(
+    r: plugin_capnp::vector_page_reply::Reader<'_>,
+) -> capnp::Result<Result<VectorPage, crate::PluginError>> {
+    match r.which()? {
+        plugin_capnp::vector_page_reply::Ok(ok) => Ok(Ok(read_vector_page(ok?)?)),
+        plugin_capnp::vector_page_reply::Err(err) => Ok(Err(crate::rpc::read_error(err?))),
+    }
+}
+
 /// Encode a [`StoreSearch`] onto a Cap'n Proto builder.
 ///
 /// # Errors
@@ -23448,7 +23666,7 @@ pub fn read_shelf_query(r: plugin_capnp::shelf_query::Reader<'_>) -> capnp::Resu
 
 /// Number of root structs [`read_any_message`] can decode; selectors are
 /// `0..READ_ANY_COUNT` in schema order.
-pub const READ_ANY_COUNT: u16 = 356;
+pub const READ_ANY_COUNT: u16 = 360;
 
 /// Decodes `bytes` as an unpacked single-segment Cap'n Proto message whose
 /// root is the struct `selector` names, through that struct's `read_*`
@@ -25059,37 +25277,54 @@ pub fn read_any_message(selector: u16, bytes: &[u8]) -> capnp::Result<()> {
         }
         347 => {
             let _ =
-                read_store_search(reader.get_root::<plugin_capnp::store_search::Reader<'_>>()?)?;
+                read_vector_query(reader.get_root::<plugin_capnp::vector_query::Reader<'_>>()?)?;
         }
         348 => {
+            let _ = read_recording_vector(
+                reader.get_root::<plugin_capnp::recording_vector::Reader<'_>>()?,
+            )?;
+        }
+        349 => {
+            let _ = read_vector_page(reader.get_root::<plugin_capnp::vector_page::Reader<'_>>()?)?;
+        }
+        350 => {
+            let _ = read_vector_page_reply(
+                reader.get_root::<plugin_capnp::vector_page_reply::Reader<'_>>()?,
+            )?;
+        }
+        351 => {
+            let _ =
+                read_store_search(reader.get_root::<plugin_capnp::store_search::Reader<'_>>()?)?;
+        }
+        352 => {
             let _ =
                 read_store_listing(reader.get_root::<plugin_capnp::store_listing::Reader<'_>>()?)?;
         }
-        349 => {
+        353 => {
             let _ = read_store_book(reader.get_root::<plugin_capnp::store_book::Reader<'_>>()?)?;
         }
-        350 => {
+        354 => {
             let _ = read_store_book_page(
                 reader.get_root::<plugin_capnp::store_book_page::Reader<'_>>()?,
             )?;
         }
-        351 => {
+        355 => {
             let _ = read_store_book_page_reply(
                 reader.get_root::<plugin_capnp::store_book_page_reply::Reader<'_>>()?,
             )?;
         }
-        352 => {
+        356 => {
             let _ = read_shelf_info(reader.get_root::<plugin_capnp::shelf_info::Reader<'_>>()?)?;
         }
-        353 => {
+        357 => {
             let _ = read_shelf_list(reader.get_root::<plugin_capnp::shelf_list::Reader<'_>>()?)?;
         }
-        354 => {
+        358 => {
             let _ = read_shelf_list_reply(
                 reader.get_root::<plugin_capnp::shelf_list_reply::Reader<'_>>()?,
             )?;
         }
-        355 => {
+        359 => {
             let _ = read_shelf_query(reader.get_root::<plugin_capnp::shelf_query::Reader<'_>>()?)?;
         }
         _ => {
@@ -39994,6 +40229,176 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
         }
         347 => {
             let first =
+                read_vector_query(reader.get_root::<plugin_capnp::vector_query::Reader<'_>>()?)?;
+            let mut message = capnp::message::Builder::new_default();
+            write_vector_query(
+                message.init_root::<plugin_capnp::vector_query::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_vector_query(again.get_root::<plugin_capnp::vector_query::Reader<'_>>()?)
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_vector_query(
+                    message.init_root::<plugin_capnp::vector_query::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded VectorQuery value".to_string(),
+                    ));
+                }
+            }
+        }
+        348 => {
+            let first = read_recording_vector(
+                reader.get_root::<plugin_capnp::recording_vector::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_recording_vector(
+                message.init_root::<plugin_capnp::recording_vector::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_recording_vector(
+                    again.get_root::<plugin_capnp::recording_vector::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_recording_vector(
+                    message.init_root::<plugin_capnp::recording_vector::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded RecordingVector value".to_string(),
+                    ));
+                }
+            }
+        }
+        349 => {
+            let first =
+                read_vector_page(reader.get_root::<plugin_capnp::vector_page::Reader<'_>>()?)?;
+            let mut message = capnp::message::Builder::new_default();
+            write_vector_page(
+                message.init_root::<plugin_capnp::vector_page::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_vector_page(again.get_root::<plugin_capnp::vector_page::Reader<'_>>()?)
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_vector_page(
+                    message.init_root::<plugin_capnp::vector_page::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded VectorPage value".to_string(),
+                    ));
+                }
+            }
+        }
+        350 => {
+            let first = read_vector_page_reply(
+                reader.get_root::<plugin_capnp::vector_page_reply::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_vector_page_reply(
+                message.init_root::<plugin_capnp::vector_page_reply::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_vector_page_reply(
+                    again.get_root::<plugin_capnp::vector_page_reply::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_vector_page_reply(
+                    message.init_root::<plugin_capnp::vector_page_reply::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded VectorPageReply value".to_string(),
+                    ));
+                }
+            }
+        }
+        351 => {
+            let first =
                 read_store_search(reader.get_root::<plugin_capnp::store_search::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
             write_store_search(
@@ -40033,7 +40438,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        348 => {
+        352 => {
             let first =
                 read_store_listing(reader.get_root::<plugin_capnp::store_listing::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -40074,7 +40479,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        349 => {
+        353 => {
             let first =
                 read_store_book(reader.get_root::<plugin_capnp::store_book::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -40115,7 +40520,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        350 => {
+        354 => {
             let first = read_store_book_page(
                 reader.get_root::<plugin_capnp::store_book_page::Reader<'_>>()?,
             )?;
@@ -40157,7 +40562,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        351 => {
+        355 => {
             let first = read_store_book_page_reply(
                 reader.get_root::<plugin_capnp::store_book_page_reply::Reader<'_>>()?,
             )?;
@@ -40201,7 +40606,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        352 => {
+        356 => {
             let first =
                 read_shelf_info(reader.get_root::<plugin_capnp::shelf_info::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -40242,7 +40647,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        353 => {
+        357 => {
             let first =
                 read_shelf_list(reader.get_root::<plugin_capnp::shelf_list::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -40283,7 +40688,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        354 => {
+        358 => {
             let first = read_shelf_list_reply(
                 reader.get_root::<plugin_capnp::shelf_list_reply::Reader<'_>>()?,
             )?;
@@ -40327,7 +40732,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        355 => {
+        359 => {
             let first =
                 read_shelf_query(reader.get_root::<plugin_capnp::shelf_query::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();

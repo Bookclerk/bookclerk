@@ -19,12 +19,12 @@ use crate::{FileOwner, FileRole, LibraryStore, NewBook, NewFilePrint, UnprintedF
 const ALGORITHM: &str = "chromaprint-1";
 
 /// A lowercase hex digest that ends in `n`.
-fn digest(n: usize) -> String {
+pub(super) fn digest(n: usize) -> String {
     format!("{n:064x}")
 }
 
 /// A library with `titles` books and their editions, by edition id.
-async fn library(profile: Profile, titles: usize) -> (LibraryStore, Vec<String>) {
+pub(super) async fn library(profile: Profile, titles: usize) -> (LibraryStore, Vec<String>) {
     let store = memory(profile).await.into_store();
     store
         .upsert_account("audible", "acct", "us", None, true, "audible")
@@ -48,28 +48,28 @@ async fn library(profile: Profile, titles: usize) -> (LibraryStore, Vec<String>)
 
 /// An audio file to record.
 #[derive(Clone, Copy)]
-struct Recorded<'a> {
+pub(super) struct Recorded<'a> {
     /// Where it is stored.
-    destination: &'a str,
+    pub(super) destination: &'a str,
     /// Its key there.
-    key: &'a str,
+    pub(super) key: &'a str,
     /// What it is.
-    role: FileRole,
+    pub(super) role: FileRole,
     /// Where it plays, from 1.
-    order: Option<i64>,
+    pub(super) order: Option<i64>,
     /// The copy it is of, as its format and quality.
-    copy: Option<(&'a str, &'a str)>,
+    pub(super) copy: Option<(&'a str, &'a str)>,
     /// The language a copy per language wrote it in.
-    language: Option<&'a str>,
+    pub(super) language: Option<&'a str>,
     /// The store it came from.
-    store: Option<&'a str>,
+    pub(super) store: Option<&'a str>,
     /// Which print it has; `None` for none yet.
-    print: Option<usize>,
+    pub(super) print: Option<usize>,
 }
 
 impl<'a> Recorded<'a> {
     /// The one audio file of a copy at `key`, with print `print`.
-    fn whole(key: &'a str, print: usize) -> Self {
+    pub(super) fn whole(key: &'a str, print: usize) -> Self {
         Self {
             destination: "local",
             key,
@@ -83,7 +83,7 @@ impl<'a> Recorded<'a> {
     }
 
     /// Records it for `edition`.
-    async fn of(self, store: &LibraryStore, edition: &str) {
+    pub(super) async fn of(self, store: &LibraryStore, edition: &str) {
         let owner = FileOwner::Edition(edition.to_owned());
         assert!(store
             .record_edition_file(self.destination, self.key, &owner, self.role)
@@ -396,6 +396,49 @@ async fn a_walk_reads_every_copy_once() {
     }
 }
 
+/// Records `files` chapters of `edition`, each with a print, and returns
+/// their keys in playing order.
+pub(super) async fn many_files(store: &LibraryStore, edition: &str, files: usize) -> Vec<String> {
+    let mut keys = Vec::new();
+    for n in 0..files {
+        let key = format!("{edition}/{n:05}.mp3");
+        let now = "2026-12-26T00:00:00Z";
+        edition_files::ActiveModel {
+            destination: Set("local".into()),
+            storage_key: Set(key.clone()),
+            owner_kind: Set("edition".into()),
+            owner_id: Set(edition.to_owned()),
+            role: Set("chapter".into()),
+            lossless: Set(0),
+            writer: Set("test".into()),
+            written_at: Set(now.into()),
+            write_complete: Set(1),
+            ..Default::default()
+        }
+        .insert(store.db())
+        .await
+        .unwrap();
+        edition_file_fingerprints::ActiveModel {
+            destination: Set("local".into()),
+            storage_key: Set(key.clone()),
+            stream_index: Set(0),
+            written_at: Set(now.into()),
+            algorithm: Set(ALGORITHM.into()),
+            status: Set("ok".into()),
+            hashes: Set(10),
+            segments: Set(1),
+            duration_ms: Set(1_000),
+            digest: Set(digest(n)),
+            computed_at: Set(now.into()),
+        }
+        .insert(store.db())
+        .await
+        .unwrap();
+        keys.push(key);
+    }
+    keys
+}
+
 #[tokio::test]
 async fn a_page_ends_before_it_names_too_many_files() {
     let (store, editions) = library(Profile::FirstParty, 3).await;
@@ -403,41 +446,7 @@ async fn a_page_ends_before_it_names_too_many_files() {
     // The first book is in more files than a copy may have, and the other
     // two do not fit one page together.
     for (edition, files) in editions.iter().zip([most + 1, most / 2 + 1, most / 2]) {
-        for n in 0..files {
-            let key = format!("{edition}/{n:05}.mp3");
-            let now = "2026-12-26T00:00:00Z";
-            edition_files::ActiveModel {
-                destination: Set("local".into()),
-                storage_key: Set(key.clone()),
-                owner_kind: Set("edition".into()),
-                owner_id: Set(edition.clone()),
-                role: Set("chapter".into()),
-                lossless: Set(0),
-                writer: Set("test".into()),
-                written_at: Set(now.into()),
-                write_complete: Set(1),
-                ..Default::default()
-            }
-            .insert(store.db())
-            .await
-            .unwrap();
-            edition_file_fingerprints::ActiveModel {
-                destination: Set("local".into()),
-                storage_key: Set(key),
-                stream_index: Set(0),
-                written_at: Set(now.into()),
-                algorithm: Set(ALGORITHM.into()),
-                status: Set("ok".into()),
-                hashes: Set(10),
-                segments: Set(1),
-                duration_ms: Set(1_000),
-                digest: Set(digest(n)),
-                computed_at: Set(now.into()),
-            }
-            .insert(store.db())
-            .await
-            .unwrap();
-        }
+        many_files(&store, edition, files).await;
     }
     let mut pages = Vec::new();
     let mut cursor: Option<String> = None;

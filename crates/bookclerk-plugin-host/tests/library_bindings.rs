@@ -10,7 +10,8 @@ use async_trait::async_trait;
 use bookclerk_config::{Config, Isolation, Paths};
 use bookclerk_library::models::UserRole;
 use bookclerk_library::{
-    FileOwner, FileRole, LibraryStore, NewBook, NewFilePrint, UnprintedFile, WorkScope,
+    FileOwner, FileRole, LibraryStore, NewBook, NewCopyTranscript, NewFilePrint, NewFileTranscript,
+    NewVector, UnprintedFile, VectorSpace, WorkScope, VECTOR_KIND_TRANSCRIPT,
 };
 use bookclerk_plugin_abi::library::CheckedPage;
 use bookclerk_plugin_abi::{
@@ -21,6 +22,7 @@ use bookclerk_plugin_host::{
     consent_request, discover_plugins, refuse_scopes, set_library_services, LibraryServices,
     PluginDownload, PluginGrantStore, PluginSession, SessionServices,
 };
+use bookclerk_transcript::plan::Mode;
 use serde_json::{json, Value};
 
 /// A bot that is asked things over an answered webhook.
@@ -70,6 +72,10 @@ reason = "Answers /sound."
 [bindings.library.listings]
 access = ["read"]
 reason = "Answers /said."
+
+[bindings.library.vectors]
+access = ["read"]
+reason = "Answers /means."
 
 [bindings.discover.search]
 access = ["read"]
@@ -146,6 +152,15 @@ const COMMANDS = {
       cursor = page.cursor;
     } while (cursor);
     return titles.sort();
+  },
+  async means(env) {
+    const { vectors } = await env.LIBRARY.vectors.list();
+    return vectors.map(({ files, model, sampled, vector }) => [
+      files.length,
+      model,
+      sampled,
+      [...new Float32Array(vector.slice().buffer)],
+    ]);
   },
   async find(env, { query }) {
     return (await env.DISCOVER.search({ query })).books.map((book) => book.title);
@@ -334,6 +349,54 @@ async fn print_a_book(library: &LibraryStore) -> String {
     digest
 }
 
+/// Stores a transcript of the first book's fingerprinted file and its vector.
+async fn hear_a_book(library: &LibraryStore) {
+    let file = library
+        .unprobed_audio_files(&["local".into()], "9999-01-01T00:00:00Z", None, 1)
+        .await
+        .expect("files")
+        .remove(0);
+    let FileOwner::Edition(edition) = &file.owner;
+    let transcript = NewCopyTranscript {
+        edition_id: edition,
+        mode: Mode::Sample,
+        readable: true,
+        model: "@transcriber/tiny",
+        revision: "r1",
+        files: &[NewFileTranscript {
+            destination: file.destination,
+            storage_key: file.storage_key,
+            written_at: file.written_at,
+            transcript_key: "Alpha.json".into(),
+            offset_ms: 0,
+            duration_ms: 250,
+            covered_ms: 200,
+            words: 2,
+        }],
+    };
+    let stored = library.store_copy_transcript(&transcript).await;
+    assert!(stored.expect("transcript"));
+    let heard = library.edition_transcript(edition).await.expect("rows");
+    let space = VectorSpace {
+        model: "@embedder/tiny".into(),
+        revision: "r1".into(),
+        packs: String::new(),
+    };
+    let vector: Vec<u8> = [0.5_f32, -0.5]
+        .iter()
+        .flat_map(|n| n.to_le_bytes())
+        .collect();
+    let row = NewVector {
+        target_id: edition,
+        vector: &vector,
+        text_hash: &heard[0].write_id,
+    };
+    library
+        .put_vectors(VECTOR_KIND_TRANSCRIPT, &space, 2, &[row])
+        .await
+        .expect("vector");
+}
+
 /// Starts the bot over `library` without the scopes in `refused`, unjailed:
 /// the jail is not what these tests check.
 async fn spawn(
@@ -389,13 +452,21 @@ async fn a_bot_looks_books_up_and_asks_for_a_download() {
     let (library, riley) = library().await;
     let riley = riley.to_string();
     let digest = print_a_book(&library).await;
+    hear_a_book(&library).await;
     let files = tempfile::tempdir().expect("tempdir");
     let bot = spawn(&files, &library, &[]).await;
     for (command, answer) in [
         (
             json!({"command": "parts"}),
             json!([
-                ["books", "downloads", "fingerprints", "holdings", "listings"],
+                [
+                    "books",
+                    "downloads",
+                    "fingerprints",
+                    "holdings",
+                    "listings",
+                    "vectors"
+                ],
                 ["search", "shelves"]
             ]),
         ),
@@ -417,6 +488,10 @@ async fn a_bot_looks_books_up_and_asks_for_a_download() {
         (
             json!({"command": "said"}),
             json!([["Alpha", "Ann Author"], ["Beta", "Ann Author"]]),
+        ),
+        (
+            json!({"command": "means"}),
+            json!([[1, "@embedder/tiny", true, [0.5, -0.5]]]),
         ),
         (
             json!({"command": "download", "asin": "B0BETA0001"}),
@@ -467,7 +542,14 @@ async fn a_bot_gets_only_what_was_approved() {
     assert_eq!(
         parts["ok"],
         json!([
-            ["books", "downloads", "fingerprints", "holdings", "listings"],
+            [
+                "books",
+                "downloads",
+                "fingerprints",
+                "holdings",
+                "listings",
+                "vectors"
+            ],
             []
         ])
     );
