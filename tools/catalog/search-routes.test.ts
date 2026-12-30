@@ -313,7 +313,7 @@ describe("the podcast search routes", () => {
         near: { [4 + (i % 9)]: 1 },
       })),
     ]);
-    const set = { name, gone: 0, search: own.manifest };
+    const set = { name, gone: 0, about: 0, search: own.manifest };
     const objects = new Map([[EPISODE_SETS_KEY, episodeSetsBytes({ sets: [set], retired: [] })]]);
     for (const file of SEARCH_FILES)
       objects.set(

@@ -77,7 +77,7 @@ plugin. The design is in the
 | `podcast-tags.ts` | What a feed's Podcasting 2.0 tags say of a show and of its episodes |
 | `feed-values.ts` | Texts, numbers, dates and web addresses as feeds write them |
 | `podcast-schedule.ts` | When a podcast's feed is checked again |
-| `podcast-similar.ts` | The podcasts most like one, by meaning |
+| `podcast-similar.ts` | The podcasts most like one, by what their episodes are about |
 | `podcast-hubs.ts` | WebSub: the hub a feed names, asking it to call, and the calls it makes |
 | `podcast-notices.ts` | The Durable Object that keeps hubs' calls until the hourly run |
 | `open-address.ts` | Which addresses may be asked: hosts on the open internet only |
@@ -90,7 +90,9 @@ plugin. The design is in the
 | `embed-queue.ts`   | The queue that has files of new episodes and changed shows embedded side by side                 |
 | `episode-embed.ts` | Has a piece of such a file embedded and keeps its words and vectors as rows                      |
 | `episode-sets.ts` | The search sets of episodes and shows: their manifest, their files in pieces, and what a newer set takes from older ones |
-| `episode-search.ts` | Searches the episodes' sets at once, and the shows' |
+| `episode-search.ts` | Searches the episodes' sets at once, and the shows', and says what counts in each |
+| `show-about.ts` | What the episodes' sets say of each show for the shows' own: its hosts, whom it recommends and the middle of its episodes |
+| `search-languages.ts` | Guesses the language of a search and numbers the languages of rows |
 | `episode-set-build.ts` | Builds one of them from the rows |
 | `episode-import.ts` | The Durable Object that builds the running month's set, and the shows', every day |
 | `episode-job.ts` | What that object and its job say to each other, and the object's steps |
@@ -291,10 +293,14 @@ node scripts/seed-episodes.ts rows <folder> 0-5 vectors.jsonl seed-00 <model> <r
 node --max-old-space-size=24000 scripts/build-episodes.ts seed-00 <generation> <folder> <out> --publish
 ```
 
+Build the shows' two sets last, with `shows,alike` in place of the set: they
+take hosts, recommendations and similar shows from the episodes' sets in
+`<out>`.
+
 `shows` in place of the parts and of the set does the same with the shows of
 the first list. Give that set the day as its generation (`YYYY-MM-DD`), and
 copy `podcasts/found/shows/` to the bucket too: the daily build makes the
-shows' set again from all of its rows.
+shows' sets again from all of its rows.
 
 Copy `<out>/podcasts/search/` to the bucket, its `manifest.json` last: it puts
 the sets live. The order for a first run is `podcasts/search/`, then

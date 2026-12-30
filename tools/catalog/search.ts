@@ -11,6 +11,7 @@ import {
   addPostings,
   closenessTo,
   findTerm,
+  postingRows,
   readCenters,
   rowBytes,
   searchFilePath,
@@ -22,6 +23,7 @@ import {
   type SearchManifest,
   type TermEntry,
 } from "./search-files.ts";
+import { votedLanguage } from "./search-languages.ts";
 import { foldedWords, searchTerms, termHash, titleTerm } from "./search-terms.ts";
 
 /** Longest search read, in characters; the rest of a longer one is ignored. */
@@ -58,6 +60,35 @@ export const BOOK_READS: SearchReads = {
   nearClusters: 24,
   wordWorks: 32,
 };
+
+/** How a search weighs what it compares. */
+export interface Weighing {
+  /** Cuts the search into the terms the sets were built with. */
+  readonly terms: (text: string) => string[];
+  /** The search's pairs of words (wordPairs), where the sets have them. */
+  readonly pairs?: (text: string) => string[];
+  /** Share of a score its words are, by how many terms the search has; meaning is the rest. */
+  readonly wordShare: (terms: number) => number;
+  /** Languages the search may be in (guessLanguages); works in one of them come a little ahead. */
+  readonly languages?: (text: string) => number[];
+  /** What a work that is recommended most is ahead by. */
+  readonly recommended?: number;
+}
+
+/** How books are weighed: half by words and half by meaning. */
+const BOOK_WEIGHING: Weighing = { terms: searchTerms, wordShare: () => 0.5 };
+
+/** Most different pairs of a search that are looked up, the first ones. */
+const MAX_PAIRS = 16;
+
+/** What all the pairs of a search add to the share of its words. */
+const PAIR_SHARE = 0.4;
+
+/** What a work in the search's language is ahead by. */
+const LANGUAGE_BOOST = 0.1;
+
+/** Least fit by words at which a work says what language the search is in. */
+const VOTING_FIT = 0.3;
 
 /** Works weighed for each one asked for, since copies of one book fold together. */
 const WEIGHED_PER_FOUND = 4;
@@ -179,7 +210,8 @@ const MAX_REPLACED = 512;
 
 /**
  * What a title that is the search adds to a work's share of the words. The
- * share alone is at most 1, so the sum tells the two apart.
+ * share alone is at most 1, or 1 and PAIR_SHARE with pairs, so the sum tells
+ * the two apart.
  */
 const TITLE_SHARE = 2;
 
@@ -202,7 +234,10 @@ type WordLists = readonly { readonly list: Uint8Array; readonly share: number }[
  * @param terms - The words' stems.
  * @returns Each one's entry, in order; one no work holds has no works.
  */
-async function lookUp({ manifest, read }: ReadSet, terms: readonly string[]): Promise<TermEntry[]> {
+async function lookUp(
+  { manifest, read }: Pick<ReadSet, "manifest" | "read">,
+  terms: readonly string[],
+): Promise<TermEntry[]> {
   const { terms: size, postings } = manifest.sizes;
   const reads = new Map<number, Promise<Uint8Array>>();
   return Promise.all(
@@ -220,6 +255,22 @@ async function lookUp({ manifest, read }: ReadSet, terms: readonly string[]): Pr
 }
 
 /**
+ * Finds the works that hold a term.
+ *
+ * @param set - The set.
+ * @param term - The term.
+ * @returns Their rows, rising; none when no list is kept of it.
+ */
+export async function readTerm(
+  set: Pick<ReadSet, "manifest" | "read">,
+  term: string,
+): Promise<number[]> {
+  const [entry] = await lookUp(set, [term]);
+  if (entry === undefined || entry.length === 0) return [];
+  return postingRows(await set.read("postings", entry.offset, entry.length));
+}
+
+/**
  * Reads the posting lists of a search's words. A word counts the same in
  * every set: by how many works of all sets hold it. One that no work holds
  * counts toward the most a text could hold.
@@ -227,6 +278,7 @@ async function lookUp({ manifest, read }: ReadSet, terms: readonly string[]): Pr
  * @param text - The search.
  * @param sets - The sets.
  * @param most - Most bytes read.
+ * @param how - How the search is cut into terms.
  * @returns Each set's lists, that of a title that is the search among them
  *   (TITLE_SHARE); undefined when neither it nor a word of the search tells
  *   works apart.
@@ -235,8 +287,11 @@ async function wordLists(
   text: string,
   sets: readonly ReadSet[],
   most: number,
+  how: Weighing,
 ): Promise<WordLists[] | undefined> {
-  const terms = [...new Set(searchTerms(text))].slice(0, MAX_LOOKUPS);
+  const words = [...new Set(how.terms(text))].slice(0, MAX_LOOKUPS);
+  const pairs = [...new Set(how.pairs?.(text))].slice(0, MAX_PAIRS);
+  const terms = [...words, ...pairs];
   const title = titleTerm(text);
   const [found, titled] = await Promise.all([
     Promise.all(sets.map((set) => lookUp(set, terms))),
@@ -254,26 +309,33 @@ async function wordLists(
       const entries = found.map((entries) => entries[i] as TermEntry);
       return {
         entries,
+        pair: i >= words.length,
         works: entries.reduce((sum, entry) => sum + entry.works, 0),
         length: entries.reduce((sum, entry) => sum + entry.length, 0),
       };
     })
     .filter((term) => term.works === 0 || term.length > 0)
-    .sort((a, b) => a.works - b.works)
-    .slice(0, MAX_TERMS);
+    .sort((a, b) => a.works - b.works);
   let bytes = 0;
+  const rarest = counted.filter(({ pair }) => !pair).slice(0, MAX_TERMS);
   const kept = counted
+    .filter((term) => term.pair || rarest.includes(term))
     // Rarest first, so one list too many ends it.
     .filter((term) => (bytes += term.length) <= most)
     .map((term) => ({ ...term, worth: wordWorth(works, Math.min(term.works, works)) }));
   if (![...kept, ...titled].some((entry) => (entry?.length ?? 0) > 0)) return undefined;
-  const total = kept.reduce((sum, { worth }) => sum + worth, 0);
+  const totalOf = (pair: boolean): number =>
+    kept.reduce((sum, term) => sum + (term.pair === pair ? term.worth : 0), 0);
+  const [total, paired] = [totalOf(false), totalOf(true)];
   return Promise.all(
     sets.map(({ read }, set) =>
       Promise.all(
         [
           { entry: titled[set], share: TITLE_SHARE },
-          ...kept.map(({ entries, worth }) => ({ entry: entries[set], share: worth / total })),
+          ...kept.map(({ entries, worth, pair }) => ({
+            entry: entries[set],
+            share: pair ? (PAIR_SHARE * worth) / paired : worth / total,
+          })),
         ].flatMap(({ entry, share }) =>
           entry === undefined || entry.length === 0
             ? []
@@ -370,8 +432,10 @@ export interface Candidate {
   readonly rows: SearchRows;
   /** Its place among them. */
   readonly at: number;
-  /** Its score. */
+  /** Its score, which may pass 1 until it is answered. */
   readonly score: number;
+  /** How well its words fit, from 0 to 1. */
+  readonly fit: number;
   /** How close in meaning it is, a cosine; 0 when meaning was not compared. */
   readonly cosine: number;
 }
@@ -425,6 +489,7 @@ export function wantedOf(limit: number): number {
  *   compared by words only.
  * @param sets - The sets.
  * @param reads - How much may be read, in all.
+ * @param how - What counts how much; as for books unless told otherwise.
  * @returns The works that fit at all, best first, and whether any set was
  *   compared by meaning. Some may be gone: those near in meaning are not
  *   looked up, since all of them are here.
@@ -435,6 +500,7 @@ export async function weighSets(
   vector: Promise<SearchVector | undefined>,
   sets: readonly ReadSet[],
   reads: SearchReads,
+  how: Weighing = BOOK_WEIGHING,
 ): Promise<{ candidates: Candidate[]; meaning: boolean }> {
   const read = async ({ set, first, count }: RowRange): Promise<SearchRows> => {
     const { manifest, read } = sets[set] as ReadSet;
@@ -471,23 +537,25 @@ export async function weighSets(
     const compared = centers.map((own) => own !== undefined);
     return { query, scale: meaningScale(query, usable), compared, near };
   };
+  const asked = text.slice(0, MAX_SEARCH);
   const [lists, meaning, gone] = await Promise.all([
-    wordLists(text.slice(0, MAX_SEARCH), sets, reads.postingBytes),
+    wordLists(asked, sets, reads.postingBytes, how),
     byMeaning(),
     Promise.all(sets.map(({ gone }) => gone?.())),
   ]);
 
-  const candidates: Candidate[] = [];
-  const titled: Candidate[] = [];
+  let candidates: Candidate[] = [];
+  let titled: Candidate[] = [];
+  const wordShare = meaning === undefined ? 1 : how.wordShare(how.terms(asked).length);
   const weigh = (set: number, rows: SearchRows, shareOf: (row: number) => number): void => {
     const cosines = meaning?.compared[set] === true ? rows.closeness(meaning.query) : undefined;
     for (let at = 0; at < rows.count; at++) {
       const cosine = cosines?.[at] ?? 0;
       const near = meaning === undefined ? 0 : meaning.scale(cosine);
       const total = shareOf(rows.first + at);
-      const share = total < TITLE_SHARE ? total : total - TITLE_SHARE;
-      const score = meaning === undefined ? share : (near + share) / 2;
-      const candidate = { set, rows, at, score, cosine };
+      const fit = Math.min(1, total < TITLE_SHARE ? total : total - TITLE_SHARE);
+      const score = wordShare * fit + (1 - wordShare) * near;
+      const candidate = { set, rows, at, score, fit, cosine };
       if (total >= TITLE_SHARE) titled.push(candidate);
       else if (score > 0) candidates.push(candidate);
     }
@@ -536,11 +604,30 @@ export async function weighSets(
       weigh(set, own, () => share);
     });
   }
+  if (how.languages !== undefined) {
+    const guessed = how.languages(asked);
+    const voting = [...candidates, ...titled].filter(({ fit }) => fit >= VOTING_FIT);
+    const own =
+      guessed.length > 0
+        ? guessed
+        : votedLanguage(
+            voting.map(({ rows, at, fit }) => ({ language: rows.marks(at).language, fit })),
+          );
+    const ahead = (candidate: Candidate): Candidate => {
+      const { language, recommended } = candidate.rows.marks(candidate.at);
+      const more =
+        (own.includes(language) ? LANGUAGE_BOOST : 0) +
+        ((how.recommended ?? 0) * recommended) / 255;
+      return { ...candidate, score: candidate.score + more };
+    };
+    candidates = candidates.map(ahead);
+    titled = titled.map((own) => (own.score > 0 ? ahead(own) : own));
+  }
   // The scale ends at 1, so the very near ones are told apart by their closeness.
   const byFit = (a: Candidate, b: Candidate): number => b.score - a.score || b.cosine - a.cosine;
   // The best of those titled as the search fit in full, whatever their texts
   // say; a leading article counts between them. The rest are works like any other.
-  const asked = foldedWords(text).join(" ");
+  const spelled = foldedWords(text).join(" ");
   const title = titleTerm(text);
   const titleOf = ({ rows, at }: Candidate): string => rows.wholeTitle(at, text) ?? "";
   candidates.sort(byFit);
@@ -555,11 +642,12 @@ export async function weighSets(
     if (same) titled.push(own);
     return !same;
   });
-  const whole = new Set(titled.filter((own) => foldedWords(titleOf(own)).join(" ") === asked));
+  const whole = new Set(titled.filter((own) => foldedWords(titleOf(own)).join(" ") === spelled));
   titled.sort((a, b) => Number(whole.has(b)) - Number(whole.has(a)) || byFit(a, b));
   const lead = titled.slice(0, MAX_TITLED).map((own) => ({ ...own, score: 1 }));
   const rest = [...others, ...titled.slice(MAX_TITLED).filter(({ score }) => score > 0)];
-  return { candidates: [...lead, ...rest.sort(byFit)], meaning: meaning !== undefined };
+  const after = rest.sort(byFit).map((own) => ({ ...own, score: Math.min(own.score, 1) }));
+  return { candidates: [...lead, ...after], meaning: meaning !== undefined };
 }
 
 /**

@@ -79,10 +79,13 @@ function isEmptySearch(value: unknown): boolean {
  */
 function isSet(value: unknown): boolean {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const { name, gone, search } = value as Record<string, unknown>;
-  if (typeof name !== "string" || typeof gone !== "number") return false;
+  const { name, gone, about, search } = value as Record<string, unknown>;
+  if (typeof name !== "string" || typeof gone !== "number" || typeof about !== "number")
+    return false;
   const seeded = name.startsWith("seed-") && digits(name.slice(5), 2);
-  if (name !== "shows" && !seeded && !isMonth(name, true)) return false;
+  const ofShows = name === "shows" || name === "alike";
+  if (!ofShows && !seeded && !isMonth(name, true)) return false;
+  if (!(about >= 0 && about <= (ofShows ? 0 : 2 ** 30) && about % 1 === 0)) return false;
   if (!(gone >= 0 && gone <= 1e6 && gone % 1 === 0)) return false;
   return parseSearchManifest(search) !== undefined || isEmptySearch(search);
 }
@@ -106,7 +109,7 @@ function checkSets(text: string, label: string): void {
   >;
   const { version, sets, retired } = from;
   let fine =
-    version === 1 &&
+    version === 2 &&
     Array.isArray(sets) &&
     Array.isArray(retired) &&
     sets.length <= 40 &&
@@ -126,7 +129,7 @@ function checkSets(text: string, label: string): void {
     const { works, centers, terms, postings } = set.search.sizes;
     assert.equal(
       pieces.reduce((sum, { size }) => sum + size, 0),
-      works + centers + terms + postings + 8 * set.gone,
+      works + centers + terms + postings + 8 * set.gone + set.about,
       label,
     );
     assert.equal(new Set(pieces.map(({ path }) => path)).size, pieces.length, label);
@@ -148,8 +151,8 @@ function buildable(day: unknown): unknown[] {
   if (date < 1 || date > (lengths[month - 1] ?? 0)) return [];
   const [by, bm] = month === 1 ? [year - 1, 12] : [year, month - 1];
   const before = `${String(by).padStart(4, "0")}-${String(bm).padStart(2, "0")}`;
-  if (date === 1) return [before, "shows"];
-  return [...(date < 4 ? [before] : []), `${y}-${m}`, "shows"];
+  if (date === 1) return [before, "shows", "alike"];
+  return [...(date < 4 ? [before] : []), `${y}-${m}`, "shows", "alike"];
 }
 
 /**
@@ -221,6 +224,20 @@ function checkMade(text: string, label: string): void {
 function keyOracle(url: string): string | undefined {
   const [scheme, empty, host, folder, found, month = "", file, ...more] = url.split("/");
   if (scheme !== "http:" || empty !== "" || host !== "catalog.internal") return undefined;
+  if (folder === "podcasts" && found === "search" && month === "manifest.json")
+    return file === undefined ? "podcasts/search/manifest.json" : undefined;
+  if (folder === "podcasts" && found === "search") {
+    const [piece = "", ...none] = more;
+    const seeded = month.startsWith("seed-") && digits(month.slice(5), 2);
+    const named =
+      (seeded || isMonth(month, false)) &&
+      digits(file, 1, 40, "abcdefghijklmnopqrstuvwxyz0123456789-") &&
+      none.length === 0 &&
+      piece.startsWith("about-") &&
+      piece.endsWith(".bin") &&
+      digits(piece.slice(6, -4), 3);
+    return named ? `podcasts/search/${month}/${file}/${piece}` : undefined;
+  }
   if (folder !== "podcasts" || found !== "found" || file === undefined || more.length > 0)
     return undefined;
   if (month !== "shows" && !isMonth(month, false)) return undefined;
@@ -247,11 +264,13 @@ describe("episode sets fuzz", () => {
     const fragments = [
       '"name":',
       '"gone":',
+      '"about":',
       "0",
       "1000001",
       "-1",
       "1.5",
       "seed-01",
+      "alike",
       "2026-13",
       "2027-01",
       "null",
@@ -313,7 +332,21 @@ describe("episode sets fuzz", () => {
       assert.ok(foundKey("GET", url) !== undefined, name);
       check(url, name);
     }
-    const fragments = ["/", "../", "%2e", "?x", "#x", "found/", "2026-12", "-", ".gz", "@", "\n"];
+    const fragments = [
+      "/",
+      "../",
+      "%2e",
+      "?x",
+      "#x",
+      "found/",
+      "search/",
+      "about-",
+      "2026-12",
+      "-",
+      ".gz",
+      "@",
+      "\n",
+    ];
     for (let s = 1; s <= 10_000; s++) {
       const rand = rng(s);
       const [name, url] = choose(rand, corpus);
@@ -355,6 +388,8 @@ describe("episode sets fuzz", () => {
       "podcasts/search/made.json",
       `${folder}/works-000.bin`,
       `${folder}/gone-000.bin`,
+      `${folder}/about-000.bin`,
+      "podcasts/search/alike/2026-12-29/works-000.bin",
     ])
       assert.ok(isEpisodeOutput(key), key);
     for (const key of [

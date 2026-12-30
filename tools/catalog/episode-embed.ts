@@ -13,6 +13,7 @@ import type { ChangedShow, PublishedEpisode } from "./feed-check.ts";
 import { SHOWS_SET } from "./episode-sets.ts";
 import { getText, listKeys } from "./feed-parts.ts";
 import { cut } from "./feed-values.ts";
+import { factsOf, type ShowFacts } from "./show-about.ts";
 import { gzip } from "./show-episodes.ts";
 import { MAX_DIMS, MIN_DIMS, MODEL_PATTERN, quantize, REVISION_PATTERN } from "./vector-files.ts";
 
@@ -168,12 +169,24 @@ export interface EmbeddedEpisode {
   readonly title: string;
   /** Its show's title. */
   readonly show: string;
+  /** Its show's language tag as the feed writes it. */
+  readonly language?: string;
   /** When it was published, seconds since the Unix epoch. */
   readonly at?: number;
   /** What its tags name (namedIn) and the start of its notes, for their words. */
   readonly notes: string;
   /** Its vector as int8 in base64 (quantize). */
   readonly vector: string;
+}
+
+/** A show ready to be put in a search set. */
+export interface EmbeddedShow extends EmbeddedEpisode {
+  /** Its author, as the feed names them. */
+  readonly author?: string;
+  /** Its podcast GUID. */
+  readonly guid?: string;
+  /** Its feed's address. */
+  readonly feed?: string;
 }
 
 /** What one changes file asks for. */
@@ -183,8 +196,15 @@ export interface ChangesWork {
    * changed, or a show's 16 digits for all it had before.
    */
   readonly gone: readonly string[];
-  /** The episodes to embed. */
-  readonly episodes: readonly { episode: PublishedEpisode; key: string; show: string }[];
+  /** What the feeds' tags say of their shows, where that changed. */
+  readonly shows: readonly ShowFacts[];
+  /** The episodes to embed, each with its key and its show's title and language tag. */
+  readonly episodes: readonly {
+    readonly episode: PublishedEpisode;
+    readonly key: string;
+    readonly show: string;
+    readonly language?: string | undefined;
+  }[];
 }
 
 /**
@@ -195,6 +215,7 @@ export interface ChangesWork {
  */
 export function changesWork(text: string): ChangesWork {
   const gone: string[] = [];
+  const shows: ShowFacts[] = [];
   const episodes: ChangesWork["episodes"][number][] = [];
   for (const line of text.split("\n")) {
     if (line === "") continue;
@@ -202,13 +223,19 @@ export function changesWork(text: string): ChangesWork {
     if (change.replaced === true) gone.push(episodeKey(change.show, ""));
     for (const id of [...change.removed, ...(change.changed ?? [])])
       gone.push(episodeKey(change.show, id));
+    if (change.tags !== undefined) shows.push(factsOf(change.show, change.tags));
     for (const episode of change.episodes) {
       const show = change.title ?? "";
       if (episodeText(episode, show) !== "")
-        episodes.push({ episode, key: episodeKey(change.show, episode.id), show });
+        episodes.push({
+          episode,
+          key: episodeKey(change.show, episode.id),
+          show,
+          language: change.language,
+        });
     }
   }
-  return { gone, episodes };
+  return { gone, shows, episodes };
 }
 
 /**
@@ -219,13 +246,14 @@ export function changesWork(text: string): ChangesWork {
  * @returns A line of JSON (EmbeddedEpisode).
  */
 export function rowLine(
-  { episode, key, show }: ChangesWork["episodes"][number],
+  { episode, key, show, language }: ChangesWork["episodes"][number],
   vector: string,
 ): string {
   const row: EmbeddedEpisode = {
     key,
     title: episode.title,
     show,
+    ...(language === undefined ? {} : { language }),
     ...(episode.at === undefined ? {} : { at: episode.at }),
     notes: start([namedIn(episode), episode.notes].join("\n").trim(), WORD_NOTES),
     vector,
@@ -301,8 +329,8 @@ export async function waitingChanges(bucket: CatalogBucket): Promise<string[]> {
  * The piece is gzipped JSON lines at
  * `podcasts/found/<month>/<hour>-<part>-<round>-<piece>.jsonl.gz`, under the
  * month of the run, so that a month is complete once it is over: first
- * what made the vectors, with the keys that are gone in the first piece,
- * then an EmbeddedEpisode a line.
+ * what made the vectors, with the keys that are gone and what the feeds say
+ * of their shows in the first piece, then an EmbeddedEpisode a line.
  *
  * @param bucket - The catalog bucket.
  * @param key - The file.
@@ -324,16 +352,16 @@ export async function embedPiece(
   if (name === "") throw new Error(`${key} is no changes file`);
   const text = await getText(bucket, key);
   if (text === undefined) return { embedded: 0, more: false };
-  const { gone, episodes } = changesWork(text);
+  const { gone, shows, episodes } = changesWork(text);
   const from = piece * PIECE_EPISODES;
   const own = episodes.slice(from, from + PIECE_EPISODES);
   const { made, vectors } = await embedAll(
     service,
     own.map(({ episode, show }) => episodeText(episode, show)),
   );
-  const head = { ...made, gone: piece === 0 ? gone : [] };
+  const head = { ...made, ...(piece === 0 ? { gone, shows } : { gone: [] }) };
   const lines = own.map((work, i) => rowLine(work, vectors[i] ?? ""));
-  if (own.length > 0 || head.gone.length > 0)
+  if (own.length > 0 || (piece === 0 && gone.length + shows.length > 0))
     await bucket.put(
       `${foundPrefix(monthOf(now))}${hour}-${name}-${piece}.jsonl.gz`,
       await gzip([JSON.stringify(head), ...lines, ""].join("\n")),
@@ -370,24 +398,35 @@ export interface ShowText {
   readonly title: string;
   /** Its author, as the feed names them. */
   readonly author?: string;
+  /** Its language tag as the feed writes it. */
+  readonly language?: string;
+  /** Its podcast GUID. */
+  readonly guid?: string;
+  /** Its feed's address. */
+  readonly feed?: string;
   /** What it is embedded from. */
   readonly text: string;
+  /** What it says of itself besides its names: its categories and its description. */
+  readonly words: string;
 }
 
 /**
- * A show as a line of a file of rows. Its author's words count in a search
- * and are no part of the vector.
+ * A show as a line of a file of rows.
  *
  * @param show - The show.
  * @param vector - Its vector as int8 in base64.
- * @returns A line of JSON (EmbeddedEpisode); its show's title is empty.
+ * @returns A line of JSON (EmbeddedShow); its show's title is empty.
  */
-export function showRow({ show, title, author = "", text }: ShowText, vector: string): string {
-  const row: EmbeddedEpisode = {
+export function showRow(
+  { id: _id, show, title, text: _text, words, ...rest }: ShowText,
+  vector: string,
+): string {
+  const row: EmbeddedShow = {
     key: showKey(show),
     title,
     show: "",
-    notes: `${author}\n${text}`.replace(/\p{Cc}+/gu, "\n").trim(),
+    ...rest,
+    notes: words,
     vector,
   };
   return JSON.stringify(row);

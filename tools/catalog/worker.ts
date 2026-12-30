@@ -61,7 +61,13 @@ import {
   type FoundEpisodes,
   type FoundPodcasts,
 } from "./episode-search.ts";
-import { SHOWS_SET, type EpisodeSet, type EpisodeSets } from "./episode-sets.ts";
+import {
+  ALIKE_SET,
+  ofEpisodes,
+  SHOWS_SET,
+  type EpisodeSet,
+  type EpisodeSets,
+} from "./episode-sets.ts";
 import {
   episodesPage,
   MAX_EPISODES_BODY,
@@ -106,12 +112,7 @@ import {
 import { changedAfter, parseChangedRequest } from "./feed-parts.ts";
 import { startFeedRun, type FeedRun } from "./feed-runs.ts";
 import { NOTICE_PATH, parseHubCall, readNotice, topicHash } from "./podcast-hubs.ts";
-import {
-  embedOne,
-  MAX_SIMILAR_BODY,
-  parseSimilarRequest,
-  similarPodcasts,
-} from "./podcast-similar.ts";
+import { MAX_SIMILAR_BODY, parseSimilarRequest, similarPodcasts } from "./podcast-similar.ts";
 import { consumeChanges, type EmbedMessage } from "./embed-queue.ts";
 import type { TextVectorsService } from "./episode-embed.ts";
 import type { PodcastNotices } from "./podcast-notices.ts";
@@ -928,6 +929,9 @@ const episodeCache = new SetCache();
 /** What this isolate keeps of the shows' set. */
 const showCache = new SetCache();
 
+/** The same of the set of what shows are like. */
+const alikeCache = new SetCache();
+
 /** The manifest of the episodes' sets last read, and when. */
 let setsCache: { sets: EpisodeSets | undefined; at: number } | undefined;
 
@@ -982,7 +986,7 @@ function podcastSearch(
 
 /** Answers a search over podcast episodes. */
 const episodeSearch = podcastSearch(({ text, limit }, vector, sets, readRange) => {
-  const episodes = sets.filter(({ name }) => name !== SHOWS_SET);
+  const episodes = sets.filter(({ name }) => ofEpisodes(name));
   if (episodes.length === 0) return undefined;
   return searchEpisodes(text, limit, vector, episodes, readRange, episodeCache);
 });
@@ -994,9 +998,6 @@ const showSearch = podcastSearch(({ text, limit }, vector, sets, readRange) => {
   return searchPodcasts(text, limit, vector, set, readRange, showCache);
 });
 
-/** Longest the podcasts like one wait for that one's vector, in milliseconds. */
-const SHOW_VECTOR_MS = 4000;
-
 /**
  * Answers the podcasts most like one. Which one is never logged.
  *
@@ -1004,7 +1005,7 @@ const SHOW_VECTOR_MS = 4000;
  * @param env - Bindings.
  * @param deps - Bucket, readers and clock.
  * @returns The response; 404 for a show the catalog does not list, and 503
- *   while the shows cannot be searched by meaning.
+ *   for one that is in no search set yet.
  */
 async function similarShows(request: Request, env: Env, deps: Deps): Promise<Response> {
   const body = await authorizedBody(request, env, deps.now(), MAX_SIMILAR_BODY);
@@ -1015,26 +1016,17 @@ async function similarShows(request: Request, env: Env, deps: Deps): Promise<Res
       { error: 'expected {"show": <number>} or {"key": <index key>}, "limit"?: 1 to 50' },
       400,
     );
-  const { TEXT_VECTORS: service } = env;
   const { bucket, readBlock, readRange } = deps;
   const [podcasts, live] = await Promise.all([
     livePodcastManifest(bucket, deps.now()),
     liveEpisodeSets(bucket, deps.now()),
   ]);
-  const set = live?.sets.find(({ name }) => name === SHOWS_SET);
-  if (service === undefined || podcasts === undefined || set === undefined)
-    return reply("search not loaded\n", 503);
-  const files = { podcasts, set, cache: showCache, readBlock, readRange, footers };
-  const found = await similarPodcasts(asked, files, async (text) => {
-    try {
-      return await inTime(embedOne(service, text), SHOW_VECTOR_MS);
-    } catch {
-      console.warn("similar podcasts: no vector");
-      return undefined;
-    }
-  });
+  const set = live?.sets.find(({ name }) => name === ALIKE_SET);
+  if (podcasts === undefined || set === undefined) return reply("search not loaded\n", 503);
+  const files = { podcasts, set, cache: alikeCache, readBlock, readRange, footers };
+  const found = await similarPodcasts(asked, files);
   if (found === "unknown") return reply("not a listed podcast\n", 404);
-  if (found === "no_vector") return reply("try again later\n", 503, { "retry-after": "60" });
+  if (found === "not_ready") return reply("try again later\n", 503, { "retry-after": "60" });
   return json({ podcasts: found }, 200);
 }
 

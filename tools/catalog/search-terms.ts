@@ -68,6 +68,72 @@ export function titleTerm(title: string): string | undefined {
   return words.length === 0 ? undefined : `=${words.join(" ")}`;
 }
 
+/**
+ * A run of letters of a script that puts no space between words: Chinese,
+ * Japanese, Thai, Lao, Khmer or Burmese. Korean has spaces.
+ */
+const UNSPACED =
+  /(?:[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}ー々]\p{M}*)+/gu;
+
+/**
+ * The terms of a podcast's or an episode's text, or of a search for one, in
+ * order, repeats kept. Like searchTerms, but a run without spaces becomes
+ * every two characters that follow each other, since nothing says where its
+ * words end; searchTerms makes one word of the whole run.
+ *
+ * The live search for books compares searchTerms' words, so that stays as it is.
+ *
+ * @param text - Any text.
+ * @returns The terms.
+ */
+export function podcastTerms(text: string): string[] {
+  const out: string[] = [];
+  const spaced = text.normalize("NFKC").replace(UNSPACED, (run) => {
+    const letters = [...run];
+    if (letters.length === 1) out.push(run);
+    for (let i = 0; i + 1 < letters.length; i++) out.push(`${letters[i]}${letters[i + 1]}`);
+    return " ";
+  });
+  out.push(...searchTerms(spaced));
+  return out;
+}
+
+/**
+ * The terms that stand for two words next to each other, so that a name is
+ * told from a text that has both words apart. The words stay whole, and no
+ * stem or title is written like a pair. A single Latin letter between two
+ * words is also passed over: people leave a middle initial out.
+ *
+ * @param line - A name, or a search.
+ * @returns The pairs in order, repeats kept.
+ */
+export function wordPairs(line: string): string[] {
+  const out: string[] = [];
+  for (const part of line.normalize("NFKC").split(UNSPACED)) {
+    const words = foldedWords(part);
+    words.forEach((word, i) => {
+      const [next, after] = [words[i + 1], words[i + 2]];
+      if (next === undefined) return;
+      out.push(`+${word} ${next}`);
+      if (after !== undefined && /^[a-z]$/.test(next)) out.push(`+${word} ${after}`);
+    });
+  }
+  return out;
+}
+
+/** Two or more words in a row that start with a capital, as names do. */
+const NAMES = /(?<![\p{L}\p{M}'’])\p{Lu}[\p{L}\p{M}'’]*\.?(?:[ -]\p{Lu}[\p{L}\p{M}'’]*\.?)+/gu;
+
+/**
+ * The word pairs of the names in a text, by their capitals.
+ *
+ * @param text - Any text.
+ * @returns The pairs in order, repeats kept.
+ */
+export function namePairs(text: string): string[] {
+  return [...text.matchAll(NAMES)].flatMap(([run]) => wordPairs(run));
+}
+
 /** A stem's hash: two 32-bit halves. */
 export type TermHash = readonly [number, number];
 

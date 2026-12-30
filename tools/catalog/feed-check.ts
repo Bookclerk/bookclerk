@@ -205,6 +205,8 @@ export interface ShowChanges {
   readonly show: number;
   /** The show's title in its feed; absent for a show no longer listed. */
   readonly title?: string;
+  /** Its language tag in its feed, when that names one. */
+  readonly language?: string;
   /** New episodes, and those whose facts changed. */
   readonly episodes: readonly ListedEpisode[];
   /** Ids of those in `episodes` that were known before. */
@@ -316,6 +318,7 @@ export async function applyAnswer(
       : {
           show: state.show,
           title: feed.title,
+          ...(feed.language === undefined ? {} : { language: feed.language }),
           episodes,
           changed: changed.map(({ id }) => id),
           removed,
@@ -335,6 +338,8 @@ export interface ChangedShow {
   readonly show: number;
   /** The show's title in its feed; absent for a show no longer listed. */
   readonly title?: string;
+  /** Its language tag in its feed, when that names one. */
+  readonly language?: string;
   /** Present when `episodes` replaces every episode the show had. */
   readonly replaced?: true;
   /** What the feed's tags say of the show, when that changed or `replaced`. */
@@ -359,6 +364,7 @@ export interface ChangedShow {
 export function changesLine({
   show,
   title,
+  language,
   episodes,
   changed,
   removed,
@@ -368,6 +374,7 @@ export function changesLine({
   return `${JSON.stringify({
     show,
     ...(title === undefined ? {} : { title }),
+    ...(language === undefined ? {} : { language }),
     ...(replaced ? { replaced } : {}),
     ...(tags === undefined ? {} : { tags }),
     episodes: episodes.map(({ id, episode: { written: _written, ...episode } }) => ({

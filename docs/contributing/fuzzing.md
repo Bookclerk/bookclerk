@@ -3911,7 +3911,8 @@ The tests and corpora live in `tools/catalog/` (see the
   `catalog-outbound.ts`). They read the manifest of the episodes' search
   sets, the start the daily build's Container is posted and the sets it
   reports, the keys a set takes
-  from older ones, and what that Container asks the Worker for. The search
+  from older ones, and what that Container asks the Worker for: rows, the
+  sets' manifest and what a set says of its shows (`about`). The search
   files themselves are read by the code fuzzed above.
   - Test and corpus: `episode-sets.fuzz.test.ts`, `corpus/episode_sets/`,
     `corpus/episode_start/`, `corpus/episode_made/`,

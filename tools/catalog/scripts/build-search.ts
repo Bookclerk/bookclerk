@@ -34,6 +34,7 @@ import {
   searchFilePath,
   type SearchFile,
 } from "../search-files.ts";
+import { searchTerms } from "../search-terms.ts";
 import { quantize } from "../vector-files.ts";
 import { parseVectorLine } from "../vector-pack.ts";
 
@@ -88,7 +89,7 @@ for await (const line of lines(worksIn)) {
   const parsed = parseVectorLine(vector.value, dims);
   if (!parsed.ok) throw new Error(`vector ${work.key}: ${parsed.reason}`);
   vectors.push(quantize(parsed.values).vector);
-  words.add(wordText(work));
+  words.add({ terms: searchTerms(wordText(work)) });
   works.push({ key: work.key, title: work.title, authors: work.authors });
 }
 if (works.length === 0) throw new Error("no work has both a line and a vector");

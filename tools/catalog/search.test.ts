@@ -28,7 +28,7 @@ import {
   writeCenters,
   writePostings,
   writeSearchRow,
-  writeTerms,
+  TermFile,
   type TermEntry,
 } from "./search-files.ts";
 import { searchTerms, termHash, type TermHash } from "./search-terms.ts";
@@ -289,7 +289,9 @@ describe("search files", () => {
       [i % 3 === 0 ? i * 5 : i, i],
       { works: i + 1, offset: i * 10, length: 10 },
     ]);
-    const file = writeTerms(terms);
+    const table = new TermFile();
+    for (const [hash, entry] of terms) table.add(hash, entry);
+    const file = table.bytes();
     const size = terms.length * 10;
     for (const [hash, entry] of terms) {
       const page = termPage(hash, file.length / TERM_PAGE) * TERM_PAGE;
@@ -372,9 +374,10 @@ describe("the build", () => {
 
   it("weighs a word by its repeats and the text's length, and leaves out common ones", () => {
     const words = new WordIndex();
-    words.add("whale whale whale ship");
-    words.add(`whale ${"filler ".repeat(300)}`);
-    for (let i = 0; i < 20; i++) words.add(`ship ${i}`);
+    const add = (text: string): void => words.add({ terms: searchTerms(text) });
+    add("whale whale whale ship");
+    add(`whale ${"filler ".repeat(300)}`);
+    for (let i = 0; i < 20; i++) add(`ship ${i}`);
     const order = Uint32Array.from({ length: 22 }, (_, i) => 21 - i);
     const lists = [...words.lists(order)];
     const of = (word: string): (typeof lists)[number] | undefined =>

@@ -10,14 +10,18 @@ import { episodeOf } from "./episode-embed.ts";
 import { GoneKeys, readSetFile, setFileSize, type EpisodeSet } from "./episode-sets.ts";
 import {
   BOOK_READS,
+  readTerm,
   roundScore,
   wantedOf,
   weighSets,
   type RangeReader,
   type SearchReads,
   type SearchVector,
+  type Weighing,
 } from "./search.ts";
-import { readCenters, type Centers } from "./search-files.ts";
+import { readCenters, rowBytes, SearchRows, type Centers } from "./search-files.ts";
+import { guessLanguages } from "./search-languages.ts";
+import { podcastTerms, wordPairs } from "./search-terms.ts";
 
 /**
  * What a search for episodes reads. There are far more episodes than books,
@@ -29,6 +33,23 @@ export const EPISODE_READS: SearchReads = {
   nearClusters: 40,
   wordWorks: 40,
 };
+
+/** Terms from which a search is a description of what is wanted, and no longer a name. */
+const LONG_SEARCH = 6;
+
+/** How episodes are weighed: a few words mostly by those words, a long text mostly by its meaning. */
+const EPISODE_WEIGHING: Weighing = {
+  terms: podcastTerms,
+  pairs: wordPairs,
+  wordShare: (terms) => (terms >= LONG_SEARCH ? 0.4 : 0.65),
+  languages: guessLanguages,
+};
+
+/** How shows are weighed: like episodes, those that others recommend a little ahead. */
+const SHOW_WEIGHING: Weighing = { ...EPISODE_WEIGHING, recommended: 0.05 };
+
+/** How shows are compared with a vector: by meaning alone. */
+const ALIKE_WEIGHING: Weighing = { terms: podcastTerms, wordShare: () => 0 };
 
 /** An episode a search found. */
 export interface FoundEpisode {
@@ -86,8 +107,8 @@ export class SetCache {
   private kept = new Map<string, Kept>();
 
   /**
-   * What is kept of some sets; that of others is let go. The shows' set and
-   * the episodes' have a cache each.
+   * What is kept of some sets; that of others is let go. Each of the shows'
+   * sets and the episodes' have a cache of their own.
    *
    * @param sets - The live sets.
    * @param readRange - Reads object ranges.
@@ -190,6 +211,7 @@ export async function searchEpisodes(
         ...(newer.length > 0 ? { gone: () => isGone(newer) } : {}),
       })),
       EPISODE_READS,
+      EPISODE_WEIGHING,
     ),
     Promise.all(held.map(({ newer }) => isGone(newer))),
   ]);
@@ -222,6 +244,7 @@ export async function searchEpisodes(
  * @param set - The live set of the shows.
  * @param readRange - Reads object ranges.
  * @param cache - What this isolate keeps.
+ * @param how - What counts how much.
  * @returns The shows that fit, best first, and whether meaning was compared.
  */
 async function weighShows(
@@ -231,6 +254,7 @@ async function weighShows(
   set: EpisodeSet,
   readRange: RangeReader,
   cache: SetCache,
+  how: Weighing,
 ): Promise<FoundPodcasts> {
   if (set.search.works === 0) return { podcasts: [], meaning: false };
   const [kept] = cache.get([set], readRange) as [Kept];
@@ -247,6 +271,7 @@ async function weighShows(
       },
     ],
     BOOK_READS,
+    how,
   );
   const podcasts: FoundPodcast[] = [];
   for (const { rows, at, score } of candidates) {
@@ -278,7 +303,7 @@ export async function searchPodcasts(
   readRange: RangeReader,
   cache: SetCache,
 ): Promise<FoundPodcasts> {
-  return weighShows(text, wantedOf(limit), vector, set, readRange, cache);
+  return weighShows(text, wantedOf(limit), vector, set, readRange, cache, SHOW_WEIGHING);
 }
 
 /**
@@ -286,7 +311,7 @@ export async function searchPodcasts(
  *
  * @param vector - The vector.
  * @param most - Most shows wanted.
- * @param set - The live set of the shows.
+ * @param set - The live ALIKE_SET.
  * @param readRange - Reads object ranges.
  * @param cache - What this isolate keeps.
  * @returns The shows, nearest first; undefined when none could be compared,
@@ -301,8 +326,37 @@ export async function nearPodcasts(
 ): Promise<readonly FoundPodcast[] | undefined> {
   if (set.search.works === 0) return [];
   const made = Promise.resolve(vector);
-  const { podcasts, meaning } = await weighShows("", most, made, set, readRange, cache);
-  if (!meaning) return undefined;
-  // Words are half of a search's score, and there are none here.
-  return podcasts.map((found) => ({ ...found, score: roundScore(2 * found.score) }));
+  const how = ALIKE_WEIGHING;
+  const { podcasts, meaning } = await weighShows("", most, made, set, readRange, cache, how);
+  return meaning ? podcasts : undefined;
+}
+
+/** The term that stands for a show in ALIKE_SET, so that one lookup finds its row. */
+export function showTerm(show: number): string {
+  return `#${show}`;
+}
+
+/**
+ * Reads the vector a show is compared with others by.
+ *
+ * @param show - Its Podcast Index number.
+ * @param set - The live ALIKE_SET.
+ * @param readRange - Reads object ranges.
+ * @returns The vector; undefined for a show the set does not hold, as one
+ *   that was listed since it was built.
+ */
+export async function showVector(
+  show: number,
+  set: EpisodeSet,
+  readRange: RangeReader,
+): Promise<SearchVector | undefined> {
+  const { revision, dims, works } = set.search;
+  if (works === 0) return undefined;
+  const read: Parameters<typeof readTerm>[0]["read"] = (file, offset, length) =>
+    readSetFile(set, readRange, file, offset, length);
+  const [row] = await readTerm({ manifest: set.search, read }, showTerm(show));
+  if (row === undefined || row >= works) return undefined;
+  const size = rowBytes(dims);
+  const vector = new SearchRows(row, await read("works", row * size, size), dims).vector(0);
+  return vector === undefined ? undefined : { revision, vector };
 }

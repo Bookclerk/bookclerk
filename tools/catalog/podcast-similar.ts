@@ -4,18 +4,16 @@
 //     {"show": 920666, "limit": 12}
 //     {"key": "<an identifier index key, 32 hex digits>"}
 //
-// The search files are grouped by meaning and hold no way from a show to
-// its vector, so the show's text is embedded again: it is read from its
-// record, as it was the first time, and the vector is the same.
+// The shows have a second search set (ALIKE_SET) whose vectors are mostly the
+// middle of each show's episodes'. It also finds a show's own row by its
+// number, so nothing is embedded here.
 //
 // The body is untrusted input: parseSimilarRequest turns it sans-IO into a
 // checked request. Which show was asked for is never logged.
 
 import { lookupLayer } from "./claim-files.ts";
-import { SHOW_TEXT, type TextVectorsService } from "./episode-embed.ts";
-import { nearPodcasts, type SetCache } from "./episode-search.ts";
+import { nearPodcasts, showVector, type SetCache } from "./episode-search.ts";
 import type { EpisodeSet } from "./episode-sets.ts";
-import { cut } from "./feed-values.ts";
 import type { PodcastManifest } from "./podcast-files.ts";
 import { podcastWorkId } from "./podcast-records.ts";
 import { keyPrefix } from "./parquet-index.ts";
@@ -26,9 +24,9 @@ import {
   type RecordAnswer,
   type WorkData,
 } from "./records.ts";
-import { DEFAULT_FOUND, MAX_FOUND, type RangeReader, type SearchVector } from "./search.ts";
+import { DEFAULT_FOUND, MAX_FOUND, type RangeReader } from "./search.ts";
+import { foldedWords } from "./search-terms.ts";
 import { readRecord, type BlockReader, type FooterCache } from "./storage.ts";
-import { recordText } from "./work-texts.ts";
 
 /** Longest body accepted, in bytes. */
 export const MAX_SIMILAR_BODY = 128;
@@ -68,7 +66,7 @@ export interface SimilarPodcast {
 export interface SimilarFiles {
   /** The live podcast manifest. */
   readonly podcasts: PodcastManifest;
-  /** The live set of the shows. */
+  /** The live ALIKE_SET. */
   readonly set: EpisodeSet;
   /** What this isolate keeps of that set. */
   readonly cache: SetCache;
@@ -134,36 +132,70 @@ function podcastOf(
   return podcast === undefined ? undefined : { title, podcast };
 }
 
+/** Words of a title that say which edition of a show a feed is, and not which show. */
+const EDITION_WORDS = new Set([
+  "the",
+  "podcast",
+  "video",
+  "audio",
+  "hd",
+  "mp3",
+  "archive",
+  "unofficial",
+]);
+
+/**
+ * What the feeds of one show share of their titles: hosts publish the same
+ * show as audio, as video and as an archive.
+ *
+ * @param title - The title.
+ * @returns It folded, without round brackets and EDITION_WORDS; the whole
+ *   title when nothing else is left.
+ */
+export function editionTitle(title: string): string {
+  const words = foldedWords(title.replace(/\([^()]*\)/g, " "));
+  const own = words.filter((word) => !EDITION_WORDS.has(word));
+  return own.length === 0 ? title : own.join(" ");
+}
+
+/** Shows read for each one wanted, since editions of one show fold together. */
+const READ_PER_WANTED = 2;
+
 /**
  * Finds the shows most like one.
  *
  * @param request - The checked request.
  * @param files - The live files.
- * @param embed - Embeds the show's text; undefined when there is no vector in time.
- * @returns The shows, best first and never the one asked about; `unknown`
- *   when it is not listed, and `no_vector` when it could not be compared.
+ * @returns The shows, best first, never the one asked about nor another
+ *   edition of a show already there; `unknown` when it is not listed, and
+ *   `not_ready` when it is in no set yet or could not be compared.
  */
 export async function similarPodcasts(
   { of, limit }: SimilarRequest,
   files: SimilarFiles,
-  embed: (text: string) => Promise<SearchVector | undefined>,
-): Promise<SimilarPodcast[] | "unknown" | "no_vector"> {
+): Promise<SimilarPodcast[] | "unknown" | "not_ready"> {
   const { podcasts, set, cache, readBlock, readRange, footers } = files;
   const recordOf = (key: string): Promise<RecordAnswer | undefined> =>
     readRecord(key, podcasts, readBlock, footers);
   const [key] = await keysOf(of, files);
   if (key === undefined) return "unknown";
-  const record = await recordOf(key);
-  const own = podcastOf(record);
-  const text = record === undefined ? undefined : recordText(record, new Map());
-  if (own === undefined || text === undefined) return "unknown";
-  const vector = await embed(cut(text, SHOW_TEXT));
-  // A set another model made cannot be compared with it.
-  if (vector === undefined || vector.revision !== set.search.revision) return "no_vector";
-  // One more than wanted, since the show itself is the nearest.
-  const nearest = await nearPodcasts(vector, limit + 1, set, readRange, cache);
-  if (nearest === undefined) return "no_vector";
-  const near = nearest.filter(({ show }) => show !== own.podcast.podcastIndex).slice(0, limit);
+  const own = podcastOf(await recordOf(key));
+  if (own === undefined) return "unknown";
+  const vector = await showVector(own.podcast.podcastIndex, set, readRange);
+  if (vector === undefined) return "not_ready";
+  // One more, since the show itself is the nearest.
+  const most = READ_PER_WANTED * limit + 1;
+  const nearest = await nearPodcasts(vector, most, set, readRange, cache);
+  if (nearest === undefined) return "not_ready";
+  const seen = new Set([editionTitle(own.title)]);
+  const near = nearest
+    .filter(({ show, title }) => {
+      const edition = editionTitle(title);
+      if (show === own.podcast.podcastIndex || seen.has(edition)) return false;
+      seen.add(edition);
+      return true;
+    })
+    .slice(0, limit);
   const found = await Promise.all(
     near.map(async ({ show, score }) => {
       // One that left the list since the set was built has no record.
@@ -172,20 +204,4 @@ export async function similarPodcasts(
     }),
   );
   return found.flat();
-}
-
-/**
- * Embeds one text with the Worker that embeds the shows.
- *
- * @param service - That Worker.
- * @param text - The text.
- * @returns Its vector, or undefined when it gives none.
- */
-export async function embedOne(
-  service: TextVectorsService,
-  text: string,
-): Promise<SearchVector | undefined> {
-  const answer = await service.embed([text]);
-  const vector = answer.ok ? answer.vectors[0] : undefined;
-  return answer.ok && vector !== undefined ? { revision: answer.revision, vector } : undefined;
 }

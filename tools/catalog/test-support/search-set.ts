@@ -9,6 +9,7 @@ import {
   type SearchFile,
   type SearchManifest,
 } from "../search-files.ts";
+import { searchTerms } from "../search-terms.ts";
 import { quantize } from "../vector-files.ts";
 
 /** Dimensions of the test vectors. */
@@ -27,6 +28,8 @@ export interface TestWork {
   readonly authors?: readonly string[];
   /** Its description. */
   readonly description?: string;
+  /** Terms it has or has not (WorkTerms). */
+  readonly whole?: readonly string[];
   /** Its vector, by dimension; the rest are 0. */
   readonly near?: Readonly<Record<number, number>>;
 }
@@ -68,8 +71,11 @@ export function searchSet(
 ): { files: Map<string, Uint8Array>; manifest: SearchManifest } {
   const words = new WordIndex();
   const bytes = new Int8Array(works.length * DIMS);
-  works.forEach(({ title, authors = [], description = "", near = {} }, i) => {
-    words.add(wordText({ title, authors, series: [], genres: [], description }));
+  works.forEach(({ title, authors = [], description = "", whole = [], near = {} }, i) => {
+    words.add({
+      terms: searchTerms(wordText({ title, authors, series: [], genres: [], description })),
+      whole,
+    });
     bytes.set(quantize([...vectorOf(near)]).vector, i * DIMS);
   });
   const pieces = writeSearchSet({

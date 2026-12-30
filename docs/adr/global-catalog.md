@@ -1589,8 +1589,11 @@ the parts themselves.
   words.
 - The people, the places, the season and the highlights its
   [tags](#podcasting-20-tags) name come before the notes among those words, so
-  that a guest is found also when the notes leave them out. A show is found by
-  its author's name in the same way. Neither changes the vector.
+  that a guest is found also when the notes leave them out. They do not change
+  the vector.
+- The first piece of a file also keeps whom each changed show's tags name as
+  its hosts and which shows they recommend, for the
+  [search over shows](#podcast-search).
 - What was embedded is kept as files of rows under
   `podcasts/found/<month>/`: each episode's words and vector, and the ids of
   episodes that went or changed. Only then is the file of changes deleted, so
@@ -1621,8 +1624,9 @@ computing at a quarter of a millisecond a character.
 `POST /catalog/v1/podcasts/episodes/search` with `{"text", "limit"}` answers
 `episodes`, best first, each with its `show` (the Podcast Index number), `id`,
 `title`, `podcast` (the show's title), `at` and `score`, and `meaning` as the
-search over books does. The score is that of [Search](#search), and so is the
-code: a search over books is one over a single set.
+search over books does. The code is that of [Search](#search), and a search
+over books is one over a single set, but podcasts are
+[weighed differently](#what-counts-in-a-podcast-search).
 `POST /catalog/v1/podcasts/search` does the same for the shows themselves and
 answers `podcasts`, each with `show`, `title` and `score`. The search over
 books leaves both out.
@@ -1651,7 +1655,15 @@ ten of the first run, then one for each month.
 episodes for each, which would crowd them out. The weekly run leaves the texts
 of new and changed shows and the numbers of those taken off. The hourly run
 embeds them into rows under `podcasts/found/shows/`, and the set is built from
-all of those rows.
+all of those rows. A second set, `alike`, has the same shows with other
+vectors, for [similar podcasts](#similar-podcasts).
+
+The weekly list does not know who hosts a show, which shows it recommends or
+what its episodes are about. The build of each episodes' set reads all of that
+anyway, so it writes a line a show into a file of the set's own, `about`
+(`show-about.ts`). The shows' sets are built from those few files too. What a
+feed says of its show therefore counts once the shows' sets are built again,
+which is about once a week.
 
 A show is mostly looked for by its name, so unlike a book a show
 whose title is the search comes first, with a score of 1. Case, accents and
@@ -1666,13 +1678,62 @@ no term: 39 million of them would add much to the files and to the memory a
 build needs. Only the titles of the 256 best matches are compared, which come
 with their rows.
 
+#### What counts in a podcast search
+
+People look for podcasts by a host's name, by half of a title, in every
+language and by a description of what they would like to hear. About 1,500
+searches over the trial's shows and a quarter of its episodes said what to
+change. Half of them were kept aside while choosing, and the numbers here are
+from that half, measured with a prototype of this code.
+
+- **Text without spaces.** Chinese, Japanese, Thai, Lao, Khmer and Burmese
+  put no space between words, so a whole phrase was one word that no search
+  matched. Such text is now cut into every two characters that follow each
+  other. A search for a topic in Chinese found shows in Chinese for 16% of its
+  results before and 85% after, in Japanese 42% and 88%.
+- **Pairs of words.** Two words in a row are a term of their own, so "Ann Lee"
+  is told from a text that has an Ann and a Lee. Titles and names give all
+  their pairs, and other text only those between words with capitals. A pair
+  adds to a score and takes nothing from a text without it. A middle initial
+  may be left out.
+- **Names.** A word in a title, an author's or a host's name counts as
+  four more in the description or notes, and each part is measured against
+  its own usual length (BM25F).
+- **Hosts.** A show is found by the hosts its feed's tags name. For a host
+  named there, the show was the first result in 14% of searches before and in
+  90% after, together with the changes above.
+- **Words or meaning.** In a search of up to five words, the words are 65% of
+  the score and meaning is the rest. In a longer one they are 40%.
+- **Language.** A result in the search's own language is 0.1 ahead. The
+  language is guessed from the script or the commonest short words. When
+  neither tells, it is that of the texts its words are found in, if at least
+  80% of what they count is in one language. Nothing is left out for its
+  language.
+- **Recommendations.** A show that other listed shows recommend is up to 0.05
+  ahead, in full from 28 of them.
+
+A show's commonly said title now finds it first in 89% of searches instead of
+74%. The price is that results for a topic are on topic a little less often,
+97.6% instead of 99.6%, because a pair of common words in a title counts too.
+An episode described in other words than its notes use is still rarely found:
+18% are among the first ten.
+
+We tried and left out: putting shows ahead that still publish or that have
+many episodes, which made topic searches worse, and a word list for each
+language.
+
+The language and the recommendations are two bytes of a row that were unused.
+The pairs make the files about a fifth larger. The sets' manifest has a version
+of its own, which changes when their words or rows do, so a Worker never
+searches sets built for another one. The search over books is as it was.
+
 **The running month.** Every day at 04:40 UTC an object starts a Container
 (`episode-import.ts`, `scripts/episode-job.ts`) that builds the running
 month's set again from its rows, and that of the month before on the first.
 Should that last build fail, the next two days' builds make it up.
-It builds the shows' set too when any show was embedded since.
-The Container holds no bucket credentials: it can read those sets' rows
-through the Worker, and the object copies only the files that the set's own
+It builds the shows' two sets too when any show was embedded since.
+The Container holds no bucket credentials: it can read those sets' rows and
+what the live sets say of the shows through the Worker, and the object copies only the files that the set's own
 counts call for, each of exactly the size they say. The set it replaces stays
 until the next build, for searches under way. New episodes are therefore
 found by search a day later at most; their show's file has them within the
@@ -1696,7 +1757,10 @@ nothing has run on Cloudflare yet:
 | 300,000 | 2.5 minutes | 1.6 GB |
 | 1,300,000 (a full month) | about 17 minutes | 6.8 GB |
 
-The Container therefore has 12 GiB. A month of builds comes to less than $1
+The Container therefore has 12 GiB. The builds in the table were made before the
+[changes above](#what-counts-in-a-podcast-search). The build now holds the
+words as numbers and keeps no text of the rows it has read: 300,000 made-up
+episodes take about 1 GB. A real month is still to be measured. A month of builds comes to less than $1
 (estimated). A search over two sets with 1.6 million episodes made 49 reads
 and took 34 ms of computing; one over ten sets made 80 reads and took 57 ms.
 In 20 searches of the 300,000, the groups read held 99% of the ten nearest
@@ -1716,12 +1780,20 @@ to 1, and `podcast`: what its [record](#podcast-index-import) says of it, its
 feed's address among them, so that a library can offer to follow it without
 asking again. A show the catalog does not list is answered 404.
 
-The search files lead from a vector to shows and not from a show to its vector.
-So the show's text is read from its record and embedded again, which gives the
-same vector (`podcast-similar.ts`), and only meaning counts. A file with every
-show's vector in key order would save about a tenth of a second of computing a
-request and cost another file to build and publish with each set. Until the
-model's Worker is bound the route answers 503.
+Shows are compared by a vector of their own (`podcast-similar.ts`), which is
+70% the middle of all their episodes' vectors and 30% that of the show's text:
+a description says little of what a show is like. Of the shows that podcasters
+recommend themselves, 9% were among the ten nearest by text alone and 24% by
+this vector.
+
+These vectors are the set `alike`, whose only words are the shows' numbers. One
+of those leads to a show's row and its vector, so a request embeds nothing and
+does not need the model's Worker. The set takes about 140 MB for all shows. A
+show listed since the set was built is answered 503 until the next build.
+
+The same show is often published several times, as audio, as video and as an
+archive. Titles that differ only by such a word, or by what is in round
+brackets, are answered once, and never beside the show asked about.
 
 What a feed recommends itself is in its tags as `recommends`
 ([Podcasting 2.0 tags](#podcasting-20-tags)). The two are kept apart, since one

@@ -10,18 +10,19 @@
 import type { CatalogBucket } from "./bucket.ts";
 import { monthOf } from "./episode-embed.ts";
 import {
+  ALIKE_SET,
   EPISODE_SETS_KEY,
   episodeSetsBytes,
   MAX_SETS,
   parseEpisodeSet,
   parseEpisodeSets,
+  SET_FILES,
   setPieces,
   SHOWS_SET,
   withSets,
   type EpisodeSet,
   type EpisodeSets,
 } from "./episode-sets.ts";
-import { SEARCH_FILES } from "./search-files.ts";
 import { pollJob, readBounded, type ImportState } from "./wikidata-job-protocol.ts";
 import { daysOf, type PodcastDeps } from "./podcast-job.ts";
 
@@ -42,7 +43,7 @@ const AT_ONCE = 2;
 
 /** A piece of a set, as the job serves it. */
 const PIECE_FILE = new RegExp(
-  `^podcasts/search/(?:\\d{4}-\\d{2}|${SHOWS_SET})/\\d{4}-\\d{2}-\\d{2}/(?:${[...SEARCH_FILES, "gone"].join("|")})-\\d{3}\\.bin$`,
+  `^podcasts/search/(?:\\d{4}-\\d{2}|${SHOWS_SET}|${ALIKE_SET})/\\d{4}-\\d{2}-\\d{2}/(?:${SET_FILES.join("|")})-\\d{3}\\.bin$`,
 );
 
 /**
@@ -80,7 +81,7 @@ export function monthsBuilt(day: string): string[] {
  * @param months - Those of the day's months (monthsBuilt) that have rows.
  * @param shows - Keys of all rows of shows.
  * @returns The month's while it has episodes and today's is not live yet,
- *   the month before's when it was not built after its end, and the shows'
+ *   the month before's when it was not built after its end, and the shows' two
  *   when any was embedded since their set was built.
  */
 export function setsDue(
@@ -99,7 +100,9 @@ export function setsDue(
     ...months.filter((own) =>
       own === month ? builtOn(own) !== day : (builtOn(own) ?? "") < `${month}-01`,
     ),
-    ...(builtOn(SHOWS_SET) !== day && shows.some((key) => hourOf(key) >= since) ? [SHOWS_SET] : []),
+    ...(builtOn(SHOWS_SET) !== day && shows.some((key) => hourOf(key) >= since)
+      ? [SHOWS_SET, ALIKE_SET]
+      : []),
   ];
 }
 
@@ -138,10 +141,10 @@ export function parseEpisodeStart(text: string): EpisodeStart | undefined {
  *
  * @param names - The sets' names, untrusted.
  * @param day - The day.
- * @returns True for one or both of the month's and the shows', once each.
+ * @returns True for one or more of the months' and the shows', once each.
  */
 function areBuildable(names: readonly unknown[], day: string): names is readonly string[] {
-  const allowed: readonly unknown[] = [...monthsBuilt(day), SHOWS_SET];
+  const allowed: readonly unknown[] = [...monthsBuilt(day), SHOWS_SET, ALIKE_SET];
   return (
     names.length > 0 &&
     names.every((name, i) => allowed.includes(name) && names.indexOf(name) === i)
@@ -162,7 +165,7 @@ export function parseMade(text: string): EpisodeSet[] | undefined {
   } catch {
     return undefined;
   }
-  if (!Array.isArray(value) || value.length > 3) return undefined;
+  if (!Array.isArray(value) || value.length > 4) return undefined;
   const sets = value.map(parseEpisodeSet).filter((set) => set !== undefined);
   const day = sets[0]?.search.generation ?? "";
   return sets.length === value.length &&
