@@ -292,8 +292,10 @@ jobs:
           "$PY" scripts/tests/test_ci_carry.py
           "$PY" scripts/tests/test_merge_queue_requeue.py
           "$PY" scripts/tests/test_cflite_artifacts.py
+          "$PY" scripts/tests/test_fuzz_affected.py
           "$PY" scripts/tests/test_sealed_report.py
           "$PY" scripts/tests/test_model_packs.py
+          "$PY" scripts/tests/test_embedding_training.py
           "$PY" scripts/tests/test_dev_env.py
           "$PY" scripts/tests/test_tool_versions.py
           "$PY" scripts/tests/test_visual_baselines.py
@@ -484,6 +486,7 @@ jobs:
             crates/bookclerk-plugins/optional/ingress-cloudflare-tunnel/package-lock.json
             crates/bookclerk-plugins/optional/ingress-ngrok/package-lock.json
             crates/bookclerk-plugins/optional/integration-audiobookshelf/package-lock.json
+            crates/bookclerk-plugins/optional/integration-discord/package-lock.json
             crates/bookclerk-plugins/optional/metadata-audnexus/package-lock.json
             crates/bookclerk-plugins/optional/metadata-catalog/package-lock.json
             crates/bookclerk-plugins/platform/metadata-files/package-lock.json
@@ -688,13 +691,13 @@ jobs:
           components: rustfmt, clippy, llvm-tools-preview
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
       - name: Install cargo-llvm-cov
         if: env.CI_BUILD_ONLY != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-llvm-cov@0.9.1
 
@@ -867,7 +870,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
@@ -947,6 +950,12 @@ jobs:
     # build leg (macOS) per run, so the matrix legs can't overwrite it.
     outputs:
       archive-id: ${{ steps.share.outputs.artifact-id }}
+    # On a pull request (a dependency bump's) or for an unpublished security
+    # bump, one macOS job at a time across all of them, so the merge queue keeps the other four Macs
+    # (docs/contributing/ci.md#sizing-the-queue-to-the-runner-pool).
+    concurrency:
+      group: ${{ (github.event_name == 'pull_request' || inputs.private-head) && 'ci-pr-macos' || format('ci-{0}-{1}-test-os-build-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
+      queue: max
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 90 || 75 }}
     strategy:
@@ -997,7 +1006,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
@@ -1078,6 +1087,12 @@ jobs:
     # Runs whenever the archive was shared, even if the build job's later
     # extras failed, so one run reports every macOS failure.
     if: ${{ !cancelled() && needs.plan.outputs.os_archive_matrix != '[]' && needs.test-os-build.outputs.archive-id != '' }}
+    # On a pull request (a dependency bump's) or for an unpublished security
+    # bump, one macOS job at a time across all of them, so the merge queue keeps the other four Macs
+    # (docs/contributing/ci.md#sizing-the-queue-to-the-runner-pool).
+    concurrency:
+      group: ${{ (github.event_name == 'pull_request' || inputs.private-head) && 'ci-pr-macos' || format('ci-{0}-{1}-test-os-shared-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
+      queue: max
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -1130,7 +1145,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
@@ -1717,6 +1732,12 @@ jobs:
       needs.plan.outputs.job_confinement == 'true' ||
       needs.plan.outputs.job_native_gateway == 'true' ||
       needs.plan.outputs.job_tray == 'true')
+    # On a pull request (a dependency bump's) or for an unpublished security
+    # bump, one macOS job at a time across all of them, so the merge queue keeps the other four Macs
+    # (docs/contributing/ci.md#sizing-the-queue-to-the-runner-pool).
+    concurrency:
+      group: ${{ (github.event_name == 'pull_request' || inputs.private-head) && 'ci-pr-macos' || format('ci-{0}-{1}-macos', github.run_id, github.run_attempt) }}
+      queue: max
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

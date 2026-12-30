@@ -245,7 +245,7 @@ stateDiagram-v2
 | `edition_lookup` | `edition_lookup` | `network` | `run_edition_lookup`: asks the metadata providers' `editions` method about due ISBNs of store feed entries, 20 at a time, and places each under a catalog work with its audio ISBNs (see [Edition lookups](discovery.md#edition-lookups)) |
 | `passage_lookup` | `passage_lookup:node={id}` | `network` | `run_passage_lookup` on a node whose plugin serves the text embedding model (pinned by `payload.node_id`): asks the metadata providers' `passages` method about due works, 8 at a time, embeds each plot summary into the work's narrative vector, keeps the summary with its credit, then admits the node's `discover_embed` (see [Plot summaries](discovery.md#plot-summaries)) |
 | `person_lookup` | `person_lookup:node={id}` | `network` | `run_person_lookup` on the node that admitted it (pinned by `payload.node_id`): asks that node's metadata providers' `person` method about due authors and narrators, 8 at a time, the ones whose page is open first, and keeps each provider's biography and picture with its credit (see [Biographies and pictures](discovery.md#biographies-and-pictures)) |
-| `catalog_fill` | `catalog_fill:store={plugin key}` | `network` | `run_catalog_fill` on a node that runs the storefront instance (pinned by `payload.plugin_instance_id`; one fill per store at a time, so its daily call count has one writer): lists that store's due series, people and related lists, pools their books and records the store's profile and related lists, within the store's daily call cap (see [Catalog fill](discovery.md#catalog-fill)) |
+| `catalog_fill` | `catalog_fill:store={plugin key}` | `network` | `run_catalog_fill` on a node that runs the storefront instance (pinned by `payload.plugin_instance_id`; one fill per store at a time, so its daily call count has one writer): lists that store's due series, people and related lists, pools their books and records the store's profile and related lists, within the store's daily call cap; the ones the library queues itself run at priority -5 and give way to a waiting job after each id, until a series or person page someone opens folds into one and raises it to 0 (see [Catalog fill](discovery.md#catalog-fill)) |
 | `follow_check` | `follow_check` | `network` | `run_follow_check` (no network): pages through every follow, notifies followers about works the library learned of since the follow was last checked and wishes for new entries of a followed series track (see [Follows](discovery.md#follows)) |
 | `discover_request_queue` | `discover_request_queue` | `network` | `run_discover_request_queue` (no network; ranks the shared request queue) |
 | `cache_sweep` | `cache_sweep:node={id}` | `network` | `run_cache_sweep` (no network; one node's image caches and job scratch) |
@@ -258,6 +258,7 @@ stateDiagram-v2
 | `file_probe` | `file_probe:node={id}` | `network` | `run_file_probe` on the node it is pinned to (no network; probes the audio files on its destinations that have no probe, see [What a stored file's row says](../server/media.md#what-a-stored-files-row-says)) |
 | `file_fingerprint` | `file_fingerprint:node={id}` | `network` | `run_file_fingerprint` on the node it is pinned to (reads from its destinations only; fingerprints the probed audio files on them that have no current print, see [Audio fingerprints](../server/media.md#audio-fingerprints)); queued at priority -10, so every other waiting job is claimed first |
 | `transcribe` | `transcribe:node={id}:edition={id}`, with `:asked` added for a job someone asked for (the edition part is `-` for a walk) | `network` | `run_transcribe` on the node it is pinned to, never a branch (reads from its destinations only and calls the node's speech-to-text model; writes a transcript file beside each audio file of a copy, see [Transcripts](../server/media.md#transcripts), and, when the node also serves the text embedding model, embeds each stored transcript into `transcript` and `section` vectors); the walk is queued at priority -10, a job someone asked for at 0 |
+| `edition_match` | `edition_match`, or `edition_match:batch={id}` for one ingest batch's editions | `network` | `run_edition_match` on a node that holds the library database and prefers to run a metadata provider: finds the Audible ASIN of held editions without one, then fills missing details from the providers, 25 editions a turn (see [Edition matches](#edition-matches)) |
 | `chapter_align` | `chapter_align:edition={id}` | `network` | `run_chapter_align` on a node that holds the library database; the edition is `payload.title` (see [Aligning chapters to a copy](../server/playback.md#aligning-chapters-to-a-copy)) |
 
 `plugin_scheduled` jobs aren't enqueued through the API. Each daemon's cron
@@ -386,6 +387,53 @@ which is a job of its own beside a scheduled walk.
 
 Reserved classes (no worker in this release): `media`, `transcription`,
 `indexing`.
+
+### Edition matches
+
+`edition_match` asks the metadata providers about held editions, whoever
+holds them, so a library with no store account is matched too. Three things
+queue it, each only when a metadata provider is deployed on a node that holds
+the library database:
+
+- the end of an `ingest_batch` that stored a book, for that batch's
+  editions (`payload.ingest_batch`);
+- the end of a `scan`, for the whole library. The scan has already searched
+  for the ASINs by then when `library.enrich_from_audible` is on, so a download
+  queued behind it knows those it found;
+- a sweep on each node with a provider, for the whole library: about ten
+  minutes after starting, when the providers deployed there change, and once a
+  day.
+
+A turn asks about 25 editions, 400 ms apart. Then the job is suspended for a
+minute with its place as its checkpoint, so other jobs run and the providers
+see a low, steady rate. The checkpoint names the providers asked, and the
+match starts over when they change. A step (the Audible match, or the missing
+details) that gets no answer for three editions in a row is given up for the
+turn. With every step given up the job ends, and the daily sweep asks again.
+
+A provider that asks to be called less often ends the turn, even when another
+one answered. The job waits as long as it asked, then goes on with the same
+edition; the sixth such pause in a row that brought nothing ends the job. A
+batch's job leaves the wait to a match of the whole library, which it queues
+for when the wait is over, unless one is waiting already. It waits itself when
+that match is running right now, or when the queue has no room. A match that
+took several turns makes another pass at its end, for the books that came in
+behind it.
+
+A node that runs no provider passes the job on up to ten times.
+
+An ask that followed only what a Member's branch or upload says counts for
+nothing when the library comes to vouch for the title meanwhile: nothing is
+written or recorded, and the next match asks again (see
+[Whose word counts](../adr/library-data-model.md#whose-word-counts)).
+
+An edition whose ask left it unmatched is recorded in
+`edition_enrich_attempts` under the enricher and the providers asked (such
+as `audible@90:audnexus,catalog`), and waits 7 days for the Audible match and
+30 days for missing details. When some provider failed, the wait is 1 day and
+7 days; when all of them did, nothing is recorded. Deploying another provider
+or changing `library.enrich_min_confidence` (the `90`) changes the name, so
+the editions are asked about again.
 
 ## Search index
 
@@ -1075,6 +1123,7 @@ node that runs it needs. At admission the daemon records
   only, so it treats a preferred provider as a dropped requirement and
   removes it once the grace period ends, while claims accept the extra
   instances.
+- An edition match prefers the metadata providers in the same way.
 - Everything else (unpinned scans, listen sync, integration scans,
   `plugin_copy`) has no requirements and is claimable on any node.
 
@@ -1240,8 +1289,9 @@ library would otherwise compete with every request for the only one.
   ready. A streamed body and an open socket are not counted.
 - The worker runs a job whose `JobKind::is_background()` is true as
   background work. Scans, downloads, uploads and mail are not background
-  work: someone asked for them. Neither is a `transcribe` job someone asked
-  for; only a scheduled walk gives way.
+  work: someone asked for them. The match an upload or a scan queues is,
+  because the books are already there. A `transcribe` job someone asked for
+  is not; only a scheduled walk gives way.
 - Background work waits before each unit until no request is being answered.
   A unit is one database request (at most 100 ms of waiting), one batch of
   texts for the embedding model (at most 1 second) or one stretch of speech
@@ -1297,7 +1347,7 @@ refused before it deletes anything.
 | `maintenance.kv` | Expired plugin KV rows (already read as missing) |
 | `maintenance.sessions` | Expired operator sessions, OIDC RP states, WebAuthn challenges |
 | `maintenance.records` | Expired credentials and spent tokens, finished uploads, abandoned scan inventories, old audit rows (windows below), chapter lists nothing names, then expired replay receipts |
-| `maintenance.entities` | Joins people, series and books held in several rows that turned out to be one ([Series and contributor identity](../adr/entity-identity.md)); a library scan runs it too, while it goes on and after it brought titles |
+| `maintenance.entities` | Joins people, series and books held in several rows that turned out to be one ([Series and contributor identity](../adr/entity-identity.md)); every daemon also runs it about 30 seconds after it wrote people or series, and a library scan after it brought titles |
 
 The `maintenance.records` windows are fixed in
 `crates/bookclerk-library/src/store/retention.rs`, not configured. Each is longer than

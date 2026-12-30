@@ -11,6 +11,8 @@ use bookclerk_plugin_catalog::{
     CRATES_IO_INDEX,
 };
 
+use crate::sdk_bundle::ensure_minified_sdk;
+
 /// Workspace-relative directory of always-shipped platform guests (`sqlite`, `local`, `embedder`, `media_download`, `metadata_files`).
 const PLATFORM_PLUGINS_DIR: &str = "crates/bookclerk-plugins/platform";
 /// Workspace-relative directory of optional storefront and database guests.
@@ -1054,7 +1056,8 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
 /// Runs `cargo build [-p …]` for the selected packages; inherits stdio and fails on non-zero exit.
 ///
 /// A fat-LTO release build of both hosts runs in two steps, so that
-/// `bookclerkd`, the largest link, runs on its own.
+/// `bookclerkd`, the largest link, runs on its own. A release build of the
+/// workerd launcher makes the minified SDK bundle it embeds first.
 ///
 /// # Arguments
 ///
@@ -1064,8 +1067,12 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an error when `cargo` cannot be spawned or exits non-zero.
+/// Returns an error when `cargo` cannot be spawned or exits non-zero, or the
+/// SDK bundle cannot be built.
 pub fn build_packages(root: &Path, release: bool, packages: &[String]) -> Result<()> {
+    if release && packages.iter().any(|name| name == "bookclerk-workerd") {
+        ensure_minified_sdk(root)?;
+    }
     let format = std::env::var_os(MESSAGE_FORMAT_ENV);
     let lto = std::env::var(RELEASE_LTO_ENV).ok();
     for step in build_steps(root, release, packages, format, lto.as_deref()) {

@@ -139,6 +139,15 @@ pub const MAX_SIGN_IN_REQUEST_BODY_BYTES: u32 = crate::plugin_capnp::MAX_SIGN_IN
 pub const MAX_SIGN_IN_RESPONSE_BODY_BYTES: u32 =
     crate::plugin_capnp::MAX_SIGN_IN_RESPONSE_BODY_BYTES;
 
+/// Most fields on one `SignInForm`.
+pub const MAX_SIGN_IN_FORM_FIELDS: u32 = crate::plugin_capnp::MAX_SIGN_IN_FORM_FIELDS;
+
+/// Most options on one `SignInField`.
+pub const MAX_SIGN_IN_FIELD_OPTIONS: u32 = crate::plugin_capnp::MAX_SIGN_IN_FIELD_OPTIONS;
+
+/// Longest text on one `SignInForm`, in bytes.
+pub const MAX_SIGN_IN_FORM_TEXT_BYTES: u32 = crate::plugin_capnp::MAX_SIGN_IN_FORM_TEXT_BYTES;
+
 /// Most request headers a `[[webhooks]]` row keeps.
 pub const MAX_WEBHOOK_HEADERS: u32 = crate::plugin_capnp::MAX_WEBHOOK_HEADERS;
 
@@ -232,6 +241,20 @@ pub const MAX_NOTIFIER_ADDRESS_BYTES: u32 = crate::plugin_capnp::MAX_NOTIFIER_AD
 
 /// Largest `MessageThemeLogo.png`, in bytes.
 pub const MAX_MESSAGE_THEME_LOGO_BYTES: u32 = crate::plugin_capnp::MAX_MESSAGE_THEME_LOGO_BYTES;
+
+/// Most recipients one `Notifier.send` answers, and most recipient keys
+/// [`crate::NotifySendParams::recipients`] names.
+pub const MAX_NOTIFY_RECIPIENTS: u32 = crate::plugin_capnp::MAX_NOTIFY_RECIPIENTS;
+
+/// Longest recipient key, in bytes.
+pub const MAX_NOTIFY_RECIPIENT_KEY_BYTES: u32 = crate::plugin_capnp::MAX_NOTIFY_RECIPIENT_KEY_BYTES;
+
+/// Longest diagnostic code (`550 5.1.1`) of a recipient or a delivery
+/// report, in bytes.
+pub const MAX_NOTIFY_CODE_BYTES: u32 = crate::plugin_capnp::MAX_NOTIFY_CODE_BYTES;
+
+/// Most reports one `NotificationRaiser.report` takes.
+pub const MAX_NOTIFY_REPORTS: u32 = crate::plugin_capnp::MAX_NOTIFY_REPORTS;
 
 /// Largest observability batch body the host sends, in bytes.
 pub const MAX_OBSERVABILITY_BATCH_BYTES: u32 = crate::plugin_capnp::MAX_OBSERVABILITY_BATCH_BYTES;

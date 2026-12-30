@@ -24,7 +24,161 @@ function apiOperations() {
   return out.sort();
 }
 
+/**
+ * Every operation that changes something and that a visitor may send, with
+ * its verdict. Kept apart from the table in src/routes.ts on purpose: an
+ * operation opened there by mistake fails the test until it is added here.
+ */
+const VISITOR_WRITES = [
+  "allow DELETE /api/auth/elevate",
+  "allow DELETE /api/auth/impersonate",
+  "allow DELETE /api/contributors/{id}/biography",
+  "allow DELETE /api/discover/taste/choices",
+  "allow DELETE /api/discover/taste/exclusions/{work_id}",
+  "allow DELETE /api/follows/{kind}/{id}",
+  "allow DELETE /api/library/editions/{id}/chapters",
+  "allow DELETE /api/library/editions/{id}/chapters/pin",
+  "allow DELETE /api/library/listings/{id}/pin",
+  "allow DELETE /api/me/notifications/choices/{type}",
+  "allow DELETE /api/playback/bookmarks/{id}",
+  "allow DELETE /api/playback/progress/{edition_id}",
+  "allow DELETE /api/wishlist/{uuid}",
+  "allow PATCH /api/discover/taste",
+  "allow PATCH /api/discover/taste/axes/{axis_id}",
+  "allow PATCH /api/preferences",
+  "allow PATCH /api/sharing/me",
+  "allow PATCH /api/stats/settings",
+  "allow POST /api/auth/elevate",
+  "allow POST /api/auth/impersonate",
+  "allow POST /api/discover/purchase-hints",
+  "allow POST /api/discover/purchase-hints/batch",
+  "allow POST /api/discover/refresh",
+  "allow POST /api/discover/sync-listening",
+  "allow POST /api/discover/taste/matches",
+  "allow POST /api/discover/taste/radar",
+  "allow POST /api/discover/title-meta",
+  "allow POST /api/discover/title-meta/batch",
+  "allow POST /api/discover/title-ratings",
+  "allow POST /api/discover/title-reviews",
+  "allow POST /api/discover/title-sample",
+  "allow POST /api/jobs/{id}/cancel",
+  "allow POST /api/library/editions/{id}/bookmarks",
+  "allow POST /api/library/editions/{id}/chapters/realign",
+  "allow POST /api/library/editions/{id}/evidence/reviewed",
+  "allow POST /api/library/scan",
+  "allow POST /api/library/works/{id}/split",
+  "allow POST /api/me/notifications/inbox/read",
+  "allow POST /api/observability/query",
+  "allow POST /api/playback/sessions",
+  "allow POST /api/playback/sessions/{id}/close",
+  "allow POST /api/playback/sessions/{id}/sync",
+  "allow POST /api/portal/sign-in/{token}",
+  "allow POST /api/portal/sign-in/{token}/{rest}",
+  "allow POST /api/portal/sources/{source}/connections/{account_id}/pace",
+  "allow POST /api/portal/sources/{source}/connections/{account_id}/personal-sync",
+  "allow POST /api/portal/sources/{source}/connections/{account_id}/revoke",
+  "allow POST /api/portal/sources/{source}/connections/{account_id}/scan",
+  "allow POST /api/portal/sources/{source}/connections/{account_id}/widevine-device",
+  "allow POST /api/series/{id}/wish",
+  "allow POST /api/wishlist",
+  "allow PUT /api/contributors/{id}/biography",
+  "allow PUT /api/discover/taste/exclusions/{work_id}",
+  "allow PUT /api/follows/{kind}/{id}",
+  "allow PUT /api/library/editions/{id}/chapters",
+  "allow PUT /api/library/editions/{id}/chapters/pin",
+  "allow PUT /api/library/listings/{id}/pin",
+  "allow PUT /api/library/works/{id}/state",
+  "allow PUT /api/me/notifications/choices/{type}",
+  "allow PUT /api/notifications/offers/{type}",
+  "allow PUT /api/notifications/routes/{type}",
+  "allow PUT /api/playback/bookmarks/{id}",
+  "allow PUT /api/playback/progress/{edition_id}",
+  "allow PUT /api/playback/queue",
+  "signin POST /api/portal/audible/start",
+  "signin POST /api/portal/libro/login",
+  "signin POST /api/portal/sources/{id}/login",
+  "signin POST /api/portal/sources/{id}/oauth/start",
+];
+
+/**
+ * Every read the demo refuses a visitor, although a `GET` changes nothing:
+ * operator and node routes, downloads, and sign-in callbacks. Kept apart
+ * from src/routes.ts for the same reason as {@link VISITOR_WRITES}.
+ */
+const REFUSED_READS = [
+  "deny GET /.well-known/openid-configuration",
+  "deny GET /api/auth/branch-consent",
+  "deny GET /api/auth/clerk-consent",
+  "deny GET /api/auth/oidc/callback",
+  "deny GET /api/auth/oidc/clients",
+  "deny GET /api/auth/oidc/config",
+  "deny GET /api/auth/oidc/elevate",
+  "deny GET /api/auth/oidc/login",
+  "deny GET /api/auth/player-consent",
+  "deny GET /api/auth/tray-handoff",
+  "deny GET /api/clerk/v1/connect",
+  "deny GET /api/clerk/v1/stores",
+  "deny GET /api/config/clerk/stores",
+  "deny GET /api/copies/v1/{copy_id}/files/{index}",
+  "deny GET /api/library/editions/{id}/ebook",
+  "deny GET /api/node/v1/artifacts/{sha256}",
+  "deny GET /api/node/v1/connect",
+  "deny GET /api/node/v1/info",
+  "deny GET /jobs",
+  "deny GET /oidc/authorize",
+  "deny GET /oidc/jwks",
+  "deny GET /oidc/userinfo",
+  "deny GET /player/api/authors/{id}",
+  "deny GET /player/api/items/{id}",
+  "deny GET /player/api/items/{id}/cover",
+  "deny GET /player/api/items/{id}/file/{ino}",
+  "deny GET /player/api/items/{id}/file/{ino}/download",
+  "deny GET /player/api/items/{id}/file/{ino}/{language}",
+  "deny GET /player/api/libraries",
+  "deny GET /player/api/libraries/{id}",
+  "deny GET /player/api/libraries/{id}/authors",
+  "deny GET /player/api/libraries/{id}/collections",
+  "deny GET /player/api/libraries/{id}/filterdata",
+  "deny GET /player/api/libraries/{id}/items",
+  "deny GET /player/api/libraries/{id}/narrators",
+  "deny GET /player/api/libraries/{id}/personalized",
+  "deny GET /player/api/libraries/{id}/playlists",
+  "deny GET /player/api/libraries/{id}/search",
+  "deny GET /player/api/libraries/{id}/series",
+  "deny GET /player/api/libraries/{id}/stats",
+  "deny GET /player/api/me",
+  "deny GET /player/api/me/items-in-progress",
+  "deny GET /player/api/me/listening-sessions",
+  "deny GET /player/api/me/listening-stats",
+  "deny GET /player/api/me/progress/{id}",
+  "deny GET /player/api/series/{id}",
+  "deny GET /player/auth/openid",
+  "deny GET /player/auth/openid/callback",
+  "deny GET /player/auth/openid/mobile-redirect",
+  "deny GET /player/healthcheck",
+  "deny GET /player/ping",
+  "deny GET /player/socket.io",
+  "deny GET /player/socket.io/",
+  "deny GET /player/status",
+  "deny GET /status",
+  "deny GET /unsubscribe/{token}",
+];
+
 describe("route list", () => {
+  it("opens to a visitor only the writes listed here", () => {
+    const open = OPERATIONS.filter(([m, , verdict]) => m !== "GET" && verdict !== "deny")
+      .map(([m, p, verdict]) => `${verdict} ${m} ${p}`)
+      .sort();
+    assert.deepEqual(open, [...VISITOR_WRITES].sort());
+  });
+
+  it("refuses a visitor every read listed here, and no other", () => {
+    const refused = OPERATIONS.filter(([m, , verdict]) => m === "GET" && verdict !== "allow")
+      .map(([m, p, verdict]) => `${verdict} ${m} ${p}`)
+      .sort();
+    assert.deepEqual(refused, [...REFUSED_READS].sort());
+  });
+
   it("classifies exactly the API's operations", () => {
     const listed = OPERATIONS.map(([m, p]) => `${m} ${p}`).sort();
     const api = apiOperations();

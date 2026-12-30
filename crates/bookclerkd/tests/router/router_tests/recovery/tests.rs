@@ -4,6 +4,7 @@
 use axum::http::{header, StatusCode};
 use bookclerk_library::notifications::{parse_recovery_cancel, AccountMailKind};
 use bookclerk_library::{LibraryStore, NotifyQueueLimits, UserRole};
+use bookclerk_plugin_abi::notifications::{SentMessage, WholeState};
 use chrono::{Duration, Utc};
 
 /// The operator token of these tests.
@@ -86,9 +87,10 @@ async fn turn_on(
         .await
         .expect("test mail");
     assert!(library
-        .record_account_mail_delivered(&mail, None)
+        .record_account_mail_sent(&mail, &SentMessage::whole(WholeState::Accepted), None)
         .await
-        .expect("delivered"));
+        .expect("delivered")
+        .is_some());
     (instance, files)
 }
 

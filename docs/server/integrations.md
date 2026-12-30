@@ -1,6 +1,6 @@
 # Integrations
 
-This page connects Bookclerk to other apps, such as Audiobookshelf. It
+This page connects Bookclerk to other apps, such as Audiobookshelf and Discord. It
 also covers Bookclerk acting as the sign-in provider for those apps, and
 signing in to Bookclerk with another provider.
 
@@ -236,6 +236,80 @@ this; a plugin that keeps no sessions is not asked again.
 API coverage notes:
 [`crates/bookclerk-plugins/optional/integration-audiobookshelf/openapi/PIN.md`](../../crates/bookclerk-plugins/optional/integration-audiobookshelf/openapi/PIN.md).
 
+## Discord
+
+The Discord plugin connects your library to the Bookclerk bot. Patrons can
+search the library and see their recommendations in Discord, and a server can
+hear of new books. It is a TypeScript plugin that runs in `workerd`, in
+`crates/bookclerk-plugins/optional/integration-discord/`.
+
+> [!NOTE]
+> The bot is not running yet. Until it is, the plugin reports "not
+> connected to the bot".
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| `library_name` | `Bookclerk library` | What people on Discord see your library called, at most 80 characters |
+| `post_new_books` | `false` | Post books added to the library in every connected server |
+
+### Turn it on
+
+1. Approve the plugin in **Settings → Plugins**. It reaches only
+   `discord.bookclerk.app`, and your library needs no public address: the
+   plugin connects out.
+2. Give your library a name people will recognize:
+
+   ```sh
+   bookclerk plugins config set discord library_name "Maple Street"
+   ```
+
+3. Deploy it:
+
+   ```sh
+   bookclerk plugins deploy discord
+   ```
+
+### Link a patron
+
+Each patron links their own Discord account:
+
+1. In Bookclerk, open **Settings → Devices and apps → Connected services**
+   and choose **Get a code** beside Discord.
+2. In Discord, type `/link` and the code to the bot, in a server or in a
+   direct message.
+3. Check that the bot names the right library, and confirm.
+
+`/search` then finds books and `/recommend` shows recommendations, both as
+that patron would see them in Bookclerk. The answers are shown to them only.
+Someone who uses two libraries links both and picks a default. To end a link, choose
+**Remove** in Bookclerk or type `/unlink` in Discord.
+
+### Connect a server
+
+1. Open the plugin's page under **Settings → Plugins** and choose **Get a
+   code** under **Connect to this library**.
+2. In the server's channel for new books, type `/pair` and the code. This
+   takes Discord's **Manage Server** permission. The bot itself needs **View
+   Channel**, **Send Messages** and **Embed Links** in that channel. A library
+   can have up to 10 servers.
+3. To have new books posted there, turn on `post_new_books`:
+
+   ```sh
+   bookclerk plugins config set discord post_new_books true
+   ```
+
+New books are posted together every 15 minutes, up to 10 with their cover,
+author, narrator and length, and the rest as a number. Everyone in the
+channel sees them, also the books you hide from some patrons, so think about
+who is in it. A post names no patron.
+
+### What the bot sees
+
+Searches, answers and posts pass through the bot, which the Bookclerk project
+runs. It keeps which Discord accounts and servers belong to which library,
+and the library's name. It does not keep or log what is searched, answered or
+posted. The [Discord bot ADR](../adr/discord-bot.md) has the details.
+
 ## Open Library, Audnexus and Hardcover
 
 Three optional **metadata providers** ship as plugins: `openlibrary`
@@ -253,19 +327,25 @@ about a book; they never change your library on their own.
 
 Bookclerk asks every deployed metadata provider, in turn, when it:
 
-- matches held editions without an ASIN to an Audible ASIN during a scan
+- matches held editions without an ASIN to an Audible ASIN
   (`library.enrich_from_audible`), looking each Audible catalog
-  candidate up by ASIN;
+  candidate up by ASIN (see
+  [Matching to Audible's catalog](stores.md#matching-to-audibles-catalog));
 - fills in title details in Discover;
 - overlays an Audible chapter layout, cover and tags onto plain audio
   during acquire;
-- fills gaps (subjects, description, cover, language) on owned books with
-  `bookclerk discover enrich-metadata`, or during `discover recommend`;
+- fills gaps (subjects, description, cover, language) on owned books: the
+  books of an upload when it is done, and the whole library after a scan
+  and once a day, about 25 books a minute. `bookclerk discover
+  enrich-metadata` and `discover recommend` do up to 25 books at once;
   the record's ids for the work are kept too, and when another book in the
   library already has one of them, the two become one book with both
   recordings (see [One book, several recordings](#one-book-several-recordings));
 - reads the biographies and pictures on author and narrator pages
   (`audnexus`, [`wikipedia`](#wikipedia) and [`catalog`](#bookclerk-catalog)).
+
+None of this needs a store account. A library made only of uploads and drop
+folders uses its providers just the same.
 
 With no provider deployed, ASIN matching, the acquire overlay and gap
 filling find nothing and leave your library as it is; Bookclerk has no
@@ -485,7 +565,8 @@ book it is:
 - It signs in with a key it makes for the occasion and forgets, so one
   session's lookups are not tied to the next one's. A session lasts an
   hour at most and ends when the idle plugin goes to sleep. There is no
-  account and nothing to set up.
+  account and nothing to set up, and it works in a library without a store
+  account too.
 
 Most store identifiers of audiobooks are not in Open Library. The catalog
 learns them as [libraries contribute](#what-the-plugin-contributes), so at
@@ -532,8 +613,8 @@ Unless you turn it off, the plugin also sends the catalog two things:
   audiobooks**, so that libraries can recognise the same recording under
   different stores and numbers. A fingerprint recognises a recording and
   can't be played. It is sent only for books your library downloaded from a
-  store, with the edition's ISBN, ASIN or Open Library id and the length of
-  each file.
+  store that sells it under an ISBN or ASIN, with that number and the
+  length of each file.
 
 You approve the two apart, and either works without the other.
 
@@ -632,16 +713,20 @@ The first request for a cover:
    node can make, so the route never fetches a URL the API didn't hand
    out;
 2. downloads the image through the first deployed media downloader;
-3. re-encodes it in the confined media worker (see
-   [Cover images](media.md#cover-images));
-4. stores a JPEG for each size under `cache/covers/` in the files directory,
-   unless the image host sent `Cache-Control: no-store`. Then the cover is
+3. re-encodes it in the confined media worker, as the full image and the
+   size asked for (see [Cover images](media.md#cover-images));
+4. stores both under `cache/covers/` in the files directory, unless the image host sent `Cache-Control: no-store`. Then the cover is
    served but not kept, and the next request downloads it again.
+
+The first request for another size makes that size from the stored full
+image, without a new download, and stores it beside the others. A size no
+page asks for is never made. While the media worker can't run, the full
+image answers instead.
 
 Later requests are served from that cache, with a one-year `immutable`
 cache header and an `ETag`, so a browser that checks anyway gets
 `304 Not Modified`. Search results, Discover and each page of the library list
-warm their first 24 covers in the background, so thumbnails are usually ready before the browser asks.
+download their first 24 covers in the background, so a page usually waits only for its own size to be made.
 Discover starts as soon as a feed is stored, before any page asks for it,
 so a first page load doesn't wait on every cover's download and re-encode
 at once.
@@ -668,7 +753,8 @@ Each cover a request downloads logs a DEBUG line, `cover fetched and
 processed`, with `wait_ms` (waiting for another request's download of the
 same cover), `fetch_ms` (the download), `process_ms` (the media worker,
 including its queue) and `write_ms` (writing it to the cover cache). That way a slow cover response in a diagnostics
-report shows where its time went. A background batch logs `cover prefetch
+report shows where its time went. A size made later from the stored image
+logs `cover size made from the cached image` with its `process_ms`. A background batch logs `cover prefetch
 batch done` with its counts and times.
 
 At most two of these batches download at once, and a cover already in

@@ -12,7 +12,7 @@
  * that lets anyone post in the channel.
  */
 
-import type { NotificationMessage, NotifySent } from "@bookclerk/plugin-sdk/workerd";
+import type { NotificationMessage, NotifySendResult } from "@bookclerk/plugin-sdk/workerd";
 
 /** Longest link accepted, in characters. */
 export const MAX_URL_CHARS = 512;
@@ -323,13 +323,14 @@ export interface Reply {
  *   Discord gave it.
  * @throws {DiscordFailure} Unless the status is 2xx.
  */
-export function readReply(reply: Reply): NotifySent {
+export function readReply(reply: Reply): NotifySendResult {
   const { status } = reply;
   const body = jsonObject(reply.body);
   if (status >= 200 && status < 300) {
     const id = snowflake(body["id"]);
     const channel = snowflake(body["channel_id"]);
     return {
+      state: "delivered",
       ...(id === undefined ? {} : { providerId: id }),
       ...(channel === undefined ? {} : { place: `discord:channel:${channel}` }),
     };

@@ -64,39 +64,20 @@ impl FromRequestParts<Arc<AppState>> for ClientIp {
     }
 }
 
-/// Resolve the throttle/key client identity, honoring trusted reverse proxies.
+/// The throttle key of the client behind a request
+/// ([`bookclerk_config::client_address_key`]).
 fn resolve_client_ip_key(
     peer: Option<IpAddr>,
     headers: &HeaderMap,
     trusted_proxies: &[String],
 ) -> String {
-    let Some(peer) = peer else {
-        return String::from("unknown");
-    };
-    if peer_is_trusted(peer, trusted_proxies) {
-        let forwarded = forwarded_client_ip(headers, trusted_proxies)
-            .and_then(|client| client.parse::<IpAddr>().ok());
-        if let Some(client) = forwarded {
-            return client_network(client);
-        }
-    }
-    client_network(peer)
-}
-
-/// The throttle key of a client address.
-///
-/// A provider gives one customer at least an IPv6 `/64`, whose hosts can use
-/// any of its 2^64 addresses, so the whole network is one client. An IPv4
-/// client of a dual-stack socket (`::ffff:a.b.c.d`) is keyed as IPv4, and
-/// loopback as itself.
-fn client_network(ip: IpAddr) -> String {
-    match ip.to_canonical() {
-        IpAddr::V6(v6) if !v6.is_loopback() => {
-            let network = u128::from(v6) & !u128::from(u64::MAX);
-            format!("{}/64", std::net::Ipv6Addr::from(network))
-        }
-        ip @ (IpAddr::V4(_) | IpAddr::V6(_)) => ip.to_string(),
-    }
+    bookclerk_config::client_address_key(
+        peer,
+        headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_bytes())),
+        trusted_proxies,
+    )
 }
 
 /// True when this request is a direct loopback client (not a same-host reverse proxy).
@@ -120,106 +101,6 @@ fn refuse_non_direct_loopback(addr: SocketAddr, headers: &HeaderMap) -> Result<(
     }
     tracing::warn!(%addr, "tray handoff refused from non-direct loopback peer");
     Err(StatusCode::FORBIDDEN)
-}
-
-/// Client IP a chain of trusted reverse proxies reports, read from
-/// `X-Forwarded-For` (preferred) or RFC 7239 `Forwarded`.
-///
-/// Each proxy appends the address it received the request from, so only the
-/// right-hand end of the chain was written by proxies the operator trusts;
-/// anything to the left of that came from the client and may be forged. The
-/// hops are therefore read from right to left, skipping every hop that is
-/// itself a trusted proxy, and the first hop that is not is the client.
-///
-/// # Arguments
-///
-/// * `headers` - request headers; every `X-Forwarded-For` (or `Forwarded`)
-///   line counts, in order, as one chain.
-/// * `trusted_proxies` - `daemon.trusted_proxies` entries (addresses or CIDRs).
-///
-/// # Returns
-///
-/// The client address, the leftmost hop when every hop is a trusted proxy, or
-/// `None` when the header is absent, not text, or a hop that would have to be
-/// read is not an IP address (the caller then keys on the peer).
-fn forwarded_client_ip(headers: &HeaderMap, trusted_proxies: &[String]) -> Option<String> {
-    let xff: Vec<&str> = headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .map(|v| v.to_str())
-        .collect::<Result<_, _>>()
-        .ok()?;
-    if !xff.is_empty() {
-        return client_from_hops(
-            xff.iter().flat_map(|line| line.split(',')).map(str::trim),
-            trusted_proxies,
-        );
-    }
-    let fwd: Vec<&str> = headers
-        .get_all(header::FORWARDED)
-        .iter()
-        .map(|v| v.to_str())
-        .collect::<Result<_, _>>()
-        .ok()?;
-    if fwd.is_empty() {
-        return None;
-    }
-    let hops: Vec<&str> = fwd
-        .iter()
-        .flat_map(|line| line.split(','))
-        .map(forwarded_element_for)
-        .collect::<Option<_>>()?;
-    client_from_hops(hops.into_iter(), trusted_proxies)
-}
-
-/// The node of one RFC 7239 `Forwarded` element's `for=` parameter, with any
-/// quotes, IPv6 brackets and port removed; `None` when the element has none.
-fn forwarded_element_for(element: &str) -> Option<&str> {
-    element.split(';').find_map(|pair| {
-        let (name, value) = pair.split_once('=')?;
-        if !name.trim().eq_ignore_ascii_case("for") {
-            return None;
-        }
-        let value = value.trim().trim_matches('"');
-        if let Some(rest) = value.strip_prefix('[') {
-            return rest.split_once(']').map(|(inside, _)| inside);
-        }
-        // An IPv4 node may carry `:port`; a bare IPv6 node is not allowed
-        // unbracketed, so a value with more than one `:` is left whole and
-        // fails to parse as an address.
-        match value.split_once(':') {
-            Some((host, port)) if !port.contains(':') => Some(host),
-            _ => Some(value),
-        }
-    })
-}
-
-/// Walk proxy hops (leftmost first) from the right and return the first
-/// address that is not a trusted proxy.
-///
-/// # Arguments
-///
-/// * `hops` - one entry per hop, leftmost (claimed client) first.
-/// * `trusted_proxies` - `daemon.trusted_proxies` entries.
-///
-/// # Returns
-///
-/// The rightmost untrusted address; the leftmost address when every hop is
-/// trusted; `None` when there are no hops or a hop reached before an
-/// untrusted address is not an IP address.
-fn client_from_hops<'a>(
-    hops: impl DoubleEndedIterator<Item = &'a str>,
-    trusted_proxies: &[String],
-) -> Option<String> {
-    let mut leftmost = None;
-    for hop in hops.rev() {
-        let ip = hop.trim().parse::<IpAddr>().ok()?;
-        if !peer_is_trusted(ip, trusted_proxies) {
-            return Some(ip.to_string());
-        }
-        leftmost = Some(ip);
-    }
-    leftmost.map(|ip| ip.to_string())
 }
 
 /// How long a previous operator token remains valid after rotate/reload.
@@ -1495,7 +1376,8 @@ async fn second_factor_for(
     })
 }
 
-/// Sets stored-upload and SSO picture fields on a `/me` user object.
+/// Sets the stored-upload, SSO picture and email-problem fields on a `/me`
+/// user object.
 ///
 /// # Arguments
 ///
@@ -1510,6 +1392,17 @@ pub(crate) async fn attach_avatar_fields(
     files_dir: Option<&std::path::Path>,
 ) -> AuthMeUser {
     user.has_avatar = files_dir.is_some_and(|dir| crate::profile::avatar_exists(dir, user.id));
+    user.email_problem = match user.email.as_deref() {
+        Some(address) => library
+            .account_address_problem(user.id, address)
+            .await
+            .unwrap_or_else(|err| {
+                tracing::warn!(error = %err, "could not read an address's delivery reports");
+                None
+            })
+            .map(|report| report.kind.wire_name().to_string()),
+        None => None,
+    };
     user.sso_pictures = library
         .list_user_sso_pictures(user.id)
         .await
@@ -2238,6 +2131,10 @@ pub async fn list_users(
     let default_controls = bookclerk_control_plane::default_member_controls(&library)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let email_problems = library
+        .account_address_problems(&users)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut rows = Vec::new();
     for u in users {
         let identities = library
@@ -2255,6 +2152,9 @@ pub async fn list_users(
         let controls = bookclerk_control_plane::effective_controls(&u, default_controls, overrides);
         rows.push(UserListEntry {
             summary: UserSummary::from_record(&u),
+            email_problem: email_problems
+                .get(&u.id)
+                .map(|report| report.kind.wire_name().to_string()),
             online: extra.map(|e| e.online).unwrap_or(false),
             last_active_at: extra.and_then(|e| e.last_active_at).map(|t| t.to_rfc3339()),
             last_seen_at: u.last_seen_at.map(|t| t.to_rfc3339()),
@@ -3489,6 +3389,11 @@ pub struct UserListEntry {
     /// The user's profile, role and status.
     #[serde(flatten)]
     pub summary: UserSummary,
+    /// What the mail service reported about the user's address, by the
+    /// newest account mail to it: `bounced` (it takes no mail) or
+    /// `complaint` (the mail was marked as spam). Null when nothing was.
+    #[schema(example = "bounced")]
+    pub email_problem: Option<String>,
     /// Whether the user has a portal session that has not expired.
     #[schema(example = true)]
     pub online: bool,
@@ -3989,109 +3894,6 @@ pub(crate) mod tests {
         assert_eq!(key, "203.0.113.10");
         let untrusted = resolve_client_ip_key(Some(peer), &headers, &[]);
         assert_eq!(untrusted, "10.0.0.1");
-    }
-
-    /// Headers holding one line per value of `name`, in order.
-    fn header_lines(name: &'static str, lines: &[&'static str]) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        for line in lines {
-            headers.append(name, HeaderValue::from_static(line));
-        }
-        headers
-    }
-
-    #[test]
-    fn spoofed_leftmost_forwarded_for_is_ignored() {
-        // nginx's `$proxy_add_x_forwarded_for` appends the real client to
-        // whatever the client sent, so the forged value is on the left.
-        let headers = header_lines("x-forwarded-for", &["198.51.100.7, 203.0.113.10"]);
-        let peer = "10.0.0.1".parse().unwrap();
-        let key = resolve_client_ip_key(Some(peer), &headers, &["10.0.0.1".into()]);
-        assert_eq!(key, "203.0.113.10");
-    }
-
-    #[test]
-    fn forwarded_for_skips_every_trusted_hop() {
-        let headers = header_lines(
-            "x-forwarded-for",
-            &["198.51.100.7, 203.0.113.10", "10.0.0.2"],
-        );
-        let peer = "10.0.0.1".parse().unwrap();
-        let trusted = ["10.0.0.0/24".to_string()];
-        assert_eq!(
-            resolve_client_ip_key(Some(peer), &headers, &trusted),
-            "203.0.113.10"
-        );
-        let all_trusted = header_lines("x-forwarded-for", &["10.0.0.9, 10.0.0.2"]);
-        assert_eq!(
-            resolve_client_ip_key(Some(peer), &all_trusted, &trusted),
-            "10.0.0.9"
-        );
-    }
-
-    #[test]
-    fn unreadable_forwarded_for_hop_falls_back_to_the_peer() {
-        let peer = "10.0.0.1".parse().unwrap();
-        let trusted = ["10.0.0.1".to_string()];
-        let garbage = header_lines("x-forwarded-for", &["203.0.113.10, unknown"]);
-        assert_eq!(
-            resolve_client_ip_key(Some(peer), &garbage, &trusted),
-            "10.0.0.1"
-        );
-        // A bad hop left of the client is never read.
-        let left_garbage = header_lines("x-forwarded-for", &["unknown, 203.0.113.10"]);
-        assert_eq!(
-            resolve_client_ip_key(Some(peer), &left_garbage, &trusted),
-            "203.0.113.10"
-        );
-        let empty = header_lines("x-forwarded-for", &[""]);
-        assert_eq!(
-            resolve_client_ip_key(Some(peer), &empty, &trusted),
-            "10.0.0.1"
-        );
-    }
-
-    #[test]
-    fn rfc7239_forwarded_uses_rightmost_untrusted_for() {
-        let peer = "10.0.0.1".parse().unwrap();
-        let trusted = ["10.0.0.0/24".to_string()];
-        let headers = header_lines(
-            "forwarded",
-            &[
-                "for=198.51.100.7;proto=https, For=\"[2001:db8::5]:4711\"",
-                "for=10.0.0.2:80;by=10.0.0.1",
-            ],
-        );
-        assert_eq!(
-            resolve_client_ip_key(Some(peer), &headers, &trusted),
-            "2001:db8::/64"
-        );
-        let v4 = header_lines("forwarded", &["for=198.51.100.7, for=203.0.113.10:443"]);
-        assert_eq!(
-            resolve_client_ip_key(Some(peer), &v4, &trusted),
-            "203.0.113.10"
-        );
-        let obfuscated = header_lines("forwarded", &["for=203.0.113.10, for=_hidden"]);
-        assert_eq!(
-            resolve_client_ip_key(Some(peer), &obfuscated, &trusted),
-            "10.0.0.1"
-        );
-        let no_for = header_lines("forwarded", &["proto=https"]);
-        assert_eq!(
-            resolve_client_ip_key(Some(peer), &no_for, &trusted),
-            "10.0.0.1"
-        );
-    }
-
-    #[test]
-    fn x_forwarded_for_wins_over_forwarded() {
-        let peer = "10.0.0.1".parse().unwrap();
-        let mut headers = header_lines("x-forwarded-for", &["203.0.113.10"]);
-        headers.append("forwarded", HeaderValue::from_static("for=198.51.100.7"));
-        assert_eq!(
-            resolve_client_ip_key(Some(peer), &headers, &["10.0.0.1".into()]),
-            "203.0.113.10"
-        );
     }
 
     #[tokio::test]

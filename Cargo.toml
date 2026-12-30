@@ -10,6 +10,7 @@ members = [
     "crates/bookclerk-control-plane",
     "crates/bookclerk-cover",
     "crates/bookclerk-fingerprint",
+    "crates/bookclerk-oidc",
     "crates/bookclerk-transcript",
     "crates/bookclerk-db-exec",
     "crates/bookclerk-db-guest",
@@ -107,6 +108,7 @@ exclude = [
     "crates/bookclerk-plugins/optional/ingress-cloudflare-tunnel",
     "crates/bookclerk-plugins/optional/ingress-ngrok",
     "crates/bookclerk-plugins/optional/integration-audiobookshelf",
+    "crates/bookclerk-plugins/optional/integration-discord",
     "crates/bookclerk-plugins/optional/metadata-audnexus",
     "crates/bookclerk-plugins/optional/metadata-catalog",
     "crates/bookclerk-plugins/platform/metadata-files",
@@ -181,6 +183,7 @@ bookclerk-naming = { path = "crates/bookclerk-naming" }
 bookclerk-observability = { path = "crates/bookclerk-observability" }
 bookclerk-node-client = { path = "crates/bookclerk-node-client" }
 bookclerk-node-proto = { path = "crates/bookclerk-node-proto" }
+bookclerk-oidc = { path = "crates/bookclerk-oidc" }
 bookclerk-window-policy = { path = "crates/bookclerk-window-policy" }
 bookclerk-migrate = { path = "crates/bookclerk-migrate" }
 bookclerk-search = { path = "crates/bookclerk-search" }
@@ -299,6 +302,7 @@ zeroize = { version = "1", features = ["derive"] }
 base64 = "0.23"
 reqwest = { version = "0.13", default-features = true, features = ["json", "form"] }
 url = "2"
+form_urlencoded = "1"
 webauthn-rs = { version = "0.6.2", features = ["conditional-ui", "danger-allow-state-serialisation"] }
 # The wire types of webauthn-rs (same release).
 webauthn-rs-proto = "0.6.2"
@@ -318,7 +322,7 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 email_address = "0.3"
 tantivy = "0.27"
 csv = "1"
-rust_xlsxwriter = "0.106"
+rust_xlsxwriter = "0.107"
 tar = "0.4"
 # The desktop window's shell. Only `bookclerk-desktop` uses it; it is here
 # because the Tauri CLI leaves the features of an inherited entry alone (see

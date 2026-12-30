@@ -513,8 +513,10 @@ A bump is published only once it is known to pass:
    only `Cargo.lock`, `package-lock.json` and `uv.lock` files, and tests it
    with the full suite. Sealing and opening need OpenSSL 3 or later: macOS
    jobs use Homebrew's, and other runners the first `openssl` on `PATH`
-   (on Windows that is Git's own, already 4.x). As in the merge queue, caches aren't saved, cargo output is
-   quiet, and the first failed job cancels the run.
+   (on Windows that is Git's own, already 4.x). As in the merge queue, caches
+   are restored but not saved, cargo output is quiet, and the first failed
+   job cancels the run. Its macOS jobs take turns on the one Mac that pull
+   requests share, so they don't hold up the merge queue.
 4. **`publish`** runs only when that `CI Gate` passed. It pushes
    `deps/osv-remediation` and opens the pull request ready for review,
    skipping the draft stage because the suite has already passed. It turns
@@ -1097,7 +1099,7 @@ To run it locally:
 
 ## Cloudflare Worker deploys
 
-Five workflows deploy Workers with `wrangler deploy`, sharing the
+These workflows deploy Workers with `wrangler deploy`, sharing the
 repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`:
 
 | Workflow | Worker | Custom domain |
@@ -1107,6 +1109,7 @@ repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`:
 | `demo-deploy.yml` | `bookclerk-demo` | `demo.<DOMAIN>` |
 | `link-deploy.yml` | `bookclerk-link` | `link.<DOMAIN>` |
 | `catalog-deploy.yml` | `bookclerk-catalog` | `api.<DOMAIN>` |
+| `discord-deploy.yml` | `bookclerk-discord` | `discord.<DOMAIN>` |
 
 `DOMAIN` is the organization variable (default `bookclerk.app` for the
 site). With `DOMAIN` unset, the diagnostics collector and the demo are
@@ -1120,6 +1123,12 @@ deploy posts a notice and deploys nothing (see
 likewise deploys nothing until `DOMAIN` and its own Backblaze secrets,
 `CATALOG_B2_KEY_ID` and `CATALOG_B2_APPLICATION_KEY`, are set (see
 [`tools/catalog/README.md`](../../tools/catalog/README.md#deploy)).
+
+The Discord bot needs `DOMAIN` and the secrets `DISCORD_BOT_ID`,
+`DISCORD_BOT_KEY` and `DISCORD_BOT_TOKEN`, and does the same without them.
+Its deploy also registers the bot's commands and address with Discord, so
+the bot answers people as soon as the first run ends (see
+[`tools/discord/README.md`](../../tools/discord/README.md#deploy)).
 
 These jobs hold deploy credentials, so they restore no
 [cache](ci.md#who-may-write-the-cache) and never see the automation App's
@@ -1219,7 +1228,7 @@ Worker the workflows deploy:
 
 - **Workers, with the Editor role**, scoped to *Individual Workers* and
   naming the Worker (`bookclerk-site`, `bookclerk-diagnostics`,
-  `bookclerk-demo`). This is the current Workers permission. The legacy
+  `bookclerk-demo`, `bookclerk-link`, `bookclerk-discord`). This is the current Workers permission. The legacy
   *Workers Scripts: Edit* maps to Editor on all Workers, which is broader
   than the deploys need.
 - **Zone → Workers Routes → Edit** (Write in the API reference) on the
@@ -1235,6 +1244,9 @@ Worker the workflows deploy:
   `DASHBOARD_DB` database (no id in the binding), and every deploy applies
   its migrations with `wrangler d1 migrations apply`, so this one stays.
 
+`bookclerk-discord` also needs **Account → D1 → Edit**, for the same reasons
+(its `ROUTING` database).
+
 `bookclerk-demo` also needs:
 
 - **Account → D1 → Edit**, for the same reasons (its `DB` database).
@@ -1246,6 +1258,11 @@ Worker the workflows deploy:
 
 `bookclerk-catalog` also needs:
 
+- **Workers Editor for all Workers in the account**, not only for
+  Individual Workers. Its deploys create and update a Workflow, and
+  Cloudflare refused a token limited to named Workers with
+  `workflows.api.error.authentication.not_entitled` (code 10105), although
+  its API reference lists that role as enough.
 - **Account → Containers → Edit**, since every deploy pushes the import
   job's image and updates the container application.
 
@@ -1265,9 +1282,9 @@ See
 [Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/).
 
 After that, the two base permissions are enough, plus the per-Worker
-permissions that every deploy uses: D1 for `bookclerk-diagnostics` and
-`bookclerk-demo`, Containers for the demo and the catalog, and Turnstile
-for the demo.
+permissions that every deploy uses: D1 for `bookclerk-diagnostics`,
+`bookclerk-demo` and `bookclerk-discord`, Containers for the demo and the
+catalog, and Turnstile for the demo.
 
 > [!WARNING]
 > Renaming a Worker in `wrangler.toml` creates a new Worker. That repeats

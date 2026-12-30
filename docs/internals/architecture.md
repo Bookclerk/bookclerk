@@ -28,7 +28,9 @@ flowchart TB
 
 1. **Scan** — each enabled source upserts owned titles into `library.db`.
 2. **Enrich** (optional) — held editions without an ASIN may gain one via
-   public catalog search (`library.enrich_from_audible`).
+   public catalog search (`library.enrich_from_audible`), after a scan or
+   an upload. An `edition_match` job then fills the details they lack from
+   the metadata providers.
 3. **Acquire** — fetch Plain → package/encode → name → write every enabled
    destination. Decode, encode, and packaging do not run in the host: they are
    dispatched to a bounded pool of `bookclerk-media-worker` processes, each
@@ -84,6 +86,7 @@ or PostgreSQL 16+
 | Store adapters (plugins) | `bookclerk-plugins/optional/source-audible` (lib + guest bin; links only the SDK, `bookclerk-storefront`, `bookclerk-audible-catalog` and `bookclerk-mp4`); `source-chirp`, `source-libro` and `source-graphicaudio` are TypeScript workerd guests on the SDK's storefront helpers, HTML reader and `ScanDelta`; `source-librivox` is one too, with no accounts and nothing to scan |
 | Scan deltas for stores with no change feed (plugins) | `bookclerk-scan-delta` (fingerprints in the plugin's own `SCAN_STATE` database, read through a keyed reader; links only the SDK) |
 | ABS integration (plugin) | `bookclerk-plugins/optional/integration-audiobookshelf` (TypeScript workerd guest, no Cargo package; user watch and listening memory in its own `LISTENING_STATE` database) |
+| Discord bot (plugin) | `bookclerk-plugins/optional/integration-discord` (TypeScript workerd guest, no Cargo package; its sign-in, connected servers and waiting posts in its own `DISCORD_STATE` database); the hosted half is `tools/discord` |
 | Media jobs (host side) | `bookclerk-media` (job types, the worker pool and its frames, `capabilities`; no codecs) |
 | Codecs and media files | `bookclerk-codecs` (decode, encode, remux, tag and chapter writing; no DRM; linked only by `bookclerk-media-worker`) |
 | Reference decoders for tests | `bookclerk-libav` (pinned FFmpeg built decoders-only from source, behind a C shim; a Linux dev-dependency of `bookclerk-codecs`, in no package) |
@@ -94,6 +97,7 @@ or PostgreSQL 16+
 | Workerd isolate launcher | `bookclerk-workerd` (pinned Cloudflare workerd + bridge/egress) |
 | Acquire orchestration | `bookclerk-acquire` |
 | Naming templates | `bookclerk-naming` |
+| Sign-in provider answers | `bookclerk-oidc` (ID token, key set, discovery and profile checks for SSO sign-in; no network) |
 | Branch-node protocol | `bookclerk-node-proto` (node socket frames, handshake signatures, key checks) |
 | Branch-node client | `bookclerk-node-client` (enrollment, pinned owner socket, claimed work, write-back, wakes, resume) |
 | Library DB | `bookclerk-library` (SeaORM plugins + rusqlite store) |

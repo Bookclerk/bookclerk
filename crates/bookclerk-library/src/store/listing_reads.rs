@@ -483,6 +483,21 @@ impl ListingPage {
         self.derived_editions.get(edition_id).copied()
     }
 
+    /// Records that `listing` waits to be resolved on its own, so a later
+    /// listing that shares a key with it is not planned before it.
+    pub(crate) fn note_deferred(&mut self, listing: &resolve::Listing) {
+        self.written_listings.insert(listing_key(&listing.key));
+        self.written_edition_keys
+            .extend(listing.edition_identifiers().map(edition_identifier_key));
+        self.written_work_keys
+            .extend(listing.work_identifiers().map(work_identifier_key));
+        let match_key = listing.work_match_key();
+        if !match_key.is_empty() {
+            self.written_match_keys
+                .insert((match_key, listing.work_kind.as_str().to_string()));
+        }
+    }
+
     /// Records that `listing` was written as `plan`, made from `snapshot`.
     pub fn note_written(
         &mut self,

@@ -2,7 +2,8 @@
 """Reusing main's Rust CodeQL results: run selection, SARIF check and CLI.
 
 ``scripts/codeql_reuse.py`` may upload main's Rust SARIF for a pull request
-only when it is exactly the analysis of the pull request's base commit.
+only when it is main's analysis of the pull request's base commit or, while
+that one is missing, of the nearest commit before it.
 These tests drive its sans-IO selection with GitHub API bodies and its
 command line with a fake ``gh``.
 """
@@ -55,6 +56,10 @@ def run(run_id: int, **over: object) -> dict:
 
 def runs_body(*runs: dict) -> bytes:
     return json.dumps({"total_count": len(runs), "workflow_runs": list(runs)}).encode()
+
+
+def commits_body(*shas: object) -> bytes:
+    return json.dumps([{"sha": sha} for sha in shas]).encode()
 
 
 def jobs_body(rust: str | None = "success", extra: Sequence[dict] = ()) -> bytes:
@@ -163,8 +168,15 @@ class SarifTests(unittest.TestCase):
 class FakeGh:
     """Answers `gh` calls from canned bodies and writes downloaded artifacts."""
 
-    def __init__(self, runs: bytes, jobs: dict[int, bytes], artifacts: dict[int, dict[str, bytes]]) -> None:
+    def __init__(
+        self,
+        runs: bytes,
+        jobs: dict[int, bytes],
+        artifacts: dict[int, dict[str, bytes]],
+        commits: bytes = b"[]",
+    ) -> None:
         self.runs = runs
+        self.commits = commits
         self.jobs = jobs
         self.artifacts = artifacts
         self.calls: list[list[str]] = []
@@ -173,8 +185,11 @@ class FakeGh:
         args = list(args)
         self.calls.append(args)
         if args[0] == "api" and args[3].endswith("/actions/workflows/codeql.yml/runs"):
-            self.assertion_query(args)
+            assert "branch=main" in args and "status=completed" in args, args
             return self.runs
+        if args[0] == "api" and args[3].endswith("/commits"):
+            assert f"sha={BASE}" in args, args
+            return self.commits
         if args[0] == "api" and args[3].endswith("/jobs"):
             run_id = int(args[3].split("/")[-2])
             if run_id not in self.jobs:
@@ -190,10 +205,6 @@ class FakeGh:
                 (target / name).write_bytes(body)
             return b""
         raise AssertionError(args)
-
-    @staticmethod
-    def assertion_query(args: list[str]) -> None:
-        assert f"head_sha={BASE}" in args and "branch=main" in args, args
 
 
 class FindTests(unittest.TestCase):
@@ -226,6 +237,38 @@ class FindTests(unittest.TestCase):
         path, reason = self.find(gh)
         self.assertIsNotNone(path)
         self.assertIn("run 1", reason)
+
+    def test_the_nearest_earlier_commit_stands_in(self) -> None:
+        older, oldest = "c" * 40, "d" * 40
+        gh = FakeGh(
+            runs_body(run(9, status="in_progress"), run(3, head_sha=oldest), run(2, head_sha=older), run(1, head_sha=OTHER)),
+            {n: jobs_body() for n in (1, 2, 3, 9)},
+            {n: {"rust.sarif": sarif()} for n in (1, 2, 3, 9)},
+            commits_body(BASE, older, oldest),
+        )
+        path, reason = self.find(gh)
+        assert path is not None
+        self.assertEqual(path.parent.name, "2")
+        self.assertIn(f"the newest analyzed commit before {BASE[:12]}", reason)
+        # One whose results can't be used is passed over.
+        gh.jobs[2] = jobs_body("failure")
+        path, _ = self.find(gh)
+        assert path is not None
+        self.assertEqual(path.parent.name, "3")
+        # The base's own analysis is preferred, and needs no history.
+        gh = FakeGh(runs_body(run(1), run(2, head_sha=older)), {1: jobs_body()}, {1: {"rust.sarif": sarif()}}, b"")
+        path, _ = self.find(gh)
+        assert path is not None
+        self.assertEqual(path.parent.name, "1")
+        self.assertFalse(any(call[3].endswith("/commits") for call in gh.calls))
+
+    def test_earlier_commits(self) -> None:
+        older = "c" * 40
+        self.assertEqual(cr.earlier_commits(commits_body(BASE, older), BASE), [older])
+        self.assertEqual(cr.earlier_commits(commits_body(BASE, "short", None, 5, older), BASE), [older])
+        for raw in (b"", b"\xff", b"{}", b"[]", b"[1]", commits_body(OTHER, older), commits_body(older, BASE)):
+            with self.subTest(raw=raw):
+                self.assertEqual(cr.earlier_commits(raw, BASE), [])
 
     def test_bad_base_never_calls_github(self) -> None:
         gh = FakeGh(runs_body(), {}, {})
@@ -302,6 +345,21 @@ def oracle_runs(raw: bytes) -> list[int]:
     return [i for _, i in sorted(keep, reverse=True)]
 
 
+def oracle_commits(raw: bytes) -> list[str]:
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return []
+    if type(doc) is not list or not doc or type(doc[0]) is not dict or doc[0].get("sha") != BASE:
+        return []
+    out = []
+    for entry in doc[1:]:
+        sha = entry.get("sha") if type(entry) is dict else None
+        if type(sha) is str and len(sha) == 40 and all(c in "0123456789abcdef" for c in sha):
+            out.append(sha)
+    return out
+
+
 def oracle_jobs(raw: bytes) -> bool:
     try:
         doc = json.loads(raw.decode("utf-8"))
@@ -338,18 +396,19 @@ def oracle_sarif_ok(raw: bytes) -> bool:
 def check_against_oracles(case: unittest.TestCase, raw: bytes, label: str) -> None:
     case.assertEqual(cr.candidate_runs(raw, BASE), oracle_runs(raw), label)
     case.assertEqual(cr.rust_job_succeeded(raw), oracle_jobs(raw), label)
+    case.assertEqual(cr.earlier_commits(raw, BASE), oracle_commits(raw), label)
     case.assertEqual(cr.sarif_problem(raw) is None, oracle_sarif_ok(raw), label)
 
 
 class CorpusTests(unittest.TestCase):
-    """Replays the seed corpus: ``runs__``, ``jobs__`` and ``sarif__`` files."""
+    """Replays the seed corpus: ``runs__``, ``jobs__``, ``commits__`` and ``sarif__`` files."""
 
     def test_corpus_matches_oracles(self) -> None:
         seeds = sorted(CORPUS.iterdir())
         self.assertGreaterEqual(len(seeds), 10)
         for seed in seeds:
             with self.subTest(seed=seed.name):
-                self.assertIn(seed.name.split("__")[0], ("runs", "jobs", "sarif"))
+                self.assertIn(seed.name.split("__")[0], ("runs", "jobs", "commits", "sarif"))
                 check_against_oracles(self, seed.read_bytes(), seed.name)
 
     def test_corpus_has_accepted_and_rejected_cases(self) -> None:
@@ -357,6 +416,7 @@ class CorpusTests(unittest.TestCase):
         self.assertEqual(cr.candidate_runs(raw["runs__two_push.json"], BASE), [2, 1])
         self.assertEqual(cr.candidate_runs(raw["runs__mixed.json"], BASE), [5])
         self.assertEqual(cr.candidate_runs(raw["runs__odd_types.json"], BASE), [])
+        self.assertEqual(cr.earlier_commits(raw["commits__main.json"], BASE), ["c" * 40, "d" * 40])
         self.assertTrue(cr.rust_job_succeeded(raw["jobs__ok.json"]))
         self.assertFalse(cr.rust_job_succeeded(raw["jobs__null.json"]))
         self.assertIsNone(cr.sarif_problem(raw["sarif__rust.sarif"]))

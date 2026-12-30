@@ -25,10 +25,9 @@ async fn sqlite_stores() -> (tempfile::TempDir, LibraryStore, LibraryStore) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.db");
     let open = |path: std::path::PathBuf| async move {
-        let db = bookclerk_plugin_database_sqlite::open(&path)
+        let db = bookclerk_plugin_database_sqlite::open_library(&path)
             .await
             .expect("open sqlite file");
-        crate::apply_host_schema(&db).await.expect("schema");
         LibraryStore::from_connection(db)
     };
     let a = open(path.clone()).await;
@@ -982,6 +981,9 @@ async fn acquires_are_trusted_and_planned_per_item(owner_db: LibraryStore, host_
     );
     assert!(!claimant_may_run(Claimant::Remote, &transcribe));
     assert!(claimant_may_run(Claimant::Local, &transcribe));
+    let matching = record(JobKind::EditionMatch, JobPayload::default());
+    assert!(!claimant_may_run(Claimant::Remote, &matching));
+    assert!(claimant_may_run(Claimant::Local, &matching));
     assert!(job_trusted(&host_db, &trust, &forced).await.unwrap());
     assert!(
         !node_may_claim_job(&host_db, HOST, Claimant::Remote, &forced)

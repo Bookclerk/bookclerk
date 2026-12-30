@@ -477,6 +477,15 @@ const PAGES: AppPage[] = [
   },
   { name: "settings-plugin-brand", viewer: "operator", path: "/settings/plugins/libro" },
   {
+    name: "settings-plugin-notifier",
+    viewer: "operator",
+    path: "/settings/plugins/email",
+    prepare: async (page) => {
+      await settingsRow("Sent messages")(page);
+      await expect(page.getByText("1 of 2 recipients did not get it")).toBeVisible();
+    },
+  },
+  {
     name: "plugin-consent",
     viewer: "operator",
     path: "/settings/plugins",
@@ -3855,9 +3864,8 @@ test("an operator refreshes linked books on live changes without idle polling", 
 }) => {
   await page.clock.install();
   let live: WebSocketRoute | undefined;
-  await serveSamples(page, "operator", "window", (socket) => {
+  const { settled } = await serveSamples(page, "operator", "window", (socket) => {
     live = socket;
-    socket.send(JSON.stringify({ v: 1, type: "hello", topics: ["libraries"] }));
   });
   let revoked = false;
   let pages = 0;
@@ -3871,6 +3879,15 @@ test("an operator refreshes linked books on live changes without idle polling", 
   const book = page.getByText("Emma", { exact: true });
   await expect(book).toBeVisible();
   await expect.poll(() => Boolean(live)).toBe(true);
+  // The hello asks for the list again, and the app rests after a refresh by how
+  // long the page's clock says it took. So the clock moves only once that
+  // refresh is answered: one still on its way would seem to take six minutes,
+  // and hold back the refresh the live change asks for by ten seconds.
+  await settled();
+  const answered = page.waitForResponse(/\/api\/config\/join\/window\?(?!.*work_ids)/);
+  live!.send(JSON.stringify({ v: 1, type: "hello", topics: ["libraries"] }));
+  await (await answered).finished();
+  await settled();
   const initial = pages;
   revoked = true;
   await page.clock.fastForward(360_000);

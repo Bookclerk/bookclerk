@@ -35,7 +35,7 @@ const KNEE_HZ: f64 = 1000.0;
 const LOG_STEP: f64 = 0.068_751_777_420_949_12;
 
 /// Mel value of a frequency on the Slaney scale.
-fn hz_to_mel(hz: f64) -> f64 {
+pub(crate) fn hz_to_mel(hz: f64) -> f64 {
     if hz < KNEE_HZ {
         hz / HZ_PER_MEL
     } else {
@@ -44,7 +44,7 @@ fn hz_to_mel(hz: f64) -> f64 {
 }
 
 /// Frequency of a mel value on the Slaney scale.
-fn mel_to_hz(mel: f64) -> f64 {
+pub(crate) fn mel_to_hz(mel: f64) -> f64 {
     let knee = KNEE_HZ / HZ_PER_MEL;
     if mel < knee {
         mel * HZ_PER_MEL

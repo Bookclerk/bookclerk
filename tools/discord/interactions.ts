@@ -19,6 +19,12 @@ export const CODE_LENGTH = 8;
 /** Permission bits that let a member pair a server: Administrator, Manage Server. */
 const MANAGE = 0x8n | 0x20n;
 
+/** Permission bit of an administrator, who may do everything. */
+const ADMINISTRATOR = 0x8n;
+
+/** What the bot needs in a channel: View Channel, Send Messages, Embed Links. */
+export const POSTING = 0x400n | 0x800n | 0x4000n;
+
 /** A Discord id: a 64-bit number as decimal text. */
 const SNOWFLAKE = /^[1-9][0-9]{14,19}$/;
 
@@ -38,6 +44,11 @@ export interface ServerChannel {
   readonly channel: string;
   /** Whether the member may manage the server, as Discord reports it. */
   readonly canManage: boolean;
+  /**
+   * Whether the bot may post cards in the channel. Discord leaves cards out
+   * of a message without saying so when it may not.
+   */
+  readonly canPost: boolean;
 }
 
 /** A command a person typed. */
@@ -155,6 +166,16 @@ function parseUser(value: unknown): DiscordUser | undefined {
 }
 
 /**
+ * Reads a set of permissions.
+ *
+ * @param value - A decimal number as text.
+ * @returns The bits, or undefined.
+ */
+function parsePermissions(value: unknown): bigint | undefined {
+  return typeof value === "string" && /^[0-9]{1,30}$/.test(value) ? BigInt(value) : undefined;
+}
+
+/**
  * Reads who sent an interaction and from where.
  *
  * @param json - The interaction.
@@ -171,11 +192,13 @@ function parseOrigin(json: Record<string, unknown>): Origin | undefined {
   const channel = json["channel_id"];
   if (!isSnowflake(guild) || !isSnowflake(channel) || !isObject(member)) return undefined;
   const user = parseUser(member["user"]);
-  const permissions = member["permissions"];
-  if (user === undefined || typeof permissions !== "string" || !/^[0-9]{1,30}$/.test(permissions))
-    return undefined;
-  const canManage = (BigInt(permissions) & MANAGE) !== 0n;
-  return { application, token, user, server: { guild, channel, canManage } };
+  const theirs = parsePermissions(member["permissions"]);
+  const ours = parsePermissions(json["app_permissions"]);
+  if (user === undefined || theirs === undefined) return undefined;
+  const canManage = (theirs & MANAGE) !== 0n;
+  const canPost =
+    ours !== undefined && ((ours & ADMINISTRATOR) !== 0n || (ours & POSTING) === POSTING);
+  return { application, token, user, server: { guild, channel, canManage, canPost } };
 }
 
 /**

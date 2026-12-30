@@ -16,7 +16,7 @@ import {
   TEXT,
   type Message,
 } from "./render.ts";
-import { type LibraryRow, type Routing } from "./routing.ts";
+import { MAX_SERVERS, type LibraryRow, type Routing } from "./routing.ts";
 
 /** Discord's interaction response types this bot uses. */
 const RESPONSE = {
@@ -168,6 +168,7 @@ async function preview(
 ): Promise<FirstAnswer> {
   const refusal = kind === "server" ? pairingRefusal(origin) : undefined;
   if (refusal !== undefined) return say(refusal);
+  if (kind === "server" && origin.server?.canPost === false) return say(TEXT.cannotPost);
   if (!(await allowed(context.env.LIMIT_CODES, origin.user.id))) return say(TEXT.tooManyTries);
   if (code === undefined) return say(TEXT.badCode);
   const hash = await sha256(code);
@@ -197,6 +198,7 @@ async function confirm(
   // The permission may have changed since the command, so it counts again.
   const refusal = kind === "server" ? pairingRefusal(origin) : undefined;
   if (refusal !== undefined) return replace(refusal);
+  if (kind === "server" && origin.server?.canPost === false) return replace(TEXT.cannotPost);
   const code = await routing.peekCode(codeHash);
   if (code?.kind !== kind) return replace(TEXT.badCode);
   let question: Question;
@@ -204,6 +206,8 @@ async function confirm(
     const { guild } = origin.server;
     const current = (await routing.pairing(guild))?.library;
     if (current !== undefined && current !== code.library) return replace(TEXT.alreadyPaired);
+    if (current === undefined && (await routing.serversOf(code.library)) >= MAX_SERVERS)
+      return replace(TEXT.tooManyServers);
     question = { kind: "pair", code: codeHash, guild };
   } else {
     question = { kind: "link", code: codeHash, name: origin.user.name };
@@ -220,6 +224,8 @@ async function confirm(
     origin.server !== undefined && question.kind === "pair"
       ? await routing.requestPair(question.guild, library, origin.server.channel)
       : await routing.requestLink(origin.user.id, library);
+  // Other servers took the last places since they were counted.
+  if (request === undefined) return replace(TEXT.tooManyServers);
   context.later(ask(context, origin, library, question, request));
   // Without the buttons: "Cancel" could not call the question back.
   return replace(TEXT.asking);

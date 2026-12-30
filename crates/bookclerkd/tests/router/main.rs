@@ -57,7 +57,7 @@ pub(crate) use bookclerkd_core::{
 };
 
 pub(crate) use bookclerkd_media::{
-    chapter_align, intake, library_chapters, playback, player, samples, uploads,
+    chapter_align, edition_match, intake, library_chapters, playback, player, samples, uploads,
 };
 
 pub(crate) use bookclerkd_works::{discover_jobs, follows, library_works, wish_intake};

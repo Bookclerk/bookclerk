@@ -1,5 +1,6 @@
-//! Coverage-guided fuzzing of the embedding model directory readers
-//! (`bookclerk-model-pack`): the model description and the row packs. The
+//! Coverage-guided fuzzing of the model directory readers
+//! (`bookclerk-model-pack`): the model description, the row packs and the
+//! token table. The
 //! oracle in `fuzz/oracles/model_pack.rs` is shared with the crate's corpus
 //! replay test.
 

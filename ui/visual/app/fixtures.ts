@@ -2723,6 +2723,64 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         tested_at: ago(2 * DAY),
       },
     }),
+    "GET /api/notifications/account-mail/messages": () => ({
+      json: {
+        messages: [
+          {
+            mail_id: "mail-2",
+            kind: "invite",
+            user_id: 4,
+            user_name: "Robin",
+            plugin_instance_id: "email-1",
+            state: "accepted",
+            attempts: 1,
+            reason: null,
+            report: null,
+            created_at: ago(DAY),
+            updated_at: ago(DAY),
+          },
+          {
+            mail_id: "mail-1",
+            kind: "test",
+            user_id: 1,
+            user_name: "Alex",
+            plugin_instance_id: "email-1",
+            state: "failed",
+            attempts: 5,
+            reason: "unavailable: the server could not be reached",
+            report: null,
+            created_at: ago(3 * DAY),
+            updated_at: ago(3 * DAY),
+          },
+        ],
+        next_cursor: null,
+      },
+    }),
+    "GET /api/notifications/deliveries": () => ({
+      json: {
+        deliveries: [
+          {
+            id: "delivery-1",
+            notification_id: "note-1",
+            notification_type: "scan_failed",
+            destination_id: "destination-1",
+            plugin_instance_id: "email-1",
+            title: "A scan failed",
+            state: "accepted",
+            attempts: 1,
+            reason: "1 of 2 recipients did not get it",
+            report: null,
+            recipients: [
+              { label: "a***@example.org", state: "accepted", code: null, report: null },
+              { label: "b***@example.org", state: "rejected", code: "550 5.1.1", report: null },
+            ],
+            created_at: ago(DAY),
+            updated_at: ago(DAY),
+          },
+        ],
+        next_cursor: null,
+      },
+    }),
     "GET /api/notifications/catalog": () => ({
       json: {
         types: [],
@@ -2737,6 +2795,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
               { key: "email", label: "Email address", required: true, secret: false },
             ],
             account_mail: true,
+            delivery_reports: [],
           },
         ],
       },
@@ -3863,6 +3922,7 @@ const DISCORD_NOTIFIER = {
   personal: true,
   address_fields: [{ key: "webhook_url", label: "Webhook link", required: true, secret: true }],
   account_mail: false,
+  delivery_reports: [],
 };
 
 /** The email notifier, as the notifications catalog lists it. */
@@ -3874,6 +3934,7 @@ const EMAIL_NOTIFIER = {
   personal: true,
   address_fields: [{ key: "email", label: "Email address", required: true, secret: false }],
   account_mail: true,
+  delivery_reports: [],
 };
 
 /**
@@ -3943,7 +4004,10 @@ function delivery(id: string, title: string, to: string, state: string, reason: 
     state,
     attempts: 1,
     provider_id: null,
+    message_id: null,
     place: null,
+    report: null,
+    recipients: [],
     reason,
     created_at: ago(HOUR),
     updated_at: ago(HOUR),

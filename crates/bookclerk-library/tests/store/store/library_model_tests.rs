@@ -2642,3 +2642,73 @@ async fn long_credit_names_record_under_every_profile() {
         assert!(cast >= 44, "{profile:?}: {cast} cast credits");
     }
 }
+
+/// A page of `count` scanned titles the library does not hold yet, each
+/// with its own author, series, categories and synopsis.
+fn new_scanned_titles(count: usize) -> Vec<crate::ScannedTitle> {
+    (0..count)
+        .map(|n| {
+            let mut book = crate::NewBook::minimal(
+                format!("B0NEW{n:05}"),
+                "acct",
+                "us",
+                format!("New Title {n}"),
+            );
+            book.authors = Some(format!("Author {n}"));
+            book.narrators = Some(format!("Narrator {n}"));
+            book.series = Some(format!("Series {n}"));
+            book.categories = Some(String::from("Fantasy"));
+            crate::ScannedTitle {
+                description: Some(format!("Synopsis {n}")),
+                cover_url: Some(format!("https://covers.example/{n}.jpg")),
+                ..crate::ScannedTitle::from(book)
+            }
+        })
+        .collect()
+}
+
+/// A scan page of new titles is read ahead and written in shared batches:
+/// what it asks of the database does not grow title by title.
+#[tokio::test]
+async fn a_scan_page_of_new_titles_shares_its_reads_and_writes_under_every_profile() {
+    use crate::test_support::Profile;
+    for profile in Profile::ALL {
+        let mut costs = Vec::new();
+        for count in [20usize, 60] {
+            let library = crate::test_support::sqlite::memory(profile).await;
+            let store = library.store();
+            store
+                .upsert_account("audible", "acct", "us", None, true, "audible")
+                .await
+                .unwrap();
+            let titles = new_scanned_titles(count);
+            let reads = library.read_tally();
+            let writes = library.batch_sizes().len();
+            assert_eq!(
+                store.upsert_scanned_titles(&titles).await.unwrap(),
+                count,
+                "{profile:?}"
+            );
+            let reads = library.read_tally().since(&reads).statements;
+            let writes = library.batch_sizes().len() - writes;
+            costs.push((usize::try_from(reads).unwrap(), writes));
+
+            let db = store.db();
+            assert_eq!(
+                holdings::Entity::find().count(db).await.unwrap(),
+                count as u64
+            );
+            let described = works::Entity::find()
+                .filter(works::Column::Description.is_not_null())
+                .filter(works::Column::Categories.is_not_null())
+                .count(db)
+                .await
+                .unwrap();
+            assert_eq!(described, count as u64, "{profile:?}: work text filled");
+        }
+        // One title at a time cost 431 reads and 183 batches for sixty.
+        let ((few, _), (reads, writes)) = (costs[0], costs[1]);
+        assert_eq!(few, reads, "{profile:?}: reads do not grow with the page");
+        assert!(writes <= 20, "{profile:?}: 60 titles cost {writes} batches");
+    }
+}

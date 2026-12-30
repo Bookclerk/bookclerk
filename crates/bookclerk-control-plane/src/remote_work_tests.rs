@@ -37,10 +37,9 @@ const SETTINGS: RemoteClaimSettings = RemoteClaimSettings {
 
 /// A store on a fresh SQLite file in `dir`, with the host schema and a master key.
 async fn store_in(dir: &std::path::Path) -> LibraryStore {
-    let db = bookclerk_plugin_database_sqlite::open(&dir.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.join("library.db"))
         .await
         .expect("open sqlite file");
-    crate::apply_host_schema(&db).await.expect("schema");
     crate::configure_master_key(dir).expect("master key");
     LibraryStore::from_connection(db)
 }

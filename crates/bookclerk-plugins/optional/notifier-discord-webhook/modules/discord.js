@@ -242,6 +242,7 @@ export function readReply(reply) {
         const id = snowflake(body["id"]);
         const channel = snowflake(body["channel_id"]);
         return {
+            state: "delivered",
             ...(id === undefined ? {} : { providerId: id }),
             ...(channel === undefined ? {} : { place: `discord:channel:${channel}` }),
         };

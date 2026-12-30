@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use bookclerk_config::{Config, Paths};
 use bookclerk_db_testkit::{BindingDatabase, Profile};
-use bookclerk_plugin_e2e::{skip_or_fail, StagedScope};
+use bookclerk_plugin_e2e::{skip_or_fail, StagedScope, EXAMPLE_PLUGINS};
 use bookclerk_plugin_host::{
     consent_request, discover_plugins, discover_themes, packaged_theme, CliInvokeParams,
     Entrypoint, PluginFamily, PluginGrantStore, PluginSession, SearchCatalogParams,
@@ -414,7 +414,8 @@ async fn staged_first_party_plugins_describe() {
                 None
             };
             if let Some(health) = health {
-                if plugin.manifest.id != "audiobookshelf" {
+                // Neither has the server it reports on here.
+                if !["audiobookshelf", "discord"].contains(&plugin.manifest.id.as_str()) {
                     assert!(
                         health.ok,
                         "{} health not ok: {health:?}",
@@ -542,18 +543,28 @@ async fn staged_first_party_plugins_describe() {
                     .unwrap_or_else(|e| {
                         panic!("{} queue(batch) must answer: {e}", plugin.manifest.id)
                     });
-            assert_eq!(
-                results,
-                vec![
-                    QueueResult::Ack,
-                    QueueResult::Retry(QueueRetry {
-                        delay_seconds: 1,
-                        reason: "echo retry".into(),
-                    }),
-                ],
-                "{} queue(batch) must ack the json message and retry the `retry` text",
-                plugin.manifest.id
-            );
+            if EXAMPLE_PLUGINS.contains(&plugin.manifest.id.as_str()) {
+                assert_eq!(
+                    results,
+                    vec![
+                        QueueResult::Ack,
+                        QueueResult::Retry(QueueRetry {
+                            delay_seconds: 1,
+                            reason: "echo retry".into(),
+                        }),
+                    ],
+                    "{} queue(batch) must ack the json message and retry the `retry` text",
+                    plugin.manifest.id
+                );
+            } else {
+                // What it does with messages it doesn't know is its own.
+                assert_eq!(
+                    results.len(),
+                    2,
+                    "{} queue(batch) must answer every message",
+                    plugin.manifest.id
+                );
+            }
             eprintln!(
                 "staged_plugins: {} queue(batch) on `{}` ok",
                 plugin.manifest.id, consumer.queue

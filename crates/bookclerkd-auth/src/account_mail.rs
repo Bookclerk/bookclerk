@@ -32,7 +32,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use bookclerk_library::notifications::{
     link_for, AccountMail, AccountMailKind, AccountMailRequest, AccountMailSettingsRequest,
-    DeliveryState, FailedAttempt, VerifyEmailRequest, MAX_SEND_ATTEMPTS,
+    DeliveryState, FailedAttempt, SentEffect, VerifyEmailRequest, MAX_SEND_ATTEMPTS,
 };
 use bookclerk_library::{JobPayload, LibraryError, LibraryStore, UserStatus};
 use bookclerk_plugin_abi::notifications::{check_send_params, classify_send_reply, SendOutcome};
@@ -47,8 +47,8 @@ use tracing::warn;
 use crate::api::AppState;
 use crate::http_error::ErrorMessage;
 use crate::job_handler::JobExecCtx;
-use crate::jobs::{job_cancelled, JobFailedForGood, JOB_SUSPENDED_DETAIL_PREFIX};
-use crate::notify_jobs::{notify_queue_limits, retry_backoff};
+use crate::jobs::{job_cancelled, JobFailedForGood};
+use crate::notify_jobs::notify_queue_limits;
 
 /// An error answer: a status and a JSON body.
 type ApiError = axum::response::ErrorResponse;
@@ -125,7 +125,7 @@ pub struct AccountMailStatus {
     ready: bool,
     /// Why not, when not ready.
     not_ready: Option<NotReady>,
-    /// When a test message through this instance was last delivered.
+    /// When this instance's service last took a test message.
     #[schema(example = "2026-11-23T10:00:00Z")]
     tested_at: Option<DateTime<Utc>>,
 }
@@ -646,6 +646,138 @@ pub async fn get_account_mail(
     Ok(Json(status(&state, &library).await?))
 }
 
+/// Query string of `GET /api/notifications/account-mail/messages`.
+#[derive(Debug, Default, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+#[doc(hidden)]
+pub struct AccountMailQuery {
+    /// `next_cursor` of the previous page.
+    pub cursor: Option<String>,
+    /// Page size (default 50), read as the delivery log's `limit` is.
+    pub limit: Option<u64>,
+}
+
+/// One message in the account-mail log. It never holds the link the
+/// message carried.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct AccountMailJson {
+    /// Message id.
+    #[schema(example = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e")]
+    mail_id: String,
+    /// What it says.
+    kind: AccountMailKind,
+    /// The user it is for.
+    #[schema(example = 7)]
+    user_id: i64,
+    /// The user's name, sign-in name or address, the first one set.
+    #[schema(example = "Sam Reader")]
+    user_name: Option<String>,
+    /// The notifier instance that sends it.
+    #[schema(example = "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b")]
+    plugin_instance_id: String,
+    /// What sending it came to, as in the delivery log: `pending`,
+    /// `accepted`, `delivered`, `ambiguous`, `failed` or `dropped`.
+    #[schema(example = "accepted")]
+    state: String,
+    /// Send attempts made.
+    #[schema(example = 1)]
+    attempts: i64,
+    /// Why the last attempt failed, or why it was dropped.
+    #[schema(example = "unavailable: the server could not be reached")]
+    reason: Option<String>,
+    /// What the service said later, for a notifier with `delivery_reports`.
+    report: Option<crate::notifications_api::DeliveryReportJson>,
+    /// When it was queued (RFC 3339).
+    #[schema(example = "2026-11-23T10:00:00+00:00")]
+    created_at: String,
+    /// When it last changed (RFC 3339).
+    #[schema(example = "2026-11-23T10:00:02+00:00")]
+    updated_at: String,
+}
+
+/// One page of the account-mail log.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[doc(hidden)]
+pub struct AccountMailPage {
+    /// Newest first.
+    messages: Vec<AccountMailJson>,
+    /// Pass as `cursor` for the next page; `null` on the last page.
+    #[schema(example = "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMS0yMVQxMDowMDowMCswMDowMCIsImlkIjoiOWU4ZCJ9")]
+    next_cursor: Option<String>,
+}
+
+/// Pages the account mail of the last 30 days, newest first: invites,
+/// verification and reset links, and account notices, with what became of
+/// each.
+///
+/// Access: the operator, an Owner or an Administrator.
+#[utoipa::path(
+    get,
+    path = "/api/notifications/account-mail/messages",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
+    params(AccountMailQuery),
+    responses(
+        (status = 200, description = "One page of messages.", body = AccountMailPage),
+        (status = 400, description = "The cursor is not a valid cursor; pass back this route's own `next_cursor` (JSON). Or `limit` is not a whole number that fits in 64 bits (plain text, from the query parser).", content(
+            (ErrorMessage = "application/json", example = json!({"error": "invalid page cursor"})),
+            (String = "text/plain", example = json!("Failed to deserialize query string: limit: invalid digit found in string")),
+        )),
+        (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
+        (status = 403, description = "The caller is not an Administrator.", body = ErrorMessage, example = json!({"error": "only an Administrator can manage account mail"})),
+        (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read or changed"})),
+    ),
+)]
+#[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
+pub async fn list_account_mail(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<AccountMailQuery>,
+) -> Result<Json<AccountMailPage>, ApiError> {
+    administrator(&state, &headers).await?;
+    let before = crate::notifications_api::parse_cursor(query.cursor.as_deref())?;
+    let limit = query
+        .limit
+        .unwrap_or(crate::notifications_api::DEFAULT_PAGE)
+        .clamp(1, bookclerk_library::MAX_NOTIFY_PAGE);
+    let library = state.library_snapshot().await;
+    let page = library
+        .account_mail_log(before.as_ref(), limit)
+        .await
+        .map_err(|err| store_error("list_account_mail", err))?;
+    let next_cursor = page.more.then(|| page.items.last()).flatten().map(|last| {
+        bookclerk_library::NotifyCursor {
+            created_at: last.mail.created_at.clone(),
+            id: last.mail.id.clone(),
+        }
+        .encode()
+    });
+    let messages = page
+        .items
+        .into_iter()
+        .map(|entry| AccountMailJson {
+            mail_id: entry.mail.id,
+            kind: entry.mail.kind,
+            user_id: entry.mail.user_id,
+            user_name: entry.user_name,
+            plugin_instance_id: entry.mail.plugin_instance_id,
+            state: entry.mail.state.as_str().to_string(),
+            attempts: entry.mail.attempts,
+            reason: entry.mail.reason,
+            report: entry
+                .mail
+                .report
+                .map(crate::notifications_api::DeliveryReportJson::from),
+            created_at: entry.mail.created_at,
+            updated_at: entry.mail.updated_at,
+        })
+        .collect();
+    Ok(Json(AccountMailPage {
+        messages,
+        next_cursor,
+    }))
+}
+
 /// The body of `PUT /api/notifications/account-mail`.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[allow(dead_code)] // Documents the body; the route parses the raw bytes.
@@ -700,8 +832,8 @@ pub async fn put_account_mail(
 }
 
 /// Sends a test message to the caller's own email address through the
-/// account-mail notifier. Its delivery marks the notifier tested, which
-/// self-service password reset requires.
+/// account-mail notifier. Its service taking the message marks the notifier
+/// tested, which self-service password reset requires.
 ///
 /// Access: an Owner or an Administrator with an email address.
 #[utoipa::path(
@@ -1269,17 +1401,7 @@ pub async fn run_account_mail_send(
             }
         }
     };
-    let needs_link = match mail.kind {
-        AccountMailKind::Invite
-        | AccountMailKind::VerifyEmail
-        | AccountMailKind::PasswordReset
-        | AccountMailKind::RecoveryStarted => true,
-        AccountMailKind::Test
-        | AccountMailKind::PasswordChanged
-        | AccountMailKind::RecoveryCompleted
-        | AccountMailKind::RecoveryAlert => false,
-    };
-    if needs_link && composed.link.is_none() {
+    if mail.kind.carries_link() && composed.link.is_none() {
         return dropped(
             &library,
             mail_id,
@@ -1325,6 +1447,7 @@ pub async fn run_account_mail_send(
             address_json: serde_json::json!({ "email": mail.address }).to_string(),
         },
         theme: bookclerk_control_plane::current_message_theme(&library).await,
+        recipients: Vec::new(),
     };
     if let Err(err) = check_send_params(&params) {
         let reason = format!("the account mail is not sendable: {err}");
@@ -1347,12 +1470,28 @@ pub async fn run_account_mail_send(
             reason: format!("the notifier could not be reached: {err}"),
         },
     };
+    // The message holds a sign-in, reset or verification link; a notifier
+    // that quotes it back must not put it in the log administrators read.
+    let outcome = crate::notify_jobs::redact_outcome(outcome);
     match outcome {
-        SendOutcome::Delivered { .. } => {
-            library
-                .record_account_mail_delivered(mail_id, fence)
-                .await?;
-            Ok(format!("account mail {mail_id} delivered"))
+        SendOutcome::Sent(sent) => {
+            match library
+                .record_account_mail_sent(mail_id, &sent, fence)
+                .await?
+            {
+                None => Ok(format!("account mail {mail_id} finished elsewhere")),
+                Some(SentEffect::Ended(state)) => Ok(format!(
+                    "account mail {mail_id} {}",
+                    crate::notify_jobs::sent_summary(state).trim_end_matches(',')
+                )),
+                Some(SentEffect::Failed(_)) => {
+                    Err(JobFailedForGood("the service refused the message".into()).into())
+                }
+                Some(SentEffect::Retry { attempts }) => {
+                    let reason = "the message was not confirmed";
+                    retry(&library, &mail, attempts, None, reason, ctx).await
+                }
+            }
         }
         SendOutcome::Failed { reason } => {
             fail(&library, &mail, &reason, FailedAttempt::New, fence).await
@@ -1364,29 +1503,38 @@ pub async fn run_account_mail_send(
             else {
                 return Ok(format!("account mail {mail_id} finished elsewhere"));
             };
-            if attempts >= MAX_SEND_ATTEMPTS {
-                return fail(
-                    &library,
-                    &mail,
-                    &format!("gave up after {attempts} attempts: {reason}"),
-                    FailedAttempt::AlreadyCounted,
-                    fence,
-                )
-                .await;
-            }
-            let wait = after.unwrap_or_else(|| retry_backoff(attempts));
-            let Some(ctx) = ctx else {
-                anyhow::bail!("{reason}");
-            };
-            let until =
-                Utc::now() + chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::hours(1));
-            let progress = format!("attempt {attempts} of {MAX_SEND_ATTEMPTS}: {reason}");
-            if !library.defer_job(&ctx.fence, until, &progress).await? {
-                anyhow::bail!("could not park the send (lease fence lost)");
-            }
-            Ok(format!("{JOB_SUSPENDED_DETAIL_PREFIX}{until} ({progress})"))
+            retry(&library, &mail, attempts, after, &reason, ctx).await
         }
     }
+}
+
+/// Parks the job until the mail's next attempt, or ends the mail when it has
+/// made its last.
+///
+/// # Arguments
+///
+/// * `attempts` - Attempts made, already recorded.
+/// * `after` - How long the service asked for; `None` uses the backoff.
+/// * `reason` - Why it is tried again.
+async fn retry(
+    library: &LibraryStore,
+    mail: &AccountMail,
+    attempts: i64,
+    after: Option<std::time::Duration>,
+    reason: &str,
+    ctx: Option<&JobExecCtx>,
+) -> anyhow::Result<String> {
+    if attempts >= MAX_SEND_ATTEMPTS {
+        return fail(
+            library,
+            mail,
+            &format!("gave up after {attempts} attempts: {reason}"),
+            FailedAttempt::AlreadyCounted,
+            ctx.map(|ctx| &ctx.fence),
+        )
+        .await;
+    }
+    crate::notify_jobs::park(library, attempts, after, reason, ctx).await
 }
 
 /// Records a mail that was not sent, with no attempt counted.

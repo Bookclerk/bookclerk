@@ -12,6 +12,11 @@ use common::{run_bookclerk, stage_sqlite_plugin, stderr, stdout, write_config};
 
 /// Writes a native fixture plugin archive for `version` and its package JSON.
 fn fixture_package(dir: &Path, version: &str) -> (PathBuf, PathBuf) {
+    fixture_package_asking(dir, version, "")
+}
+
+/// [`fixture_package`] whose `plugin.toml` ends with the lines `asks`.
+fn fixture_package_asking(dir: &Path, version: &str, asks: &str) -> (PathBuf, PathBuf) {
     let stage = dir.join(format!("stage-{version}"));
     std::fs::create_dir_all(&stage).unwrap();
     std::fs::write(
@@ -20,7 +25,7 @@ fn fixture_package(dir: &Path, version: &str) -> (PathBuf, PathBuf) {
             "api_version = 3\nid = \"fxcli\"\nversion = \"{version}\"\nruntime = \"native\"\n\
              command = \"./guest\"\nentrypoints = [\"cli\"]\n\n[capabilities.network]\n\
              mode = \"deny\"\n\n[vars]\n\n[[settings]]\nkey = \"mode\"\ntype = \"string\"\n\
-             default = \"plain\"\n"
+             default = \"plain\"\n{asks}"
         ),
     )
     .unwrap();
@@ -325,4 +330,181 @@ fn a_theme_is_installed_used_updated_and_uninstalled() {
     assert!(theme_json(&["list"])["selected"].is_null());
     let reset = stdout(&theme(&["reset"]));
     assert!(reset.contains("already uses the classic look"), "{reset}");
+}
+
+/// An event consumer the next version of `fxcli` adds: optional, so it
+/// waits for consent without stopping the update's approval.
+const OPTIONAL_ASK: &str = "\n[[events.consumers]]\ntype = \"progress_updated\"\n";
+
+/// One the next version cannot run without.
+const REQUIRED_ASK: &str = "\n[[events.consumers]]\ntype = \"progress_updated\"\n\
+     identity = { required = true, reason = \"Tells listeners apart\" }\n";
+
+/// Writes a registry index on this host that lists `versions` of `fxcli`,
+/// each with the lines it adds to the manifest, and returns its path.
+fn registry(dir: &Path, versions: &[(&str, &str)]) -> PathBuf {
+    use sha2::Digest;
+    let mut listed = serde_json::Map::new();
+    for (version, asks) in versions {
+        let (archive, package) = fixture_package_asking(dir, version, asks);
+        let mut package: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(package).unwrap()).unwrap();
+        let digest = sha2::Sha256::digest(std::fs::read(archive).unwrap());
+        package["artifacts"][0]["archive_sha256"] = digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+            .into();
+        listed.insert((*version).into(), package);
+    }
+    let index = dir.join("index.json");
+    let json = serde_json::json!({
+        "schema_version": 1,
+        "packages": [{ "name": "community/fxcli", "versions": listed }],
+    });
+    std::fs::write(&index, serde_json::to_vec(&json).unwrap()).unwrap();
+    index
+}
+
+/// A library with `fxcli` 0.1.0 installed from a registry and approved,
+/// where the registry also lists `0.2.0` asking for `asks` besides.
+struct Updatable {
+    /// The library's files folder.
+    files: tempfile::TempDir,
+    /// Holds the registry and its archives.
+    _registry: tempfile::TempDir,
+}
+
+impl Updatable {
+    /// Sets the library up.
+    fn new(asks: &str) -> Self {
+        let files = tempfile::tempdir().unwrap();
+        write_config(files.path());
+        stage_sqlite_plugin(files.path());
+        let registry_dir = tempfile::tempdir().unwrap();
+        let index = registry(registry_dir.path(), &[("0.1.0", ""), ("0.2.0", asks)]);
+        let world = Self {
+            files,
+            _registry: registry_dir,
+        };
+        let approve = |id: &str| {
+            let output = world.run(&["plugins", "approve", id, "--yes"]);
+            assert!(output.status.success(), "{}", stderr(&output));
+        };
+        approve("sqlite");
+        let coordinate = format!("registry:file://{}#community/fxcli@0.1.0", index.display());
+        let first = json(&world.run(&[
+            "--format",
+            "json",
+            "plugins",
+            "install",
+            &coordinate,
+            "--allow-unverified-publisher",
+        ]));
+        assert_eq!(first["active"], true, "{first}");
+        assert_eq!(first["approved"], false, "{first}");
+        approve("fxcli");
+        world
+    }
+
+    /// Runs `bookclerk` on the library.
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        run_bookclerk(self.files.path(), args, &[])
+    }
+
+    /// Runs `plugins update` with `flags` and returns what it reports for
+    /// the one plugin it names.
+    fn update(&self, flags: &[&str]) -> serde_json::Value {
+        let mut args = vec!["--format", "json", "plugins", "update", "fxcli"];
+        args.extend_from_slice(flags);
+        let rows = json(&self.run(&args));
+        assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+        rows[0].clone()
+    }
+
+    /// Each installed version, whether it is the active one, and the grant
+    /// it runs under (null while it waits for consent), oldest first.
+    fn versions(&self) -> Vec<(String, bool, serde_json::Value)> {
+        let library = rusqlite::Connection::open(self.files.path().join("library.db")).unwrap();
+        let mut rows = library
+            .prepare(
+                "SELECT v.version, i.version = v.version, v.grant_json
+                 FROM plugin_versions v JOIN plugin_installs i ON i.plugin_key = v.plugin_key
+                 WHERE v.manifest_id = 'fxcli' ORDER BY v.version",
+            )
+            .unwrap();
+        rows.query_map([], |row| {
+            let grant: String = row.get(2)?;
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                serde_json::from_str(&grant).unwrap_or_default(),
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
+}
+
+/// An update that asks for nothing new runs under the approval the version
+/// before it had; one that asks for more, but could run without it, does so
+/// without the addition.
+#[test]
+fn an_update_carries_the_approval_and_nothing_more() {
+    for asks in ["", OPTIONAL_ASK] {
+        let world = Updatable::new(asks);
+        let before = world.versions();
+        assert_eq!(before.len(), 1);
+        assert!(before[0].2.is_object(), "{before:?}");
+
+        let planned = world.update(&["--dry-run"]);
+        assert_eq!(planned["to"], "0.2.0", "{planned}");
+        assert_eq!(world.versions(), before, "a dry run changed the library");
+        let refused = world.run(&["plugins", "update", "fxcli"]);
+        assert!(!refused.status.success(), "the publisher is unverified");
+        assert_eq!(world.versions(), before, "a refused update left traces");
+
+        let updated = world.update(&["--allow-unverified-publisher"]);
+        assert_eq!(updated["from"], "0.1.0", "{updated}");
+        assert_eq!(updated["to"], "0.2.0", "{updated}");
+        assert_eq!(updated["approved"], true, "{updated}");
+        let after = world.versions();
+        assert_eq!(after.len(), 2);
+        assert!(!after[0].1 && after[1].1, "0.2.0 is active: {after:?}");
+        assert_eq!(after[1].2, before[0].2, "{asks:?} changed the approval");
+
+        let again = world.update(&["--allow-unverified-publisher"]);
+        assert_eq!(again["up_to_date"], true, "{again}");
+    }
+}
+
+/// An update that cannot run without something new is approved by nobody
+/// but the operator: by `--approve-capabilities`, or by `plugins approve`.
+#[test]
+fn an_update_asks_before_it_takes_a_new_permission() {
+    const NEW: &str = "activity.progress.identity:read";
+    let holds_new = |grant: &serde_json::Value| {
+        grant["scopes"]
+            .as_array()
+            .is_some_and(|scopes| scopes.iter().any(|scope| scope == NEW))
+    };
+
+    let world = Updatable::new(REQUIRED_ASK);
+    let updated = world.update(&["--allow-unverified-publisher"]);
+    assert_eq!(updated["to"], "0.2.0", "{updated}");
+    assert_eq!(updated["approved"], false, "{updated}");
+    let waiting = world.versions();
+    assert!(waiting[0].2.is_object() && !holds_new(&waiting[0].2));
+    assert!(waiting[1].2.is_null(), "nobody approved it: {waiting:?}");
+    let approved = world.run(&["plugins", "approve", "fxcli", "--yes"]);
+    assert!(approved.status.success(), "{}", stderr(&approved));
+    assert!(holds_new(&world.versions()[1].2));
+
+    let world = Updatable::new(REQUIRED_ASK);
+    let updated = world.update(&["--allow-unverified-publisher", "--approve-capabilities"]);
+    assert_eq!(updated["approved"], true, "{updated}");
+    let versions = world.versions();
+    assert!(holds_new(&versions[1].2), "{versions:?}");
+    assert!(!holds_new(&versions[0].2), "0.1.0 keeps its own approval");
 }

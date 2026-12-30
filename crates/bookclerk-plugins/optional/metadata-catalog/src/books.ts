@@ -30,6 +30,7 @@ import {
   LAST_EDITION_SCHEME,
   LIBRIVOX,
   MAX_PREFIXES,
+  ProviderFailure,
   SOURCE_SCHEMES,
   TITLE_SCHEME,
   catalogId,
@@ -221,16 +222,28 @@ function authorIds(
   return (ids ?? []).slice(0, MAX_AUTHORS);
 }
 
-/** The record an identifier leads to and those it is read with. */
+/**
+ * Most rows of one identifier that are followed. A few editions share an
+ * identifier; one with more than this many is a mistake in the data.
+ */
+const MAX_KEY_ROWS = 3;
+
+/** The records an identifier leads to and those they are read with. */
 interface IndexRun {
-  /** The edition's or work's catalog id. */
-  readonly id: string;
-  /** The whole run's ids, the wanted one among them. */
+  /**
+   * The editions' or works' catalog ids, in id order. One that was merged or
+   * deleted since the catalog's last full import has no record, so the
+   * answer is the first that has one.
+   */
+  readonly wanted: readonly string[];
+  /** The whole run's ids, the wanted ones among them. */
   readonly ids: readonly string[];
 }
 
 /**
- * The edition or work an index key names, with its run of neighbours.
+ * The editions or works an index key names, with their run of neighbours.
+ * The run is one of keys, not of rows, so that a key's rows are always read
+ * together and a second row costs no request that would tell it apart.
  *
  * @param rows - Every row under the key's prefix.
  * @param key - The key.
@@ -247,12 +260,17 @@ function indexRun(rows: readonly IndexRow[], key: string, id: IndexedId): IndexR
       ? r.scheme === SOURCE_SCHEMES.work || r.scheme === TITLE_SCHEME
       : r.scheme <= LAST_EDITION_SCHEME,
   );
-  const at = alike.findIndex((r) => r.key === key && r.scheme === schemeCode(id));
-  const row = alike[at];
-  if (row === undefined) return undefined;
+  if (!alike.some((r) => r.key === key && r.scheme === schemeCode(id))) return undefined;
   const letter = work ? "W" : "E";
-  const ids = coverOf(alike, at).map((r) => catalogId(letter, r.cid));
-  return { id: catalogId(letter, row.cid), ids: [...new Set(ids)] };
+  const byKey = new Map<string, string[]>();
+  for (const row of alike) {
+    const ids = byKey.get(row.key) ?? [];
+    if (ids.length < MAX_KEY_ROWS) ids.push(catalogId(letter, row.cid));
+    byKey.set(row.key, ids);
+  }
+  const keys = [...byKey.keys()];
+  const ids = coverOf(keys, keys.indexOf(key)).flatMap((k) => byKey.get(k) ?? []);
+  return { wanted: byKey.get(key) ?? [], ids: [...new Set(ids)] };
 }
 
 /**
@@ -276,6 +294,81 @@ function recordRun(
 }
 
 /**
+ * The record reads of one answer. A read the service cut short does not end
+ * them: the reads after it go on, and only then does the answer fail. An
+ * answer that failed at once would send fewer requests than its cover's, and
+ * so tell which record of the run was wanted.
+ */
+class Steps {
+  /** The catalog connection. */
+  private readonly client: CatalogClient;
+  /** Whether a record the answer depends on was in a part cut short. */
+  private cut = false;
+
+  /**
+   * @param client - The catalog connection.
+   */
+  constructor(client: CatalogClient) {
+    this.client = client;
+  }
+
+  /**
+   * Reads the records of one request ({@link CatalogClient.records}).
+   *
+   * @param ids - Catalog ids of one kind.
+   * @param letter - What the ids name.
+   * @param needed - The ids the answer depends on.
+   * @param rule - Whether it needs all of them, or the first that exists.
+   * @returns The records by id.
+   * @throws {ProviderFailure} When the request fails.
+   */
+  async records(
+    ids: Iterable<string>,
+    letter: IdLetter,
+    needed: readonly string[],
+    rule: "all" | "first" = "all",
+  ): Promise<Map<string, CatalogRecord>> {
+    const read = await this.client.records(ids, letter, needed, rule);
+    if (read.cut) this.cut = true;
+    return read.records;
+  }
+
+  /**
+   * Reads any number of records, as many requests as that takes.
+   *
+   * @param ids - Catalog ids of one kind.
+   * @param letter - What the ids name.
+   * @param needed - The ids the answer depends on.
+   * @returns The records by id.
+   * @throws {ProviderFailure} When a request fails.
+   */
+  async all(
+    ids: readonly string[],
+    letter: IdLetter,
+    needed: ReadonlySet<string>,
+  ): Promise<Map<string, CatalogRecord>> {
+    const all = new Map<string, CatalogRecord>();
+    const sorted = [...new Set(ids)].sort();
+    for (let at = 0; at < sorted.length; at += MAX_PREFIXES) {
+      const part = sorted.slice(at, at + MAX_PREFIXES);
+      const wanted = part.filter((id) => needed.has(id));
+      for (const [id, record] of await this.records(part, letter, wanted)) all.set(id, record);
+    }
+    return all;
+  }
+
+  /**
+   * Ends the reads.
+   *
+   * @throws {ProviderFailure} `unavailable` when a needed record was in a
+   *   part cut short, which must not pass for a record that does not exist.
+   */
+  finish(): void {
+    if (this.cut) throw new ProviderFailure("unavailable", "The catalog's answer was cut short");
+  }
+}
+
+/**
  * Finds the book one ask names, with a lookup and up to three record reads.
  *
  * @param client - The catalog connection.
@@ -293,31 +386,35 @@ export async function findBook(
   let run: { readonly edition?: CatalogRecord; readonly workId: string | undefined }[];
   let wanted: number;
   let works: Map<string, CatalogRecord>;
+  const steps = new Steps(client);
   if (!namesWork(ask)) {
-    let id: string;
+    let id: string | undefined;
     let ids: readonly string[];
     let editions: Map<string, CatalogRecord>;
     if (ask.kind === "index") {
       const key = await indexKey(ask.id);
       const found = indexRun(await client.rows(key), key, ask.id);
       if (found === undefined) return undefined;
-      ({ id, ids } = found);
-      editions = await client.records(ids, "E", [id]);
-      if (!editions.has(id)) return undefined;
+      ids = found.ids;
+      editions = await steps.records(ids, "E", found.wanted, "first");
+      id = found.wanted.find((one) => editions.has(one));
     } else {
       id = ask.id;
-      editions = await client.records([id], "E", [id]);
+      editions = await steps.records([id], "E", [id]);
       const cover = recordRun(editions, id);
-      if (cover === undefined) return undefined;
+      if (cover === undefined) {
+        steps.finish();
+        return undefined;
+      }
       ids = cover;
     }
-    wanted = ids.indexOf(id);
-    const workId = editions.get(id)?.work;
+    wanted = id === undefined ? -1 : ids.indexOf(id);
+    const workId = id === undefined ? undefined : editions.get(id)?.work;
     run = ids.map((id) => {
       const edition = editions.get(id);
       return edition === undefined ? { workId: undefined } : { edition, workId: edition.work };
     });
-    works = await client.records(
+    works = await steps.records(
       run.flatMap((b) => b.workId ?? []),
       "W",
       workId === undefined ? [] : [workId],
@@ -326,14 +423,17 @@ export async function findBook(
     const key = await indexKey(ask.id);
     const found = indexRun(await client.rows(key), key, ask.id);
     if (found === undefined) return undefined;
-    works = await client.records(found.ids, "W", [found.id]);
-    if (!works.has(found.id)) return undefined;
-    wanted = found.ids.indexOf(found.id);
+    works = await steps.records(found.ids, "W", found.wanted, "first");
+    const id = found.wanted.find((one) => works.has(one));
+    wanted = id === undefined ? -1 : found.ids.indexOf(id);
     run = found.ids.map((workId) => ({ workId }));
   } else {
-    works = await client.records([ask.id], "W", [ask.id]);
+    works = await steps.records([ask.id], "W", [ask.id]);
     const cover = recordRun(works, ask.id);
-    if (cover === undefined) return undefined;
+    if (cover === undefined) {
+      steps.finish();
+      return undefined;
+    }
     wanted = cover.indexOf(ask.id);
     run = cover.map((workId) => ({ workId }));
   }
@@ -342,15 +442,18 @@ export async function findBook(
     return { edition, work, authorIds: authorIds(edition, work) };
   });
   const book = books[wanted];
-  if (book === undefined) return undefined;
   const records =
     people === "authors"
-      ? await client.records(
+      ? // A run of many editions has more authors than one request takes.
+        // All are read, so that the requests never tell which book it is.
+        await steps.all(
           books.flatMap((b) => b.authorIds),
           "P",
-          book.authorIds,
+          new Set(book?.authorIds),
         )
       : new Map<string, CatalogRecord>();
+  steps.finish();
+  if (book === undefined) return undefined;
   return {
     ...(book.edition === undefined ? {} : { edition: book.edition }),
     ...(book.work === undefined ? {} : { work: book.work }),
@@ -430,7 +533,10 @@ export function recordOf(book: Book, ask?: Ask): MetadataRecord | undefined {
       identifiers.push({ scheme: "catalogWork", value: work.original });
   }
   const genres = work !== undefined && work.genres.length > 0 ? work.genres : edition?.genres;
-  const series = work !== undefined && work.series.length > 0 ? work.series : edition?.series;
+  const series =
+    work !== undefined && work.series.length > 0 && edition?.seriesStated !== true
+      ? work.series
+      : edition?.series;
   const known = book.authors.flatMap((a) =>
     a.name === undefined
       ? []
@@ -441,11 +547,16 @@ export function recordOf(book: Book, ask?: Ask): MetadataRecord | undefined {
           },
         ],
   );
-  // An edition only stores describe has names, and no people of the catalog's.
+  // The names libraries state lead. A name that is one of the catalog's
+  // people keeps that person's id.
+  const stated = (edition?.authorNames ?? []).slice(0, MAX_AUTHORS);
   const authors =
-    known.length > 0
+    stated.length === 0
       ? known
-      : (edition?.authorNames ?? []).slice(0, MAX_AUTHORS).map((name) => credit(name, "author"));
+      : stated.map((name) => ({
+          ...known.find((person) => sameName(person.name, name)),
+          ...credit(name, "author"),
+        }));
   const record: MetadataRecord = {
     title,
     abridgement:
@@ -473,6 +584,22 @@ export function recordOf(book: Book, ask?: Ask): MetadataRecord | undefined {
   const language = edition?.languages[0];
   if (language !== undefined) record.language = language;
   return record;
+}
+
+/**
+ * Whether two spellings are one name: `J.R.R. Tolkien` and `J. R. R. Tolkien`.
+ *
+ * @param a - One name.
+ * @param b - The other.
+ * @returns True when their letters and digits are the same.
+ */
+function sameName(a: string, b: string): boolean {
+  const plain = (name: string): string =>
+    name
+      .normalize("NFKD")
+      .replace(/[^\p{L}\p{N}]/gu, "")
+      .toLowerCase();
+  return plain(a) === plain(b) && plain(a) !== "";
 }
 
 /**
@@ -522,32 +649,6 @@ export async function lookup(
     return record === undefined ? [] : [record];
   }
   return [];
-}
-
-/**
- * Reads any number of records, as many requests as that takes.
- *
- * @param client - The catalog connection.
- * @param ids - Catalog ids of one kind.
- * @param letter - What the ids name.
- * @param needed - The ids the answer depends on.
- * @returns The records by id.
- * @throws {ProviderFailure} When a request fails.
- */
-async function readAll(
-  client: CatalogClient,
-  ids: readonly string[],
-  letter: IdLetter,
-  needed: ReadonlySet<string>,
-): Promise<Map<string, CatalogRecord>> {
-  const all = new Map<string, CatalogRecord>();
-  const sorted = [...new Set(ids)].sort();
-  for (let at = 0; at < sorted.length; at += MAX_PREFIXES) {
-    const part = sorted.slice(at, at + MAX_PREFIXES);
-    const wanted = part.filter((id) => needed.has(id));
-    for (const [id, record] of await client.records(part, letter, wanted)) all.set(id, record);
-  }
-  return all;
 }
 
 /**
@@ -623,43 +724,44 @@ export async function editions(
   const keys = [...new Set(asked.flatMap(({ key }) => key ?? []))];
   const rows = keys.length === 0 ? new Map<string, IndexRow[]>() : await client.rowsOfAll(keys);
   // Which edition or work each identifier leads to, and what is read for it.
-  const wantedEditions = new Map<Identifier, string>();
-  const wantedWorks = new Map<Identifier, string>();
+  const wantedEditions = new Map<Identifier, readonly string[]>();
+  const wantedWorks = new Map<Identifier, readonly string[]>();
   const editionIds: string[] = [];
   const workIds: string[] = [];
   for (const { identifier, ask, key } of asked) {
     if (ask.kind === "work") {
-      wantedWorks.set(identifier, ask.id);
+      wantedWorks.set(identifier, [ask.id]);
       workIds.push(ask.id);
     } else if (ask.kind === "edition") {
-      wantedEditions.set(identifier, ask.id);
+      wantedEditions.set(identifier, [ask.id]);
       editionIds.push(ask.id);
     } else if (key !== undefined) {
       const run = indexRun(rows.get(key) ?? [], key, ask.id);
       if (run === undefined) continue;
       const work = namesWork(ask);
-      (work ? wantedWorks : wantedEditions).set(identifier, run.id);
+      (work ? wantedWorks : wantedEditions).set(identifier, run.wanted);
       (work ? workIds : editionIds).push(...run.ids);
     }
   }
   // Nothing is needed here: the service cuts the same crowded prefixes short
   // each time, and one such book must not fail the whole batch again and
   // again. It is left out instead.
-  const records = await readAll(client, editionIds, "E", NOTHING);
-  for (const [identifier, id] of wantedEditions) {
-    const workId = records.get(id)?.work;
-    if (workId !== undefined) wantedWorks.set(identifier, workId);
+  const steps = new Steps(client);
+  const records = await steps.all(editionIds, "E", NOTHING);
+  for (const [identifier, ids] of wantedEditions) {
+    const workId = ids.flatMap((id) => records.get(id) ?? [])[0]?.work;
+    if (workId !== undefined) wantedWorks.set(identifier, [workId]);
   }
   // An edition asked by its catalog id has the neighbours its prefix answered.
   for (const { ask } of asked)
     if (ask.kind === "edition") editionIds.push(...(recordRun(records, ask.id) ?? []));
   workIds.push(...editionIds.flatMap((id) => records.get(id)?.work ?? []));
-  const works = await readAll(client, workIds, "W", NOTHING);
+  const works = await steps.all(workIds, "W", NOTHING);
   const groups: MetadataEditionGroup[] = [];
-  for (const [identifier, id] of wantedWorks) {
-    const work = works.get(id);
+  for (const [identifier, ids] of wantedWorks) {
+    const [work] = ids.flatMap((one) => works.get(one) ?? []);
     if (work === undefined) continue;
-    const { name, audio } = work;
+    const { id, name, audio } = work;
     groups.push({
       identifier,
       workIdentifiers: [{ scheme: "catalogWork", value: id }],
@@ -748,19 +850,20 @@ export async function search(
   const each = worksEach(run.map((title) => titles.get(title)?.length ?? 0));
   const worksOf = (title: string): string[] => (titles.get(title) ?? []).slice(0, each);
   const wanted = new Set(worksOf(key));
-  const works = await readAll(client, run.flatMap(worksOf), "W", wanted);
+  const steps = new Steps(client);
+  const works = await steps.all(run.flatMap(worksOf), "W", wanted);
   const candidates = [...wanted].flatMap((id) => works.get(id) ?? []);
   // Every work's first author before any second one, so a cut costs least.
   const read = run.flatMap(worksOf).flatMap((id) => works.get(id) ?? []);
   const authors: string[] = [];
   for (let place = 0; place < MAX_AUTHORS; place++)
     for (const work of read) authors.push(...work.authors.slice(place, place + 1));
-  const people = await readAll(
-    client,
+  const people = await steps.all(
     [...new Set(authors)].slice(0, MAX_SEARCH_AUTHORS),
     "P",
     new Set(candidates.flatMap((work) => authorIds(undefined, work))),
   );
+  steps.finish();
   return candidates
     .map((work) => ({
       work,
@@ -902,5 +1005,8 @@ export async function person(
     }
   }
   if (id === undefined) return personAnswer(undefined);
-  return personAnswer((await client.records([id], "P", [id])).get(id));
+  const steps = new Steps(client);
+  const record = (await steps.records([id], "P", [id])).get(id);
+  steps.finish();
+  return personAnswer(record);
 }

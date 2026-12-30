@@ -33,10 +33,10 @@ pub use bookclerk_audible_catalog::{
 };
 pub use bookclerk_library::decode_html_entities;
 pub use enrich::{
-    apply_enrichment_to_edition, confidence_percent_to_fraction, enrich_editions_from_audible,
-    enrichment_for_asin, enrichment_for_asin_checked, enrichment_from_record, lookup_by_metadata,
-    lookup_by_metadata_checked, lookup_by_metadata_with_client, Enrichment, ScoredMatch,
-    DEFAULT_ENRICH_MIN_CONFIDENCE,
+    apply_enrichment_to_edition, confidence_percent_to_fraction, enrichment_for_asin,
+    enrichment_for_asin_checked, enrichment_from_record, lookup_by_metadata,
+    lookup_by_metadata_checked, lookup_by_metadata_with_client, match_edition_to_audible,
+    wants_audible_match, AudibleMatch, Enrichment, ScoredMatch, DEFAULT_ENRICH_MIN_CONFIDENCE,
 };
 pub use error::{EnrichError, Result};
 pub use match_score::{

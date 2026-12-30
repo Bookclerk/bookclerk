@@ -25,6 +25,7 @@ import type {
   ReadingStatus,
   PortalAuthMode,
   CliArgKind,
+  SignInFieldKind,
   WorkKind,
   ExpressionKind,
   MediaKind,
@@ -51,6 +52,8 @@ import type {
   NotificationAudience,
   NotificationAlertAction,
   NotifyDestinationKind,
+  NotifySendState,
+  NotifyReportKind,
   NotifyCheckOutcome,
   AiTask,
   AiTextRole,
@@ -86,6 +89,7 @@ export type {
   ReadingStatus,
   PortalAuthMode,
   CliArgKind,
+  SignInFieldKind,
   WorkKind,
   ExpressionKind,
   MediaKind,
@@ -112,6 +116,8 @@ export type {
   NotificationAudience,
   NotificationAlertAction,
   NotifyDestinationKind,
+  NotifySendState,
+  NotifyReportKind,
   NotifyCheckOutcome,
   AiTask,
   AiTextRole,
@@ -653,7 +659,8 @@ export interface Bindings {
   sockets?: Sockets | null;
   /**
    * `NOTIFY`: raises the notification types the plugin declares in
-   * `[[notifications.types]]`; null when it declares none.
+   * `[[notifications.types]]` and takes a notifier's delivery reports; null
+   * when it declares neither types nor `[notifier].delivery_reports`.
    * Null when the guest does not export this capability.
    */
   notify?: NotificationRaiser | null;
@@ -2584,9 +2591,9 @@ export interface Notifier {
 
 /**
  * `NOTIFY` binding: raises a notification type the plugin declared in
- * `[[notifications.types]]`. The host router applies the administrators'
- * routing and each patron's preferences; the raising plugin never learns
- * where the notification went.
+ * `[[notifications.types]]`, and takes a notifier's delivery reports. The
+ * host router applies the administrators' routing and each patron's
+ * preferences; the raising plugin never learns where the notification went.
  */
 export interface NotificationRaiser {
   /**
@@ -2596,6 +2603,16 @@ export interface NotificationRaiser {
    * @returns {@link NotifyRaiseReply}
    */
   raise(params: NotifyRaiseParams): Promise<NotifyRaiseReply>;
+  /**
+   * Report what became of messages this instance sent, as its service told
+   * it later (a signed webhook, a status poll). Only a notifier that declares
+   * `[notifier].delivery_reports` may call it, only for the kinds it lists,
+   * and only about its own instance's messages.
+   *
+   * @param params - Reports, oldest first.
+   * @returns {@link NotifyReportReply}
+   */
+  report(params: NotifyReportParams): Promise<NotifyReportReply>;
 }
 
 /**
@@ -2979,7 +2996,10 @@ export interface CatalogCapabilities {
   /**
    * True when `listWantedTitles` answers: the store keeps a list of titles
    * the account holder wants to read. The host asks only stores that
-   * declare it.
+   * declare it. When the store is matched by product id and also reads and
+   * writes `readingStatus`, that status says only whether a title is on the
+   * list: the host asks for it by `ReadPersonalStateParams.titles` to send
+   * the patron's wishes, and not for the titles the account holds.
    */
   wantedTitles: boolean;
   /**
@@ -3026,7 +3046,8 @@ export interface RatingScale {
 
 /**
  * One title the host asks a store about by its identifiers
- * (`PersonalMatch.identifiers`).
+ * (`PersonalMatch.identifiers`, or a wish on a store with
+ * `CatalogCapabilities.wantedTitles`).
  */
 export interface PersonalTitleRef {
   /**
@@ -3393,6 +3414,78 @@ export interface SignInResponse {
    * page, for hosts that do not know this field.
    */
   finished: boolean;
+  /**
+   * A form for the host to show in place of `headers` and `body`: empty, or
+   * one entry. Password managers refuse to fill a sandboxed page,
+   * so a guest that asks for a store's user name and password itself
+   * describes the form here and the library writes the page, outside the
+   * sandbox. A guest still sends the form as a page in `body`, for hosts
+   * that do not know this field. An answer whose form breaks a rule below is
+   * refused with `502`.
+   */
+  form: SignInForm[];
+}
+
+/**
+ * A sign-in form the host writes for the guest (`SignInResponse.form`).
+ * Every text is plain text of at most `maxSignInFormTextBytes`, never HTML.
+ */
+export interface SignInForm {
+  /**
+   * Where the form posts, as `application/x-www-form-urlencoded`: a path
+   * under `SignInOffer.path`.
+   */
+  action: string;
+  /**
+   * What the form asks for, shown above the fields.
+   * Omitted when absent (wire zero value).
+   */
+  note?: string;
+  /**
+   * What went wrong, shown first and announced to screen readers: the
+   * store's own error, for example.
+   * Omitted when absent (wire zero value).
+   */
+  error?: string;
+  /** The fields in order, 1 to `maxSignInFormFields`, each with its own name. */
+  fields: SignInField[];
+  /** Label of the button that sends the form. */
+  submitLabel: string;
+  /**
+   * Label of a second button that sends the form without checking that its
+   * fields are filled in, to sign in another way. It adds `other=1`.
+   * Omitted when absent (wire zero value).
+   */
+  otherLabel?: string;
+}
+
+/** One field of a `SignInForm`. */
+export interface SignInField {
+  /** Form field name: ASCII letters, digits and `_`, and not `other`. */
+  name: string;
+  /** Visible label. */
+  label: string;
+  /** What the field holds. */
+  kind: SignInFieldKind;
+  /**
+   * What the field starts with, or the chosen option's `value`. Must be
+   * empty for `password`.
+   * Omitted when absent (wire zero value).
+   */
+  value?: string;
+  /**
+   * The choices of a `choice` field, 1 to `maxSignInFieldOptions`; empty for
+   * every other kind.
+   */
+  options: SignInFieldOption[];
+}
+
+/** One choice of a `SignInField`. */
+export interface SignInFieldOption {
+  /** The value the form sends. */
+  value: string;
+  /** What the person reads. */
+  label: string;
 }
 
 /** Result union of `ContentSource.loginRequest`. */
@@ -5901,14 +5994,45 @@ export interface NotifySendParams {
   message: NotificationMessage;
   /** Where to send it. */
   destination: NotifyDestination;
+  /**
+   * Recipient keys this attempt is for: the ones an earlier `NotifySent`
+   * said were deferred or left unanswered. Empty sends to every recipient.
+   * A plugin that never answers recipients never gets any.
+   */
+  recipients: string[];
   /** How the library's messages look. */
   theme: MessageTheme;
+}
+
+/** What happened to one recipient of a message with several. */
+export interface NotifyRecipientResult {
+  /**
+   * The plugin's own stable key for the recipient, at most
+   * `maxNotifyRecipientKeyBytes` of printable ASCII without spaces. Never the
+   * address itself: it is stored in the delivery log.
+   */
+  recipient: string;
+  /**
+   * Masked name for administrators (`a***@example.com`); at most
+   * `maxNotificationTitleBytes`.
+   */
+  label: string;
+  /** How far this recipient's copy got. */
+  state: NotifySendState;
+  /**
+   * Short machine code of the answer (`550 5.1.1`), at most
+   * `maxNotifyCodeBytes` of letters, digits, spaces, `.`, `_` and `-`; never
+   * the service's own text.
+   * Omitted when absent (wire zero value).
+   */
+  code?: string;
 }
 
 /** Success payload of `Notifier.send`. */
 export interface NotifySent {
   /**
-   * The service's id for the delivered message, when it gives one.
+   * The service's id for the message, when it gives one. Delivery reports
+   * name the message by it or by `messageId`.
    * Omitted when absent (wire zero value).
    */
   providerId?: string;
@@ -5920,7 +6044,77 @@ export interface NotifySent {
    * Omitted when absent (wire zero value).
    */
   place?: string;
+  /**
+   * How far the message got. Ignored when `recipients` is not empty.
+   * `deferred` and `rejected` are not valid here.
+   */
+  state: NotifySendState;
+  /**
+   * The id the plugin itself gave the message (an email's `Message-ID`), the
+   * same on every attempt with one `notificationId`. It correlates copies and
+   * reports; it does not stop a service from delivering twice.
+   * Omitted when absent (wire zero value).
+   */
+  messageId?: string;
+  /**
+   * One entry per recipient tried, at most `maxNotifyRecipients`; empty when
+   * the destination is a single recipient the plugin does not name.
+   */
+  recipients: NotifyRecipientResult[];
 }
+
+/** One report about one message. */
+export interface NotifyDeliveryReport {
+  /**
+   * The service's id for this report, at most `maxNotificationFieldBytes`;
+   * the host applies each id once per instance.
+   */
+  eventId: string;
+  /** What happened. */
+  kind: NotifyReportKind;
+  /** The `providerId` or `messageId` the send answered. */
+  message: string;
+  /**
+   * The recipient key it is about; absent for the whole message.
+   * Omitted when absent (wire zero value).
+   */
+  recipient?: string;
+  /**
+   * Short machine code, as `NotifyRecipientResult.code`.
+   * Omitted when absent (wire zero value).
+   */
+  code?: string;
+  /**
+   * When the service says it happened, in Unix milliseconds; zero when it
+   * does not say. The host never stores a time in the future.
+   */
+  occurredAtMs: number;
+}
+
+/** Params of `NotificationRaiser.report`. */
+export interface NotifyReportParams {
+  /** 1 to `maxNotifyReports` reports. */
+  reports: NotifyDeliveryReport[];
+}
+
+/** Success payload of `NotificationRaiser.report`. */
+export interface NotifyReported {
+  /** Reports that changed the delivery log. */
+  recorded: number;
+  /** Reports that changed nothing: repeats, or older news than the log has. */
+  ignored: number;
+  /**
+   * `eventId`s that name no message this instance sent. A report can outrun
+   * the `send` it is about, so offer these again later (leave the webhook
+   * delivery unacknowledged) before giving up.
+   */
+  unmatched: string[];
+}
+
+/** Result union of `NotificationRaiser.report`. */
+export type NotifyReportReply =
+  | { kind: "ok"; value: NotifyReported } // The reports were read.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Result union of `Notifier.send`. */
 export type NotifySendReply =
@@ -7724,7 +7918,10 @@ export interface ReadPersonalStateParams {
   /**
    * For a store matched by identifiers (`PersonalMatch.identifiers`): the
    * titles in `productIds`, in the same order, with their identifiers.
-   * Empty for a store matched by product id.
+   * Empty for a store matched by product id, except when the host asks
+   * whether wished titles are on its want-to-read list
+   * (`CatalogCapabilities.wantedTitles`): the account holds none of them,
+   * so `productIds` then holds the host's keys and not the store's ids.
    */
   titles: PersonalTitleRef[];
 }
@@ -7836,7 +8033,7 @@ export interface PersonalStateEntry {
   readingDatesChangedAtUnixMs?: number;
   /**
    * The store's own reference for the title (for example its book id), for
-   * a store matched by identifiers: the host sends it back in
+   * a title asked for by its identifiers: the host sends it back in
    * `PersonalTitleRef.storeRef`. At most `maxPersonalStoreRefBytes`.
    * Omitted when absent (wire zero value).
    */
@@ -8153,6 +8350,12 @@ export interface LibraryEdition {
    * Omitted when absent (wire zero value).
    */
   isbn?: string;
+  /**
+   * The public `https` address of its cover, as the store or a metadata source
+   * gave it. It names no one, but whoever loads it is seen by that site.
+   * Omitted when absent (wire zero value).
+   */
+  coverUrl?: string;
 }
 
 /** A series, author or narrator. */
@@ -8444,6 +8647,14 @@ export interface FingerprintedCopy {
   store?: string;
   /** Its audio files in playing order, at most `maxFingerprintFiles`. */
   files: AudioFingerprint[];
+  /**
+   * Those of `identifiers` that are the product id of the edition at the
+   * store this copy came from (`store`); empty when `store` is absent or it
+   * numbers its products with ids of its own. The rest may be another
+   * store's, or come from a lookup that found them by the title, so only
+   * these say for certain what the audio is a copy of.
+   */
+  storeIdentifiers: Identifier[];
 }
 
 /** Success payload of `Library.fingerprints`. */

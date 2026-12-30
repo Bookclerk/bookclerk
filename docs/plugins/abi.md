@@ -929,7 +929,8 @@ are UTF-8 JSON, so any SDK reads what another stored. See the
   `Connection`, `Sec-WebSocket-*` and other hop-by-hop headers); control
   bytes in a header value; frames over 256 KiB
   (`maxSocketFrameBytes`); and close codes a peer may not send. Header
-  values may be credentials, so errors never repeat them.
+  values may be credentials, so errors never repeat them, and the host
+  registers the credential of an `Authorization` header for log redaction.
 - **Consent.** Declaring `[sockets]` adds the `sockets` binding token to
   the grant, and the target of every socket is checked against the
   network grant as any other connection is.
@@ -1688,7 +1689,7 @@ demo).
    any other URL.
 3. The host forwards every browser request under `path` to
    `loginRequest({ sessionId, method, target, headers, body })` and serves
-   the answer `{ status, headers, body, finished }`, in the manner of a
+   the answer `{ status, headers, body, finished, form }`, in the manner of a
    Workers `fetch` handler. Set `finished` on the answer that ends the
    browser's part: the host then drops its body and shows the library's own
    last page, which leads the person back to where they started. The request never carries the library's cookies,
@@ -1702,11 +1703,37 @@ demo).
    Only the person who started the sign-in is shown its pages. A form's
    answer page may reach the browser through a second request the guest
    does not see, so each `loginRequest` still arrives once.
+   To ask for the store's user name and password yourself, answer with one
+   [`form`](#sign-in-forms) instead of a page (`form` is an empty list
+   otherwise).
 4. The host calls `loginComplete({ sessionId })` at once; the guest
    resolves it when the browser flow has given it what it needs (an
    authorization code, say) and returns the account and credentials to
    seal. The host links the account and, unless `scanEnabled` is `false`,
    queues a [scan of it](../server/stores.md#the-first-scan). The path stops answering a minute after the login's time limit.
+
+##### Sign-in forms
+
+Password managers refuse to fill a sandboxed page, so a plugin that takes
+the store's user name and password describes the form and the library
+writes the page, outside the sandbox. `SignInResponse.form` holds at most
+one `SignInForm`:
+
+| Field | Meaning |
+| --- | --- |
+| `action` | Where the form posts (URL-encoded): a path under `signIn.path`. It arrives as a `loginRequest` |
+| `note`, `error` | What the form asks for, and what went wrong, in the store's own words when it said so |
+| `fields` | 1 to 16 fields, each `{ name, label, kind, value, options }`. `kind` is `username`, `password`, `choice` (with 1 to 64 `options`) or `hidden` |
+| `submitLabel` | The label of the button that sends the form |
+| `otherLabel` | A second button for another way to sign in. It sends the form unchecked, with `other=1` and without the `username` and `password` fields |
+
+Every text is plain text of at most 1,024 bytes, and the library escapes
+it. A `password` field may not carry a value, so ask again rather than
+hand a password back. A form that breaks a rule is refused with `502`. The
+library adds a line that asks for the store's account and not the
+Bookclerk password, and refuses a password that is one of its own before
+your `loginRequest` sees it. A `307` or `308` answer to the form is served
+as `303`.
 
 Calls run concurrently: `loginRequest` arrives while `loginComplete` is
 still waiting. The default in every SDK fails `loginRequest` with
@@ -2358,13 +2385,19 @@ patron edits or listens to a book (see
 A store that keeps a want-to-read list for the account holder sets
 `catalog.wantedTitles` and answers `listWantedTitles`. After each sync of
 the whole account the host reads the list and brings the linked patron's
-wishlist in step with it: new titles the library does not hold are wished
+wishlist in step with it (for an account that has never synced, also
+before its first scan): new titles the library does not hold are wished
 for, and a wish whose title left the list is cancelled (see
 [Want-to-read books on the wishlist](../server/stores.md#want-to-read-books-on-the-wishlist)).
 The patron's own wishes go the other way when the store also has
-`personalMatch = "identifiers"` and `readingStatus` in both `personalReads`
-and `personalWrites`: the host reads each title's status and writes
-`wantToRead`, or `none` to take one off the list. Report
+`readingStatus` in both `personalReads` and `personalWrites`: the host
+reads each title's status and writes `wantToRead`, or `none` to take one
+off the list. It asks for these titles in `titles`, by their identifiers,
+also on a store with `personalMatch = "products"` (such as Audible),
+because a wished title is not in the account's library; `productIds` then
+holds the host's own keys. On such a store the reading status says only
+whether a title is on the list, and the host never reads it as a shelf.
+Report
 `readingStatusChangedAtUnixMs`, which decides when both sides changed.
 Reading the list works without any `personalReads` or `personalWrites` field, under the
 same rules: one linked patron, and the account's sync switched on.
@@ -2732,8 +2765,8 @@ plugins under `crates/bookclerk-plugins/optional/` (`metadata-openlibrary`
 and `metadata-audnexus`).
 
 The host asks every deployed provider in turn: for Audible ASIN matching
-during scans, Discover title details, the acquire chapter overlay, and
-`bookclerk discover enrich-metadata`. Lookups and searches collect records
+and missing details after scans and uploads, Discover title details, the
+acquire chapter overlay, and `bookclerk discover enrich-metadata`. Lookups and searches collect records
 from every provider; `chapters` stops at the first layout with `found`
 set. A provider that fails is logged and skipped
 ([integrations](../server/integrations.md#open-library-audnexus-and-hardcover)).
@@ -2970,7 +3003,7 @@ The typed methods on `Notifier` and `NotifierEntrypoint` are:
 | Method | Notes |
 | --- | --- |
 | `health` | Liveness and readiness: can the service be reached with the current settings |
-| `send` | `({ message, destination })` → `{ providerId?, place? }`. Deliver one message; `providerId` is the service's id for it, when it gives one, and `place` is where it landed, as `service:kind:id` (`discord:channel:1234`). The library keeps the place so another plugin that posts there can tell what is already there; never put a secret or the address in it |
+| `send` | `({ message, destination, recipients })` → `{ providerId?, messageId?, place?, state?, recipients? }`. Send one message and say how far it got; see [What a send answers](#what-a-send-answers) |
 | `validateDestination` | `({ addressJson })` → `{ addressJson, label? }`. Check and normalise a personal address a patron entered; `label` is a short hint that is never a secret (`a***@example.com`). The default accepts the address as given |
 | `checkDeliverability` | `({ message })` → `{ checks, advice }`. Run the plugin's own deliverability checks on a sample (the host's `test` notification) and merge what they find. Only called when the manifest sets `deliverability_check`; the default answers `unsupported`. The host waits up to `DELIVERABILITY_CHECK_DEADLINE_MS` (two minutes) |
 
@@ -3004,6 +3037,38 @@ you lay messages out yourself, as inline styles, and send the logo inside the
 message. It is the same for every recipient. A `theme` with an empty
 `revision` means the host has none for you; use your own look. A notifier
 that sends plain text ignores it. See [Themes](themes.md).
+
+#### What a send answers
+
+`send` returns once the service took the message:
+
+- `providerId` is the service's id for it, and `messageId` the id the
+  plugin itself gave it (an email's `Message-ID`).
+  [Delivery reports](#delivery-reports) name a message by either. Derive
+  `messageId` from `message.notificationId` and the destination's
+  `destinationId`: a repeat of the same message then has the same id. Account
+  mail with a link gets a new link, and so new ids, on each attempt. The host keeps the ids of every
+  attempt, so a report may name any of them.
+- `place` is where it landed, as `service:kind:id` (`discord:channel:1234`),
+  when the service says. The library keeps it so another plugin that posts
+  there can tell what is already there. Never put a secret or the address in
+  it.
+- `state` says how far it got, `accepted` when left out. Answer `delivered`
+  only when the recipient's own service confirmed it (a chat API that
+  posted the message; never an SMTP server's `250`). Answer `ambiguous`
+  when the connection was lost after the whole message was handed over, so
+  that the host, not the plugin, decides whether a second copy is worth
+  it.
+- `recipients` is for a channel that sends to several addresses: one row
+  each, with a stable `recipient` key that is not the address, a masked
+  `label`, a `state` and an optional machine `code` (`550 5.1.1`). Rows may
+  also be `deferred` (tried again) or `rejected` (not). `state` is then
+  ignored. The next attempt's `recipients` parameter lists the keys to
+  send to; it is empty when everyone is due.
+
+A row with a bad key, a repeated recipient or one past
+`MAX_NOTIFY_RECIPIENTS` is dropped. An answer left with none of the rows it
+had counts as `ambiguous` for the whole message.
 
 How `send` fails decides what happens next:
 
@@ -3039,13 +3104,13 @@ The host checks both directions:
   one line at its cap (256 bytes for names and titles, 1 KiB otherwise), a
   report link is dropped unless it is a credential-free `https` URL,
   `skipped` advice is shown as `warning`, and at most 8 sources are kept.
-- A provider id that is empty, longer than 1 KiB or not one line is
-  dropped; the message still counts as delivered. An error's text is cut
+- A provider id or place that is empty, longer than 1 KiB or not one line is
+  dropped; the message still counts as accepted. An error's text is cut
   to one line of 512 bytes for the delivery log.
 
 ```ts
 export class Notifier extends NotifierEntrypoint<Env> {
-  async send({ message }: NotifySendParams): Promise<NotifySent> {
+  async send({ message }: NotifySendParams): Promise<NotifySendResult> {
     const res = await fetch(this.env.CONFIG.webhook_url, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -3066,7 +3131,9 @@ export class Notifier extends NotifierEntrypoint<Env> {
 
 The host gives `send` 30 seconds and `validateDestination` 6 seconds;
 a call that runs longer is dropped and answers `unavailable`, so a send
-is retried.
+is retried. Keep your own time limit under it: a notifier that has handed
+the message over and is still waiting for the answer should return
+`ambiguous` before the host drops the call, or the message may go out twice.
 
 The host calls `send` from one `notify_send` job per delivery and
 records the answer in the delivery log; see
@@ -3075,10 +3142,69 @@ records the answer in the delivery log; see
 For a complete notifier, see the first-party `webhook` plugin under
 `crates/bookclerk-plugins/optional/notifier-webhook`.
 
+### Delivery reports
+
+Some services say later what became of a message, usually by webhook. A
+notifier passes that on with `env.NOTIFY.report`. It needs:
+
+- `delivery_reports` under [`[notifier]`](manifest.md#notifier-notifiers),
+  naming the kinds it can report: `delivered`, `delayed`, `bounced` (for
+  good) and `complaint` (marked as spam). Declaring any gives it the
+  `NOTIFY` binding.
+- A way to hear from the service, such as a [webhook](#inbound-webhooks-webhooks)
+  row with `respond = true`: the host checks the signature, wakes the
+  plugin, and the plugin's status tells the service whether to try again.
+
+```ts
+async webhookRequest(request: IncomingWebhookRequest): Promise<Response> {
+  const events = readEvents(request.body); // the service's own format
+  if (!events) return new Response(null, { status: 400 });
+  const { unmatched } = await this.env.NOTIFY.report(
+    events.map((event) => ({
+      eventId: event.id,
+      kind: event.type === "hard_bounce" ? "bounced" : "delivered",
+      message: event.messageId,
+      code: event.status,
+      occurredAtMs: event.time,
+    })),
+  );
+  // It may name a message whose `send` is still being recorded.
+  return new Response(null, { status: unmatched.length > 0 ? 503 : 204 });
+}
+```
+
+- `eventId` is the service's id for the report. The host applies each id
+  once per instance, so a repeated or replayed request does nothing.
+- `message` is the `providerId` or `messageId` the send answered.
+- `recipient` names one row of a message to several, by its key. Without it
+  the report is about everyone the named attempt was handed over for: those
+  who got no answer are settled by it. Recipients the service put off, or
+  that only another attempt was for, are still tried again, and the log
+  shows the report with the recipients it is about. When attempts share an
+  id, it counts only for recipients of all of them, and is `ignored` when
+  there are none, so prefer a report that names its recipient.
+- `code` is a short machine code. Never pass the service's text on: it can
+  hold addresses.
+- `occurredAtMs` is stored as now when it is missing or in the future.
+
+`report` takes 1 to `MAX_NOTIFY_REPORTS` reports and answers `recorded`,
+`ignored` (repeats, or older news than the log has) and `unmatched`, the
+`eventId`s that name no message this instance sent. It never finds another
+instance's message. Reports may come in any order: `complaint` outranks
+`bounced`, which outranks `delivered`, which outranks `delayed`. A
+malformed report refuses the whole call with `invalid_params`, and an
+undeclared kind with `forbidden`; more than 60 calls a minute are
+`rate_limited`.
+
+The host decides what follows from a report, such as pausing a patron's
+address (see [Notifications](../server/notifications.md#retries-pausing-and-the-delivery-log)).
+Without reports the log says `accepted` and no page claims more. Python
+authors call `env.NOTIFY.report([...])` with the same keys.
+
 ### Raising notifications
 
 A plugin that declares [`[[notifications.types]]`](manifest.md#notificationstypes-notifications-a-plugin-raises)
-gets an `env.NOTIFY` binding with one method, `raise`, for the types an
+gets an `env.NOTIFY` binding whose `raise` takes the types an
 Administrator approved (`notify:<type>` on the consent request); with none
 approved there is no binding. The host routes
 each raise by the administrators' rules and each patron's preferences;
@@ -3322,7 +3448,8 @@ row of the same area approves its lookups too.
 one with its description as plain text, its editions, its series and people,
 and whether the library has it (`held`): it also knows books it does not
 have, such as one a patron wishes for. An episode answers its podcast.
-`books.names` lists the `series`, `author` or `narrator` names of the
+An edition has a `coverUrl` when its store gave a public `https` address for
+its cover; the image itself stays with the store. `books.names` lists the `series`, `author` or `narrator` names of the
 library's books, whose `id` a [follow](#what-patrons-do-envactivity) takes.
 Two people or two series can share a name.
 
@@ -3350,7 +3477,12 @@ a `patronId` filter is `forbidden`.
 audio file has a current [fingerprint](../server/media.md#audio-fingerprints).
 A copy names its edition with the edition's own identifiers, the `store` it
 was downloaded from (absent for an upload), and its `files` in playing
-order, each with an `algorithm`, a `digest`, a number of `hashes` and a
+order. `storeIdentifiers` are those of the identifiers that are the
+product id of the edition at the copy's own `store`, and are empty for a
+copy without a `store` or from a store that numbers its products with ids
+of its own; the others may be another store's or come from a lookup by the
+title.
+Each file has an `algorithm`, a `digest`, a number of `hashes` and a
 `durationMs`. It names no account, patron or path. A page can hold fewer
 copies than asked for while `cursor` says more follow.
 `fingerprints.get({ digest, offset })` reads one fingerprint's bytes, at

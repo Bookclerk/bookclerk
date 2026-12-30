@@ -178,6 +178,20 @@ MAX_NOTIFIER_ADDRESS_BYTES: int = 4096
 MAX_MESSAGE_THEME_LOGO_BYTES: int = 32768
 """Largest `MessageThemeLogo.png`, in bytes."""
 
+MAX_NOTIFY_RECIPIENTS: int = 50
+"""Most `NotifyRecipientResult`s one `Notifier.send` answers, and most
+recipient keys `NotifySendParams.recipients` names.
+"""
+
+MAX_NOTIFY_RECIPIENT_KEY_BYTES: int = 64
+"""Longest recipient key, in bytes."""
+
+MAX_NOTIFY_CODE_BYTES: int = 32
+"""Longest diagnostic code (`550 5.1.1`), in bytes."""
+
+MAX_NOTIFY_REPORTS: int = 100
+"""Most `NotifyDeliveryReport`s one `NotificationRaiser.report` takes."""
+
 MAX_DELIVERABILITY_CHECKS: int = 8
 """Most `NotifyDeliverabilityCheck`s one deliverability report lists."""
 
@@ -539,6 +553,17 @@ MAX_SIGN_IN_RESPONSE_BODY_BYTES: int = 8388608
 answer is refused with `502`.
 """
 
+MAX_SIGN_IN_FORM_FIELDS: int = 16
+"""Most fields on one `SignInForm`."""
+
+MAX_SIGN_IN_FIELD_OPTIONS: int = 64
+"""Most options on one `SignInField`."""
+
+MAX_SIGN_IN_FORM_TEXT_BYTES: int = 1024
+"""Longest text on one `SignInForm` (each label, message, name and value), in
+bytes.
+"""
+
 MAX_WEBHOOK_HEADERS: int = 16
 """Most request headers a `[[webhooks]]` row keeps; a delivery also carries
 `content-type`, so it holds at most one more.
@@ -805,6 +830,12 @@ CLI_ARG_KINDS: tuple[str, ...] = ("string", "bool", "int", "path")
 Ordinal-ordered ``CliArgKind`` wire names (index = Cap'n Proto ordinal).
 """
 
+SIGN_IN_FIELD_KINDS: tuple[str, ...] = ("username", "password", "choice", "hidden")
+"""What a `SignInField` holds.
+
+Ordinal-ordered ``SignInFieldKind`` wire names (index = Cap'n Proto ordinal).
+"""
+
 WORK_KINDS: tuple[str, ...] = ("unspecified", "book", "podcast")
 """What family of creative work a record describes (FRBR work). Every record
 names one: `unspecified` is refused by the host, so a guest that forgets
@@ -977,6 +1008,18 @@ NOTIFY_DESTINATION_KINDS: tuple[str, ...] = ("channel", "personal")
 """Kind of destination a `Notifier` sends to.
 
 Ordinal-ordered ``NotifyDestinationKind`` wire names (index = Cap'n Proto ordinal).
+"""
+
+NOTIFY_SEND_STATES: tuple[str, ...] = ("accepted", "delivered", "ambiguous", "deferred", "rejected")
+"""How far a message, or one recipient's copy, got when `send` returned.
+
+Ordinal-ordered ``NotifySendState`` wire names (index = Cap'n Proto ordinal).
+"""
+
+NOTIFY_REPORT_KINDS: tuple[str, ...] = ("delivered", "delayed", "bounced", "complaint")
+"""What a service reported about a message after it was accepted.
+
+Ordinal-ordered ``NotifyReportKind`` wire names (index = Cap'n Proto ordinal).
 """
 
 NOTIFY_CHECK_OUTCOMES: tuple[str, ...] = ("passed", "warning", "failed", "skipped")
@@ -1165,6 +1208,10 @@ __all__ = [
     "MAX_NOTIFICATION_FIELD_BYTES",
     "MAX_NOTIFIER_ADDRESS_BYTES",
     "MAX_MESSAGE_THEME_LOGO_BYTES",
+    "MAX_NOTIFY_RECIPIENTS",
+    "MAX_NOTIFY_RECIPIENT_KEY_BYTES",
+    "MAX_NOTIFY_CODE_BYTES",
+    "MAX_NOTIFY_REPORTS",
     "MAX_DELIVERABILITY_CHECKS",
     "MAX_DELIVERABILITY_ADVICE",
     "DELIVERABILITY_CHECK_DEADLINE_MS",
@@ -1255,6 +1302,9 @@ __all__ = [
     "MAX_SIGN_IN_HEADER_BYTES",
     "MAX_SIGN_IN_REQUEST_BODY_BYTES",
     "MAX_SIGN_IN_RESPONSE_BODY_BYTES",
+    "MAX_SIGN_IN_FORM_FIELDS",
+    "MAX_SIGN_IN_FIELD_OPTIONS",
+    "MAX_SIGN_IN_FORM_TEXT_BYTES",
     "MAX_WEBHOOK_HEADERS",
     "MAX_WEBHOOK_NAME_BYTES",
     "MAX_WEBHOOK_HEADER_VALUE_BYTES",
@@ -1319,6 +1369,7 @@ __all__ = [
     "READING_STATUSS",
     "PORTAL_AUTH_MODES",
     "CLI_ARG_KINDS",
+    "SIGN_IN_FIELD_KINDS",
     "WORK_KINDS",
     "EXPRESSION_KINDS",
     "MEDIA_KINDS",
@@ -1345,6 +1396,8 @@ __all__ = [
     "NOTIFICATION_AUDIENCES",
     "NOTIFICATION_ALERT_ACTIONS",
     "NOTIFY_DESTINATION_KINDS",
+    "NOTIFY_SEND_STATES",
+    "NOTIFY_REPORT_KINDS",
     "NOTIFY_CHECK_OUTCOMES",
     "AI_TASKS",
     "AI_TEXT_ROLES",

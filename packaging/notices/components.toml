@@ -126,6 +126,23 @@ copyright = "Copyright (c) hotchpotch"
 with = ["bookclerk-demo-seed"]
 texts = ["packaging/notices/texts/mit.txt"]
 
+# General text that kept bookclerk-a8m-1 steady in training. The model holds
+# none of it (docs/internals/embedding-training.md).
+[[component]]
+name = "Tatoeba (sentences that bookclerk-a8m-1 was trained with)"
+license = "Creative Commons Attribution 2.0 France (https://creativecommons.org/licenses/by/2.0/fr/)"
+url = "https://tatoeba.org/"
+copyright = "Sentences by the contributors to Tatoeba"
+with = ["bookclerk-demo-seed"]
+texts = ["packaging/notices/texts/tatoeba.txt", "packaging/notices/texts/cc-by-2.0-fr.txt"]
+
+[[component]]
+name = "Europarl (debates that bookclerk-a8m-1 was trained with)"
+license = "No copyright restrictions known to its publisher (https://www.statmt.org/europarl/)"
+url = "https://www.statmt.org/europarl/"
+with = ["bookclerk-demo-seed"]
+texts = ["packaging/notices/texts/europarl.txt"]
+
 # Code and certificates ported or copied into the tunnel plugins.
 [[component]]
 name = "cloudflared (its Origin CA root certificates)"

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AccountMailLog } from "@/components/DeliveryLog";
 import { Group, PageMessages, PickRow, Row } from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
 import { useLoad } from "@/lib/hooks";
@@ -82,7 +83,7 @@ export function AccountMailGroup() {
           if (next.tested_at && next.tested_at !== waitingPast) {
             done = true;
             setWaitingPast(undefined);
-            setNotice("The test arrived.");
+            setNotice("The mail service took the test. Check your inbox for it.");
           }
         } catch {
           // A failed read is retried on the next tick.
@@ -95,7 +96,7 @@ export function AccountMailGroup() {
       if (done || !mounted.current) return;
       done = true;
       setWaitingPast(undefined);
-      setNotice("The test has not arrived yet. Check the plugin, then try again.");
+      setNotice("The test has not been sent yet. Check the plugin, then try again.");
     }, TEST_POLL_LIMIT_MS);
     return () => {
       done = true;
@@ -125,7 +126,9 @@ export function AccountMailGroup() {
     setNotice(null);
     try {
       await sendAccountMailTest();
-      setNotice("Test sent to your address. This page shows when it arrives.");
+      setNotice(
+        "A test is on its way to your address. This page shows when the mail service takes it.",
+      );
       setWaitingPast(status?.tested_at ?? null);
     } catch (err) {
       setError(isApiError(err) ? err.message : "Could not send a test");
@@ -172,9 +175,9 @@ export function AccountMailGroup() {
             <span role="status">
               {status.ready ? "" : NOT_READY[status.not_ready ?? "not_configured"]}
               {testedAt
-                ? ` The last test arrived ${testedAt}.`
+                ? ` The mail service last took a test ${testedAt}.`
                 : chosen
-                  ? " No test has arrived yet."
+                  ? " No test has been sent yet."
                   : ""}
             </span>
           }
@@ -194,6 +197,15 @@ export function AccountMailGroup() {
             </Button>
           }
         />
+      ) : null}
+      {status && chosen ? (
+        <Row label="Sent mail" sub="What became of each message in the last 30 days">
+          <AccountMailLog
+            key={`${chosen}-${testedAt ?? ""}`}
+            status={status}
+            notifiers={notifiers}
+          />
+        </Row>
       ) : null}
     </Group>
   );

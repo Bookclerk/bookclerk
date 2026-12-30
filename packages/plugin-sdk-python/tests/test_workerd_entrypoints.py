@@ -301,9 +301,39 @@ class SignInFinishedTests(unittest.TestCase):
         from bookclerk_plugin_sdk import _wire
 
         for finished in (False, True):
-            answer = {"status": 200, "headers": [], "body": b"done", "finished": finished}
+            answer = {
+                "status": 200,
+                "headers": [],
+                "body": b"done",
+                "finished": finished,
+                "form": [],
+            }
             sent = _wire._encode_message(_wire._sign_in_response_codec, answer)
             self.assertEqual(_wire._decode_message(_wire._sign_in_response_codec, sent), answer)
+
+    def test_a_form_keeps_its_fields_on_the_wire(self) -> None:
+        from bookclerk_plugin_sdk import _wire
+
+        def field(name: str, kind: str, options: list[dict[str, str]]) -> dict[str, object]:
+            built: dict[str, object] = {"name": name, "label": name, "kind": kind}
+            if options:
+                built["value"] = options[0]["value"]
+            return {**built, "options": options}
+
+        form = {
+            "action": "/api/portal/sign-in/token/start",
+            "error": "Your password is incorrect",
+            "fields": [
+                field("region", "choice", [{"value": "us", "label": "US"}]),
+                field("email", "username", []),
+                field("password", "password", []),
+            ],
+            "submitLabel": "Sign in",
+            "otherLabel": "Another way",
+        }
+        answer = {"status": 200, "headers": [], "body": b"", "finished": False, "form": [form]}
+        sent = _wire._encode_message(_wire._sign_in_response_codec, answer)
+        self.assertEqual(_wire._decode_message(_wire._sign_in_response_codec, sent), answer)
 
 
 class EntityListingDefaultTests(unittest.IsolatedAsyncioTestCase):
@@ -1404,6 +1434,52 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             stub.calls[2],
             ("read", [{"after": "v1.start", "types": ["pinged"], "limit": 0}]),
         )
+
+    async def test_notify_report_forwards_reports_in_wire_shape(self) -> None:
+        """``env.NOTIFY.report`` fills the time in, drops blanks and refuses no reports."""
+        from bookclerk_plugin_sdk.workerd import NotifyBinding
+
+        calls: list[tuple[str, list]] = []
+
+        class _ReportStub:
+            async def settle(self, method: str, args: list) -> dict:
+                calls.append((method, args[0]))
+                return {"ok": {"recorded": 1, "ignored": 0, "unmatched": ["ev-2"]}}
+
+        notify = NotifyBinding(_ReportStub())
+        reported = await notify.report(
+            [
+                {"eventId": "ev-1", "kind": "bounced", "message": "m-1", "code": "5.1.1"},
+                {"eventId": "ev-2", "kind": "delivered", "message": "m-2", "recipient": ""},
+            ]
+        )
+        self.assertEqual(reported, {"recorded": 1, "ignored": 0, "unmatched": ["ev-2"]})
+        self.assertEqual(
+            calls,
+            [
+                (
+                    "report",
+                    [
+                        {
+                            "eventId": "ev-1",
+                            "kind": "bounced",
+                            "message": "m-1",
+                            "occurredAtMs": 0,
+                            "code": "5.1.1",
+                        },
+                        {
+                            "eventId": "ev-2",
+                            "kind": "delivered",
+                            "message": "m-2",
+                            "occurredAtMs": 0,
+                        },
+                    ],
+                )
+            ],
+        )
+        with self.assertRaises(PluginError) as refused:
+            await notify.report([])
+        self.assertEqual(refused.exception.code, "invalid_params")
 
     async def test_notify_binding_wraps_the_granted_stub(self) -> None:
         """``env.NOTIFY`` forwards raises in wire shape and refuses a raise without a type."""

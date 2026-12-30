@@ -10,7 +10,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use bookclerk_model_pack::{
-    revision, PackError, PackFile, SpeechArchitecture, SpeechManifest, MANIFEST_FILE,
+    revision, PackError, PackFile, SpeechArchitecture, SpeechManifest, TokenTable, MANIFEST_FILE,
     MAX_MANIFEST_BYTES,
 };
 use bookclerk_plugin_sdk::ai::speech_audio_ms;
@@ -18,6 +18,7 @@ use bookclerk_plugin_sdk::{AiModel, AiTask};
 
 use crate::features::{FeatureExtractor, SAMPLE_RATE_HZ};
 use crate::tdt::{EngineError, Transducer};
+use crate::whisper::{Whisper, WhisperError};
 use crate::words::{assemble, Transcript, WordsError};
 
 /// Why a model directory could not be listed, loaded or run.
@@ -51,6 +52,15 @@ pub enum ModelError {
     /// The model gave more text than a reply holds.
     #[error(transparent)]
     Words(#[from] WordsError),
+}
+
+impl From<WhisperError> for ModelError {
+    fn from(err: WhisperError) -> Self {
+        match err {
+            WhisperError::Engine(err) => Self::Engine(err),
+            WhisperError::Words(err) => Self::Words(err),
+        }
+    }
 }
 
 /// What [`inspect`] found in a model directory.
@@ -172,6 +182,22 @@ impl Listing {
     }
 }
 
+/// The graphs of a loaded model and what drives them.
+#[derive(Debug)]
+enum Engine {
+    /// A token-and-duration transducer.
+    Tdt {
+        /// Samples to features.
+        features: Box<FeatureExtractor>,
+        /// The graphs.
+        transducer: Box<Transducer>,
+        /// Milliseconds one encoder frame stands for.
+        ms_per_frame: u32,
+    },
+    /// A Whisper model.
+    Whisper(Box<Whisper>),
+}
+
 /// A model in memory, ready to transcribe.
 #[derive(Debug)]
 pub struct LoadedModel {
@@ -179,12 +205,18 @@ pub struct LoadedModel {
     revision: String,
     /// The checked description.
     manifest: SpeechManifest,
-    /// Samples to features.
-    features: FeatureExtractor,
     /// The graphs.
-    transducer: Transducer,
-    /// Milliseconds one encoder frame stands for.
-    ms_per_frame: u32,
+    engine: Engine,
+}
+
+/// A transcript and the language it is in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heard {
+    /// The text, its words and how sure the model was.
+    pub transcript: Transcript,
+    /// The language the model wrote in, when the model says: a tag the
+    /// model description lists.
+    pub language: Option<String>,
 }
 
 /// Loads a listed model.
@@ -206,28 +238,50 @@ pub fn load(listing: &Listing, threads: usize) -> Result<LoadedModel, ModelError
     if read_description(dir)? != listing.manifest_bytes {
         return Err(ModelError::Incomplete(MANIFEST_FILE.to_owned()));
     }
-    let (transducer, stride) = match &manifest.architecture {
-        SpeechArchitecture::Tdt { encoder, decoder } => (
-            Transducer::load(
+    let engine = match (&manifest.architecture, &manifest.features) {
+        (SpeechArchitecture::Tdt { encoder, decoder }, Some(features)) => {
+            let transducer = Transducer::load(
                 read_listed(dir, &encoder.model)?,
                 read_listed(dir, &decoder.model)?,
                 encoder,
                 decoder,
                 manifest.vocabulary.len(),
                 threads,
-            )?,
-            encoder.stride,
-        ),
+            )?;
+            // Samples per encoder frame, as milliseconds. Both factors are
+            // small (checked by the description's reader), so the product
+            // fits.
+            let samples = u64::from(encoder.stride).saturating_mul(u64::from(features.hop_samples));
+            let ms = samples.saturating_mul(1000) / u64::from(SAMPLE_RATE_HZ);
+            Engine::Tdt {
+                features: Box::new(FeatureExtractor::new(features)),
+                transducer: Box::new(transducer),
+                ms_per_frame: u32::try_from(ms).unwrap_or(u32::MAX),
+            }
+        }
+        // The description's reader refuses a transducer without features.
+        (SpeechArchitecture::Tdt { .. }, None) => {
+            return Err(ModelError::Incomplete(MANIFEST_FILE.to_owned()));
+        }
+        (SpeechArchitecture::Whisper(whisper), _) => {
+            let tokens = TokenTable::parse(
+                &read_listed(dir, &whisper.tokens)?,
+                usize::try_from(whisper.vocabulary).unwrap_or(usize::MAX),
+            )?;
+            Engine::Whisper(Box::new(Whisper::load(
+                whisper,
+                &manifest.languages,
+                read_listed(dir, &whisper.encoder)?,
+                read_listed(dir, &whisper.decoder)?,
+                read_listed(dir, &whisper.decoder_with_past)?,
+                tokens,
+                threads,
+            )?))
+        }
     };
-    // Samples per encoder frame, as milliseconds. Both factors are small
-    // (checked by the description's reader), so the product fits.
-    let samples = u64::from(stride).saturating_mul(u64::from(manifest.features.hop_samples));
-    let ms = samples.saturating_mul(1000) / u64::from(SAMPLE_RATE_HZ);
     Ok(LoadedModel {
         revision: listing.revision.clone(),
-        features: FeatureExtractor::new(&manifest.features),
-        transducer,
-        ms_per_frame: u32::try_from(ms).unwrap_or(u32::MAX),
+        engine,
         manifest: manifest.clone(),
     })
 }
@@ -250,39 +304,94 @@ impl LoadedModel {
             .any(|listed| listed.as_str().split('-').next() == Some(primary.as_str()))
     }
 
+    /// The tokens a text takes when it is passed to the model as a hint.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - The text.
+    ///
+    /// # Returns
+    ///
+    /// The token ids; `None` for a model that takes no hints.
+    #[must_use]
+    pub fn hint_tokens(&self, text: &str) -> Option<Vec<u32>> {
+        match &self.engine {
+            Engine::Tdt { .. } => None,
+            Engine::Whisper(whisper) => Some(whisper.vocabulary().encode(text, usize::MAX)),
+        }
+    }
+
     /// Transcribes one piece of audio.
     ///
     /// # Arguments
     ///
     /// * `samples` - One channel of 16-bit audio at 16 kHz, no longer than
     ///   the model listed.
+    /// * `language` - The language spoken, when known. A Whisper model
+    ///   writes in it and otherwise in the language it hears; a
+    ///   transducer writes what it hears either way.
+    /// * `hints` - Names and words the audio may hold. A Whisper model
+    ///   spells them as given; a transducer does not use them, as no way
+    ///   to pass them was measured to help (`docs/adr/transcripts.md`).
     ///
     /// # Returns
     ///
-    /// The transcript; empty for audio shorter than one feature frame or
-    /// without speech.
+    /// The transcript, empty for audio shorter than one feature frame or
+    /// without speech, and the language when the model says which it
+    /// wrote in.
     ///
     /// # Errors
     ///
     /// When a graph fails or the model gives more text than a reply holds.
-    pub fn transcribe(&self, samples: &[i16]) -> Result<Transcript, ModelError> {
+    pub fn transcribe(
+        &self,
+        samples: &[i16],
+        language: Option<&str>,
+        hints: &[String],
+    ) -> Result<Heard, ModelError> {
         let audio_ms = speech_audio_ms(samples.len().saturating_mul(2));
-        let features = self.features.extract(samples);
-        if features.frames == 0 {
-            return Ok(Transcript {
-                text: String::new(),
-                words: Vec::new(),
-                confidence: None,
-            });
+        match &self.engine {
+            Engine::Tdt {
+                features,
+                transducer,
+                ms_per_frame,
+            } => {
+                let features = features.extract(samples);
+                let transcript = if features.frames == 0 {
+                    Transcript {
+                        text: String::new(),
+                        words: Vec::new(),
+                        confidence: None,
+                    }
+                } else {
+                    let encoded = transducer.encode(&features)?;
+                    let tokens = transducer.decode(&encoded)?;
+                    assemble(
+                        &tokens,
+                        &self.manifest.vocabulary,
+                        *ms_per_frame,
+                        audio_ms,
+                        self.manifest.word_times,
+                    )?
+                };
+                Ok(Heard {
+                    transcript,
+                    language: None,
+                })
+            }
+            Engine::Whisper(whisper) => {
+                let (transcript, language) = whisper.transcribe(
+                    samples,
+                    language,
+                    hints,
+                    audio_ms,
+                    self.manifest.word_times,
+                )?;
+                Ok(Heard {
+                    transcript,
+                    language: language.map(|tag| tag.as_str().to_owned()),
+                })
+            }
         }
-        let encoded = self.transducer.encode(&features)?;
-        let tokens = self.transducer.decode(&encoded)?;
-        Ok(assemble(
-            &tokens,
-            &self.manifest.vocabulary,
-            self.ms_per_frame,
-            audio_ms,
-            self.manifest.word_times,
-        )?)
     }
 }

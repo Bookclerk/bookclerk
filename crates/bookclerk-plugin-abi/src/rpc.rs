@@ -3594,9 +3594,10 @@ impl notifier_capnp::Server for NotifierServer {
 }
 
 /// Host-side server for the [`NotificationRaiser`] handed to a guest on
-/// `Bindings.notify`. Every raise is checked
-/// ([`crate::notifications::check_raise_params`]) before the host's router
-/// sees it.
+/// `Bindings.notify`. Every raise and report is checked
+/// ([`crate::notifications::check_raise_params`],
+/// [`crate::notifications::check_report_params`]) before the host's router
+/// or delivery log sees it.
 struct NotificationRaiserServer {
     /// The host router entry every raise forwards to.
     inner: Arc<dyn NotificationRaiser>,
@@ -3614,6 +3615,19 @@ impl notification_raiser_capnp::Server for NotificationRaiserServer {
             Err(err) => Err(err.into()),
         };
         crate::generated::write_notify_raise_reply(results.get().init_result(), &outcome)
+    }
+
+    async fn report(
+        self: Rc<Self>,
+        params: notification_raiser_capnp::ReportParams,
+        mut results: notification_raiser_capnp::ReportResults,
+    ) -> capnp::Result<()> {
+        let params = crate::generated::read_notify_report_params(params.get()?.get_params()?)?;
+        let outcome = match crate::notifications::check_report_params(&params) {
+            Ok(()) => self.inner.report(params).await,
+            Err(err) => Err(err.into()),
+        };
+        crate::generated::write_notify_report_reply(results.get().init_result(), &outcome)
     }
 }
 
@@ -6320,6 +6334,15 @@ impl NotificationRaiser for NotificationRaiserClient {
             .map_err(from_capnp)?;
         let reply = req.send().promise.await.map_err(from_capnp)?;
         crate::generated::read_notify_raise_reply(reply_result!(reply)).map_err(from_capnp)?
+    }
+
+    async fn report(&self, params: crate::NotifyReportParams) -> Result<crate::NotifyReported> {
+        crate::notifications::check_report_params(&params)?;
+        let mut req = self.client.report_request();
+        crate::generated::write_notify_report_params(req.get().init_params(), &params)
+            .map_err(from_capnp)?;
+        let reply = req.send().promise.await.map_err(from_capnp)?;
+        crate::generated::read_notify_report_reply(reply_result!(reply)).map_err(from_capnp)?
     }
 }
 
@@ -9526,6 +9549,22 @@ mod tests {
                 }],
                 body: [params.method.as_bytes(), b" ", params.body.as_slice()].concat(),
                 finished: params.method == "POST",
+                form: vec![crate::SignInForm {
+                    action: params.target,
+                    error: Some("Wrong password".into()),
+                    fields: vec![crate::SignInField {
+                        name: "store".into(),
+                        label: "Store".into(),
+                        kind: crate::SignInFieldKind::Choice,
+                        value: Some("us".into()),
+                        options: vec![crate::SignInFieldOption {
+                            value: "us".into(),
+                            label: "United States".into(),
+                        }],
+                    }],
+                    submit_label: "Sign in".into(),
+                    ..crate::SignInForm::default()
+                }],
             })
         }
     }
@@ -9558,6 +9597,11 @@ mod tests {
                 assert_eq!(answer.headers[0].value, "/sign-in/abc/ap/next");
                 assert_eq!(answer.body, b"POST email=a");
                 assert!(answer.finished, "the sign-in is over");
+                let form = &answer.form[0];
+                assert_eq!(form.error.as_deref(), Some("Wrong password"));
+                assert_eq!(form.note, None);
+                assert_eq!(form.fields[0].kind, crate::SignInFieldKind::Choice);
+                assert_eq!(form.fields[0].options[0].label, "United States");
 
                 let err = client
                     .login_request(SignInRequest {
@@ -11751,6 +11795,17 @@ mod tests {
             Ok(crate::NotifySent {
                 provider_id: Some(format!("sent:{}", params.message.title)),
                 place: Some("chat:room:1".into()),
+                state: crate::NotifySendState::Delivered,
+                message_id: Some("<n_1@example.com>".into()),
+                recipients: params
+                    .recipients
+                    .into_iter()
+                    .map(|recipient| crate::NotifyRecipientResult {
+                        recipient,
+                        state: crate::NotifySendState::Rejected,
+                        ..crate::NotifyRecipientResult::default()
+                    })
+                    .collect(),
             })
         }
 
@@ -11785,6 +11840,7 @@ mod tests {
                 address_json: String::new(),
             },
             theme: crate::MessageTheme::default(),
+            recipients: Vec::new(),
         }
     }
 
@@ -11797,6 +11853,22 @@ mod tests {
         let sent = client.send(notify_params("d_1")).await.expect("send");
         assert_eq!(sent.provider_id.as_deref(), Some("sent:Job failed"));
         assert_eq!(sent.place.as_deref(), Some("chat:room:1"));
+        assert_eq!(sent.state, crate::NotifySendState::Delivered);
+        assert_eq!(sent.message_id.as_deref(), Some("<n_1@example.com>"));
+        assert!(sent.recipients.is_empty());
+        let mut some = notify_params("d_1");
+        some.recipients = vec!["k1".into()];
+        let sent = client.send(some.clone()).await.expect("send to one");
+        assert_eq!(sent.recipients.len(), 1);
+        assert_eq!(sent.recipients[0].recipient, "k1");
+        assert_eq!(
+            sent.recipients[0].state,
+            crate::NotifySendState::Rejected,
+            "a recipient's state survives the wire"
+        );
+        some.recipients.push("k1".into());
+        let err = client.send(some).await.expect_err("one recipient twice");
+        assert_eq!(err.code, crate::PluginErrorCode::InvalidParams);
         let err = client
             .send(notify_params("limited"))
             .await
@@ -11864,6 +11936,93 @@ mod tests {
                 notification_id: format!("n:{}", params.notification_type),
             })
         }
+
+        async fn report(&self, params: crate::NotifyReportParams) -> Result<crate::NotifyReported> {
+            Ok(crate::NotifyReported {
+                recorded: 1,
+                ignored: 0,
+                unmatched: params
+                    .reports
+                    .into_iter()
+                    .skip(1)
+                    .map(|report| report.event_id)
+                    .collect(),
+            })
+        }
+    }
+
+    /// One delivery report about message `m_1`.
+    fn report(event_id: &str) -> crate::NotifyDeliveryReport {
+        crate::NotifyDeliveryReport {
+            event_id: event_id.into(),
+            message: "m_1".into(),
+            ..crate::NotifyDeliveryReport::default()
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn reports_are_checked_on_both_sides() {
+        let server = || {
+            capnp_rpc::new_client(NotificationRaiserServer {
+                inner: Arc::new(CountingRaiser(std::sync::atomic::AtomicUsize::new(0))),
+            })
+        };
+        let client = NotificationRaiserClient::new(server());
+        let reported = client
+            .report(crate::NotifyReportParams {
+                reports: vec![report("e_1"), report("e_2")],
+            })
+            .await
+            .expect("report");
+        assert_eq!(reported.recorded, 1);
+        assert_eq!(reported.unmatched, ["e_2"]);
+        let err = client
+            .report(crate::NotifyReportParams::default())
+            .await
+            .expect_err("no report");
+        assert_eq!(err.code, crate::PluginErrorCode::InvalidParams);
+
+        // A guest that skips the client check still meets the server's.
+        let raw: notification_raiser_capnp::Client = server();
+        let mut req = raw.report_request();
+        crate::generated::write_notify_report_params(
+            req.get().init_params(),
+            &crate::NotifyReportParams {
+                reports: vec![report("two\nlines")],
+            },
+        )
+        .expect("write");
+        let reply = req.send().promise.await.expect("reply");
+        let outcome = crate::generated::read_notify_report_reply(
+            reply.get().expect("get").get_result().expect("result"),
+        )
+        .expect("read");
+        assert_eq!(
+            outcome.expect_err("bad event id").code,
+            crate::PluginErrorCode::InvalidParams
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_raiser_takes_no_reports_by_default() {
+        struct Bare;
+        #[async_trait::async_trait(?Send)]
+        impl NotificationRaiser for Bare {
+            async fn raise(&self, _: crate::NotifyRaiseParams) -> Result<crate::NotifyRaised> {
+                Ok(crate::NotifyRaised::default())
+            }
+        }
+        let client =
+            NotificationRaiserClient::new(capnp_rpc::new_client(NotificationRaiserServer {
+                inner: Arc::new(Bare),
+            }));
+        let err = client
+            .report(crate::NotifyReportParams {
+                reports: vec![report("e_1")],
+            })
+            .await
+            .expect_err("unsupported");
+        assert_eq!(err.code, crate::PluginErrorCode::Unsupported);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -11937,7 +12096,7 @@ mod tests {
                 .await?;
             Ok(crate::NotifySent {
                 provider_id: Some(raised.notification_id),
-                place: None,
+                ..crate::NotifySent::default()
             })
         }
     }

@@ -1017,6 +1017,12 @@ pub struct NotifierManifest {
     /// instance's settings offer the operator a deliverability check.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deliverability_check: bool,
+    /// What the plugin can report about a message after its service accepted
+    /// it, through `NOTIFY.report`. Empty for a service that says nothing
+    /// more (plain SMTP), so its messages stay "accepted", never
+    /// "delivered".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivery_reports: Vec<bookclerk_plugin_abi::NotifyReportKind>,
     /// Body formats the plugin renders; must include `text`.
     #[serde(default = "default_notifier_formats")]
     pub formats: Vec<NotifierFormat>,
@@ -1649,7 +1655,8 @@ pub const DEFAULT_OAUTH_BINDING: &str = "OAUTH";
 /// Default `binding` for `[sockets]`.
 pub const DEFAULT_SOCKETS_BINDING: &str = "SOCKETS";
 
-/// The `NOTIFY` binding a plugin with `[[notifications.types]]` receives;
+/// The `NOTIFY` binding a plugin with `[[notifications.types]]`, or a
+/// notifier with `delivery_reports`, receives;
 /// its name is fixed, so no other binding may take it.
 pub const NOTIFY_BINDING: &str = "NOTIFY";
 
@@ -3657,6 +3664,13 @@ impl PluginManifest {
                 "plugin.toml: `[notifier].formats` must include `text`",
             ));
         }
+        for (i, kind) in table.delivery_reports.iter().enumerate() {
+            if table.delivery_reports[..i].contains(kind) {
+                return Err(Error::message(
+                    "plugin.toml: `[notifier].delivery_reports` names a kind twice",
+                ));
+            }
+        }
         let personal = table.sends_to(NotifierDestination::Personal);
         if personal && table.address_fields.is_empty() {
             return Err(Error::message(
@@ -4531,6 +4545,12 @@ impl PluginManifest {
             }
             if !self.notifications.types.is_empty() {
                 named.push(("notifications", NOTIFY_BINDING, 0));
+            } else if self
+                .notifier
+                .as_ref()
+                .is_some_and(|n| !n.delivery_reports.is_empty())
+            {
+                named.push(("notifier.delivery_reports", NOTIFY_BINDING, 0));
             }
             if !self.ai.calls.is_empty() {
                 named.push(("ai", AI_BINDING, 0));

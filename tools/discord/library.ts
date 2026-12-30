@@ -45,6 +45,12 @@ export const MAX_SOCKETS = 8;
 /** Most notices kept for a library that is offline. */
 export const MAX_NOTICES = 200;
 
+/** Most finished posts remembered, so that none is posted twice. */
+export const MAX_POSTED = 100;
+
+/** Storage key of the hashes of the last posts. */
+const POSTED = "posted";
+
 /** Storage key of the library's id. */
 const ID = "id";
 
@@ -381,6 +387,13 @@ export class LibrarySocket extends DurableObject<Env> {
   ): Promise<RequestRefusal | undefined> {
     const token = this.env.DISCORD_BOT_TOKEN;
     if (token === undefined || token === "") return "later";
+    // A library that missed our answer sends the post again, perhaps long
+    // after Discord forgot the nonce that would have stopped a repeat.
+    const posted = async (): Promise<readonly string[]> =>
+      (await this.ctx.storage.get<readonly string[]>(POSTED)) ?? [];
+    // A hash, so nothing here names a server after it was unpaired.
+    const nonce = (await sha256(`${id}.${frame.guild}.${frame.id}`)).slice(0, 25);
+    if ((await posted()).includes(nonce)) return undefined;
     if (!(await allowed(this.env.LIMIT_POSTS, id))) return "later";
     const routing = this.#routing();
     const pairing = await routing.pairing(frame.guild);
@@ -388,7 +401,6 @@ export class LibrarySocket extends DurableObject<Env> {
     // Discord counts refused calls against the whole bot, so one library's
     // broken channel is not tried again at once.
     if (pairing.blockedUntil > Date.now()) return "forbidden";
-    const nonce = (await sha256(`${id}.${frame.guild}.${frame.id}`)).slice(0, 25);
     const outcome = await postMessage(
       token,
       pairing.channel,
@@ -397,6 +409,8 @@ export class LibrarySocket extends DurableObject<Env> {
     );
     switch (outcome) {
       case "ok":
+        // Read again: other posts of the round may have ended meanwhile.
+        await this.ctx.storage.put(POSTED, [...(await posted()), nonce].slice(-MAX_POSTED));
         return undefined;
       case "gone":
         await routing.dropPairing(frame.guild, id, pairing.channel);

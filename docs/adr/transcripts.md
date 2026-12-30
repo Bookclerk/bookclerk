@@ -2,13 +2,13 @@
 
 - **Status:** Accepted; the `speechToText` task, the words of a
   transcript in the Library's search ([Words](#words)), the `transcriber`
-  plugin with its Parakeet pack
+  plugin with its Parakeet and Whisper packs
   ([Speech model packs](../internals/speech-model-packs.md)) and the
   `transcribe` job ([Transcripts](../server/media.md#transcripts)), which
   also makes the transcript's vectors, and captions and ebooks
   ([Captions and an ebook](../server/playback.md#captions-and-an-ebook))
-  are built; the Whisper pack, the GPU path, the read-along ebook and
-  sending vectors to the catalog are not yet
+  are built; the GPU path, the read-along ebook and sending vectors to
+  the catalog are not yet
 - **Date:** 2026-12-25
 - **Related:** [Models run in plugins](ai-models.md), which this adds a
   task to, [The embedder in Rust](rust-embedder.md),
@@ -121,8 +121,8 @@ A GPU is not required. The CPU is the platform every library has, so the
 GPU, the plugin will prefer it, through a Rust GPU runtime (`burn`). A
 model is still one pack: the plugin expands the 8-bit weights to full
 precision as it loads them for the GPU. How a jailed guest is given a GPU
-is its own decision, with its own record, because it widens what the
-guest can reach.
+is its own decision, with [its own record](plugin-gpu-access.md), because
+it widens what the guest can reach.
 
 ### The host transcribes in a background job
 

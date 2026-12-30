@@ -20,18 +20,18 @@ use crate::generated::{
     MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered,
     MetadataLookupParams, MetadataPassages, MetadataPassagesParams, MetadataPerson,
     MetadataPersonParams, MetadataRecord, MetadataSearchParams, NamePage, NameQuery,
-    NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent, NotifyValidateParams,
-    NotifyValidated, ObservabilityBatch, ObservabilityHotReply, ObservabilityHotRequest,
-    ObservabilityOutcome, ObservabilityQuery, ObservabilityRows, OriginHeader, PatronLinkParams,
-    PatronLinkUrl, PatronListParams, PatronPage, PluginEvent, ProvisionRequest, Provisioned,
-    PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams,
-    QualityOffersParams, QualityOffersResult, ReadFeedParams, ReadPersonalStateParams,
-    ReadPersonalStateResult, RedeemCodeParams, RefreshCredentialsParams, RefreshCredentialsResult,
-    RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams, ShelfList,
-    ShelfQuery, SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest, SocketFrame,
-    SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount, StoreBookPage,
-    StoreSearch, WantedTitles, WebhookAckRequest, WebhookDelivered, WebhookPullPage,
-    WebhookPullRequest, WebhookRequest, WebhookResponse, WritePersonalStateParams,
+    NotifyRaiseParams, NotifyRaised, NotifyReportParams, NotifyReported, NotifySendParams,
+    NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
+    ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
+    OriginHeader, PatronLinkParams, PatronLinkUrl, PatronListParams, PatronPage, PluginEvent,
+    ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
+    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, ReadFeedParams,
+    ReadPersonalStateParams, ReadPersonalStateResult, RedeemCodeParams, RefreshCredentialsParams,
+    RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
+    SearchCatalogParams, ShelfList, ShelfQuery, SignInRequest, SignInResponse, SocketClosed,
+    SocketConnectRequest, SocketFrame, SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk,
+    SourceAccount, StoreBookPage, StoreSearch, WantedTitles, WebhookAckRequest, WebhookDelivered,
+    WebhookPullPage, WebhookPullRequest, WebhookRequest, WebhookResponse, WritePersonalStateParams,
     WritePersonalStateResult,
 };
 use crate::rpc_types::{
@@ -381,7 +381,8 @@ pub trait EventPublisher {
 }
 
 /// `NOTIFY` binding: raises the notification types the plugin declares in
-/// `[[notifications.types]]` ([`Bindings::notify`]).
+/// `[[notifications.types]]` and takes a notifier's delivery reports
+/// ([`Bindings::notify`]).
 ///
 /// The host router applies the administrators' routing rules and each
 /// patron's preferences; the raising plugin never learns where the
@@ -393,6 +394,23 @@ pub trait NotificationRaiser {
     /// names a patron inside the invocation's account scope. Raises are
     /// rate-limited per instance (`rate_limited`).
     async fn raise(&self, params: NotifyRaiseParams) -> Result<NotifyRaised>;
+
+    /// Reports what became of messages this instance sent, as its service
+    /// told it later (a signed webhook, a status poll). Only a notifier
+    /// that lists the kind in `[notifier].delivery_reports` may call it
+    /// (`forbidden`), and only its own instance's messages match; the rest
+    /// come back in [`NotifyReported::unmatched`]. Rate-limited per
+    /// instance.
+    ///
+    /// # Errors
+    ///
+    /// The default refuses with `unsupported`.
+    async fn report(&self, params: NotifyReportParams) -> Result<NotifyReported> {
+        let _ = params;
+        Err(PluginError::unsupported(
+            "this NOTIFY binding takes no delivery reports",
+        ))
+    }
 }
 
 /// `AI` binding: runs a model served by a deployed model plugin

@@ -4,6 +4,7 @@
   "models": {
     "bookclerk-a8m-1": {
       "license": "MIT",
+      "summary": "Bookclerk's own embedding model: finds books that are alike by what they are about, for Discover and search. Trained on book descriptions, and runs on any computer without a graphics card. Bookclerk downloads it by itself, so there is nothing to install by hand.",
       "graph": {
         "registry": "ghcr.io/bookclerk/models/bookclerk-a8m-1-weights",
         "path": "model.onnx",
@@ -31,12 +32,13 @@
       ],
       "pack": {
         "model_json_sha256": "d5f850b0b61f726df73dba91dd43e4fed1981f055a3732c76fc2fc934e1afba1",
-        "manifest_sha256": "0935665966b0516d6a35efa64887ad2a9da933ad0bd4ccafdf42b83332697c5b"
+        "manifest_sha256": "005588266c05044a83ce62db54d065e0f146ff7cd79e783274c2115323872d26"
       }
     },
     "parakeet-tdt-v3": {
       "kind": "speech",
       "license": "CC-BY-4.0",
+      "summary": "NVIDIA's Parakeet speech model, packed for Bookclerk's optional transcriber plugin. Writes transcripts of audiobooks in 25 European languages, with a time for every word. Bookclerk downloads it once the plugin is installed.",
       "encoder": {
         "repository": "istupakov/parakeet-tdt-0.6b-v3-onnx",
         "revision": "14bad591109f9512ad41f964d38c55b3c5d4a67e",
@@ -152,7 +154,107 @@
       },
       "pack": {
         "model_json_sha256": "94c3e4333cd9619dcba841e07b59a87b14d243962d264801d281531e8018daa7",
-        "manifest_sha256": "9a27ed06a25097150aa33af0520826997babd570e4406edf696b1cc05ad565a7"
+        "manifest_sha256": "5e57fa6a42e0b26a2d5005915ceaba32883237e97621f694c49796a1d6af07c4"
+      }
+    },
+    "whisper-large-v3-turbo": {
+      "kind": "speech",
+      "architecture": "whisper",
+      "license": "MIT",
+      "summary": "OpenAI's Whisper large-v3-turbo speech model, packed for Bookclerk's optional transcriber plugin. Writes transcripts of audiobooks in about 100 languages, with a time for every word. Bookclerk downloads it when it is chosen in the plugin's settings.",
+      "encoder": {
+        "repository": "onnx-community/whisper-large-v3-turbo",
+        "revision": "360ebcde2559d60bb474678be3c1de9ef347d01a",
+        "path": "onnx/encoder_model.onnx",
+        "bytes": 439254,
+        "sha256": "67241dccb6b4023e3e56b87e89a44077577f84c4f6fe3f629e3447dd27eabb59"
+      },
+      "encoder_data": {
+        "repository": "onnx-community/whisper-large-v3-turbo",
+        "revision": "360ebcde2559d60bb474678be3c1de9ef347d01a",
+        "path": "onnx/encoder_model.onnx_data",
+        "bytes": 2547875840,
+        "sha256": "c87f74d17ea85478cd563a614215868eff35a8a7ec4ff692d1edd49413f56f86"
+      },
+      "decoder": {
+        "repository": "onnx-community/whisper-large-v3-turbo",
+        "revision": "360ebcde2559d60bb474678be3c1de9ef347d01a",
+        "path": "onnx/decoder_model.onnx",
+        "bytes": 687820062,
+        "sha256": "31aeaa936531239cc9d65b78cd603715f6462ffb404a4820d9da3935e340d053"
+      },
+      "decoder_with_past": {
+        "repository": "onnx-community/whisper-large-v3-turbo",
+        "revision": "360ebcde2559d60bb474678be3c1de9ef347d01a",
+        "path": "onnx/decoder_with_past_model.onnx",
+        "bytes": 635362163,
+        "sha256": "16972348eb181304f80a5af5d9b40ca894ed016888162fbdf65a2ccd7f3bc0f5"
+      },
+      "tokenizer": {
+        "repository": "onnx-community/whisper-large-v3-turbo",
+        "revision": "360ebcde2559d60bb474678be3c1de9ef347d01a",
+        "path": "tokenizer.json",
+        "bytes": 2480617,
+        "sha256": "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca"
+      },
+      "generation_config": {
+        "repository": "onnx-community/whisper-large-v3-turbo",
+        "revision": "360ebcde2559d60bb474678be3c1de9ef347d01a",
+        "path": "generation_config.json",
+        "bytes": 3897,
+        "sha256": "16f95291d2f47c944d3c2b19390bba7965666555c1ea2a0bdc850d1fab45612f"
+      },
+      "recordings": [
+        {
+          "repository": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+          "revision": "1b9656b62082e659d631466eedad15e7fa75b2e0",
+          "path": "test_wavs/de.wav",
+          "bytes": 121388,
+          "sha256": "36d3c4845b9808a1656a2a2e92d884590e2db94389e6fe559643291ae0cd3710"
+        },
+        {
+          "repository": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+          "revision": "1b9656b62082e659d631466eedad15e7fa75b2e0",
+          "path": "test_wavs/en.wav",
+          "bytes": 184608,
+          "sha256": "148b936b43ce7c546a866e64da059f0458aee2d65e617f16e9d94f06e8d99ed6"
+        },
+        {
+          "repository": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+          "revision": "1b9656b62082e659d631466eedad15e7fa75b2e0",
+          "path": "test_wavs/es.wav",
+          "bytes": 235052,
+          "sha256": "49fd2cfa4b62db7068143c582b35de9d31ec2733495ece3611105131d21de06c"
+        },
+        {
+          "repository": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+          "revision": "1b9656b62082e659d631466eedad15e7fa75b2e0",
+          "path": "test_wavs/fr.wav",
+          "bytes": 219180,
+          "sha256": "b59be4349b92d344fb903677165eaf4694025d1ab119c608726ecbcb3164b528"
+        }
+      ],
+      "max_audio_ms": 30000,
+      "word_times": true,
+      "shape": {
+        "mel_bins": 128,
+        "width": 1280,
+        "layers": 4,
+        "decoder_heads": 20,
+        "max_tokens": 448
+      },
+      "alignment_heads": [
+        [2, 4],
+        [2, 11],
+        [3, 3],
+        [3, 6],
+        [3, 11],
+        [3, 14]
+      ],
+      "hints": ["John F. Kennedy", "Charles de Gaulle", "Wurst"],
+      "pack": {
+        "model_json_sha256": "680f0bfa1fc3199298767aa547164628cbd7e8f55c815226ec80bf208dbaefcc",
+        "manifest_sha256": "6cb51f5f85d8f7d6b8abc5a22d95177bb1be6634c91c901b975d25d8bab84414"
       }
     }
   }

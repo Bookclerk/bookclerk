@@ -432,7 +432,7 @@ fn secret_patterns() -> &'static [Regex] {
             r"(?i)(aws_secret_access_key\s*[=:]\s*)\S+",
             r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b",
             r"\bgithub_pat_[A-Za-z0-9_]{20,}\b",
-            r"(?i)([?&](?:password|passwd|token|access_token|refresh_token|api_key|key|secret|code|code_verifier)=)[^&\s]+",
+            r"(?i)([?&](?:password|passwd|token|ticket|access_token|refresh_token|api_key|key|secret|code|code_verifier)=)[^&\s]+",
             r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
             r"(?i)(otp|totp|mfa)([=: ])\S+",
         ];
@@ -635,6 +635,19 @@ mod tests {
     }
 
     #[test]
+    fn a_form_encoded_secret_is_also_redacted() {
+        let _lock = secrets_registry_test_lock();
+        clear_registered_secrets();
+        register_secret("p@ss w*rd~leak");
+        register_secret("p@ssw*rd~leak");
+        for encoded in ["p%40ss+w*rd%7Eleak", "p%40ssw*rd%7Eleak"] {
+            let out = redact_str(&format!("refused {encoded}"));
+            assert!(!out.contains(encoded), "{out}");
+        }
+        clear_registered_secrets();
+    }
+
+    #[test]
     fn contains_registered_secret_detects_leaks() {
         let _lock = secrets_registry_test_lock();
         clear_registered_secrets();
@@ -703,6 +716,20 @@ mod tests {
             redact_str("POST /unsubscribe/{token}"),
             "POST /unsubscribe/{token}"
         );
+    }
+
+    #[test]
+    fn redacts_account_mail_links() {
+        let token = "5f1c9a2e-7b3d-4e6f-8a90-1b2c3d4e5f60";
+        for link in [
+            format!("https://library.example/invite?ticket={token}"),
+            format!("https://library.example/reset-password?token={token}"),
+            format!("https://library.example/verify-email?token={token}"),
+        ] {
+            let out = redact_str(&format!("rejected {link} as spam"));
+            assert!(!out.contains(token), "{out}");
+            assert!(out.ends_with(" as spam"), "{out}");
+        }
     }
 
     #[test]

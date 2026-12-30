@@ -9,11 +9,20 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { readOutcome } from "./discord.ts";
-import { MAX_AUTHORS, MAX_BOOKS, MAX_FRAME, MAX_TEXT, parseFrame } from "./frames.ts";
+import {
+  MAX_AUTHORS,
+  MAX_BOOKS,
+  MAX_FRAME,
+  MAX_TEXT,
+  parseFrame,
+  COVER_HOSTS,
+  MAX_COVER,
+} from "./frames.ts";
 import { CODE_LENGTH, normalizeCode, parseInteraction } from "./interactions.ts";
 import { MAX_LIBRARY_NAME, parseCredential, parseRegistration } from "./library-key.ts";
 import { addedMessage, booksMessage, MAX_CONTENT, plain } from "./render.ts";
 import { isFromDiscord, MAX_SKEW_SECONDS } from "./signature.ts";
+import { parseApplication } from "./scripts/setup.ts";
 import { PUBLIC_KEY, sign } from "./test-support/bot.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
@@ -240,7 +249,13 @@ describe("interaction", () => {
     // Bits 3 and 5, by division instead of a mask.
     const bits = BigInt(permissions);
     const canManage = (bits / 8n) % 2n === 1n || (bits / 32n) % 2n === 1n;
-    return { ...from, server: { guild, channel, canManage } };
+    const own = at(json, "app_permissions");
+    let canPost = false;
+    if (typeof own === "string" && own.length >= 1 && own.length <= 30 && !/[^0-9]/.test(own)) {
+      const has = (bit: bigint): boolean => (BigInt(own) / bit) % 2n === 1n;
+      canPost = has(8n) || (has(1024n) && has(2048n) && has(16384n));
+    }
+    return { ...from, server: { guild, channel, canManage, canPost } };
   }
 
   it("reads exactly who did what and where", () => {
@@ -250,6 +265,8 @@ describe("interaction", () => {
       '"guild_id":null,',
       '"global_name":"",',
       '"permissions":"8",',
+      '"app_permissions":"8",',
+      '"app_permissions":"3072",',
       '"name":"search",',
       "cancel",
       "pair:",
@@ -322,9 +339,46 @@ describe("frame", () => {
       if (!shown(title) || !Array.isArray(authors) || authors.length > MAX_AUTHORS)
         return undefined;
       if (authors.some((author) => !shown(author))) return undefined;
-      out.push({ title, authors });
+      const narrators = at(book, "narrators");
+      const series = at(book, "series");
+      const minutes = at(book, "minutes");
+      const cover = at(book, "cover");
+      const readers = Array.isArray(narrators) && narrators.length > 0 && narrators.length <= 5;
+      out.push({
+        title,
+        authors,
+        ...(readers && narrators.every(shown) ? { narrators } : {}),
+        ...(shown(series) ? { series } : {}),
+        ...(typeof minutes === "number" &&
+        /^[1-9][0-9]{0,5}$/.test(String(minutes)) &&
+        minutes <= 100000
+          ? { minutes }
+          : {}),
+        ...(coverOracle(cover) ? { cover } : {}),
+      });
     }
     return { books: out, more };
+  }
+
+  /**
+   * Whether a value is a cover the bot may show, read without `URL`.
+   *
+   * @param value - Candidate.
+   * @returns True when it is.
+   */
+  function coverOracle(value: Json | undefined): value is string {
+    if (typeof value !== "string" || value.length > MAX_COVER) return false;
+    const host = COVER_HOSTS.find((one) => value.startsWith(`https://${one}/`));
+    if (host === undefined) return false;
+    // Characters a browser would write another way, and dot segments.
+    const rest = value.slice(`https://${host}`.length);
+    if (/[^!-~]|["<>]/.test(rest)) return false;
+    const [path = "", ...after] = rest.split(/(?=[?#])/);
+    if (/[\\^`{}]/.test(path) || after.some((part) => part.startsWith("?") && part.includes("'")))
+      return false;
+    if (after.some((part) => part.startsWith("#")) && rest.slice(rest.indexOf("#")).includes("`"))
+      return false;
+    return !path.split("/").some((part) => /^(\.|%2e){1,2}$/i.test(part));
   }
 
   /**
@@ -378,6 +432,17 @@ describe("frame", () => {
       " ".repeat(MAX_TEXT),
       "x".repeat(MAX_TEXT),
       '{"title":"\\u200b \\u202e","authors":[]},',
+      '"narrators":["N"],',
+      '"minutes":60,',
+      "100001",
+      "https://m.media-amazon.com/images/I/a.jpg",
+      "https://m.media-amazon.com@evil.example/a.jpg",
+      "https://covers.libro.fm:8443/a.jpg",
+      "/../",
+      "%2e%2e/",
+      "#",
+      "?a=b",
+      "M.",
     ];
     fuzz("frame", parts, (text) => {
       const expected = frameOracle(text);
@@ -431,7 +496,6 @@ describe("shown text", () => {
     const list = { books: Array.from({ length: MAX_BOOKS }, () => long), more: 2 ** 53 - 1 - 10 };
     const name = "[".repeat(MAX_LIBRARY_NAME);
     for (const { content } of [
-      addedMessage(name, list),
       booksMessage("search", name, list),
       booksMessage("recommend", name, list),
     ]) {
@@ -440,6 +504,49 @@ describe("shown text", () => {
       assert.ok(shown > 0 && shown < MAX_BOOKS);
       assert.ok(content.endsWith(`and ${String(list.more + MAX_BOOKS - shown)} more`));
     }
+  });
+});
+
+describe("a post of new books", () => {
+  it("fits its cards in one message however long the words are", () => {
+    const text = "*".repeat(MAX_TEXT);
+    const cover = `https://covers.libro.fm/${"a".repeat(400)}`;
+    const long = {
+      title: text,
+      authors: [text],
+      narrators: [text],
+      series: text,
+      minutes: 99_999,
+      cover,
+    };
+    const list = { books: Array.from({ length: MAX_BOOKS }, () => long), more: 2 ** 53 - 1 };
+    const post = addedMessage("[".repeat(MAX_LIBRARY_NAME), list);
+    const cards = post.embeds ?? [];
+    assert.equal(cards.length, MAX_BOOKS);
+    const size = cards.reduce(
+      (sum, card) => sum + card.title.length + (card.description ?? "").length,
+      0,
+    );
+    // Discord's limits: 6,000 characters over all cards, 256 for a title.
+    assert.ok(size <= 6000, String(size));
+    assert.ok(cards.every((card) => card.title.length <= 256));
+    assert.ok(post.content.length <= MAX_CONTENT);
+    assert.equal(post.flags, 0);
+  });
+
+  it("says only what is known about a book", () => {
+    const [bare, short, full] =
+      addedMessage("L", {
+        books: [
+          { title: "A", authors: [] },
+          { title: "B", authors: ["X"], minutes: 45 },
+          { title: "C", authors: ["X", "Y"], narrators: ["Z"], series: "S 2", minutes: 120 },
+        ],
+        more: 0,
+      }).embeds ?? [];
+    assert.equal(bare !== undefined && "description" in bare, false);
+    assert.equal(short?.description, "by X\n45 min");
+    assert.equal(full?.description, "by X\\, Y · read by Z\nS 2 · 2 h");
   });
 });
 
@@ -551,5 +658,38 @@ describe("Discord's signature", () => {
       else seen.forged += 1;
     }
     assert.ok(seen.accepted > 0 && seen.late > 0 && seen.forged > 0, JSON.stringify(seen));
+  });
+});
+
+describe("the application's own record", () => {
+  it("is read only when it holds an id and a public key", () => {
+    /** Whether every character is in an alphabet. */
+    const only = (text: string, alphabet: string): boolean =>
+      [...text].every((ch) => alphabet.includes(ch));
+    const key = "0123456789abcdef".repeat(4);
+    fuzz("application", ['"id":', '"verify_key":', `"${key}"`, "null", "A", "00"], (text) => {
+      let expected: { id: string; key: string } | undefined;
+      try {
+        const json = JSON.parse(text) as Json;
+        if (json !== null && typeof json === "object" && !Array.isArray(json)) {
+          const id = Object.hasOwn(json, "id") ? json["id"] : undefined;
+          const found = Object.hasOwn(json, "verify_key") ? json["verify_key"] : undefined;
+          if (
+            typeof id === "string" &&
+            id.length > 16 &&
+            id.length < 21 &&
+            only(id, "0123456789") &&
+            typeof found === "string" &&
+            found.length === 64 &&
+            only(found, "0123456789abcdef")
+          )
+            expected = { id, key: found };
+        }
+      } catch {
+        expected = undefined;
+      }
+      assert.deepEqual(parseApplication(text), expected, text);
+      return expected !== undefined;
+    });
   });
 });

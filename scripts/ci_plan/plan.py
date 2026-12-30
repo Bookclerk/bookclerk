@@ -130,6 +130,9 @@ CATALOG_PREFIX = "tools/catalog/"
 LINK_PREFIX = "tools/link/"
 # The Discord bot Worker (docs/adr/discord-bot.md).
 DISCORD_PREFIX = "tools/discord/"
+# The scripts that train the embedding model. A maintainer runs them by hand;
+# the plan job's test_embedding_training.py covers what needs no packages.
+EMBEDDING_TRAINING_PREFIX = "tools/embedding-training/"
 # The search-words Worker (docs/adr/global-catalog.md). Its Wasm module and
 # test model come from crates (relations.toml).
 SEARCH_WORDS_PREFIX = "tools/search-words/"
@@ -228,8 +231,8 @@ PLAN_JOB_TEST_PREFIX = "scripts/tests/"
 # mutation testing plans, reports, settings and starting commit only run in mutation.yml,
 # mutation-workers.yml and mutation-python.yml; the merge-queue re-enqueue
 # check only runs in merge-queue-requeue.yml; the ClusterFuzzLite artifact
-# lookup and the split of the fuzz targets only run inside the cflite-*.yml
-# fuzzing jobs; the demo deploy's
+# lookup, the split of the fuzz targets and the choice of a pull request's
+# only run inside the cflite-*.yml fuzzing jobs; the demo deploy's
 # registry and health readers only run in demo-deploy.yml; the pull request
 # lane picker runs in the plan job itself, after the plan is resolved; the
 # model pack builder, its pins, check texts and Python packages only run in
@@ -269,6 +272,7 @@ PLAN_JOB_SCRIPT_FILES = frozenset(
         "scripts/mutation_plan.py",
         "scripts/mutation_security.toml",
         "scripts/fuzz_shard.py",
+        "scripts/fuzz_affected.py",
     }
 )
 
@@ -1409,6 +1413,8 @@ def build_plan(
             # The site's tests check the links in the docs it publishes.
             surf.docs.append(path)
         if path.startswith(DOCS_PREFIX) or path in DOC_FILES or path.startswith(PLAN_JOB_TEST_PREFIX) or path in PLAN_JOB_SCRIPT_FILES:
+            classified = True
+        if path.startswith(EMBEDDING_TRAINING_PREFIX):
             classified = True
         if path.startswith(FUZZ_SELF_SELECTING_PREFIXES):
             classified = True

@@ -38,9 +38,10 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
 - One identifier of a book is asked at a time, and another only when the
   first is unknown. A call for a plot or an author repeats the requests of
   the book's lookup, since reading that one record alone would name it.
-- The records behind a row are read for a fixed run of at least four
+- The records behind an identifier are read for a fixed run of at least four
   neighbours (`coverOf` in `src/protocol.ts`), so the chain from edition to
-  work to authors does not single a book out.
+  work to authors does not single a book out. Up to three records of each
+  identifier are read, and the first that still exists answers.
 - Each sign-in uses a new Ed25519 key pair that is never stored. It hashes
   about 260,000 short texts, about a second, once an hour while the plugin
   is awake and again after the host has put it to sleep. A failed sign-in is
@@ -59,9 +60,9 @@ works when only its own part of `LIBRARY` is approved:
   store plugin without a public package name is left out. A fact the
   service would not take is left out rather than cut.
 - `src/contribute.ts` walks `env.LIBRARY.fingerprints` and offers the
-  fingerprints of every copy that came from a store and whose edition has an
-  ISBN, ASIN or Open Library id. It uploads those the catalog answers `send`
-  for.
+  fingerprints of every copy that came from a store, under the ISBN or
+  ASIN that store sells the edition as (`storeIdentifiers`), never under
+  one a lookup found or another store gave. It uploads those the catalog answers `send` for.
 
 How they send it:
 

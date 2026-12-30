@@ -784,6 +784,12 @@ def _media_tables(m: Table) -> list[tuple[str, Any]]:
                     ("account_mail", _bool(notifier, "account_mail")),
                     ("deliverability_check", _true_only(notifier, "deliverability_check")),
                     (
+                        "delivery_reports",
+                        _strings(notifier, "delivery_reports")
+                        if notifier.get("delivery_reports")
+                        else _SKIP,
+                    ),
+                    (
                         "formats",
                         ["text"] if "formats" not in notifier else _strings(notifier, "formats"),
                     ),

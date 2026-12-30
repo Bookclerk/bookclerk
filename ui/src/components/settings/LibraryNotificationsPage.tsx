@@ -32,7 +32,9 @@ import {
   rolesFor,
   saveOffers,
   saveRoutes,
+  sendOutcome,
   testChannel,
+  testResult,
   type Delivery,
   type Destination,
   type LibraryNotifications,
@@ -54,25 +56,6 @@ const TEST_POLL_MS = 2_000;
 
 /** How long it looks before it stops waiting. */
 const TEST_LIMIT_MS = 60_000;
-
-/** How the page names the end of a send. */
-const STATES: Record<Delivery["state"], string> = {
-  pending: "On its way",
-  delivered: "Sent",
-  failed: "Failed",
-  dropped: "Not sent",
-};
-
-/**
- * A plugin's reason for something, as a sentence.
- *
- * @param reason - The reason, if it gave one.
- * @returns The sentence.
- */
-function because(reason: string | null): string {
-  if (!reason) return "";
-  return ` ${reason.charAt(0).toUpperCase()}${reason.slice(1).replace(/\.+$/, "")}.`;
-}
 
 /**
  * The form that makes a channel.
@@ -505,11 +488,7 @@ export function LibraryNotificationsPage() {
         // Read again on the next tick.
       }
       if (done || !found || found.state === "pending") return;
-      finish(
-        found.state === "delivered"
-          ? { notice: `The test reached ${test.channel.label}.` }
-          : { error: `The test did not reach ${test.channel.label}.${because(found.reason)}` },
-      );
+      finish(testResult(found, test.channel.label));
     };
     const timer = window.setInterval(() => void look(), TEST_POLL_MS);
     const deadline = window.setTimeout(() => {
@@ -602,10 +581,10 @@ export function LibraryNotificationsPage() {
                     <>
                       {stored.channels.find((c) => c.id === delivery.destination_id)?.label},{" "}
                       {new Date(delivery.created_at).toLocaleString()}
-                      {delivery.state === "delivered" ? "" : `.${because(delivery.reason)}`}
+                      {sendOutcome(delivery).detail}
                     </>
                   }
-                  value={STATES[delivery.state]}
+                  value={sendOutcome(delivery).label}
                 />
               ))}
             </Group>

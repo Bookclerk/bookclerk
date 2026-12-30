@@ -26,10 +26,9 @@ pub(crate) async fn opened(
     )
     .unwrap();
     config.paths().ensure_dirs().unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&files_path.join("library.db"))
         .await
         .unwrap();
-    bookclerk_library::apply_host_schema(&db).await.unwrap();
     let store = bookclerk_library::LibraryStore::from_connection(db);
     bookclerk_plugin_host::open_host_control_plane_with_store(
         &config,

@@ -36,6 +36,7 @@ pub mod daemon_hooks;
 mod daemon_hooks;
 mod destination_sync;
 mod diagnostics_lookup;
+mod entity_join;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod event_worker;
@@ -81,6 +82,7 @@ mod plugin_names_api;
 mod quality_upgrades;
 /// Builds the daemon source / integration registry for [`AppState`].
 mod requirements_sweep;
+mod scan_notices;
 mod scheduler;
 mod serve;
 #[cfg(test)]
@@ -103,8 +105,8 @@ pub(crate) use bookclerkd_core::{
 // Modules that moved to `bookclerkd-media`, under the paths the daemon's
 // files name them by.
 pub(crate) use bookclerkd_media::{
-    chapter_align, file_fingerprints, file_probes, intake, playback, player, samples, transcribe,
-    uploads,
+    chapter_align, edition_match, file_fingerprints, file_probes, intake, playback, player,
+    samples, transcribe, uploads,
 };
 
 // Modules that moved to `bookclerkd-works`, under the paths the daemon's
@@ -782,6 +784,7 @@ async fn assemble_host(
         work_lock: Mutex::new(()),
         discover_gate: Arc::new(Semaphore::new(1)),
         work_vectors: Arc::default(),
+        taste_jobs: Default::default(),
         integrations: Arc::new(RwLock::new(integrations)),
         sources: Arc::new(RwLock::new(sources)),
         destinations: Arc::new(RwLock::new(destinations)),
@@ -866,6 +869,7 @@ async fn assemble_host(
     clerk_link::spawn_clerk_links(state.clone());
     placement::spawn_placement_scheduler(state.clone());
     maintenance::spawn_maintenance(state.clone());
+    entity_join::spawn_entity_join(state.clone());
     notify_jobs::spawn_notify_sweep(state.clone());
     uploads::spawn_prune(state.clone());
     node_api::uploads::spawn_upload_sweep(state.clone());

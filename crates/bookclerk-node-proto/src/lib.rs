@@ -101,6 +101,7 @@
 //! bytes.
 
 mod accounts;
+mod branch_authorize;
 mod catalog;
 mod clerk;
 mod clerk_socket;
@@ -136,6 +137,7 @@ pub use accounts::{
     MAX_CARRIED_ACCOUNT_ID_BYTES, MAX_CARRIED_FIELD_BYTES, MAX_CARRIED_PLUGIN_KEY_BYTES,
     MAX_CARRIED_SECRET_BYTES, MAX_REFRESH_WANTED,
 };
+pub use branch_authorize::{branch_request_problem, parse_branch_query, BranchAuthorizeParams};
 pub use catalog::{
     is_ancestry, is_library_id, is_marketplace, is_product_id, is_store_id, CatalogFile,
     CatalogMetadata, CatalogRef, CatalogTitle, CATALOG_ITEM, MAX_ANCESTRY,

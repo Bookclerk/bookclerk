@@ -12,7 +12,7 @@ authors.workspace = true
 # Test-only helpers shared with the daemon's router tests (the signed-in
 # harness state and the mail notifier fixture; `test_support`). Never
 # enabled by product builds.
-test-support = ["bookclerkd-core/test-support", "bookclerk-library/test-support", "dep:tempfile", "dep:bookclerk-plugin-database-sqlite", "dep:bookclerk-source"]
+test-support = ["bookclerkd-core/test-support", "bookclerk-oidc/test-support", "bookclerk-library/test-support", "dep:tempfile", "dep:bookclerk-plugin-database-sqlite", "dep:bookclerk-source"]
 
 [dependencies]
 anyhow.workspace = true
@@ -22,6 +22,7 @@ bookclerk-config.workspace = true
 bookclerk-integrations.workspace = true
 bookclerk-library.workspace = true
 bookclerk-node-proto.workspace = true
+bookclerk-oidc.workspace = true
 bookclerk-player-api.workspace = true
 bookclerk-plugin-abi.workspace = true
 bookclerk-plugin-host.workspace = true

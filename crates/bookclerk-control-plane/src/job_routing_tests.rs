@@ -23,10 +23,9 @@ async fn sqlite_stores() -> (tempfile::TempDir, LibraryStore, LibraryStore) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.db");
     let open = |path: std::path::PathBuf| async move {
-        let db = bookclerk_plugin_database_sqlite::open(&path)
+        let db = bookclerk_plugin_database_sqlite::open_library(&path)
             .await
             .expect("open sqlite file");
-        crate::apply_host_schema(&db).await.expect("schema");
         LibraryStore::from_connection(db)
     };
     let a = open(path.clone()).await;
@@ -801,7 +800,7 @@ async fn acquires_prefer_nodes_that_run_the_metadata_providers() {
         let hard = resolve_job_requirements(&store, JobKind::Acquire, &payload, &bound)
             .await
             .unwrap();
-        prefer_metadata_providers(&store, hard, &providers)
+        prefer_metadata_providers(&store, JobKind::Acquire, hard, &providers)
             .await
             .unwrap()
     };
@@ -835,11 +834,53 @@ async fn acquires_prefer_nodes_that_run_the_metadata_providers() {
     // No provider keys, no change.
     let hard = vec![local.id.to_string()];
     assert_eq!(
-        prefer_metadata_providers(&store, hard.clone(), &BTreeSet::new())
+        prefer_metadata_providers(&store, JobKind::Acquire, hard.clone(), &BTreeSet::new())
             .await
             .unwrap(),
         hard
     );
+}
+
+/// An edition match runs only where the library database is, so a provider
+/// that runs only on a branch with its own database is not preferred for it.
+#[tokio::test]
+async fn edition_matches_ignore_providers_on_a_branch_with_its_own_database() {
+    const PROVIDER_KEY: &str = "path:file:///tmp/audnexus#audnexus";
+    let (_dir, store, _other) = sqlite_stores().await;
+    let now = chrono::Utc::now().to_rfc3339();
+    crate::entities::nodes::ActiveModel {
+        node_id: Set("branch-c".into()),
+        library_id: Set("library".into()),
+        created_at: Set(now.clone()),
+        incarnation: Set("test".into()),
+        heartbeat_at: Set(now),
+        software_version: Set("1.0.0".into()),
+        schema_state: Set("current".into()),
+        compatible: Set(1),
+        target: Set(String::new()),
+        labels_json: Set("[]".into()),
+        kind: Set("branch".into()),
+        ..Default::default()
+    }
+    .insert(store.db())
+    .await
+    .unwrap();
+    let providers: BTreeSet<String> = [PROVIDER_KEY.to_string()].into();
+    let provider = create_plugin_instance(&store, &operator(), PROVIDER_KEY, "")
+        .await
+        .unwrap();
+    let preferred = |kind| prefer_metadata_providers(&store, kind, Vec::new(), &providers);
+    let known = || any_deployed_on_database_node(&store, &providers);
+    let id = vec![provider.id.to_string()];
+
+    deploy(&store, &provider.id, "branch-c", DeploymentStatus::Healthy).await;
+    assert!(preferred(JobKind::EditionMatch).await.unwrap().is_empty());
+    assert_eq!(preferred(JobKind::Acquire).await.unwrap(), id);
+    assert!(!known().await.unwrap());
+
+    deploy(&store, &provider.id, "node-a", DeploymentStatus::Healthy).await;
+    assert_eq!(preferred(JobKind::EditionMatch).await.unwrap(), id);
+    assert!(known().await.unwrap());
 }
 
 /// What an idle network worker's pass does costs no write: with nothing

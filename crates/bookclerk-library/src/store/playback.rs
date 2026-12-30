@@ -27,6 +27,8 @@
 //! bookmark changes; the position syncs of a playing session do not move
 //! it, so open pages are not told to re-read every few seconds.
 
+use std::collections::HashMap;
+
 use bookclerk_plugin_abi::{DbType, DbValue, TypedDbStatement};
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
@@ -1522,6 +1524,35 @@ impl LibraryStore {
                 .await
                 .map_err(LibraryError::Orm)?
                 .map(map_progress),
+        )
+    }
+
+    /// One person's progress in each of `editions` they have any in, by
+    /// edition ([`Self::edition_progress`] for several).
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub(super) async fn editions_progress(
+        &self,
+        user_id: i64,
+        editions: &[String],
+    ) -> Result<HashMap<String, EditionProgress>> {
+        Ok(
+            super::library_model::find_chunked_by::<_, edition_progress::Entity, _>(
+                self,
+                editions,
+                1,
+                |part| {
+                    edition_progress::Entity::find()
+                        .filter(edition_progress::Column::UserId.eq(user_id))
+                        .filter(edition_progress::Column::EditionId.is_in(part.iter().cloned()))
+                },
+            )
+            .await?
+            .into_iter()
+            .map(|row| (row.edition_id.clone(), map_progress(row)))
+            .collect(),
         )
     }
 

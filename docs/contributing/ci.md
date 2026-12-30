@@ -141,9 +141,12 @@ macOS used to surface in the merge queue, where it ejected the groups
 queued with it (tray-icon 0.27 broke the Windows tray build that way).
 Branches named `deps/` count only from this repository, never from a fork.
 The Windows legs of the matrix jobs take [lanes](#pull-request-lanes) like
-any other leg. The `test-os` and macOS jobs have no lane, so a bump's run
-holds up to six runners beyond them (five `test-os` legs and the macOS
-job) while it runs.
+any other leg. The other `test-os` jobs have no lane, so a bump's run
+holds up to three Windows runners beyond them. Its macOS jobs take turns
+with those of every other pull request and of the
+[OSV remediation](automation.md#osv-remediation) run, one at a time (the
+`ci-pr-macos` group), so a batch of bumps leaves the merge queue
+[four of the five Macs](#sizing-the-queue-to-the-runner-pool).
 
 Every Linux job, coverage, CodeQL, OSV and fuzzing still run on the pull
 request, so reviewers and Codecov see their results before it is queued.
@@ -261,16 +264,17 @@ without leaving runners idle, heavy pull request jobs wait in shared
   when every base lane is busy.
 - **Base lanes** 0 to 25 are always open to pull requests. CodeQL and
   ClusterFuzzLite have slots of their own, which work the same way: five
-  for the Rust analysis (`codeql-pr-slot-rust-<0-4>`, about 30 minutes
+  for the Rust analysis (`codeql-pr-slot-rust-<0-4>`, about an hour
   each), two for CodeQL's other languages
-  (`codeql-pr-slot-other-<even|odd>`, a minute or two each) and three for
-  ClusterFuzzLite (`cflite-pr-slot-<0-2>`, about 36 minutes). With them,
+  (`codeql-pr-slot-other-<0-1>`, a minute or two each) and three for
+  ClusterFuzzLite (`cflite-pr-slot-<0-2>`, up to two hours
+  when a change reaches every target). With them,
   pull requests may always hold 36 runners, so the merge queue keeps at
   least 24: enough for two groups' fan-outs at build concurrency 2.
-  Actions expressions have no modulo, so a run picks its slot from its run
-  id's last digit (Rust: 0 or 5, 1 or 6, and so on; ClusterFuzzLite: 0, 3,
-  6 or 9, then 1, 4 or 7, then 2, 5 or 8; the other languages: even or
-  odd).
+  The first job of each workflow runs `scripts/ci_lanes.py --slots`, which
+  picks the slot with the fewest jobs running or waiting, counted from the
+  job names (`Analyze (rust) · slot rust-3`) as for the lanes. When the jobs API
+  can't be read, the job still runs, in a slot picked from the run id.
 - **Lent lanes** 26 to 49 are open only while no `merge_group` CI run has
   a gating job running or waiting (a run whose jobs are listed as "report
   only" no longer counts once only those are left; the script reads each
@@ -425,6 +429,15 @@ On 14 December 2026 a selective run for a change to `bookclerk-library` and
 tests after a 15-minute build, so it hit the job's 60-minute limit twice
 with every test passing. The planner estimated 5,099. Such a run now
 splits three ways.
+
+On 29 December 2026, applying the library schema to an empty database took
+about 1.7 seconds of a typical 2-second store test, and nextest runs every
+test in a process of its own. So the first database test of each test
+binary applies it once and keeps the finished database, and the others open
+a copy (see
+[Starting from the finished schema](../plugins/database-limits.md#starting-from-the-finished-schema)).
+Sixty store tests went from 73 to 28 seconds. The tests of the schema and
+its migrations still apply it from empty.
 
 A merge group only needs to know whether it can land, so it fails fast.
 nextest stops at the first test that fails its retry. The
@@ -1203,7 +1216,12 @@ it from the manifest.
 
 The release job runs at one of two scopes:
 
-- **`affected`**: `cargo build --release -p <affected shipped>`.
+- **`affected`**: `cargo build --release -p <affected shipped>`. When the
+  [small-VPS envelope](#small-vps-envelope) is selected too, this step runs
+  the envelope's `install-platform --release` instead. That set holds every
+  shipped package, and Cargo resolves features over the packages one command
+  names, so building two different sets would compile and link the hosts
+  twice.
 - **`full`**: `build-app --release --platform` plus helper layout
   assertions. It runs when a packaging input changes (`bookclerk-dev`, the
   workerd pins, the platform manifests) or on the full suite.
@@ -1312,9 +1330,9 @@ the seed, the search rebuilds, the works page index and the works HTTP
 handlers. It runs in the release job, after the release build step when both
 are selected, so the hosts are compiled once per run.
 
-1. On the `ubuntu-latest` VM, `install-platform --release` builds what the
-   release step did not (all of it when only the envelope is selected), and
-   the seed is compiled. The seed is a load generator, not a shipped binary,
+1. On the `ubuntu-latest` VM, `install-platform --release` finds the
+   release step's binaries current (or builds them when only the envelope is
+   selected), and the seed is compiled. The seed is a load generator, not a shipped binary,
    so it's compiled without LTO and with 16 codegen units
    (`ENVELOPE_SEED_PROFILE` in `scripts/ci_plan/execute.py`): about 98 s
    instead of 173 s after a source change, measured locally. Its
@@ -1482,16 +1500,12 @@ These run outside `CI Gate`:
   reads the config beside each lockfile, so
   [`fuzz/osv-scanner.toml`](../../fuzz/osv-scanner.toml) repeats, with the
   same expiry, the root exceptions that the fuzz lockfile shares. The scan
-  also flags deprecated packages. The Workers' `osv-scanner.toml`
-  files (`tools/demo`, `tools/diagnostics-collector`, `tools/site`,
-  `tools/catalog`, `tools/link`, `tools/discord`, `tools/search-words`) exempt
-  `node-domexception`, which reaches them only through wrangler's
-  Cloudflare SDK, with an `effectiveUntil` review date. The two
-  TypeDoc packages (`ui/typedoc`, `packages/plugin-sdk/typedoc`) exempt
-  `minimatch` 10, which TypeDoc pins, with no review date: they are
-  documentation tooling that never ships and matches only patterns
-  committed here. The scanner reports the exemptions as unused once
-  TypeDoc moves on, and an advisory with a new id still shows.
+  also flags deprecated packages. The two TypeDoc packages (`ui/typedoc`,
+  `packages/plugin-sdk/typedoc`) exempt `minimatch` 10, which TypeDoc pins,
+  with no review date: they are documentation tooling that never ships and
+  matches only patterns committed here. The scanner reports the exemptions
+  as unused once TypeDoc moves on, and an advisory with a new id still
+  shows.
 - **SQL-v1 property** (`.github/workflows/sql-v1-proptest.yml`) runs a
   longer `proptest` suite (`PROPTEST_CASES=256`) on `bookclerk-plugin-abi-sql`
   and `bookclerk-db-exec`: grammar-aware sqlite admission, plus a
@@ -1531,7 +1545,10 @@ These run outside `CI Gate`:
   upstream model files in the Actions cache, keyed by their pins, so an
   unchanged model is not downloaded again, and reuses the pack `main` built
   while the build recipe is unchanged, so only a change to the recipe
-  compiles the tokenizer converter and builds the pack again.
+  compiles the tokenizer converter and builds the pack again. A model
+  whose upstream files are over 1 GiB (Whisper) is kept out of both
+  caches and is fetched and built in every run, so it cannot push the
+  Rust build caches out of the repository's cache allowance.
 
 ### CodeQL
 
@@ -1543,9 +1560,18 @@ repository's "CodeQL results" merge rule reads its analyses. It skips a
 marked ready for review. GitHub's
 default setup for code scanning must be off, or the uploads are refused.
 
-Rust takes about 20 minutes on a hosted runner, and CodeQL has no
+The Rust analysis leaves out five queries, the
+`rust/diagnostics/*-consistency-counts` ones. They count inconsistencies in
+CodeQL's own model of the code, say nothing about the code and raise no
+alerts. A run with and without them gave the same alerts, about 6 minutes
+faster. `RUST_CONFIG` in the workflow lists them, and
+`scripts/tests/test_ci_contract.py` fails when it leaves out anything else.
+
+Rust takes about an hour on a hosted runner, and CodeQL has no
 incremental analysis for Rust yet (tracked in
-[#585](https://github.com/Bookclerk/bookclerk/issues/585)). Rust can't be
+[#585](https://github.com/Bookclerk/bookclerk/issues/585)). Most of that
+hour goes to working out the types of the whole program, which every
+security query shares, so nothing outside CodeQL can split it. Rust can't be
 left out of a pull request either: the "CodeQL results" merge rule reports
 a pull request without `/language:rust` as neutral, "1 configuration not
 found", and that blocks the merge. So a pull request that changes no Rust
@@ -1557,7 +1583,8 @@ input reuses `main`'s Rust results instead:
    treats a path as a Rust input when it is a `.rs` file, a `.capnp` or
    `.proto` schema that a build script compiles into Rust, a `.c`, `.cc`
    or `.h` file (C or C++ a build script compiles into a crate: the FFmpeg
-   shim), a `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, anything under a `.cargo/`
+   shim), the SDK bundle in `packages/plugin-sdk/embed/` that
+   `bookclerk-workerd`'s build script embeds, a `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, anything under a `.cargo/`
    directory at any depth, the workflow, or the scripts that choose and
    reuse. A name that isn't UTF-8 also counts. A test fails when a
    `build.rs` reads a file the chooser doesn't count, because CodeQL runs
@@ -1572,17 +1599,20 @@ input reuses `main`'s Rust results instead:
 4. `Analyze (<language>)` runs once per language, always all four.
 5. With `reuse-rust` set, `Analyze (rust)` runs
    [`scripts/codeql_reuse.py`](../../scripts/codeql_reuse.py). It looks
-   for a `codeql.yml` run on `main` for exactly the merge commit's base
+   for a `codeql.yml` run on `main` for the merge commit's base
    parent, started by a push, the schedule or a manual run, whose
-   `Analyze (rust)` job succeeded. It downloads that run's
+   `Analyze (rust)` job succeeded. While `main` is still analyzing that
+   commit, or when its analysis failed, it takes the nearest of the 30
+   commits before it that has such a run. It downloads that run's
    `codeql-rust-sarif` artifact and checks that it is CodeQL Rust SARIF.
    The job then uploads it with category `/language:rust`.
-6. If any of that fails, the job analyzes Rust as usual. That happens, for
-   example, when `main`'s run for the base commit is still going.
+6. If any of that fails, the job analyzes Rust as usual.
 
 The reused results match `main`'s analysis of the base commit, so code
 scanning reports no new and no fixed Rust alerts. A real analysis would
-report the same, because nothing it reads changed. The job matrix stays
+report the same, because nothing it reads changed. Results from an earlier
+commit can differ by what `main` merged since, never by anything in the
+pull request. `main`'s own run reports that difference. The job matrix stays
 the same either way, because code scanning records the matrix values with
 each analysis and a pull request has to match `main`'s configuration.
 
@@ -2463,6 +2493,10 @@ at once. Each group starts the macOS job and the macOS shared test build
 together, then the two macOS parts once the build is done, by which time
 the macOS job (about 15 minutes) has usually finished. Two overlapping
 groups so usually hold 4 macOS runners; a third group would always wait.
+Pull requests share the fifth: only [dependency bumps](#platform-legs-in-the-merge-queue)
+run macOS jobs, and all of them together run one at a time. Before that, five
+bumps opened within minutes took Macs ahead of a merge group, which then
+waited over half an hour for one.
 
 On GitHub Free (20 runners, until 20 November 2026) these docs advised
 build concurrency 1, though the setting was back at 2 by then. Two groups

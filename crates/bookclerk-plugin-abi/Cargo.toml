@@ -18,6 +18,7 @@ async-trait.workspace = true
 capnp.workspace = true
 capnp-rpc.workspace = true
 chrono = { workspace = true, features = ["serde"] }
+form_urlencoded.workspace = true
 futures.workspace = true
 hex.workspace = true
 html-escape.workspace = true

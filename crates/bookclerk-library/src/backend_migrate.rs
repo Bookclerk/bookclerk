@@ -63,6 +63,7 @@ use crate::entities::{
     users, webauthn_challenges, webauthn_credentials, window_book_parts, window_books,
     work_identifiers, work_tags, work_text_parts, works,
 };
+use crate::entities::{notify_delivery_recipients, notify_report_events, notify_sent_ids};
 use crate::error::{LibraryError, Result};
 use crate::store::LibraryStore;
 use crate::store_support::artifacts::{load_artifact_blob, put_artifact_blob};
@@ -419,6 +420,9 @@ macro_rules! copied_entities {
         $each!(notifications);
         $each!(notification_works);
         $each!(notify_deliveries);
+        $each!(notify_delivery_recipients);
+        $each!(notify_sent_ids);
+        $each!(notify_report_events);
         $each!(notify_inbox);
         $each!(account_mail_settings);
         $each!(embeddings);

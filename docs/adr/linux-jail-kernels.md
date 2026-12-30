@@ -1,6 +1,8 @@
 # ADR: What the Linux jail needs from the kernel
 
-- **Status:** Accepted
+- **Status:** Accepted; partly superseded by
+  [`plugin-gpu-access.md`](plugin-gpu-access.md), which lets a native guest
+  with a graphics card grant create one kind of Unix socket
 - **Date:** 2026-12-25
 - **Related:** [`plugin-workers-rpc-workerd.md`](plugin-workers-rpc-workerd.md),
   [`untrusted-input-fuzzing.md`](untrusted-input-fuzzing.md)

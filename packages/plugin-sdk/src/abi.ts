@@ -191,6 +191,21 @@ export const MAX_NOTIFIER_ADDRESS_BYTES = 4096 as const;
 /** Largest `MessageThemeLogo.png`, in bytes. */
 export const MAX_MESSAGE_THEME_LOGO_BYTES = 32768 as const;
 
+/**
+ * Most `NotifyRecipientResult`s one `Notifier.send` answers, and most
+ * recipient keys `NotifySendParams.recipients` names.
+ */
+export const MAX_NOTIFY_RECIPIENTS = 50 as const;
+
+/** Longest recipient key, in bytes. */
+export const MAX_NOTIFY_RECIPIENT_KEY_BYTES = 64 as const;
+
+/** Longest diagnostic code (`550 5.1.1`), in bytes. */
+export const MAX_NOTIFY_CODE_BYTES = 32 as const;
+
+/** Most `NotifyDeliveryReport`s one `NotificationRaiser.report` takes. */
+export const MAX_NOTIFY_REPORTS = 100 as const;
+
 /** Most `NotifyDeliverabilityCheck`s one deliverability report lists. */
 export const MAX_DELIVERABILITY_CHECKS = 8 as const;
 
@@ -590,6 +605,18 @@ export const MAX_SIGN_IN_REQUEST_BODY_BYTES = 1048576 as const;
  */
 export const MAX_SIGN_IN_RESPONSE_BODY_BYTES = 8388608 as const;
 
+/** Most fields on one `SignInForm`. */
+export const MAX_SIGN_IN_FORM_FIELDS = 16 as const;
+
+/** Most options on one `SignInField`. */
+export const MAX_SIGN_IN_FIELD_OPTIONS = 64 as const;
+
+/**
+ * Longest text on one `SignInForm` (each label, message, name and value), in
+ * bytes.
+ */
+export const MAX_SIGN_IN_FORM_TEXT_BYTES = 1024 as const;
+
 /**
  * Most request headers a `[[webhooks]]` row keeps; a delivery also carries
  * `content-type`, so it holds at most one more.
@@ -915,6 +942,16 @@ export const CLI_ARG_KINDS = ["string", "bool", "int", "path"] as const;
 export type CliArgKind = (typeof CLI_ARG_KINDS)[number];
 
 /**
+ * What a `SignInField` holds.
+ *
+ * Ordinal-ordered `SignInFieldKind` wire names (index = Cap'n Proto ordinal).
+ */
+export const SIGN_IN_FIELD_KINDS = ["username", "password", "choice", "hidden"] as const;
+
+/** Union of `SIGN_IN_FIELD_KINDS` wire names. */
+export type SignInFieldKind = (typeof SIGN_IN_FIELD_KINDS)[number];
+
+/**
  * What family of creative work a record describes (FRBR work). Every record
  * names one: `unspecified` is refused by the host, so a guest that forgets
  * the field fails instead of silently describing a book. Whether a podcast
@@ -1191,6 +1228,26 @@ export const NOTIFY_DESTINATION_KINDS = ["channel", "personal"] as const;
 
 /** Union of `NOTIFY_DESTINATION_KINDS` wire names. */
 export type NotifyDestinationKind = (typeof NOTIFY_DESTINATION_KINDS)[number];
+
+/**
+ * How far a message, or one recipient's copy, got when `send` returned.
+ *
+ * Ordinal-ordered `NotifySendState` wire names (index = Cap'n Proto ordinal).
+ */
+export const NOTIFY_SEND_STATES = ["accepted", "delivered", "ambiguous", "deferred", "rejected"] as const;
+
+/** Union of `NOTIFY_SEND_STATES` wire names. */
+export type NotifySendState = (typeof NOTIFY_SEND_STATES)[number];
+
+/**
+ * What a service reported about a message after it was accepted.
+ *
+ * Ordinal-ordered `NotifyReportKind` wire names (index = Cap'n Proto ordinal).
+ */
+export const NOTIFY_REPORT_KINDS = ["delivered", "delayed", "bounced", "complaint"] as const;
+
+/** Union of `NOTIFY_REPORT_KINDS` wire names. */
+export type NotifyReportKind = (typeof NOTIFY_REPORT_KINDS)[number];
 
 /**
  * How one deliverability check or piece of advice came out.

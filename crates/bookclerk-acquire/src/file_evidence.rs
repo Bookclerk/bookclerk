@@ -745,7 +745,10 @@ async fn fingerprint_image(
         return None;
     }
     let sha = hex::encode(sha2::Sha256::digest(&bytes));
-    let set = match media.process_cover(bytes).await {
+    let set = match media
+        .process_cover(bytes, bookclerk_cover::CoverSizes::NONE)
+        .await
+    {
         Ok(set) => set,
         Err(err) => {
             tracing::debug!(error = %err, "a delivered cover could not be fingerprinted");

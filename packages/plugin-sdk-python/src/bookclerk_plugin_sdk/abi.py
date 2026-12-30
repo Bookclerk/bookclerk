@@ -90,6 +90,9 @@ PortalAuthMode = Literal["unspecified", "password", "oauth", "none"]
 CliArgKind = Literal["string", "bool", "int", "path"]
 """Value kind for a `CliArgSpec`."""
 
+SignInFieldKind = Literal["username", "password", "choice", "hidden"]
+"""What a `SignInField` holds."""
+
 WorkKind = Literal["unspecified", "book", "podcast"]
 """What family of creative work a record describes (FRBR work). Every record
 names one: `unspecified` is refused by the host, so a guest that forgets
@@ -260,6 +263,12 @@ close incidents.
 
 NotifyDestinationKind = Literal["channel", "personal"]
 """Kind of destination a `Notifier` sends to."""
+
+NotifySendState = Literal["accepted", "delivered", "ambiguous", "deferred", "rejected"]
+"""How far a message, or one recipient's copy, got when `send` returned."""
+
+NotifyReportKind = Literal["delivered", "delayed", "bounced", "complaint"]
+"""What a service reported about a message after it was accepted."""
 
 NotifyCheckOutcome = Literal["passed", "warning", "failed", "skipped"]
 """How one deliverability check or piece of advice came out."""
@@ -943,8 +952,9 @@ class Bindings(TypedDict):
             guest sleeps; null unless `[sockets]` is declared and granted. Null when the
             guest does not export this capability.
         notify: `NOTIFY`: raises the notification types the plugin declares in
-            `[[notifications.types]]`; null when it declares none. Null when the guest
-            does not export this capability.
+            `[[notifications.types]]` and takes a notifier's delivery reports; null when
+            it declares neither types nor `[notifier].delivery_reports`. Null when the
+            guest does not export this capability.
         network: `NETWORK`: what the operator granted this plugin's network, including
             the destination each network setting names and whether it is approved, so a
             guest can tell an unapproved destination from an unreachable one.
@@ -4099,9 +4109,9 @@ class Notifier(Protocol):
 
 class NotificationRaiser(Protocol):
     """`NOTIFY` binding: raises a notification type the plugin declared in
-    `[[notifications.types]]`. The host router applies the administrators'
-    routing and each patron's preferences; the raising plugin never learns
-    where the notification went.
+    `[[notifications.types]]`, and takes a notifier's delivery reports. The
+    host router applies the administrators' routing and each patron's
+    preferences; the raising plugin never learns where the notification went.
     """
 
     async def raise_(self, params: NotifyRaiseParams) -> NotifyRaiseReply:
@@ -4112,6 +4122,20 @@ class NotificationRaiser(Protocol):
 
         Returns:
             ``NotifyRaiseReply``
+        """
+        ...
+
+    async def report(self, params: NotifyReportParams) -> NotifyReportReply:
+        """Report what became of messages this instance sent, as its service told
+        it later (a signed webhook, a status poll). Only a notifier that declares
+        `[notifier].delivery_reports` may call it, only for the kinds it lists,
+        and only about its own instance's messages.
+
+        Args:
+            params: Reports, oldest first.
+
+        Returns:
+            ``NotifyReportReply``
         """
         ...
 
@@ -4538,7 +4562,10 @@ class CatalogCapabilities(TypedDict):
             state.md`). The default is whole stars.
         wantedTitles: True when `listWantedTitles` answers: the store keeps a list of
             titles the account holder wants to read. The host asks only stores that
-            declare it.
+            declare it. When the store is matched by product id and also reads and
+            writes `readingStatus`, that status says only whether a title is on the
+            list: the host asks for it by `ReadPersonalStateParams.titles` to send the
+            patron's wishes, and not for the titles the account holds.
         openTitles: True when every title the store lists is free to download and needs
             no sign-in (public-domain recordings, a publisher's giveaways): the host
             calls `fetchTitle` for it with empty `credentials`. The host lets a patron
@@ -4595,7 +4622,8 @@ class RatingScale(TypedDict):
 
 class PersonalTitleRef(TypedDict):
     """One title the host asks a store about by its identifiers
-    (`PersonalMatch.identifiers`).
+    (`PersonalMatch.identifiers`, or a wish on a store with
+    `CatalogCapabilities.wantedTitles`).
 
     Attributes:
         productId: The host's key for the title (its work id); entries answer with it as
@@ -5041,12 +5069,77 @@ class SignInResponse(TypedDict):
             `headers` and `body`, so a person who came from a Bookclerk app finds the
             way back to it. A guest still sends its "you can close this tab" page, for
             hosts that do not know this field.
+        form: A form for the host to show in place of `headers` and `body`: empty, or
+            one entry. Password managers refuse to fill a sandboxed page, so a guest
+            that asks for a store's user name and password itself describes the form
+            here and the library writes the page, outside the sandbox. A guest still
+            sends the form as a page in `body`, for hosts that do not know this field.
+            An answer whose form breaks a rule below is refused with `502`.
     """
 
     status: int
     headers: list[OriginHeader]
     body: bytes
     finished: bool
+    form: list[SignInForm]
+
+
+class SignInForm(TypedDict):
+    """A sign-in form the host writes for the guest (`SignInResponse.form`).
+    Every text is plain text of at most `maxSignInFormTextBytes`, never HTML.
+
+    Attributes:
+        action: Where the form posts, as `application/x-www-form-urlencoded`: a path
+            under `SignInOffer.path`.
+        note: What the form asks for, shown above the fields. Omitted when absent (wire
+            zero value).
+        error: What went wrong, shown first and announced to screen readers: the store's
+            own error, for example. Omitted when absent (wire zero value).
+        fields: The fields in order, 1 to `maxSignInFormFields`, each with its own name.
+        submitLabel: Label of the button that sends the form.
+        otherLabel: Label of a second button that sends the form without checking that
+            its fields are filled in, to sign in another way. It adds `other=1`. Omitted
+            when absent (wire zero value).
+    """
+
+    action: str
+    note: NotRequired[str]
+    error: NotRequired[str]
+    fields: list[SignInField]
+    submitLabel: str
+    otherLabel: NotRequired[str]
+
+
+class SignInField(TypedDict):
+    """One field of a `SignInForm`.
+
+    Attributes:
+        name: Form field name: ASCII letters, digits and `_`, and not `other`.
+        label: Visible label.
+        kind: What the field holds.
+        value: What the field starts with, or the chosen option's `value`. Must be empty
+            for `password`. Omitted when absent (wire zero value).
+        options: The choices of a `choice` field, 1 to `maxSignInFieldOptions`; empty
+            for every other kind.
+    """
+
+    name: str
+    label: str
+    kind: SignInFieldKind
+    value: NotRequired[str]
+    options: list[SignInFieldOption]
+
+
+class SignInFieldOption(TypedDict):
+    """One choice of a `SignInField`.
+
+    Attributes:
+        value: The value the form sends.
+        label: What the person reads.
+    """
+
+    value: str
+    label: str
 
 
 class SignInResponseReplyOk(TypedDict):
@@ -8340,28 +8433,150 @@ class NotifySendParams(TypedDict):
     Attributes:
         message: What to send.
         destination: Where to send it.
+        recipients: Recipient keys this attempt is for: the ones an earlier `NotifySent`
+            said were deferred or left unanswered. Empty sends to every recipient. A
+            plugin that never answers recipients never gets any.
         theme: How the library's messages look.
     """
 
     message: NotificationMessage
     destination: NotifyDestination
+    recipients: list[str]
     theme: MessageTheme
+
+
+class NotifyRecipientResult(TypedDict):
+    """What happened to one recipient of a message with several.
+
+    Attributes:
+        recipient: The plugin's own stable key for the recipient, at most
+            `maxNotifyRecipientKeyBytes` of printable ASCII without spaces. Never the
+            address itself: it is stored in the delivery log.
+        label: Masked name for administrators (`a***@example.com`); at most
+            `maxNotificationTitleBytes`.
+        state: How far this recipient's copy got.
+        code: Short machine code of the answer (`550 5.1.1`), at most
+            `maxNotifyCodeBytes` of letters, digits, spaces, `.`, `_` and `-`; never the
+            service's own text. Omitted when absent (wire zero value).
+    """
+
+    recipient: str
+    label: str
+    state: NotifySendState
+    code: NotRequired[str]
 
 
 class NotifySent(TypedDict):
     """Success payload of `Notifier.send`.
 
     Attributes:
-        providerId: The service's id for the delivered message, when it gives one.
-            Omitted when absent (wire zero value).
+        providerId: The service's id for the message, when it gives one. Delivery
+            reports name the message by it or by `messageId`. Omitted when absent (wire
+            zero value).
         place: Where the message landed, as `service:kind:id` (`discord:channel:1234`),
             when the service says. The library keeps it so another plugin that posts
             there can tell what is already there. Never a secret, and never the address
             the message was sent through. Omitted when absent (wire zero value).
+        state: How far the message got. Ignored when `recipients` is not empty.
+            `deferred` and `rejected` are not valid here.
+        messageId: The id the plugin itself gave the message (an email's `Message-ID`),
+            the same on every attempt with one `notificationId`. It correlates copies
+            and reports; it does not stop a service from delivering twice. Omitted when
+            absent (wire zero value).
+        recipients: One entry per recipient tried, at most `maxNotifyRecipients`; empty
+            when the destination is a single recipient the plugin does not name.
     """
 
     providerId: NotRequired[str]
     place: NotRequired[str]
+    state: NotifySendState
+    messageId: NotRequired[str]
+    recipients: list[NotifyRecipientResult]
+
+
+class NotifyDeliveryReport(TypedDict):
+    """One report about one message.
+
+    Attributes:
+        eventId: The service's id for this report, at most `maxNotificationFieldBytes`;
+            the host applies each id once per instance.
+        kind: What happened.
+        message: The `providerId` or `messageId` the send answered.
+        recipient: The recipient key it is about; absent for the whole message. Omitted
+            when absent (wire zero value).
+        code: Short machine code, as `NotifyRecipientResult.code`. Omitted when absent
+            (wire zero value).
+        occurredAtMs: When the service says it happened, in Unix milliseconds; zero when
+            it does not say. The host never stores a time in the future.
+    """
+
+    eventId: str
+    kind: NotifyReportKind
+    message: str
+    recipient: NotRequired[str]
+    code: NotRequired[str]
+    occurredAtMs: int
+
+
+class NotifyReportParams(TypedDict):
+    """Params of `NotificationRaiser.report`.
+
+    Attributes:
+        reports: 1 to `maxNotifyReports` reports.
+    """
+
+    reports: list[NotifyDeliveryReport]
+
+
+class NotifyReported(TypedDict):
+    """Success payload of `NotificationRaiser.report`.
+
+    Attributes:
+        recorded: Reports that changed the delivery log.
+        ignored: Reports that changed nothing: repeats, or older news than the log has.
+        unmatched: `eventId`s that name no message this instance sent. A report can
+            outrun the `send` it is about, so offer these again later (leave the webhook
+            delivery unacknowledged) before giving up.
+    """
+
+    recorded: int
+    ignored: int
+    unmatched: list[str]
+
+
+class NotifyReportReplyOk(TypedDict):
+    """``NotifyReportReply`` member ``ok``.
+
+    The reports were read.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: The reports were read.
+    """
+
+    kind: Literal["ok"]
+    value: NotifyReported
+
+
+class NotifyReportReplyErr(TypedDict):
+    """``NotifyReportReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+NotifyReportReply = Union[
+    NotifyReportReplyOk,
+    NotifyReportReplyErr,
+]
+"""Result union of `NotificationRaiser.report`."""
 
 
 class NotifySendReplyOk(TypedDict):
@@ -11506,7 +11721,10 @@ class ReadPersonalStateParams(TypedDict):
         fields: The fields the host wants; the guest may leave the rest unknown.
         titles: For a store matched by identifiers (`PersonalMatch.identifiers`): the
             titles in `productIds`, in the same order, with their identifiers. Empty for
-            a store matched by product id.
+            a store matched by product id, except when the host asks whether wished
+            titles are on its want-to-read list (`CatalogCapabilities.wantedTitles`):
+            the account holds none of them, so `productIds` then holds the host's keys
+            and not the store's ids.
     """
 
     accountId: str
@@ -11569,7 +11787,7 @@ class PersonalStateEntry(TypedDict):
         readingDatesChangedAtUnixMs: When either date last changed. Omitted when absent
             (wire zero value).
         storeRef: The store's own reference for the title (for example its book id), for
-            a store matched by identifiers: the host sends it back in
+            a title asked for by its identifiers: the host sends it back in
             `PersonalTitleRef.storeRef`. At most `maxPersonalStoreRefBytes`. Omitted
             when absent (wire zero value).
     """
@@ -11985,6 +12203,9 @@ class LibraryEdition(TypedDict):
             (wire zero value).
         asin: Its Audible ASIN. Omitted when absent (wire zero value).
         isbn: Its ISBN. Omitted when absent (wire zero value).
+        coverUrl: The public `https` address of its cover, as the store or a metadata
+            source gave it. It names no one, but whoever loads it is seen by that site.
+            Omitted when absent (wire zero value).
     """
 
     editionId: str
@@ -11995,6 +12216,7 @@ class LibraryEdition(TypedDict):
     publishedAt: NotRequired[str]
     asin: NotRequired[str]
     isbn: NotRequired[str]
+    coverUrl: NotRequired[str]
 
 
 class LibraryName(TypedDict):
@@ -12429,6 +12651,11 @@ class FingerprintedCopy(TypedDict):
             (`libro`); absent for an upload or when the library does not know. Omitted
             when absent (wire zero value).
         files: Its audio files in playing order, at most `maxFingerprintFiles`.
+        storeIdentifiers: Those of `identifiers` that are the product id of the edition
+            at the store this copy came from (`store`); empty when `store` is absent or
+            it numbers its products with ids of its own. The rest may be another
+            store's, or come from a lookup that found them by the title, so only these
+            say for certain what the audio is a copy of.
     """
 
     workId: NotRequired[str]
@@ -12436,6 +12663,7 @@ class FingerprintedCopy(TypedDict):
     identifiers: list[Identifier]
     store: NotRequired[str]
     files: list[AudioFingerprint]
+    storeIdentifiers: list[Identifier]
 
 
 class FingerprintPage(TypedDict):
@@ -14843,6 +15071,7 @@ __all__ = [
     "ReadingStatus",
     "PortalAuthMode",
     "CliArgKind",
+    "SignInFieldKind",
     "WorkKind",
     "ExpressionKind",
     "MediaKind",
@@ -14869,6 +15098,8 @@ __all__ = [
     "NotificationAudience",
     "NotificationAlertAction",
     "NotifyDestinationKind",
+    "NotifySendState",
+    "NotifyReportKind",
     "NotifyCheckOutcome",
     "AiTask",
     "AiTextRole",
@@ -15103,6 +15334,9 @@ __all__ = [
     "SignInOffer",
     "SignInRequest",
     "SignInResponse",
+    "SignInForm",
+    "SignInField",
+    "SignInFieldOption",
     "SignInResponseReplyOk",
     "SignInResponseReplyErr",
     "SignInResponseReply",
@@ -15302,7 +15536,14 @@ __all__ = [
     "MessageThemeLogo",
     "MessageTheme",
     "NotifySendParams",
+    "NotifyRecipientResult",
     "NotifySent",
+    "NotifyDeliveryReport",
+    "NotifyReportParams",
+    "NotifyReported",
+    "NotifyReportReplyOk",
+    "NotifyReportReplyErr",
+    "NotifyReportReply",
     "NotifySendReplyOk",
     "NotifySendReplyErr",
     "NotifySendReply",

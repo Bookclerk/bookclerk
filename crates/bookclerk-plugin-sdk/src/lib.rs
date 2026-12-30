@@ -113,10 +113,10 @@ pub use protocol::{
     QualityOffersParams, QualityOffersResult, RatingScale, RatingScaleKind, ReadFeedParams,
     ReadPersonalStateParams, ReadPersonalStateResult, ReadingStatus, RefreshCredentialsParams,
     RefreshCredentialsResult, RevokeAccountParams, ScanBook, ScanEntitlement, ScanLibraryParams,
-    ScanPage, ScanParams, SearchCatalogParams, SeriesEntry, SignInOffer, SignInRequest,
-    SignInResponse, SourceAccount, SourceAccounts, SyncListeningResult, TitleQualityOffer,
-    WantedTitle, WantedTitles, WorkKind, WritePersonalStateParams, WritePersonalStateResult,
-    MAX_RPC_LINE_BYTES, PROTOCOL_NAME,
+    ScanPage, ScanParams, SearchCatalogParams, SeriesEntry, SignInField, SignInFieldKind,
+    SignInFieldOption, SignInForm, SignInOffer, SignInRequest, SignInResponse, SourceAccount,
+    SourceAccounts, SyncListeningResult, TitleQualityOffer, WantedTitle, WantedTitles, WorkKind,
+    WritePersonalStateParams, WritePersonalStateResult, MAX_RPC_LINE_BYTES, PROTOCOL_NAME,
 };
 pub use scan_page::{scan_page, StorePage};
 pub use sockets::{
@@ -176,9 +176,10 @@ pub use bookclerk_plugin_abi::{
     NotificationAudience, NotificationField, NotificationMessage, NotificationRaiser,
     NotificationRaiserClient, NotificationSeverity, Notifier, NotifierClient, NotifyCheckOutcome,
     NotifyDeliverabilityAdvice, NotifyDeliverabilityCheck, NotifyDeliverabilityParams,
-    NotifyDeliverabilityReport, NotifyDestination, NotifyDestinationKind, NotifyRaiseParams,
-    NotifyRaised, NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated,
-    ObjectChange, ObjectChangeKind, ObjectInfo, ObjectMetadata, Oidc, OidcClient,
+    NotifyDeliverabilityReport, NotifyDeliveryReport, NotifyDestination, NotifyDestinationKind,
+    NotifyRaiseParams, NotifyRaised, NotifyRecipientResult, NotifyReportKind, NotifyReportParams,
+    NotifyReported, NotifySendParams, NotifySendState, NotifySent, NotifyValidateParams,
+    NotifyValidated, ObjectChange, ObjectChangeKind, ObjectInfo, ObjectMetadata, Oidc, OidcClient,
     OidcClientTemplate, OpenedEntrypoints, PassageKind, PersonBiography, PersonId, PersonPicture,
     PluginCli, PluginCliClient, PluginClient, PluginDescribe, PluginError, PluginErrorCode,
     PluginEvent, PluginMigration, PluginMigrationOp, PluginServer, PluginWorker, ProgressSink,
@@ -198,9 +199,11 @@ pub use bookclerk_plugin_abi::{
     MAX_METADATA_FILE_BYTES, MAX_METADATA_FILE_CHAPTERS, MAX_METADATA_FILE_DESCRIPTION_BYTES,
     MAX_METADATA_FILE_LIST_ENTRIES, MAX_METADATA_FILE_TEXT_BYTES, MAX_NOTIFICATION_FIELDS,
     MAX_NOTIFICATION_FIELD_BYTES, MAX_NOTIFICATION_HTML_BYTES, MAX_NOTIFICATION_TEXT_BYTES,
-    MAX_NOTIFICATION_TITLE_BYTES, MAX_NOTIFIER_ADDRESS_BYTES, MAX_PLUGIN_MIGRATION_OPS,
-    MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES, MAX_PLUGIN_MIGRATION_TOTAL_OPS,
-    MAX_REFRESHED_CREDENTIAL_BYTES, MAX_SCALAR_BYTES, MAX_SCAN_CURSOR_BYTES, MAX_SCAN_PAGE_BOOKS,
+    MAX_NOTIFICATION_TITLE_BYTES, MAX_NOTIFIER_ADDRESS_BYTES, MAX_NOTIFY_CODE_BYTES,
+    MAX_NOTIFY_RECIPIENTS, MAX_NOTIFY_RECIPIENT_KEY_BYTES, MAX_NOTIFY_REPORTS,
+    MAX_PLUGIN_MIGRATION_OPS, MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES,
+    MAX_PLUGIN_MIGRATION_TOTAL_OPS, MAX_REFRESHED_CREDENTIAL_BYTES, MAX_SCALAR_BYTES,
+    MAX_SCAN_CURSOR_BYTES, MAX_SCAN_PAGE_BOOKS, MAX_SIGN_IN_FORM_TEXT_BYTES,
     MAX_STREAM_WINDOW_BYTES, PRODUCT_API_VERSION, SQL_CONTRACT_VERSION, STORAGE_OPERATION_FEATURES,
 };
 pub use bookclerk_plugin_abi::{

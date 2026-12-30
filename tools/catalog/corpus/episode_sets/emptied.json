@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "sets": [
+    {
+      "name": "2026-12",
+      "search": {
+        "version": 1,
+        "generation": "2026-12-29",
+        "model": "none",
+        "revision": "none",
+        "dims": 0,
+        "works": 0,
+        "clusters": 0,
+        "sample": 0,
+        "sizes": {
+          "works": 0,
+          "centers": 0,
+          "terms": 0,
+          "postings": 0
+        }
+      },
+      "gone": 2
+    }
+  ],
+  "retired": []
+}

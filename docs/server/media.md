@@ -98,6 +98,11 @@ sample table comes before the audio, so a player can start the book from
 its first bytes. The sample table keeps 1 MiB of room for tags, a
 cover and chapters, so adding them later never moves the audio.
 
+A damaged book isn't tagged. An Ogg file with a broken page, or an empty one
+in the middle, would lose the audio after it, and an MP4 with no timescale
+can't be tagged at all, so the worker refuses both and leaves the file
+unchanged.
+
 When an output re-encodes or repackages audio, the acquire takes another
 store's copy from a library only if the worker reads its kind of file and
 the tag reader names its codec. That means AAC or ALAC in MP4, MP3,
@@ -132,7 +137,7 @@ can be stored that way.
 
 Cover art is downloaded from any public website, so Bookclerk never shows
 or stores the downloaded bytes. One long-lived `bookclerk-media-worker
-covers` process turns each download into the JPEGs Bookclerk serves:
+covers` process turns downloads into the JPEGs Bookclerk serves:
 
 1. It checks the file signature and refuses anything but JPEG, PNG and
    WebP (no SVG, GIF or HTML).
@@ -141,11 +146,14 @@ covers` process turns each download into the JPEGs Bookclerk serves:
 3. It computes the image's 64-bit perceptual hash, which Bookclerk
    stores to tell whether two covers show the same artwork (see
    [Cover fingerprints](../adr/cover-fingerprints.md)).
-4. It resizes with a Lanczos filter and writes 4:4:4 JPEGs with a longest
-   side of 128, 240, 360, 540, 720 and 1080 px (quality 85), and the full
-   image up to 2400 px (quality 90, progressive). It never enlarges a cover,
-   and a size the cover already fits is not written twice: the full image
-   answers for it.
+4. It writes the full image, up to 2400 px, as a 4:4:4 progressive JPEG
+   (quality 90), and the size the page asked for.
+
+The sizes a page can ask for have a longest side of 128, 240, 360, 540, 720
+or 1080 px (quality 85, resized with a Lanczos filter). Each is made once,
+from the kept full image, when a page first asks for it, so a size nobody
+draws costs no time and no disk space. A cover is never enlarged, and a size
+it already fits is not written twice: the full image answers for it.
 
 The web app measures each cover on the page and asks for the smallest size
 that covers the pixels it is drawn on, so a cover is sharp on a
@@ -474,7 +482,10 @@ captions and ebooks made from audiobooks. The
 [transcripts ADR](../adr/transcripts.md) has the reasons. Nothing is
 transcribed until a plugin serves the model: install and deploy the
 optional `transcriber` plugin and choose its model (see
-[Speech model packs](../internals/speech-model-packs.md)).
+[Speech model packs](../internals/speech-model-packs.md#how-a-node-gets-a-model)):
+Parakeet, the default, for speed in 25 European languages, or Whisper
+for about 100 languages and for names spelled as the book's details
+spell them.
 
 A `transcribe` job makes the transcript of one copy of an edition:
 

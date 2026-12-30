@@ -845,6 +845,14 @@ function bindingMessage(manifest) {
     );
     process.exit(1);
   }
+  const reporter = renderEnvTypes({
+    ...bindingBase,
+    notifier: { destinations: ["channel"], delivery_reports: ["bounced"] },
+  });
+  if (!reporter.includes("NOTIFY: NotifyBinding;") || !reporter.includes("(bounced)")) {
+    console.error("FAIL a notifier with delivery reports got no NOTIFY binding");
+    process.exit(1);
+  }
   if (renderEnvTypes(bindingBase).includes("NOTIFY")) {
     console.error("FAIL a plugin without notification types got a NOTIFY binding");
     process.exit(1);
