@@ -799,8 +799,10 @@ A platform plugin is approved automatically only when all of these hold:
 - that bundled payload's digest equals the owner's artifact digest;
 - the request stays inside the
   [platform envelope](../plugins/capabilities.md#platform-guests) (only
-  `config` and `work_fs`, and no network except public websites for
-  `media_download`);
+  `config`, `work_fs` and the graphics card, and no network except public
+  websites for `media_download`). The card is in it because Bookclerk's
+  own model plugins get one without a question; the branch's own
+  [switch](#graphics-cards) still decides whether any plugin there has it;
 - the host's operator has neither revoked it nor approved it by hand. An
   operator's approval, which may narrow the request, is never replaced
   automatically.
