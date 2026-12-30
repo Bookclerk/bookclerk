@@ -404,7 +404,10 @@ export function bucketRanges(
       times.cache.count++;
       return held;
     }
-    const bytes = await bucket.get(path, { offset, length });
+    // B2 can answer a range covering an entire object with HTTP 200.
+    // The title map is always read whole. Keep strict 206 checks for slices.
+    const wholeMap = offset === 0 && path.startsWith("titles/v2/") && path.endsWith("/shards.bin");
+    const bytes = await bucket.get(path, wholeMap ? undefined : { offset, length });
     times.addBucketRead(Date.now() - missed);
     if (bytes?.length !== length) throw new Error(`missing catalog file ${path}`);
     const kept = cache.put(

@@ -119,6 +119,17 @@ async function measure(bucket: Pick<CatalogBucket, "get" | "put">, title: string
     }
     stage = "verifying B2 upload";
     assert.ok(file.equals((await bucket.get(key)) ?? new Uint8Array()));
+    if (key === mapKey) {
+      try {
+        const trial = await bucket.get(key, { offset: 0, length: file.length });
+        console.log("Full map range matched", !!trial && file.equals(trial));
+      } catch (error) {
+        console.log(
+          "Full map range refused",
+          error instanceof Error && error.message.endsWith("did not honour the range"),
+        );
+      }
+    }
   }
   const indexed = [];
   const maps = new TitleMapCache();
@@ -140,7 +151,9 @@ async function measure(bucket: Pick<CatalogBucket, "get" | "put">, title: string
             const path = key === PROBE + "/shards.bin" ? mapKey : object;
             if (path === object)
               assert.equal(key, "titles/objects/v2/" + hash.toString("hex") + ".bin");
-            const data = await bucket.get(path, { offset, length });
+            stage = path === mapKey ? "map" : offset === 0 ? "directory" : "page";
+            const data = await bucket.get(path, path === mapKey ? undefined : { offset, length });
+            console.log(stage, data?.length === length);
             ranges++;
             assert.ok(data);
             return data;
@@ -148,6 +161,7 @@ async function measure(bucket: Pick<CatalogBucket, "get" | "put">, title: string
           maps,
         );
         elapsed += performance.now() - start;
+        stage = "validating indexed page";
         assert.ok(result);
         return Response.json(result);
       },
