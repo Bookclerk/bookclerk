@@ -64,6 +64,8 @@ enum Mode {
 struct Feeds {
     /// Episodes published.
     episodes: AtomicU32,
+    /// The episode whose date its last one carries; 0 for its own.
+    dated_as: AtomicU32,
     /// The [`Mode`] it is in.
     mode: AtomicU8,
     /// Reads so far.
@@ -198,7 +200,17 @@ impl ContentSource for Feeds {
             } else {
                 ScanBook::default()
             },
-            episodes: (to + 1..=from).rev().map(episode).collect(),
+            episodes: (to + 1..=from)
+                .rev()
+                .map(|n| {
+                    let mut given = episode(n);
+                    let dated_as = self.dated_as.load(Ordering::SeqCst);
+                    if n == count && dated_as > 0 {
+                        given.record.published_at = episode(dated_as).record.published_at;
+                    }
+                    given
+                })
+                .collect(),
             next_cursor: if last { String::new() } else { to.to_string() },
             token: if last { token } else { String::new() },
             next_check_ms: 3_600_000,
@@ -407,6 +419,24 @@ async fn a_followed_show_brings_its_newest_and_then_each_new_episode() {
     // The address is in no job either.
     let jobs = format!("{:?}", h.library.list_jobs(100).await.unwrap());
     assert!(!jobs.contains(KEY));
+}
+
+/// An episode that shares the newest one's date is new; one dated before it
+/// is kept and neither downloaded nor announced.
+#[tokio::test]
+async fn an_episode_is_new_by_its_date() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let h = harness(4).await;
+    h.follow(ADDRESS, json!({"notify": true})).await;
+    let before = h.jobs(JobKind::Acquire).await.len();
+    for (count, dated_as, new) in [(5, 4, 1), (6, 2, 1)] {
+        h.feeds.dated_as.store(dated_as, Ordering::SeqCst);
+        h.feeds.episodes.store(count, Ordering::SeqCst);
+        h.refresh(true).await;
+        assert_eq!(h.notices().await.len(), new, "episode {count}");
+        assert_eq!(h.jobs(JobKind::Acquire).await.len(), before + new);
+    }
+    assert_eq!(h.notices().await, ["New from Night Desk: Night 5"]);
 }
 
 /// A long show is read to its end by the job, and its old episodes are

@@ -934,7 +934,11 @@ async fn refresh_show(
     // would not find them new.
     let read_whole_before = !show.token.is_empty();
     new.retain(|episode: &ShowEpisode| match episode.published_at {
-        Some(at) => newest_before.is_none_or(|before| at > before),
+        // Some feeds date by the day, so two episodes can share a date. In
+        // a show not yet read whole, that is only more of its history.
+        Some(at) => {
+            newest_before.is_none_or(|before| at > before || (read_whole_before && at == before))
+        }
         None => read_whole_before,
     });
     let count = new.len();

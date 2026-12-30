@@ -78,9 +78,9 @@ it goes through the same acquire job as a book.
 
 A new follow downloads the newest three episodes. After that each new episode
 is downloaded as it comes out, at the store's pace. An episode is new when it
-is dated after the newest one the library had, so a feed that adds old
-episodes to its end, or gives all of them new ids, does not start a hundred
-downloads. One reading downloads and announces at most ten.
+is unknown and dated no earlier than the newest one the library had, so a feed
+that adds old episodes to its end, or gives all of them new ids, does not
+start a hundred downloads. One reading downloads and announces at most ten.
 
 `library.download_episodes = false` stops all of it: shows are followed and
 announced, and nothing is downloaded.
