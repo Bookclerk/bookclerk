@@ -52,7 +52,7 @@ pub fn check(data: &[u8]) -> bool {
     let got = err.needed_account_permission();
     let want = details.filter(|_| code == "forbidden").and_then(expected);
     let Some((permission, service)) = want else {
-        assert!(got.is_none(), "read {got:?} from {text:?}");
+        assert!(got.is_none(), "read a permission the rules refuse");
         return false;
     };
     let Some(got) = got else {

@@ -4702,7 +4702,7 @@ mod tests {
             let got = granted_permissions(Some(&handed), &scope, account, &declared)
                 .await
                 .unwrap();
-            assert_eq!(got, want, "{account}");
+            assert_eq!(got, want);
         }
     }
 
