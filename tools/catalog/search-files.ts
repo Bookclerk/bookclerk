@@ -354,6 +354,23 @@ export class SearchRows {
       ),
     };
   }
+
+  /**
+   * A work's whole title, as far as a search needs it. A row may hold a long
+   * title cut, and then only its copy key tells whether a text is that title.
+   *
+   * @param row - Its place among these rows, from 0.
+   * @param asked - The text that may be the title.
+   * @returns The title; `asked` when the cut one is that; undefined when it
+   *   is another long one, or there is no such work.
+   */
+  wholeTitle(row: number, asked: string): string | undefined {
+    const work = this.work(row);
+    if (work === undefined) return undefined;
+    // A character of four bytes may have been left out at the end.
+    if (new TextEncoder().encode(work.title).length <= ROW_TITLE - 4) return work.title;
+    return copyKey(asked, work.authors[0] ?? "") === work.copyKey ? asked : undefined;
+  }
 }
 
 /**
