@@ -3325,6 +3325,7 @@ impl PluginManifest {
         if *network != NetworkCapabilities::default()
             || self.capabilities.host_env.is_some()
             || self.capabilities.host_files.is_some()
+            || self.capabilities.gpu.is_some()
         {
             return Err(Error::message(
                 "plugin.toml: `[capabilities]` may only say network.mode = \"deny\" when runtime = \"data\"",
@@ -5029,7 +5030,8 @@ fn validate_gpu(runtime: PluginRuntimeKind, gpu: &GpuCapability) -> Result<()> {
     const FIELD: &str = "plugin.toml: capabilities.gpu";
     match runtime {
         PluginRuntimeKind::Native => validate_consent_reason(FIELD, &gpu.reason),
-        PluginRuntimeKind::Workerd => Err(Error::message(format!(
+        // A package of files alone is refused before this, by the theme rules.
+        PluginRuntimeKind::Workerd | PluginRuntimeKind::Data => Err(Error::message(format!(
             "{FIELD} needs runtime = \"native\"; a workerd plugin cannot use a graphics card"
         ))),
     }

@@ -2414,6 +2414,13 @@
       "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
       "tables": "[theme]\nfile = \"theme.json\"\n[capabilities.host_files]\npaths = [\"~/.x\"]\nreason = \"r\"\n",
       "error": "plugin.toml: `[capabilities]` may only say network.mode = \"deny\" when runtime = \"data\""
+    },
+    {
+      "name": "theme with a graphics card",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"theme.json\"\n[capabilities.gpu]\nreason = \"r\"\n",
+      "error": "plugin.toml: `[capabilities]` may only say network.mode = \"deny\" when runtime = \"data\""
     }
   ]
 }
