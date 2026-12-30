@@ -6700,6 +6700,86 @@ pub struct NotifyDestination {
     pub address_json: String,
 }
 
+/// Logo of a `MessageTheme`: a lockup drawn in place of the Bookclerk mark and
+/// name at the top of a message.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageThemeLogo {
+    /// The PNG, at most `maxMessageThemeLogoBytes`; empty when the theme has no
+    /// logo. The host checked that it is one still image of `width` by `height`
+    /// pixels. Send it inside the message; there is no URL to link to.
+    #[serde(default, with = "crate::json_bytes::b64")]
+    pub png: Vec<u8>,
+    /// Width in pixels, at most 1024.
+    #[serde(default)]
+    pub width: u16,
+    /// Height in pixels, 30 to 1024.
+    #[serde(default)]
+    pub height: u16,
+    /// What the logo says, for readers that do not show it.
+    #[serde(default)]
+    pub alt: String,
+}
+
+/// How the library's administrator wants messages to look: values the host
+/// read from the library's theme and checked, for a notifier that lays its
+/// messages out. It is the same for every recipient and says nothing about
+/// them.
+///
+/// Colours are `#rrggbb` in lower case. Font stacks are CSS `font-family`
+/// lists that end in a generic family; no font is fetched for them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageTheme {
+    /// SHA-256 of the frozen theme, in lower-case hex. Empty when the host gives
+    /// no theme: every other value is then unset, and the notifier uses its own
+    /// look.
+    #[serde(default)]
+    pub revision: String,
+    /// The theme's name.
+    #[serde(default)]
+    pub name: String,
+    /// Behind everything.
+    #[serde(default)]
+    pub page: String,
+    /// Behind the message.
+    #[serde(default)]
+    pub card: String,
+    /// Behind an introduction or aside.
+    #[serde(default)]
+    pub panel: String,
+    /// Body text and headings.
+    #[serde(default)]
+    pub text: String,
+    /// Secondary text and the footer.
+    #[serde(default)]
+    pub muted_text: String,
+    /// The rule across the card's top.
+    #[serde(default)]
+    pub accent: String,
+    /// Hairlines between fields.
+    #[serde(default)]
+    pub line: String,
+    /// The button's fill.
+    #[serde(default)]
+    pub button_background: String,
+    /// The button's label.
+    #[serde(default)]
+    pub button_text: String,
+    /// Font stack of headings.
+    #[serde(default)]
+    pub heading_font: String,
+    /// Font stack of everything else.
+    #[serde(default)]
+    pub body_font: String,
+    /// Corner radius of cards and buttons, in pixels.
+    #[serde(default)]
+    pub corner_radius_px: u16,
+    /// Logo, when the theme has one.
+    #[serde(default)]
+    pub logo: MessageThemeLogo,
+}
+
 /// Params of `Notifier.send`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -6715,6 +6795,9 @@ pub struct NotifySendParams {
     /// A plugin that never answers recipients never gets any.
     #[serde(default)]
     pub recipients: Vec<String>,
+    /// How the library's messages look.
+    #[serde(default)]
+    pub theme: MessageTheme,
 }
 
 /// What happened to one recipient of a message with several.
@@ -6859,6 +6942,9 @@ pub struct NotifyDeliverabilityParams {
     /// checkers score the plugin's real output.
     #[serde(default)]
     pub message: NotificationMessage,
+    /// How the library's messages look, as `Notifier.send` gets it.
+    #[serde(default)]
+    pub theme: MessageTheme,
 }
 
 /// One checker's result.
@@ -16117,6 +16203,92 @@ pub fn read_notify_destination(
     })
 }
 
+/// Encode a [`MessageThemeLogo`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_message_theme_logo(
+    mut b: plugin_capnp::message_theme_logo::Builder<'_>,
+    v: &MessageThemeLogo,
+) -> capnp::Result<()> {
+    b.set_png(&v.png);
+    b.set_width(v.width);
+    b.set_height(v.height);
+    b.set_alt(&v.alt);
+    Ok(())
+}
+
+/// Decode a [`MessageThemeLogo`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_message_theme_logo(
+    r: plugin_capnp::message_theme_logo::Reader<'_>,
+) -> capnp::Result<MessageThemeLogo> {
+    Ok(MessageThemeLogo {
+        png: r.get_png()?.to_vec(),
+        width: r.get_width(),
+        height: r.get_height(),
+        alt: r.get_alt()?.to_string()?,
+    })
+}
+
+/// Encode a [`MessageTheme`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_message_theme(
+    mut b: plugin_capnp::message_theme::Builder<'_>,
+    v: &MessageTheme,
+) -> capnp::Result<()> {
+    b.set_revision(&v.revision);
+    b.set_name(&v.name);
+    b.set_page(&v.page);
+    b.set_card(&v.card);
+    b.set_panel(&v.panel);
+    b.set_text(&v.text);
+    b.set_muted_text(&v.muted_text);
+    b.set_accent(&v.accent);
+    b.set_line(&v.line);
+    b.set_button_background(&v.button_background);
+    b.set_button_text(&v.button_text);
+    b.set_heading_font(&v.heading_font);
+    b.set_body_font(&v.body_font);
+    b.set_corner_radius_px(v.corner_radius_px);
+    write_message_theme_logo(b.reborrow().init_logo(), &v.logo)?;
+    Ok(())
+}
+
+/// Decode a [`MessageTheme`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_message_theme(
+    r: plugin_capnp::message_theme::Reader<'_>,
+) -> capnp::Result<MessageTheme> {
+    Ok(MessageTheme {
+        revision: r.get_revision()?.to_string()?,
+        name: r.get_name()?.to_string()?,
+        page: r.get_page()?.to_string()?,
+        card: r.get_card()?.to_string()?,
+        panel: r.get_panel()?.to_string()?,
+        text: r.get_text()?.to_string()?,
+        muted_text: r.get_muted_text()?.to_string()?,
+        accent: r.get_accent()?.to_string()?,
+        line: r.get_line()?.to_string()?,
+        button_background: r.get_button_background()?.to_string()?,
+        button_text: r.get_button_text()?.to_string()?,
+        heading_font: r.get_heading_font()?.to_string()?,
+        body_font: r.get_body_font()?.to_string()?,
+        corner_radius_px: r.get_corner_radius_px(),
+        logo: read_message_theme_logo(r.get_logo()?)?,
+    })
+}
+
 /// Encode a [`NotifySendParams`] onto a Cap'n Proto builder.
 ///
 /// # Errors
@@ -16134,6 +16306,7 @@ pub fn write_notify_send_params(
             items.set(list_len(i)?, item);
         }
     }
+    write_message_theme(b.reborrow().init_theme(), &v.theme)?;
     Ok(())
 }
 
@@ -16149,6 +16322,7 @@ pub fn read_notify_send_params(
         message: read_notification_message(r.get_message()?)?,
         destination: read_notify_destination(r.get_destination()?)?,
         recipients: read_text_list(r.get_recipients()?)?,
+        theme: read_message_theme(r.get_theme()?)?,
     })
 }
 
@@ -16508,6 +16682,7 @@ pub fn write_notify_deliverability_params(
     v: &NotifyDeliverabilityParams,
 ) -> capnp::Result<()> {
     write_notification_message(b.reborrow().init_message(), &v.message)?;
+    write_message_theme(b.reborrow().init_theme(), &v.theme)?;
     Ok(())
 }
 
@@ -16521,6 +16696,7 @@ pub fn read_notify_deliverability_params(
 ) -> capnp::Result<NotifyDeliverabilityParams> {
     Ok(NotifyDeliverabilityParams {
         message: read_notification_message(r.get_message()?)?,
+        theme: read_message_theme(r.get_theme()?)?,
     })
 }
 
@@ -23247,7 +23423,7 @@ pub fn read_shelf_query(r: plugin_capnp::shelf_query::Reader<'_>) -> capnp::Resu
 
 /// Number of root structs [`read_any_message`] can decode; selectors are
 /// `0..READ_ANY_COUNT` in schema order.
-pub const READ_ANY_COUNT: u16 = 353;
+pub const READ_ANY_COUNT: u16 = 355;
 
 /// Decodes `bytes` as an unpacked single-segment Cap'n Proto message whose
 /// root is the struct `selector` names, through that struct's `read_*`
@@ -23991,890 +24167,899 @@ pub fn read_any_message(selector: u16, bytes: &[u8]) -> capnp::Result<()> {
             )?;
         }
         159 => {
+            let _ = read_message_theme_logo(
+                reader.get_root::<plugin_capnp::message_theme_logo::Reader<'_>>()?,
+            )?;
+        }
+        160 => {
+            let _ =
+                read_message_theme(reader.get_root::<plugin_capnp::message_theme::Reader<'_>>()?)?;
+        }
+        161 => {
             let _ = read_notify_send_params(
                 reader.get_root::<plugin_capnp::notify_send_params::Reader<'_>>()?,
             )?;
         }
-        160 => {
+        162 => {
             let _ = read_notify_recipient_result(
                 reader.get_root::<plugin_capnp::notify_recipient_result::Reader<'_>>()?,
             )?;
         }
-        161 => {
+        163 => {
             let _ = read_notify_sent(reader.get_root::<plugin_capnp::notify_sent::Reader<'_>>()?)?;
         }
-        162 => {
+        164 => {
             let _ = read_notify_delivery_report(
                 reader.get_root::<plugin_capnp::notify_delivery_report::Reader<'_>>()?,
             )?;
         }
-        163 => {
+        165 => {
             let _ = read_notify_report_params(
                 reader.get_root::<plugin_capnp::notify_report_params::Reader<'_>>()?,
             )?;
         }
-        164 => {
+        166 => {
             let _ = read_notify_reported(
                 reader.get_root::<plugin_capnp::notify_reported::Reader<'_>>()?,
             )?;
         }
-        165 => {
+        167 => {
             let _ = read_notify_report_reply(
                 reader.get_root::<plugin_capnp::notify_report_reply::Reader<'_>>()?,
             )?;
         }
-        166 => {
+        168 => {
             let _ = read_notify_send_reply(
                 reader.get_root::<plugin_capnp::notify_send_reply::Reader<'_>>()?,
             )?;
         }
-        167 => {
+        169 => {
             let _ = read_notify_validate_params(
                 reader.get_root::<plugin_capnp::notify_validate_params::Reader<'_>>()?,
             )?;
         }
-        168 => {
+        170 => {
             let _ = read_notify_validated(
                 reader.get_root::<plugin_capnp::notify_validated::Reader<'_>>()?,
             )?;
         }
-        169 => {
+        171 => {
             let _ = read_notify_validate_reply(
                 reader.get_root::<plugin_capnp::notify_validate_reply::Reader<'_>>()?,
             )?;
         }
-        170 => {
+        172 => {
             let _ = read_notify_deliverability_params(
                 reader.get_root::<plugin_capnp::notify_deliverability_params::Reader<'_>>()?,
             )?;
         }
-        171 => {
+        173 => {
             let _ = read_notify_deliverability_check(
                 reader.get_root::<plugin_capnp::notify_deliverability_check::Reader<'_>>()?,
             )?;
         }
-        172 => {
+        174 => {
             let _ = read_notify_deliverability_advice(
                 reader.get_root::<plugin_capnp::notify_deliverability_advice::Reader<'_>>()?,
             )?;
         }
-        173 => {
+        175 => {
             let _ = read_notify_deliverability_report(
                 reader.get_root::<plugin_capnp::notify_deliverability_report::Reader<'_>>()?,
             )?;
         }
-        174 => {
+        176 => {
             let _ = read_notify_deliverability_reply(
                 reader.get_root::<plugin_capnp::notify_deliverability_reply::Reader<'_>>()?,
             )?;
         }
-        175 => {
+        177 => {
             let _ = read_notify_raise_params(
                 reader.get_root::<plugin_capnp::notify_raise_params::Reader<'_>>()?,
             )?;
         }
-        176 => {
+        178 => {
             let _ =
                 read_notify_raised(reader.get_root::<plugin_capnp::notify_raised::Reader<'_>>()?)?;
         }
-        177 => {
+        179 => {
             let _ = read_notify_raise_reply(
                 reader.get_root::<plugin_capnp::notify_raise_reply::Reader<'_>>()?,
             )?;
         }
-        178 => {
+        180 => {
             let _ = read_data_point(reader.get_root::<plugin_capnp::data_point::Reader<'_>>()?)?;
         }
-        179 => {
+        181 => {
             let _ = read_data_point_value(
                 reader.get_root::<plugin_capnp::data_point_value::Reader<'_>>()?,
             )?;
         }
-        180 => {
+        182 => {
             let _ = read_data_points_written(
                 reader.get_root::<plugin_capnp::data_points_written::Reader<'_>>()?,
             )?;
         }
-        181 => {
+        183 => {
             let _ = read_write_data_points_reply(
                 reader.get_root::<plugin_capnp::write_data_points_reply::Reader<'_>>()?,
             )?;
         }
-        182 => {
+        184 => {
             let _ = read_ai_model(reader.get_root::<plugin_capnp::ai_model::Reader<'_>>()?)?;
         }
-        183 => {
+        185 => {
             let _ =
                 read_ai_model_list(reader.get_root::<plugin_capnp::ai_model_list::Reader<'_>>()?)?;
         }
-        184 => {
+        186 => {
             let _ = read_ai_models_reply(
                 reader.get_root::<plugin_capnp::ai_models_reply::Reader<'_>>()?,
             )?;
         }
-        185 => {
+        187 => {
             let _ =
                 read_ai_embed_text(reader.get_root::<plugin_capnp::ai_embed_text::Reader<'_>>()?)?;
         }
-        186 => {
+        188 => {
             let _ = read_ai_text_embeddings_input(
                 reader.get_root::<plugin_capnp::ai_text_embeddings_input::Reader<'_>>()?,
             )?;
         }
-        187 => {
+        189 => {
             let _ = read_ai_text_embeddings_output(
                 reader.get_root::<plugin_capnp::ai_text_embeddings_output::Reader<'_>>()?,
             )?;
         }
-        188 => {
+        190 => {
             let _ = read_ai_speech_to_text_input(
                 reader.get_root::<plugin_capnp::ai_speech_to_text_input::Reader<'_>>()?,
             )?;
         }
-        189 => {
+        191 => {
             let _ = read_ai_speech_word(
                 reader.get_root::<plugin_capnp::ai_speech_word::Reader<'_>>()?,
             )?;
         }
-        190 => {
+        192 => {
             let _ = read_ai_speech_to_text_output(
                 reader.get_root::<plugin_capnp::ai_speech_to_text_output::Reader<'_>>()?,
             )?;
         }
-        191 => {
+        193 => {
             let _ = read_ai_input(reader.get_root::<plugin_capnp::ai_input::Reader<'_>>()?)?;
         }
-        192 => {
-            let _ = read_ai_output(reader.get_root::<plugin_capnp::ai_output::Reader<'_>>()?)?;
-        }
-        193 => {
-            let _ =
-                read_ai_run_params(reader.get_root::<plugin_capnp::ai_run_params::Reader<'_>>()?)?;
-        }
         194 => {
-            let _ = read_ai_run_ok(reader.get_root::<plugin_capnp::ai_run_ok::Reader<'_>>()?)?;
+            let _ = read_ai_output(reader.get_root::<plugin_capnp::ai_output::Reader<'_>>()?)?;
         }
         195 => {
             let _ =
-                read_ai_run_reply(reader.get_root::<plugin_capnp::ai_run_reply::Reader<'_>>()?)?;
+                read_ai_run_params(reader.get_root::<plugin_capnp::ai_run_params::Reader<'_>>()?)?;
         }
         196 => {
-            let _ = read_book_ref(reader.get_root::<plugin_capnp::book_ref::Reader<'_>>()?)?;
+            let _ = read_ai_run_ok(reader.get_root::<plugin_capnp::ai_run_ok::Reader<'_>>()?)?;
         }
         197 => {
-            let _ = read_wish_add(reader.get_root::<plugin_capnp::wish_add::Reader<'_>>()?)?;
+            let _ =
+                read_ai_run_reply(reader.get_root::<plugin_capnp::ai_run_reply::Reader<'_>>()?)?;
         }
         198 => {
+            let _ = read_book_ref(reader.get_root::<plugin_capnp::book_ref::Reader<'_>>()?)?;
+        }
+        199 => {
+            let _ = read_wish_add(reader.get_root::<plugin_capnp::wish_add::Reader<'_>>()?)?;
+        }
+        200 => {
             let _ = read_activity_follow_ref(
                 reader.get_root::<plugin_capnp::activity_follow_ref::Reader<'_>>()?,
             )?;
         }
-        199 => {
+        201 => {
             let _ =
                 read_position_set(reader.get_root::<plugin_capnp::position_set::Reader<'_>>()?)?;
         }
-        200 => {
+        202 => {
             let _ =
                 read_finished_set(reader.get_root::<plugin_capnp::finished_set::Reader<'_>>()?)?;
         }
-        201 => {
+        203 => {
             let _ = read_reading_status_set(
                 reader.get_root::<plugin_capnp::reading_status_set::Reader<'_>>()?,
             )?;
         }
-        202 => {
+        204 => {
             let _ = read_rating_set(reader.get_root::<plugin_capnp::rating_set::Reader<'_>>()?)?;
         }
-        203 => {
+        205 => {
             let _ = read_review_set(reader.get_root::<plugin_capnp::review_set::Reader<'_>>()?)?;
         }
-        204 => {
+        206 => {
             let _ = read_activity_remove(
                 reader.get_root::<plugin_capnp::activity_remove::Reader<'_>>()?,
             )?;
         }
-        205 => {
+        207 => {
             let _ = read_activity_change(
                 reader.get_root::<plugin_capnp::activity_change::Reader<'_>>()?,
             )?;
         }
-        206 => {
+        208 => {
             let _ =
                 read_activity_edit(reader.get_root::<plugin_capnp::activity_edit::Reader<'_>>()?)?;
         }
-        207 => {
+        209 => {
             let _ = read_activity_changed(
                 reader.get_root::<plugin_capnp::activity_changed::Reader<'_>>()?,
             )?;
         }
-        208 => {
+        210 => {
             let _ = read_activity_change_reply(
                 reader.get_root::<plugin_capnp::activity_change_reply::Reader<'_>>()?,
             )?;
         }
-        209 => {
+        211 => {
             let _ = read_activity_query(
                 reader.get_root::<plugin_capnp::activity_query::Reader<'_>>()?,
             )?;
         }
-        210 => {
+        212 => {
             let _ = read_wish_entry(reader.get_root::<plugin_capnp::wish_entry::Reader<'_>>()?)?;
         }
-        211 => {
+        213 => {
             let _ =
                 read_follow_entry(reader.get_root::<plugin_capnp::follow_entry::Reader<'_>>()?)?;
         }
-        212 => {
+        214 => {
             let _ = read_progress_entry(
                 reader.get_root::<plugin_capnp::progress_entry::Reader<'_>>()?,
             )?;
         }
-        213 => {
+        215 => {
             let _ = read_reading_status_entry(
                 reader.get_root::<plugin_capnp::reading_status_entry::Reader<'_>>()?,
             )?;
         }
-        214 => {
+        216 => {
             let _ =
                 read_rating_entry(reader.get_root::<plugin_capnp::rating_entry::Reader<'_>>()?)?;
         }
-        215 => {
+        217 => {
             let _ =
                 read_review_entry(reader.get_root::<plugin_capnp::review_entry::Reader<'_>>()?)?;
         }
-        216 => {
+        218 => {
             let _ = read_activity_entry(
                 reader.get_root::<plugin_capnp::activity_entry::Reader<'_>>()?,
             )?;
         }
-        217 => {
+        219 => {
             let _ =
                 read_activity_page(reader.get_root::<plugin_capnp::activity_page::Reader<'_>>()?)?;
         }
-        218 => {
+        220 => {
             let _ = read_activity_list_reply(
                 reader.get_root::<plugin_capnp::activity_list_reply::Reader<'_>>()?,
             )?;
         }
-        219 => {
+        221 => {
             let _ = read_patron_list_params(
                 reader.get_root::<plugin_capnp::patron_list_params::Reader<'_>>()?,
             )?;
         }
-        220 => {
+        222 => {
             let _ =
                 read_patron_entry(reader.get_root::<plugin_capnp::patron_entry::Reader<'_>>()?)?;
         }
-        221 => {
+        223 => {
             let _ = read_patron_page(reader.get_root::<plugin_capnp::patron_page::Reader<'_>>()?)?;
         }
-        222 => {
+        224 => {
             let _ = read_patron_list_reply(
                 reader.get_root::<plugin_capnp::patron_list_reply::Reader<'_>>()?,
             )?;
         }
-        223 => {
+        225 => {
             let _ = read_patron_link_params(
                 reader.get_root::<plugin_capnp::patron_link_params::Reader<'_>>()?,
             )?;
         }
-        224 => {
+        226 => {
             let _ = read_patron_link_url(
                 reader.get_root::<plugin_capnp::patron_link_url::Reader<'_>>()?,
             )?;
         }
-        225 => {
+        227 => {
             let _ = read_patron_link_url_reply(
                 reader.get_root::<plugin_capnp::patron_link_url_reply::Reader<'_>>()?,
             )?;
         }
-        226 => {
+        228 => {
             let _ =
                 read_patron_linked(reader.get_root::<plugin_capnp::patron_linked::Reader<'_>>()?)?;
         }
-        227 => {
+        229 => {
             let _ = read_patron_linked_reply(
                 reader.get_root::<plugin_capnp::patron_linked_reply::Reader<'_>>()?,
             )?;
         }
-        228 => {
+        230 => {
             let _ = read_link_code_made(
                 reader.get_root::<plugin_capnp::link_code_made::Reader<'_>>()?,
             )?;
         }
-        229 => {
+        231 => {
             let _ = read_redeem_code_params(
                 reader.get_root::<plugin_capnp::redeem_code_params::Reader<'_>>()?,
             )?;
         }
-        230 => {
+        232 => {
             let _ =
                 read_code_redeemed(reader.get_root::<plugin_capnp::code_redeemed::Reader<'_>>()?)?;
         }
-        231 => {
+        233 => {
             let _ = read_redeem_code_reply(
                 reader.get_root::<plugin_capnp::redeem_code_reply::Reader<'_>>()?,
             )?;
         }
-        232 => {
+        234 => {
             let _ =
                 read_socket_frame(reader.get_root::<plugin_capnp::socket_frame::Reader<'_>>()?)?;
         }
-        233 => {
+        235 => {
             let _ =
                 read_socket_header(reader.get_root::<plugin_capnp::socket_header::Reader<'_>>()?)?;
         }
-        234 => {
+        236 => {
             let _ = read_socket_auto_response(
                 reader.get_root::<plugin_capnp::socket_auto_response::Reader<'_>>()?,
             )?;
         }
-        235 => {
+        237 => {
             let _ = read_socket_frame_match(
                 reader.get_root::<plugin_capnp::socket_frame_match::Reader<'_>>()?,
             )?;
         }
-        236 => {
+        238 => {
             let _ = read_socket_heartbeat(
                 reader.get_root::<plugin_capnp::socket_heartbeat::Reader<'_>>()?,
             )?;
         }
-        237 => {
+        239 => {
             let _ = read_socket_connect_request(
                 reader.get_root::<plugin_capnp::socket_connect_request::Reader<'_>>()?,
             )?;
         }
-        238 => {
+        240 => {
             let _ = read_socket_info(reader.get_root::<plugin_capnp::socket_info::Reader<'_>>()?)?;
         }
-        239 => {
+        241 => {
             let _ = read_socket_connect_reply(
                 reader.get_root::<plugin_capnp::socket_connect_reply::Reader<'_>>()?,
             )?;
         }
-        240 => {
+        242 => {
             let _ = read_socket_list(reader.get_root::<plugin_capnp::socket_list::Reader<'_>>()?)?;
         }
-        241 => {
+        243 => {
             let _ = read_socket_list_reply(
                 reader.get_root::<plugin_capnp::socket_list_reply::Reader<'_>>()?,
             )?;
         }
-        242 => {
+        244 => {
             let _ = read_socket_message_reply(
                 reader.get_root::<plugin_capnp::socket_message_reply::Reader<'_>>()?,
             )?;
         }
-        243 => {
+        245 => {
             let _ = read_socket_message_ok(
                 reader.get_root::<plugin_capnp::socket_message_ok::Reader<'_>>()?,
             )?;
         }
-        244 => {
+        246 => {
             let _ = read_socket_message(
                 reader.get_root::<plugin_capnp::socket_message::Reader<'_>>()?,
             )?;
         }
-        245 => {
+        247 => {
             let _ =
                 read_socket_closed(reader.get_root::<plugin_capnp::socket_closed::Reader<'_>>()?)?;
         }
-        246 => {
+        248 => {
             let _ =
                 read_origin_header(reader.get_root::<plugin_capnp::origin_header::Reader<'_>>()?)?;
         }
-        247 => {
+        249 => {
             let _ = read_origin_request(
                 reader.get_root::<plugin_capnp::origin_request::Reader<'_>>()?,
             )?;
         }
-        248 => {
+        250 => {
             let _ = read_origin_refusal(
                 reader.get_root::<plugin_capnp::origin_refusal::Reader<'_>>()?,
             )?;
         }
-        249 => {
+        251 => {
             let _ = read_origin_connected(
                 reader.get_root::<plugin_capnp::origin_connected::Reader<'_>>()?,
             )?;
         }
-        250 => {
+        252 => {
             let _ = read_origin_connect_reply(
                 reader.get_root::<plugin_capnp::origin_connect_reply::Reader<'_>>()?,
             )?;
         }
-        251 => {
+        253 => {
             let _ = read_ingress_started(
                 reader.get_root::<plugin_capnp::ingress_started::Reader<'_>>()?,
             )?;
         }
-        252 => {
+        254 => {
             let _ = read_ingress_start_reply(
                 reader.get_root::<plugin_capnp::ingress_start_reply::Reader<'_>>()?,
             )?;
         }
-        253 => {
+        255 => {
             let _ = read_webhook_url(reader.get_root::<plugin_capnp::webhook_url::Reader<'_>>()?)?;
         }
-        254 => {
+        256 => {
             let _ = read_webhook_url_reply(
                 reader.get_root::<plugin_capnp::webhook_url_reply::Reader<'_>>()?,
             )?;
         }
-        255 => {
+        257 => {
             let _ = read_webhook_pull_request(
                 reader.get_root::<plugin_capnp::webhook_pull_request::Reader<'_>>()?,
             )?;
         }
-        256 => {
+        258 => {
             let _ = read_webhook_header(
                 reader.get_root::<plugin_capnp::webhook_header::Reader<'_>>()?,
             )?;
         }
-        257 => {
+        259 => {
             let _ = read_webhook_delivery(
                 reader.get_root::<plugin_capnp::webhook_delivery::Reader<'_>>()?,
             )?;
         }
-        258 => {
+        260 => {
             let _ = read_webhook_pull_page(
                 reader.get_root::<plugin_capnp::webhook_pull_page::Reader<'_>>()?,
             )?;
         }
-        259 => {
+        261 => {
             let _ = read_webhook_pull_reply(
                 reader.get_root::<plugin_capnp::webhook_pull_reply::Reader<'_>>()?,
             )?;
         }
-        260 => {
+        262 => {
             let _ = read_ingress_health(
                 reader.get_root::<plugin_capnp::ingress_health::Reader<'_>>()?,
             )?;
         }
-        261 => {
+        263 => {
             let _ = read_ingress_health_reply(
                 reader.get_root::<plugin_capnp::ingress_health_reply::Reader<'_>>()?,
             )?;
         }
-        262 => {
+        264 => {
             let _ = read_webhook_ack_request(
                 reader.get_root::<plugin_capnp::webhook_ack_request::Reader<'_>>()?,
             )?;
         }
-        263 => {
+        265 => {
             let _ = read_webhook_delivered(
                 reader.get_root::<plugin_capnp::webhook_delivered::Reader<'_>>()?,
             )?;
         }
-        264 => {
+        266 => {
             let _ = read_webhook_request(
                 reader.get_root::<plugin_capnp::webhook_request::Reader<'_>>()?,
             )?;
         }
-        265 => {
+        267 => {
             let _ = read_webhook_response(
                 reader.get_root::<plugin_capnp::webhook_response::Reader<'_>>()?,
             )?;
         }
-        266 => {
+        268 => {
             let _ = read_webhook_respond_reply(
                 reader.get_root::<plugin_capnp::webhook_respond_reply::Reader<'_>>()?,
             )?;
         }
-        267 => {
+        269 => {
             let _ = read_provision_grant(
                 reader.get_root::<plugin_capnp::provision_grant::Reader<'_>>()?,
             )?;
         }
-        268 => {
+        270 => {
             let _ = read_provision_request(
                 reader.get_root::<plugin_capnp::provision_request::Reader<'_>>()?,
             )?;
         }
-        269 => {
+        271 => {
             let _ = read_provisioned_secret(
                 reader.get_root::<plugin_capnp::provisioned_secret::Reader<'_>>()?,
             )?;
         }
-        270 => {
+        272 => {
             let _ = read_provisioned(reader.get_root::<plugin_capnp::provisioned::Reader<'_>>()?)?;
         }
-        271 => {
+        273 => {
             let _ = read_provision_reply(
                 reader.get_root::<plugin_capnp::provision_reply::Reader<'_>>()?,
             )?;
         }
-        272 => {
+        274 => {
             let _ = read_refresh_credentials_params(
                 reader.get_root::<plugin_capnp::refresh_credentials_params::Reader<'_>>()?,
             )?;
         }
-        273 => {
+        275 => {
             let _ = read_refresh_credentials_result(
                 reader.get_root::<plugin_capnp::refresh_credentials_result::Reader<'_>>()?,
             )?;
         }
-        274 => {
+        276 => {
             let _ = read_refresh_credentials_reply(
                 reader.get_root::<plugin_capnp::refresh_credentials_reply::Reader<'_>>()?,
             )?;
         }
-        275 => {
+        277 => {
             let _ = read_deprovision_request(
                 reader.get_root::<plugin_capnp::deprovision_request::Reader<'_>>()?,
             )?;
         }
-        276 => {
+        278 => {
             let _ = read_event_poll_params(
                 reader.get_root::<plugin_capnp::event_poll_params::Reader<'_>>()?,
             )?;
         }
-        277 => {
+        279 => {
             let _ = read_event_ack_params(
                 reader.get_root::<plugin_capnp::event_ack_params::Reader<'_>>()?,
             )?;
         }
-        278 => {
+        280 => {
             let _ = read_listening_sessions_params(
                 reader.get_root::<plugin_capnp::listening_sessions_params::Reader<'_>>()?,
             )?;
         }
-        279 => {
+        281 => {
             let _ = read_listening_session(
                 reader.get_root::<plugin_capnp::listening_session::Reader<'_>>()?,
             )?;
         }
-        280 => {
+        282 => {
             let _ = read_listening_sessions_result(
                 reader.get_root::<plugin_capnp::listening_sessions_result::Reader<'_>>()?,
             )?;
         }
-        281 => {
+        283 => {
             let _ = read_listening_sessions_reply(
                 reader.get_root::<plugin_capnp::listening_sessions_reply::Reader<'_>>()?,
             )?;
         }
-        282 => {
+        284 => {
             let _ = read_observability_batch(
                 reader.get_root::<plugin_capnp::observability_batch::Reader<'_>>()?,
             )?;
         }
-        283 => {
+        285 => {
             let _ = read_observability_partial(
                 reader.get_root::<plugin_capnp::observability_partial::Reader<'_>>()?,
             )?;
         }
-        284 => {
+        286 => {
             let _ = read_observability_retry(
                 reader.get_root::<plugin_capnp::observability_retry::Reader<'_>>()?,
             )?;
         }
-        285 => {
+        287 => {
             let _ = read_observability_outcome(
                 reader.get_root::<plugin_capnp::observability_outcome::Reader<'_>>()?,
             )?;
         }
-        286 => {
+        288 => {
             let _ = read_observability_reply(
                 reader.get_root::<plugin_capnp::observability_reply::Reader<'_>>()?,
             )?;
         }
-        287 => {
+        289 => {
             let _ = read_observability_query(
                 reader.get_root::<plugin_capnp::observability_query::Reader<'_>>()?,
             )?;
         }
-        288 => {
+        290 => {
             let _ = read_observability_hot_request(
                 reader.get_root::<plugin_capnp::observability_hot_request::Reader<'_>>()?,
             )?;
         }
-        289 => {
+        291 => {
             let _ = read_observability_hot_table(
                 reader.get_root::<plugin_capnp::observability_hot_table::Reader<'_>>()?,
             )?;
         }
-        290 => {
+        292 => {
             let _ = read_observability_hot_rows(
                 reader.get_root::<plugin_capnp::observability_hot_rows::Reader<'_>>()?,
             )?;
         }
-        291 => {
+        293 => {
             let _ = read_observability_hot_reply(
                 reader.get_root::<plugin_capnp::observability_hot_reply::Reader<'_>>()?,
             )?;
         }
-        292 => {
+        294 => {
             let _ = read_observability_paged_out_files(
                 reader.get_root::<plugin_capnp::observability_paged_out_files::Reader<'_>>()?,
             )?;
         }
-        293 => {
+        295 => {
             let _ = read_observability_rows(
                 reader.get_root::<plugin_capnp::observability_rows::Reader<'_>>()?,
             )?;
         }
-        294 => {
+        296 => {
             let _ = read_observability_query_reply(
                 reader.get_root::<plugin_capnp::observability_query_reply::Reader<'_>>()?,
             )?;
         }
-        295 => {
+        297 => {
             let _ = read_personal_fields(
                 reader.get_root::<plugin_capnp::personal_fields::Reader<'_>>()?,
             )?;
         }
-        296 => {
+        298 => {
             let _ = read_read_personal_state_params(
                 reader.get_root::<plugin_capnp::read_personal_state_params::Reader<'_>>()?,
             )?;
         }
-        297 => {
+        299 => {
             let _ = read_personal_state_entry(
                 reader.get_root::<plugin_capnp::personal_state_entry::Reader<'_>>()?,
             )?;
         }
-        298 => {
+        300 => {
             let _ = read_read_personal_state_result(
                 reader.get_root::<plugin_capnp::read_personal_state_result::Reader<'_>>()?,
             )?;
         }
-        299 => {
+        301 => {
             let _ = read_read_personal_state_reply(
                 reader.get_root::<plugin_capnp::read_personal_state_reply::Reader<'_>>()?,
             )?;
         }
-        300 => {
+        302 => {
             let _ = read_list_wanted_titles_params(
                 reader.get_root::<plugin_capnp::list_wanted_titles_params::Reader<'_>>()?,
             )?;
         }
-        301 => {
+        303 => {
             let _ =
                 read_wanted_title(reader.get_root::<plugin_capnp::wanted_title::Reader<'_>>()?)?;
         }
-        302 => {
+        304 => {
             let _ =
                 read_wanted_titles(reader.get_root::<plugin_capnp::wanted_titles::Reader<'_>>()?)?;
         }
-        303 => {
+        305 => {
             let _ = read_wanted_titles_reply(
                 reader.get_root::<plugin_capnp::wanted_titles_reply::Reader<'_>>()?,
             )?;
         }
-        304 => {
+        306 => {
             let _ = read_personal_state_change(
                 reader.get_root::<plugin_capnp::personal_state_change::Reader<'_>>()?,
             )?;
         }
-        305 => {
+        307 => {
             let _ = read_write_personal_state_params(
                 reader.get_root::<plugin_capnp::write_personal_state_params::Reader<'_>>()?,
             )?;
         }
-        306 => {
+        308 => {
             let _ = read_personal_write_outcome(
                 reader.get_root::<plugin_capnp::personal_write_outcome::Reader<'_>>()?,
             )?;
         }
-        307 => {
+        309 => {
             let _ = read_write_personal_state_result(
                 reader.get_root::<plugin_capnp::write_personal_state_result::Reader<'_>>()?,
             )?;
         }
-        308 => {
+        310 => {
             let _ = read_write_personal_state_reply(
                 reader.get_root::<plugin_capnp::write_personal_state_reply::Reader<'_>>()?,
             )?;
         }
-        309 => {
+        311 => {
             let _ = read_book_search(reader.get_root::<plugin_capnp::book_search::Reader<'_>>()?)?;
         }
-        310 => {
+        312 => {
             let _ =
                 read_book_summary(reader.get_root::<plugin_capnp::book_summary::Reader<'_>>()?)?;
         }
-        311 => {
+        313 => {
             let _ = read_book_page(reader.get_root::<plugin_capnp::book_page::Reader<'_>>()?)?;
         }
-        312 => {
+        314 => {
             let _ = read_book_page_reply(
                 reader.get_root::<plugin_capnp::book_page_reply::Reader<'_>>()?,
             )?;
         }
-        313 => {
+        315 => {
             let _ = read_book_lookup(reader.get_root::<plugin_capnp::book_lookup::Reader<'_>>()?)?;
         }
-        314 => {
+        316 => {
             let _ = read_library_edition(
                 reader.get_root::<plugin_capnp::library_edition::Reader<'_>>()?,
             )?;
         }
-        315 => {
+        317 => {
             let _ =
                 read_library_name(reader.get_root::<plugin_capnp::library_name::Reader<'_>>()?)?;
         }
-        316 => {
+        318 => {
             let _ =
                 read_library_book(reader.get_root::<plugin_capnp::library_book::Reader<'_>>()?)?;
         }
-        317 => {
+        319 => {
             let _ = read_library_book_reply(
                 reader.get_root::<plugin_capnp::library_book_reply::Reader<'_>>()?,
             )?;
         }
-        318 => {
+        320 => {
             let _ = read_name_query(reader.get_root::<plugin_capnp::name_query::Reader<'_>>()?)?;
         }
-        319 => {
+        321 => {
             let _ = read_name_page(reader.get_root::<plugin_capnp::name_page::Reader<'_>>()?)?;
         }
-        320 => {
+        322 => {
             let _ = read_name_page_reply(
                 reader.get_root::<plugin_capnp::name_page_reply::Reader<'_>>()?,
             )?;
         }
-        321 => {
+        323 => {
             let _ = read_download_query(
                 reader.get_root::<plugin_capnp::download_query::Reader<'_>>()?,
             )?;
         }
-        322 => {
+        324 => {
             let _ = read_download_entry(
                 reader.get_root::<plugin_capnp::download_entry::Reader<'_>>()?,
             )?;
         }
-        323 => {
+        325 => {
             let _ =
                 read_download_page(reader.get_root::<plugin_capnp::download_page::Reader<'_>>()?)?;
         }
-        324 => {
+        326 => {
             let _ = read_download_page_reply(
                 reader.get_root::<plugin_capnp::download_page_reply::Reader<'_>>()?,
             )?;
         }
-        325 => {
+        327 => {
             let _ =
                 read_download_ask(reader.get_root::<plugin_capnp::download_ask::Reader<'_>>()?)?;
         }
-        326 => {
+        328 => {
             let _ = read_download_asked(
                 reader.get_root::<plugin_capnp::download_asked::Reader<'_>>()?,
             )?;
         }
-        327 => {
+        329 => {
             let _ = read_download_ask_reply(
                 reader.get_root::<plugin_capnp::download_ask_reply::Reader<'_>>()?,
             )?;
         }
-        328 => {
+        330 => {
             let _ =
                 read_holding_query(reader.get_root::<plugin_capnp::holding_query::Reader<'_>>()?)?;
         }
-        329 => {
+        331 => {
             let _ =
                 read_holding_entry(reader.get_root::<plugin_capnp::holding_entry::Reader<'_>>()?)?;
         }
-        330 => {
+        332 => {
             let _ =
                 read_holding_page(reader.get_root::<plugin_capnp::holding_page::Reader<'_>>()?)?;
         }
-        331 => {
+        333 => {
             let _ = read_holding_page_reply(
                 reader.get_root::<plugin_capnp::holding_page_reply::Reader<'_>>()?,
             )?;
         }
-        332 => {
+        334 => {
             let _ = read_fingerprint_query(
                 reader.get_root::<plugin_capnp::fingerprint_query::Reader<'_>>()?,
             )?;
         }
-        333 => {
+        335 => {
             let _ = read_audio_fingerprint(
                 reader.get_root::<plugin_capnp::audio_fingerprint::Reader<'_>>()?,
             )?;
         }
-        334 => {
+        336 => {
             let _ = read_fingerprinted_copy(
                 reader.get_root::<plugin_capnp::fingerprinted_copy::Reader<'_>>()?,
             )?;
         }
-        335 => {
+        337 => {
             let _ = read_fingerprint_page(
                 reader.get_root::<plugin_capnp::fingerprint_page::Reader<'_>>()?,
             )?;
         }
-        336 => {
+        338 => {
             let _ = read_fingerprint_page_reply(
                 reader.get_root::<plugin_capnp::fingerprint_page_reply::Reader<'_>>()?,
             )?;
         }
-        337 => {
+        339 => {
             let _ = read_fingerprint_read(
                 reader.get_root::<plugin_capnp::fingerprint_read::Reader<'_>>()?,
             )?;
         }
-        338 => {
+        340 => {
             let _ = read_fingerprint_bytes(
                 reader.get_root::<plugin_capnp::fingerprint_bytes::Reader<'_>>()?,
             )?;
         }
-        339 => {
+        341 => {
             let _ = read_fingerprint_bytes_reply(
                 reader.get_root::<plugin_capnp::fingerprint_bytes_reply::Reader<'_>>()?,
             )?;
         }
-        340 => {
+        342 => {
             let _ =
                 read_listing_query(reader.get_root::<plugin_capnp::listing_query::Reader<'_>>()?)?;
         }
-        341 => {
+        343 => {
             let _ = read_edition_listing(
                 reader.get_root::<plugin_capnp::edition_listing::Reader<'_>>()?,
             )?;
         }
-        342 => {
+        344 => {
             let _ =
                 read_listing_page(reader.get_root::<plugin_capnp::listing_page::Reader<'_>>()?)?;
         }
-        343 => {
+        345 => {
             let _ = read_listing_page_reply(
                 reader.get_root::<plugin_capnp::listing_page_reply::Reader<'_>>()?,
             )?;
         }
-        344 => {
+        346 => {
             let _ =
                 read_store_search(reader.get_root::<plugin_capnp::store_search::Reader<'_>>()?)?;
         }
-        345 => {
+        347 => {
             let _ =
                 read_store_listing(reader.get_root::<plugin_capnp::store_listing::Reader<'_>>()?)?;
         }
-        346 => {
+        348 => {
             let _ = read_store_book(reader.get_root::<plugin_capnp::store_book::Reader<'_>>()?)?;
         }
-        347 => {
+        349 => {
             let _ = read_store_book_page(
                 reader.get_root::<plugin_capnp::store_book_page::Reader<'_>>()?,
             )?;
         }
-        348 => {
+        350 => {
             let _ = read_store_book_page_reply(
                 reader.get_root::<plugin_capnp::store_book_page_reply::Reader<'_>>()?,
             )?;
         }
-        349 => {
+        351 => {
             let _ = read_shelf_info(reader.get_root::<plugin_capnp::shelf_info::Reader<'_>>()?)?;
         }
-        350 => {
+        352 => {
             let _ = read_shelf_list(reader.get_root::<plugin_capnp::shelf_list::Reader<'_>>()?)?;
         }
-        351 => {
+        353 => {
             let _ = read_shelf_list_reply(
                 reader.get_root::<plugin_capnp::shelf_list_reply::Reader<'_>>()?,
             )?;
         }
-        352 => {
+        354 => {
             let _ = read_shelf_query(reader.get_root::<plugin_capnp::shelf_query::Reader<'_>>()?)?;
         }
         _ => {
@@ -31721,6 +31906,91 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
             }
         }
         159 => {
+            let first = read_message_theme_logo(
+                reader.get_root::<plugin_capnp::message_theme_logo::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_message_theme_logo(
+                message.init_root::<plugin_capnp::message_theme_logo::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_message_theme_logo(
+                    again.get_root::<plugin_capnp::message_theme_logo::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_message_theme_logo(
+                    message.init_root::<plugin_capnp::message_theme_logo::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded MessageThemeLogo value".to_string(),
+                    ));
+                }
+            }
+        }
+        160 => {
+            let first =
+                read_message_theme(reader.get_root::<plugin_capnp::message_theme::Reader<'_>>()?)?;
+            let mut message = capnp::message::Builder::new_default();
+            write_message_theme(
+                message.init_root::<plugin_capnp::message_theme::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_message_theme(again.get_root::<plugin_capnp::message_theme::Reader<'_>>()?)
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_message_theme(
+                    message.init_root::<plugin_capnp::message_theme::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded MessageTheme value".to_string(),
+                    ));
+                }
+            }
+        }
+        161 => {
             let first = read_notify_send_params(
                 reader.get_root::<plugin_capnp::notify_send_params::Reader<'_>>()?,
             )?;
@@ -31764,7 +32034,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        160 => {
+        162 => {
             let first = read_notify_recipient_result(
                 reader.get_root::<plugin_capnp::notify_recipient_result::Reader<'_>>()?,
             )?;
@@ -31808,7 +32078,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        161 => {
+        163 => {
             let first =
                 read_notify_sent(reader.get_root::<plugin_capnp::notify_sent::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -31849,7 +32119,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        162 => {
+        164 => {
             let first = read_notify_delivery_report(
                 reader.get_root::<plugin_capnp::notify_delivery_report::Reader<'_>>()?,
             )?;
@@ -31893,7 +32163,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        163 => {
+        165 => {
             let first = read_notify_report_params(
                 reader.get_root::<plugin_capnp::notify_report_params::Reader<'_>>()?,
             )?;
@@ -31937,7 +32207,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        164 => {
+        166 => {
             let first = read_notify_reported(
                 reader.get_root::<plugin_capnp::notify_reported::Reader<'_>>()?,
             )?;
@@ -31979,7 +32249,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        165 => {
+        167 => {
             let first = read_notify_report_reply(
                 reader.get_root::<plugin_capnp::notify_report_reply::Reader<'_>>()?,
             )?;
@@ -32023,7 +32293,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        166 => {
+        168 => {
             let first = read_notify_send_reply(
                 reader.get_root::<plugin_capnp::notify_send_reply::Reader<'_>>()?,
             )?;
@@ -32067,7 +32337,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        167 => {
+        169 => {
             let first = read_notify_validate_params(
                 reader.get_root::<plugin_capnp::notify_validate_params::Reader<'_>>()?,
             )?;
@@ -32111,7 +32381,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        168 => {
+        170 => {
             let first = read_notify_validated(
                 reader.get_root::<plugin_capnp::notify_validated::Reader<'_>>()?,
             )?;
@@ -32155,7 +32425,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        169 => {
+        171 => {
             let first = read_notify_validate_reply(
                 reader.get_root::<plugin_capnp::notify_validate_reply::Reader<'_>>()?,
             )?;
@@ -32199,7 +32469,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        170 => {
+        172 => {
             let first = read_notify_deliverability_params(
                 reader.get_root::<plugin_capnp::notify_deliverability_params::Reader<'_>>()?,
             )?;
@@ -32244,7 +32514,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        171 => {
+        173 => {
             let first = read_notify_deliverability_check(
                 reader.get_root::<plugin_capnp::notify_deliverability_check::Reader<'_>>()?,
             )?;
@@ -32289,7 +32559,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        172 => {
+        174 => {
             let first = read_notify_deliverability_advice(
                 reader.get_root::<plugin_capnp::notify_deliverability_advice::Reader<'_>>()?,
             )?;
@@ -32334,7 +32604,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        173 => {
+        175 => {
             let first = read_notify_deliverability_report(
                 reader.get_root::<plugin_capnp::notify_deliverability_report::Reader<'_>>()?,
             )?;
@@ -32379,7 +32649,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        174 => {
+        176 => {
             let first = read_notify_deliverability_reply(
                 reader.get_root::<plugin_capnp::notify_deliverability_reply::Reader<'_>>()?,
             )?;
@@ -32424,7 +32694,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        175 => {
+        177 => {
             let first = read_notify_raise_params(
                 reader.get_root::<plugin_capnp::notify_raise_params::Reader<'_>>()?,
             )?;
@@ -32468,7 +32738,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        176 => {
+        178 => {
             let first =
                 read_notify_raised(reader.get_root::<plugin_capnp::notify_raised::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -32509,7 +32779,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        177 => {
+        179 => {
             let first = read_notify_raise_reply(
                 reader.get_root::<plugin_capnp::notify_raise_reply::Reader<'_>>()?,
             )?;
@@ -32553,7 +32823,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        178 => {
+        180 => {
             let first =
                 read_data_point(reader.get_root::<plugin_capnp::data_point::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -32594,7 +32864,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        179 => {
+        181 => {
             let first = read_data_point_value(
                 reader.get_root::<plugin_capnp::data_point_value::Reader<'_>>()?,
             )?;
@@ -32638,7 +32908,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        180 => {
+        182 => {
             let first = read_data_points_written(
                 reader.get_root::<plugin_capnp::data_points_written::Reader<'_>>()?,
             )?;
@@ -32682,7 +32952,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        181 => {
+        183 => {
             let first = read_write_data_points_reply(
                 reader.get_root::<plugin_capnp::write_data_points_reply::Reader<'_>>()?,
             )?;
@@ -32726,7 +32996,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        182 => {
+        184 => {
             let first = read_ai_model(reader.get_root::<plugin_capnp::ai_model::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
             write_ai_model(
@@ -32766,7 +33036,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        183 => {
+        185 => {
             let first =
                 read_ai_model_list(reader.get_root::<plugin_capnp::ai_model_list::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -32807,7 +33077,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        184 => {
+        186 => {
             let first = read_ai_models_reply(
                 reader.get_root::<plugin_capnp::ai_models_reply::Reader<'_>>()?,
             )?;
@@ -32849,7 +33119,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        185 => {
+        187 => {
             let first =
                 read_ai_embed_text(reader.get_root::<plugin_capnp::ai_embed_text::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -32890,7 +33160,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        186 => {
+        188 => {
             let first = read_ai_text_embeddings_input(
                 reader.get_root::<plugin_capnp::ai_text_embeddings_input::Reader<'_>>()?,
             )?;
@@ -32934,7 +33204,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        187 => {
+        189 => {
             let first = read_ai_text_embeddings_output(
                 reader.get_root::<plugin_capnp::ai_text_embeddings_output::Reader<'_>>()?,
             )?;
@@ -32978,7 +33248,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        188 => {
+        190 => {
             let first = read_ai_speech_to_text_input(
                 reader.get_root::<plugin_capnp::ai_speech_to_text_input::Reader<'_>>()?,
             )?;
@@ -33022,7 +33292,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        189 => {
+        191 => {
             let first = read_ai_speech_word(
                 reader.get_root::<plugin_capnp::ai_speech_word::Reader<'_>>()?,
             )?;
@@ -33064,7 +33334,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        190 => {
+        192 => {
             let first = read_ai_speech_to_text_output(
                 reader.get_root::<plugin_capnp::ai_speech_to_text_output::Reader<'_>>()?,
             )?;
@@ -33108,7 +33378,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        191 => {
+        193 => {
             let first = read_ai_input(reader.get_root::<plugin_capnp::ai_input::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
             write_ai_input(
@@ -33148,7 +33418,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        192 => {
+        194 => {
             let first = read_ai_output(reader.get_root::<plugin_capnp::ai_output::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
             write_ai_output(
@@ -33188,7 +33458,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        193 => {
+        195 => {
             let first =
                 read_ai_run_params(reader.get_root::<plugin_capnp::ai_run_params::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -33229,7 +33499,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        194 => {
+        196 => {
             let first = read_ai_run_ok(reader.get_root::<plugin_capnp::ai_run_ok::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
             write_ai_run_ok(
@@ -33269,7 +33539,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        195 => {
+        197 => {
             let first =
                 read_ai_run_reply(reader.get_root::<plugin_capnp::ai_run_reply::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -33310,7 +33580,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        196 => {
+        198 => {
             let first = read_book_ref(reader.get_root::<plugin_capnp::book_ref::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
             write_book_ref(
@@ -33350,7 +33620,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        197 => {
+        199 => {
             let first = read_wish_add(reader.get_root::<plugin_capnp::wish_add::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
             write_wish_add(
@@ -33390,7 +33660,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        198 => {
+        200 => {
             let first = read_activity_follow_ref(
                 reader.get_root::<plugin_capnp::activity_follow_ref::Reader<'_>>()?,
             )?;
@@ -33434,7 +33704,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        199 => {
+        201 => {
             let first =
                 read_position_set(reader.get_root::<plugin_capnp::position_set::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -33475,7 +33745,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        200 => {
+        202 => {
             let first =
                 read_finished_set(reader.get_root::<plugin_capnp::finished_set::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -33516,7 +33786,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        201 => {
+        203 => {
             let first = read_reading_status_set(
                 reader.get_root::<plugin_capnp::reading_status_set::Reader<'_>>()?,
             )?;
@@ -33560,7 +33830,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        202 => {
+        204 => {
             let first =
                 read_rating_set(reader.get_root::<plugin_capnp::rating_set::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -33601,7 +33871,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        203 => {
+        205 => {
             let first =
                 read_review_set(reader.get_root::<plugin_capnp::review_set::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -33642,7 +33912,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        204 => {
+        206 => {
             let first = read_activity_remove(
                 reader.get_root::<plugin_capnp::activity_remove::Reader<'_>>()?,
             )?;
@@ -33684,7 +33954,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        205 => {
+        207 => {
             let first = read_activity_change(
                 reader.get_root::<plugin_capnp::activity_change::Reader<'_>>()?,
             )?;
@@ -33726,7 +33996,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        206 => {
+        208 => {
             let first =
                 read_activity_edit(reader.get_root::<plugin_capnp::activity_edit::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -33767,7 +34037,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        207 => {
+        209 => {
             let first = read_activity_changed(
                 reader.get_root::<plugin_capnp::activity_changed::Reader<'_>>()?,
             )?;
@@ -33811,7 +34081,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        208 => {
+        210 => {
             let first = read_activity_change_reply(
                 reader.get_root::<plugin_capnp::activity_change_reply::Reader<'_>>()?,
             )?;
@@ -33855,7 +34125,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        209 => {
+        211 => {
             let first = read_activity_query(
                 reader.get_root::<plugin_capnp::activity_query::Reader<'_>>()?,
             )?;
@@ -33897,7 +34167,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        210 => {
+        212 => {
             let first =
                 read_wish_entry(reader.get_root::<plugin_capnp::wish_entry::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -33938,7 +34208,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        211 => {
+        213 => {
             let first =
                 read_follow_entry(reader.get_root::<plugin_capnp::follow_entry::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -33979,7 +34249,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        212 => {
+        214 => {
             let first = read_progress_entry(
                 reader.get_root::<plugin_capnp::progress_entry::Reader<'_>>()?,
             )?;
@@ -34021,7 +34291,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        213 => {
+        215 => {
             let first = read_reading_status_entry(
                 reader.get_root::<plugin_capnp::reading_status_entry::Reader<'_>>()?,
             )?;
@@ -34065,7 +34335,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        214 => {
+        216 => {
             let first =
                 read_rating_entry(reader.get_root::<plugin_capnp::rating_entry::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -34106,7 +34376,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        215 => {
+        217 => {
             let first =
                 read_review_entry(reader.get_root::<plugin_capnp::review_entry::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -34147,7 +34417,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        216 => {
+        218 => {
             let first = read_activity_entry(
                 reader.get_root::<plugin_capnp::activity_entry::Reader<'_>>()?,
             )?;
@@ -34189,7 +34459,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        217 => {
+        219 => {
             let first =
                 read_activity_page(reader.get_root::<plugin_capnp::activity_page::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -34230,7 +34500,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        218 => {
+        220 => {
             let first = read_activity_list_reply(
                 reader.get_root::<plugin_capnp::activity_list_reply::Reader<'_>>()?,
             )?;
@@ -34274,7 +34544,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        219 => {
+        221 => {
             let first = read_patron_list_params(
                 reader.get_root::<plugin_capnp::patron_list_params::Reader<'_>>()?,
             )?;
@@ -34318,7 +34588,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        220 => {
+        222 => {
             let first =
                 read_patron_entry(reader.get_root::<plugin_capnp::patron_entry::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -34359,7 +34629,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        221 => {
+        223 => {
             let first =
                 read_patron_page(reader.get_root::<plugin_capnp::patron_page::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -34400,7 +34670,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        222 => {
+        224 => {
             let first = read_patron_list_reply(
                 reader.get_root::<plugin_capnp::patron_list_reply::Reader<'_>>()?,
             )?;
@@ -34444,7 +34714,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        223 => {
+        225 => {
             let first = read_patron_link_params(
                 reader.get_root::<plugin_capnp::patron_link_params::Reader<'_>>()?,
             )?;
@@ -34488,7 +34758,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        224 => {
+        226 => {
             let first = read_patron_link_url(
                 reader.get_root::<plugin_capnp::patron_link_url::Reader<'_>>()?,
             )?;
@@ -34530,7 +34800,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        225 => {
+        227 => {
             let first = read_patron_link_url_reply(
                 reader.get_root::<plugin_capnp::patron_link_url_reply::Reader<'_>>()?,
             )?;
@@ -34574,7 +34844,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        226 => {
+        228 => {
             let first =
                 read_patron_linked(reader.get_root::<plugin_capnp::patron_linked::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -34615,7 +34885,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        227 => {
+        229 => {
             let first = read_patron_linked_reply(
                 reader.get_root::<plugin_capnp::patron_linked_reply::Reader<'_>>()?,
             )?;
@@ -34659,7 +34929,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        228 => {
+        230 => {
             let first = read_link_code_made(
                 reader.get_root::<plugin_capnp::link_code_made::Reader<'_>>()?,
             )?;
@@ -34701,7 +34971,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        229 => {
+        231 => {
             let first = read_redeem_code_params(
                 reader.get_root::<plugin_capnp::redeem_code_params::Reader<'_>>()?,
             )?;
@@ -34745,7 +35015,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        230 => {
+        232 => {
             let first =
                 read_code_redeemed(reader.get_root::<plugin_capnp::code_redeemed::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -34786,7 +35056,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        231 => {
+        233 => {
             let first = read_redeem_code_reply(
                 reader.get_root::<plugin_capnp::redeem_code_reply::Reader<'_>>()?,
             )?;
@@ -34830,7 +35100,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        232 => {
+        234 => {
             let first =
                 read_socket_frame(reader.get_root::<plugin_capnp::socket_frame::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -34871,7 +35141,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        233 => {
+        235 => {
             let first =
                 read_socket_header(reader.get_root::<plugin_capnp::socket_header::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -34912,7 +35182,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        234 => {
+        236 => {
             let first = read_socket_auto_response(
                 reader.get_root::<plugin_capnp::socket_auto_response::Reader<'_>>()?,
             )?;
@@ -34956,7 +35226,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        235 => {
+        237 => {
             let first = read_socket_frame_match(
                 reader.get_root::<plugin_capnp::socket_frame_match::Reader<'_>>()?,
             )?;
@@ -35000,7 +35270,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        236 => {
+        238 => {
             let first = read_socket_heartbeat(
                 reader.get_root::<plugin_capnp::socket_heartbeat::Reader<'_>>()?,
             )?;
@@ -35044,7 +35314,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        237 => {
+        239 => {
             let first = read_socket_connect_request(
                 reader.get_root::<plugin_capnp::socket_connect_request::Reader<'_>>()?,
             )?;
@@ -35088,7 +35358,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        238 => {
+        240 => {
             let first =
                 read_socket_info(reader.get_root::<plugin_capnp::socket_info::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -35129,7 +35399,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        239 => {
+        241 => {
             let first = read_socket_connect_reply(
                 reader.get_root::<plugin_capnp::socket_connect_reply::Reader<'_>>()?,
             )?;
@@ -35173,7 +35443,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        240 => {
+        242 => {
             let first =
                 read_socket_list(reader.get_root::<plugin_capnp::socket_list::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -35214,7 +35484,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        241 => {
+        243 => {
             let first = read_socket_list_reply(
                 reader.get_root::<plugin_capnp::socket_list_reply::Reader<'_>>()?,
             )?;
@@ -35258,7 +35528,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        242 => {
+        244 => {
             let first = read_socket_message_reply(
                 reader.get_root::<plugin_capnp::socket_message_reply::Reader<'_>>()?,
             )?;
@@ -35302,7 +35572,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        243 => {
+        245 => {
             let first = read_socket_message_ok(
                 reader.get_root::<plugin_capnp::socket_message_ok::Reader<'_>>()?,
             )?;
@@ -35346,7 +35616,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        244 => {
+        246 => {
             let first = read_socket_message(
                 reader.get_root::<plugin_capnp::socket_message::Reader<'_>>()?,
             )?;
@@ -35388,7 +35658,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        245 => {
+        247 => {
             let first =
                 read_socket_closed(reader.get_root::<plugin_capnp::socket_closed::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -35429,7 +35699,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        246 => {
+        248 => {
             let first =
                 read_origin_header(reader.get_root::<plugin_capnp::origin_header::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -35470,7 +35740,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        247 => {
+        249 => {
             let first = read_origin_request(
                 reader.get_root::<plugin_capnp::origin_request::Reader<'_>>()?,
             )?;
@@ -35512,7 +35782,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        248 => {
+        250 => {
             let first = read_origin_refusal(
                 reader.get_root::<plugin_capnp::origin_refusal::Reader<'_>>()?,
             )?;
@@ -35554,7 +35824,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        249 => {
+        251 => {
             let first = read_origin_connected(
                 reader.get_root::<plugin_capnp::origin_connected::Reader<'_>>()?,
             )?;
@@ -35598,7 +35868,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        250 => {
+        252 => {
             let first = read_origin_connect_reply(
                 reader.get_root::<plugin_capnp::origin_connect_reply::Reader<'_>>()?,
             )?;
@@ -35642,7 +35912,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        251 => {
+        253 => {
             let first = read_ingress_started(
                 reader.get_root::<plugin_capnp::ingress_started::Reader<'_>>()?,
             )?;
@@ -35684,7 +35954,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        252 => {
+        254 => {
             let first = read_ingress_start_reply(
                 reader.get_root::<plugin_capnp::ingress_start_reply::Reader<'_>>()?,
             )?;
@@ -35728,7 +35998,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        253 => {
+        255 => {
             let first =
                 read_webhook_url(reader.get_root::<plugin_capnp::webhook_url::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -35769,7 +36039,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        254 => {
+        256 => {
             let first = read_webhook_url_reply(
                 reader.get_root::<plugin_capnp::webhook_url_reply::Reader<'_>>()?,
             )?;
@@ -35813,7 +36083,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        255 => {
+        257 => {
             let first = read_webhook_pull_request(
                 reader.get_root::<plugin_capnp::webhook_pull_request::Reader<'_>>()?,
             )?;
@@ -35857,7 +36127,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        256 => {
+        258 => {
             let first = read_webhook_header(
                 reader.get_root::<plugin_capnp::webhook_header::Reader<'_>>()?,
             )?;
@@ -35899,7 +36169,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        257 => {
+        259 => {
             let first = read_webhook_delivery(
                 reader.get_root::<plugin_capnp::webhook_delivery::Reader<'_>>()?,
             )?;
@@ -35943,7 +36213,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        258 => {
+        260 => {
             let first = read_webhook_pull_page(
                 reader.get_root::<plugin_capnp::webhook_pull_page::Reader<'_>>()?,
             )?;
@@ -35987,7 +36257,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        259 => {
+        261 => {
             let first = read_webhook_pull_reply(
                 reader.get_root::<plugin_capnp::webhook_pull_reply::Reader<'_>>()?,
             )?;
@@ -36031,7 +36301,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        260 => {
+        262 => {
             let first = read_ingress_health(
                 reader.get_root::<plugin_capnp::ingress_health::Reader<'_>>()?,
             )?;
@@ -36073,7 +36343,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        261 => {
+        263 => {
             let first = read_ingress_health_reply(
                 reader.get_root::<plugin_capnp::ingress_health_reply::Reader<'_>>()?,
             )?;
@@ -36117,7 +36387,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        262 => {
+        264 => {
             let first = read_webhook_ack_request(
                 reader.get_root::<plugin_capnp::webhook_ack_request::Reader<'_>>()?,
             )?;
@@ -36161,7 +36431,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        263 => {
+        265 => {
             let first = read_webhook_delivered(
                 reader.get_root::<plugin_capnp::webhook_delivered::Reader<'_>>()?,
             )?;
@@ -36205,7 +36475,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        264 => {
+        266 => {
             let first = read_webhook_request(
                 reader.get_root::<plugin_capnp::webhook_request::Reader<'_>>()?,
             )?;
@@ -36247,7 +36517,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        265 => {
+        267 => {
             let first = read_webhook_response(
                 reader.get_root::<plugin_capnp::webhook_response::Reader<'_>>()?,
             )?;
@@ -36291,7 +36561,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        266 => {
+        268 => {
             let first = read_webhook_respond_reply(
                 reader.get_root::<plugin_capnp::webhook_respond_reply::Reader<'_>>()?,
             )?;
@@ -36335,7 +36605,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        267 => {
+        269 => {
             let first = read_provision_grant(
                 reader.get_root::<plugin_capnp::provision_grant::Reader<'_>>()?,
             )?;
@@ -36377,7 +36647,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        268 => {
+        270 => {
             let first = read_provision_request(
                 reader.get_root::<plugin_capnp::provision_request::Reader<'_>>()?,
             )?;
@@ -36421,7 +36691,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        269 => {
+        271 => {
             let first = read_provisioned_secret(
                 reader.get_root::<plugin_capnp::provisioned_secret::Reader<'_>>()?,
             )?;
@@ -36465,7 +36735,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        270 => {
+        272 => {
             let first =
                 read_provisioned(reader.get_root::<plugin_capnp::provisioned::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -36506,7 +36776,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        271 => {
+        273 => {
             let first = read_provision_reply(
                 reader.get_root::<plugin_capnp::provision_reply::Reader<'_>>()?,
             )?;
@@ -36548,7 +36818,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        272 => {
+        274 => {
             let first = read_refresh_credentials_params(
                 reader.get_root::<plugin_capnp::refresh_credentials_params::Reader<'_>>()?,
             )?;
@@ -36592,7 +36862,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        273 => {
+        275 => {
             let first = read_refresh_credentials_result(
                 reader.get_root::<plugin_capnp::refresh_credentials_result::Reader<'_>>()?,
             )?;
@@ -36636,7 +36906,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        274 => {
+        276 => {
             let first = read_refresh_credentials_reply(
                 reader.get_root::<plugin_capnp::refresh_credentials_reply::Reader<'_>>()?,
             )?;
@@ -36680,7 +36950,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        275 => {
+        277 => {
             let first = read_deprovision_request(
                 reader.get_root::<plugin_capnp::deprovision_request::Reader<'_>>()?,
             )?;
@@ -36724,7 +36994,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        276 => {
+        278 => {
             let first = read_event_poll_params(
                 reader.get_root::<plugin_capnp::event_poll_params::Reader<'_>>()?,
             )?;
@@ -36768,7 +37038,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        277 => {
+        279 => {
             let first = read_event_ack_params(
                 reader.get_root::<plugin_capnp::event_ack_params::Reader<'_>>()?,
             )?;
@@ -36812,7 +37082,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        278 => {
+        280 => {
             let first = read_listening_sessions_params(
                 reader.get_root::<plugin_capnp::listening_sessions_params::Reader<'_>>()?,
             )?;
@@ -36856,7 +37126,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        279 => {
+        281 => {
             let first = read_listening_session(
                 reader.get_root::<plugin_capnp::listening_session::Reader<'_>>()?,
             )?;
@@ -36900,7 +37170,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        280 => {
+        282 => {
             let first = read_listening_sessions_result(
                 reader.get_root::<plugin_capnp::listening_sessions_result::Reader<'_>>()?,
             )?;
@@ -36944,7 +37214,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        281 => {
+        283 => {
             let first = read_listening_sessions_reply(
                 reader.get_root::<plugin_capnp::listening_sessions_reply::Reader<'_>>()?,
             )?;
@@ -36988,7 +37258,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        282 => {
+        284 => {
             let first = read_observability_batch(
                 reader.get_root::<plugin_capnp::observability_batch::Reader<'_>>()?,
             )?;
@@ -37032,7 +37302,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        283 => {
+        285 => {
             let first = read_observability_partial(
                 reader.get_root::<plugin_capnp::observability_partial::Reader<'_>>()?,
             )?;
@@ -37076,7 +37346,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        284 => {
+        286 => {
             let first = read_observability_retry(
                 reader.get_root::<plugin_capnp::observability_retry::Reader<'_>>()?,
             )?;
@@ -37120,7 +37390,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        285 => {
+        287 => {
             let first = read_observability_outcome(
                 reader.get_root::<plugin_capnp::observability_outcome::Reader<'_>>()?,
             )?;
@@ -37164,7 +37434,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        286 => {
+        288 => {
             let first = read_observability_reply(
                 reader.get_root::<plugin_capnp::observability_reply::Reader<'_>>()?,
             )?;
@@ -37208,7 +37478,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        287 => {
+        289 => {
             let first = read_observability_query(
                 reader.get_root::<plugin_capnp::observability_query::Reader<'_>>()?,
             )?;
@@ -37252,7 +37522,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        288 => {
+        290 => {
             let first = read_observability_hot_request(
                 reader.get_root::<plugin_capnp::observability_hot_request::Reader<'_>>()?,
             )?;
@@ -37296,7 +37566,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        289 => {
+        291 => {
             let first = read_observability_hot_table(
                 reader.get_root::<plugin_capnp::observability_hot_table::Reader<'_>>()?,
             )?;
@@ -37340,7 +37610,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        290 => {
+        292 => {
             let first = read_observability_hot_rows(
                 reader.get_root::<plugin_capnp::observability_hot_rows::Reader<'_>>()?,
             )?;
@@ -37384,7 +37654,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        291 => {
+        293 => {
             let first = read_observability_hot_reply(
                 reader.get_root::<plugin_capnp::observability_hot_reply::Reader<'_>>()?,
             )?;
@@ -37428,7 +37698,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        292 => {
+        294 => {
             let first = read_observability_paged_out_files(
                 reader.get_root::<plugin_capnp::observability_paged_out_files::Reader<'_>>()?,
             )?;
@@ -37473,7 +37743,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        293 => {
+        295 => {
             let first = read_observability_rows(
                 reader.get_root::<plugin_capnp::observability_rows::Reader<'_>>()?,
             )?;
@@ -37517,7 +37787,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        294 => {
+        296 => {
             let first = read_observability_query_reply(
                 reader.get_root::<plugin_capnp::observability_query_reply::Reader<'_>>()?,
             )?;
@@ -37561,7 +37831,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        295 => {
+        297 => {
             let first = read_personal_fields(
                 reader.get_root::<plugin_capnp::personal_fields::Reader<'_>>()?,
             )?;
@@ -37603,7 +37873,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        296 => {
+        298 => {
             let first = read_read_personal_state_params(
                 reader.get_root::<plugin_capnp::read_personal_state_params::Reader<'_>>()?,
             )?;
@@ -37647,7 +37917,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        297 => {
+        299 => {
             let first = read_personal_state_entry(
                 reader.get_root::<plugin_capnp::personal_state_entry::Reader<'_>>()?,
             )?;
@@ -37691,7 +37961,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        298 => {
+        300 => {
             let first = read_read_personal_state_result(
                 reader.get_root::<plugin_capnp::read_personal_state_result::Reader<'_>>()?,
             )?;
@@ -37735,7 +38005,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        299 => {
+        301 => {
             let first = read_read_personal_state_reply(
                 reader.get_root::<plugin_capnp::read_personal_state_reply::Reader<'_>>()?,
             )?;
@@ -37779,7 +38049,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        300 => {
+        302 => {
             let first = read_list_wanted_titles_params(
                 reader.get_root::<plugin_capnp::list_wanted_titles_params::Reader<'_>>()?,
             )?;
@@ -37823,7 +38093,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        301 => {
+        303 => {
             let first =
                 read_wanted_title(reader.get_root::<plugin_capnp::wanted_title::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -37864,7 +38134,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        302 => {
+        304 => {
             let first =
                 read_wanted_titles(reader.get_root::<plugin_capnp::wanted_titles::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -37905,7 +38175,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        303 => {
+        305 => {
             let first = read_wanted_titles_reply(
                 reader.get_root::<plugin_capnp::wanted_titles_reply::Reader<'_>>()?,
             )?;
@@ -37949,7 +38219,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        304 => {
+        306 => {
             let first = read_personal_state_change(
                 reader.get_root::<plugin_capnp::personal_state_change::Reader<'_>>()?,
             )?;
@@ -37993,7 +38263,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        305 => {
+        307 => {
             let first = read_write_personal_state_params(
                 reader.get_root::<plugin_capnp::write_personal_state_params::Reader<'_>>()?,
             )?;
@@ -38037,7 +38307,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        306 => {
+        308 => {
             let first = read_personal_write_outcome(
                 reader.get_root::<plugin_capnp::personal_write_outcome::Reader<'_>>()?,
             )?;
@@ -38081,7 +38351,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        307 => {
+        309 => {
             let first = read_write_personal_state_result(
                 reader.get_root::<plugin_capnp::write_personal_state_result::Reader<'_>>()?,
             )?;
@@ -38125,7 +38395,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        308 => {
+        310 => {
             let first = read_write_personal_state_reply(
                 reader.get_root::<plugin_capnp::write_personal_state_reply::Reader<'_>>()?,
             )?;
@@ -38169,7 +38439,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        309 => {
+        311 => {
             let first =
                 read_book_search(reader.get_root::<plugin_capnp::book_search::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -38210,7 +38480,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        310 => {
+        312 => {
             let first =
                 read_book_summary(reader.get_root::<plugin_capnp::book_summary::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -38251,7 +38521,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        311 => {
+        313 => {
             let first = read_book_page(reader.get_root::<plugin_capnp::book_page::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
             write_book_page(
@@ -38291,7 +38561,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        312 => {
+        314 => {
             let first = read_book_page_reply(
                 reader.get_root::<plugin_capnp::book_page_reply::Reader<'_>>()?,
             )?;
@@ -38333,7 +38603,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        313 => {
+        315 => {
             let first =
                 read_book_lookup(reader.get_root::<plugin_capnp::book_lookup::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -38374,7 +38644,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        314 => {
+        316 => {
             let first = read_library_edition(
                 reader.get_root::<plugin_capnp::library_edition::Reader<'_>>()?,
             )?;
@@ -38416,7 +38686,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        315 => {
+        317 => {
             let first =
                 read_library_name(reader.get_root::<plugin_capnp::library_name::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -38457,7 +38727,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        316 => {
+        318 => {
             let first =
                 read_library_book(reader.get_root::<plugin_capnp::library_book::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -38498,7 +38768,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        317 => {
+        319 => {
             let first = read_library_book_reply(
                 reader.get_root::<plugin_capnp::library_book_reply::Reader<'_>>()?,
             )?;
@@ -38542,7 +38812,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        318 => {
+        320 => {
             let first =
                 read_name_query(reader.get_root::<plugin_capnp::name_query::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -38583,7 +38853,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        319 => {
+        321 => {
             let first = read_name_page(reader.get_root::<plugin_capnp::name_page::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
             write_name_page(
@@ -38623,7 +38893,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        320 => {
+        322 => {
             let first = read_name_page_reply(
                 reader.get_root::<plugin_capnp::name_page_reply::Reader<'_>>()?,
             )?;
@@ -38665,7 +38935,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        321 => {
+        323 => {
             let first = read_download_query(
                 reader.get_root::<plugin_capnp::download_query::Reader<'_>>()?,
             )?;
@@ -38707,7 +38977,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        322 => {
+        324 => {
             let first = read_download_entry(
                 reader.get_root::<plugin_capnp::download_entry::Reader<'_>>()?,
             )?;
@@ -38749,7 +39019,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        323 => {
+        325 => {
             let first =
                 read_download_page(reader.get_root::<plugin_capnp::download_page::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -38790,7 +39060,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        324 => {
+        326 => {
             let first = read_download_page_reply(
                 reader.get_root::<plugin_capnp::download_page_reply::Reader<'_>>()?,
             )?;
@@ -38834,7 +39104,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        325 => {
+        327 => {
             let first =
                 read_download_ask(reader.get_root::<plugin_capnp::download_ask::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -38875,7 +39145,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        326 => {
+        328 => {
             let first = read_download_asked(
                 reader.get_root::<plugin_capnp::download_asked::Reader<'_>>()?,
             )?;
@@ -38917,7 +39187,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        327 => {
+        329 => {
             let first = read_download_ask_reply(
                 reader.get_root::<plugin_capnp::download_ask_reply::Reader<'_>>()?,
             )?;
@@ -38961,7 +39231,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        328 => {
+        330 => {
             let first =
                 read_holding_query(reader.get_root::<plugin_capnp::holding_query::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -39002,7 +39272,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        329 => {
+        331 => {
             let first =
                 read_holding_entry(reader.get_root::<plugin_capnp::holding_entry::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -39043,7 +39313,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        330 => {
+        332 => {
             let first =
                 read_holding_page(reader.get_root::<plugin_capnp::holding_page::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -39084,7 +39354,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        331 => {
+        333 => {
             let first = read_holding_page_reply(
                 reader.get_root::<plugin_capnp::holding_page_reply::Reader<'_>>()?,
             )?;
@@ -39128,7 +39398,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        332 => {
+        334 => {
             let first = read_fingerprint_query(
                 reader.get_root::<plugin_capnp::fingerprint_query::Reader<'_>>()?,
             )?;
@@ -39172,7 +39442,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        333 => {
+        335 => {
             let first = read_audio_fingerprint(
                 reader.get_root::<plugin_capnp::audio_fingerprint::Reader<'_>>()?,
             )?;
@@ -39216,7 +39486,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        334 => {
+        336 => {
             let first = read_fingerprinted_copy(
                 reader.get_root::<plugin_capnp::fingerprinted_copy::Reader<'_>>()?,
             )?;
@@ -39260,7 +39530,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        335 => {
+        337 => {
             let first = read_fingerprint_page(
                 reader.get_root::<plugin_capnp::fingerprint_page::Reader<'_>>()?,
             )?;
@@ -39304,7 +39574,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        336 => {
+        338 => {
             let first = read_fingerprint_page_reply(
                 reader.get_root::<plugin_capnp::fingerprint_page_reply::Reader<'_>>()?,
             )?;
@@ -39348,7 +39618,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        337 => {
+        339 => {
             let first = read_fingerprint_read(
                 reader.get_root::<plugin_capnp::fingerprint_read::Reader<'_>>()?,
             )?;
@@ -39392,7 +39662,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        338 => {
+        340 => {
             let first = read_fingerprint_bytes(
                 reader.get_root::<plugin_capnp::fingerprint_bytes::Reader<'_>>()?,
             )?;
@@ -39436,7 +39706,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        339 => {
+        341 => {
             let first = read_fingerprint_bytes_reply(
                 reader.get_root::<plugin_capnp::fingerprint_bytes_reply::Reader<'_>>()?,
             )?;
@@ -39480,7 +39750,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        340 => {
+        342 => {
             let first =
                 read_listing_query(reader.get_root::<plugin_capnp::listing_query::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -39521,7 +39791,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        341 => {
+        343 => {
             let first = read_edition_listing(
                 reader.get_root::<plugin_capnp::edition_listing::Reader<'_>>()?,
             )?;
@@ -39563,7 +39833,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        342 => {
+        344 => {
             let first =
                 read_listing_page(reader.get_root::<plugin_capnp::listing_page::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -39604,7 +39874,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        343 => {
+        345 => {
             let first = read_listing_page_reply(
                 reader.get_root::<plugin_capnp::listing_page_reply::Reader<'_>>()?,
             )?;
@@ -39648,7 +39918,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        344 => {
+        346 => {
             let first =
                 read_store_search(reader.get_root::<plugin_capnp::store_search::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -39689,7 +39959,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        345 => {
+        347 => {
             let first =
                 read_store_listing(reader.get_root::<plugin_capnp::store_listing::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -39730,7 +40000,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        346 => {
+        348 => {
             let first =
                 read_store_book(reader.get_root::<plugin_capnp::store_book::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -39771,7 +40041,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        347 => {
+        349 => {
             let first = read_store_book_page(
                 reader.get_root::<plugin_capnp::store_book_page::Reader<'_>>()?,
             )?;
@@ -39813,7 +40083,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        348 => {
+        350 => {
             let first = read_store_book_page_reply(
                 reader.get_root::<plugin_capnp::store_book_page_reply::Reader<'_>>()?,
             )?;
@@ -39857,7 +40127,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        349 => {
+        351 => {
             let first =
                 read_shelf_info(reader.get_root::<plugin_capnp::shelf_info::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -39898,7 +40168,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        350 => {
+        352 => {
             let first =
                 read_shelf_list(reader.get_root::<plugin_capnp::shelf_list::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();
@@ -39939,7 +40209,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        351 => {
+        353 => {
             let first = read_shelf_list_reply(
                 reader.get_root::<plugin_capnp::shelf_list_reply::Reader<'_>>()?,
             )?;
@@ -39983,7 +40253,7 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                 }
             }
         }
-        352 => {
+        354 => {
             let first =
                 read_shelf_query(reader.get_root::<plugin_capnp::shelf_query::Reader<'_>>()?)?;
             let mut message = capnp::message::Builder::new_default();

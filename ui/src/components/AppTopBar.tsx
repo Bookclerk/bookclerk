@@ -3,7 +3,7 @@ import { AccountMenu } from "@/components/AccountMenu";
 import { AddBranchDialog } from "@/components/AddBranchDialog";
 import { ActivityButton } from "@/components/ActivityButton";
 import { AppNav, type AppNavProps } from "@/components/AppNav";
-import { BookclerkLogo } from "@/components/BookclerkLogo";
+import { LibraryLogo } from "@/components/LibraryLogo";
 import { NotificationBell } from "@/components/NotificationBell";
 import { SIGN_OUT_FAILED } from "@/lib/api";
 import { inAppClick } from "@/lib/links";
@@ -51,7 +51,7 @@ export function AppTopBar({
             className="inline-flex shrink-0 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal"
             onClick={inAppClick(() => nav.onNavigate(nav.defaultView))}
           >
-            <BookclerkLogo className="h-8 w-auto sm:h-9 short:h-7" />
+            <LibraryLogo className="h-8 w-auto sm:h-9 short:h-7" />
           </a>
           <AppNav view={nav.view} onNavigate={nav.onNavigate} />
         </div>

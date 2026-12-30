@@ -8411,6 +8411,71 @@ class NotifyDestination(TypedDict):
     addressJson: str
 
 
+class MessageThemeLogo(TypedDict):
+    """Logo of a `MessageTheme`: a lockup drawn in place of the Bookclerk mark and
+    name at the top of a message.
+
+    Attributes:
+        png: The PNG, at most `maxMessageThemeLogoBytes`; empty when the theme has no
+            logo. The host checked that it is one still image of `width` by `height`
+            pixels. Send it inside the message; there is no URL to link to.
+        width: Width in pixels, at most 1024.
+        height: Height in pixels, 30 to 1024.
+        alt: What the logo says, for readers that do not show it.
+    """
+
+    png: bytes
+    width: int
+    height: int
+    alt: str
+
+
+class MessageTheme(TypedDict):
+    """How the library's administrator wants messages to look: values the host
+    read from the library's theme and checked, for a notifier that lays its
+    messages out. It is the same for every recipient and says nothing about
+    them.
+
+    Colours are `#rrggbb` in lower case. Font stacks are CSS `font-family`
+    lists that end in a generic family; no font is fetched for them.
+
+    Attributes:
+        revision: SHA-256 of the frozen theme, in lower-case hex. Empty when the host
+            gives no theme: every other value is then unset, and the notifier uses its
+            own look.
+        name: The theme's name.
+        page: Behind everything.
+        card: Behind the message.
+        panel: Behind an introduction or aside.
+        text: Body text and headings.
+        mutedText: Secondary text and the footer.
+        accent: The rule across the card's top.
+        line: Hairlines between fields.
+        buttonBackground: The button's fill.
+        buttonText: The button's label.
+        headingFont: Font stack of headings.
+        bodyFont: Font stack of everything else.
+        cornerRadiusPx: Corner radius of cards and buttons, in pixels.
+        logo: Logo, when the theme has one.
+    """
+
+    revision: str
+    name: str
+    page: str
+    card: str
+    panel: str
+    text: str
+    mutedText: str
+    accent: str
+    line: str
+    buttonBackground: str
+    buttonText: str
+    headingFont: str
+    bodyFont: str
+    cornerRadiusPx: int
+    logo: MessageThemeLogo
+
+
 class NotifySendParams(TypedDict):
     """Params of `Notifier.send`.
 
@@ -8420,11 +8485,13 @@ class NotifySendParams(TypedDict):
         recipients: Recipient keys this attempt is for: the ones an earlier `NotifySent`
             said were deferred or left unanswered. Empty sends to every recipient. A
             plugin that never answers recipients never gets any.
+        theme: How the library's messages look.
     """
 
     message: NotificationMessage
     destination: NotifyDestination
     recipients: list[str]
+    theme: MessageTheme
 
 
 class NotifyRecipientResult(TypedDict):
@@ -8665,9 +8732,11 @@ class NotifyDeliverabilityParams(TypedDict):
     Attributes:
         message: The host's `test` notification, rendered as a real one is, so the
             checkers score the plugin's real output.
+        theme: How the library's messages look, as `Notifier.send` gets it.
     """
 
     message: NotificationMessage
+    theme: MessageTheme
 
 
 class NotifyDeliverabilityCheck(TypedDict):
@@ -15516,6 +15585,8 @@ __all__ = [
     "NotificationField",
     "NotificationMessage",
     "NotifyDestination",
+    "MessageThemeLogo",
+    "MessageTheme",
     "NotifySendParams",
     "NotifyRecipientResult",
     "NotifySent",

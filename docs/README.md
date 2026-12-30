@@ -39,6 +39,7 @@ others go deeper.
 - [Integrations and sign-in](server/integrations.md): Audiobookshelf, invites and identity providers
 - [Managing plugins](server/plugins.md): install, approve, configure and place plugins; isolation modes
 - [Libraries and branches](server/branches.md): join a library, shared branches and consent
+- [The library's look](server/look.md): choose a theme for the web app and email
 - [Notifications](server/notifications.md): channels, routes, patron choices, the inbox and the delivery log
 - [Public address](server/ingress.md): reach the library from the internet through an ingress plugin, with no port forwarding
 - [Media worker](server/media.md): the confined process that handles audio files
@@ -58,6 +59,7 @@ others go deeper.
 - [plugin.toml](plugins/manifest.md): package layout, identity, entrypoints and settings
 - [Capabilities and consent](plugins/capabilities.md): what a plugin may ask for and how it is approved
 - [Entrypoints, events and the ABI](plugins/abi.md): the Workers RPC surface, events, KV and queues
+- [Themes](plugins/themes.md): write a theme for the web app and email, with colors, fonts and a logo
 - [Workers compatibility](plugins/compatibility.md): which Workers features work, are clamped or are refused on the pinned `workerd`
 - [Plugin registry](plugins/registry.md): crate naming, archives and installing without Rust
 - [SQL contract](plugins/sql-contract/README.md): the canonical SQL that database adapters implement ([v1](plugins/sql-contract/v1.md), [v2](plugins/sql-contract/v2.md))
@@ -156,6 +158,7 @@ Build and agent conventions for this repository live in
 - [Uploads and ingest batches](adr/uploads-and-ingest.md): one batch per upload, patron holdings for uploaded books, strong identifiers only, archives expanded under caps
 - [What needs the operator](adr/owner-and-operator.md): the rule for which actions need elevation, and the switches an Owner sets on each Administrator
 - [Ingress plugins](adr/ingress-plugins.md): one action gives an install a stable public address, through relay or dynamic DNS plugins
+- [Global themes](adr/global-themes.md): a library's look is data without code, checked by the host and frozen when it is chosen
 - [Hosted dashboard](adr/hosted-dashboard.md) (accepted, not built): a hosted relay gives each library an address on a separate domain, a clerk answers while the library is away, and an account site holds the subscription
 - [Direct connections](adr/direct-connections.md) (accepted, not built): a signed-in page talks to the install over WebRTC, with TURN as the fallback for audio, and a library introduces its branches and clerks to each other
 - [Notifications](adr/notifications.md): the host routes events into send jobs, notifier plugins send them, and account mail carries reset and recovery

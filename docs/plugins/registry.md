@@ -25,6 +25,7 @@ on each node under
 | --- | --- |
 | **`workerd` / script** | `plugin.toml` + `modules/`. **No** per-OS binary is needed; the host runs `bookclerk-workerd` under the jail |
 | **`native`** | `plugin.toml` + a per-OS/arch executable (`command`) |
+| **`data`** | `plugin.toml` + `theme.json` and its logos: a [theme](themes.md). Nothing runs |
 
 Authors extend **`BookclerkEntrypoint`** and export named `*Entrypoint`
 classes (product `api_version = 3`) through the language SDKs:
@@ -83,7 +84,7 @@ bookclerk-plugin-{kind}-{id}
 | Segment | Rules | Examples |
 | --- | --- | --- |
 | Prefix | Always `bookclerk-plugin-` | — |
-| `{kind}` | One of `source`, `integration`, `output`, `database` | `source` |
+| `{kind}` | One of `source`, `integration`, `output`, `database`, `theme` | `source` |
 | `{id}` | Globally unique across kinds. Lowercase `a-z`, `0-9` and `_` only; 2–32 characters; no leading, trailing or doubled `_`; must match `plugin.toml` `id` | `spotify`, `my_store` |
 
 For example:
@@ -94,6 +95,7 @@ For example:
 | `bookclerk-plugin-integration-plex` | integration | `plex` |
 | `bookclerk-plugin-output-webdav` | output | `webdav` |
 | `bookclerk-plugin-database-libsql` | database | `libsql` |
+| `bookclerk-plugin-theme-forest` | theme | `forest` |
 
 **Binary name:** prefer the same string as the crate name
 (`bookclerk-plugin-source-spotify`), referenced from `plugin.toml`
@@ -187,6 +189,15 @@ bookclerk-plugin-{kind}-{id}    # or .exe on Windows
 ```text
 plugin.toml
 modules/…                       # main_module and deps
+```
+
+**Theme:** one portable archive with target `any`. Its package manifest names
+no executable:
+
+```text
+plugin.toml
+theme.json
+assets/logo.png                 # when it has one
 ```
 
 ### What an archive may assume

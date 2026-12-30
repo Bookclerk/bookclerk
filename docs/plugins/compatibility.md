@@ -74,6 +74,7 @@ instead of being ignored
 | `id`, `name`, `description`, `version`, `logo` | **Supported** | [`parse_workerd_echo`](../../crates/bookclerk-plugin-manifest/src/types.rs), [`logo_https_ok`](../../crates/bookclerk-plugin-manifest/src/types.rs) |
 | `runtime`, `workerd`, `modules` | **Supported** | [`parse_workerd_echo`](../../crates/bookclerk-plugin-manifest/src/types.rs) |
 | `command`, `args` | **Supported** with `runtime = "native"` only | [`parse_echo_native_rust_fixture`](../../crates/bookclerk-plugin-manifest/src/types.rs) |
+| `theme` | **Supported** with `runtime = "data"` only: a [theme](themes.md) has no code, so nothing of it runs on `workerd` | [`validate_manifest_matches_shared_cases`](../../crates/bookclerk-plugin-tools/tests/tools_conformance.rs) |
 | `entrypoints`, `triggers`, `events`, `queues` | **Supported**: see [Entrypoints](#entrypoints) and [Triggers](#triggers) | The rows there |
 | `settings`, `vars` | **Supported**: [`env.CONFIG`](#bindings) | [`a_setting_the_manifest_does_not_declare_is_not_delivered`](../../crates/bookclerk-plugin-e2e/tests/workerd_storefront_settings.rs) |
 | `databases`, `kv_namespaces`, `buckets`, `metrics`, `secrets`, `sockets`, `webhooks`, `oauth`, `work_fs`, `bindings` | See [Bindings](#bindings) | The rows there |

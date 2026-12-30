@@ -1,0 +1,69 @@
+{
+  "$schema": "../../crates/bookclerk-theme/schema/theme.json",
+  "schemaVersion": 1,
+  "light": {
+    "page": "#f4f1e6",
+    "bar": "#fbf9f1",
+    "card": "#fdfcf6",
+    "cardInset": "#efeadb",
+    "control": "#fdfcf6",
+    "panel": "#e3e6d3",
+    "panelStrong": "#cdd4ba",
+    "text": "#1d3329",
+    "textSoft": "#31493d",
+    "accent": "#7a5c1e",
+    "accentText": "#634a16",
+    "attention": "#a8402c",
+    "attentionText": "#8c3221",
+    "attentionOnText": "#e8a36c",
+    "scrim": "#14241d"
+  },
+  "dark": {
+    "page": "#12201a",
+    "bar": "#182a22",
+    "card": "#1d3229",
+    "cardInset": "#253d32",
+    "control": "#294437",
+    "panel": "#1a2e25",
+    "panelStrong": "#264034",
+    "text": "#efe8d2",
+    "textSoft": "#cfc6a8",
+    "accent": "#c79a45",
+    "accentText": "#dbb469",
+    "attention": "#e07a5c",
+    "attentionText": "#f0967b",
+    "attentionOnText": "#9c3a26"
+  },
+  "player": {
+    "page": "#0d1813",
+    "bar": "#16261e",
+    "panel": "#1c3027",
+    "text": "#f4f1e6",
+    "textSoft": "#d3cdb6",
+    "accent": "#dbb469",
+    "mark": "#f0967b"
+  },
+  "typography": {
+    "heading": ["Literata", "Iowan Old Style", "Palatino", "serif"],
+    "body": ["Literata", "Iowan Old Style", "Palatino", "serif"]
+  },
+  "corners": "square",
+  "logos": {
+    "light": "assets/logo.png",
+    "dark": "assets/logo-dark.png",
+    "alt": "Reading Room"
+  },
+  "email": {
+    "page": "#f4f1e6",
+    "card": "#fdfcf6",
+    "panel": "#e3e6d3",
+    "text": "#1d3329",
+    "mutedText": "#4c6156",
+    "accent": "#8c3221",
+    "line": "#cdd4ba",
+    "buttonBackground": "#1d3329",
+    "buttonText": "#f4f1e6",
+    "heading": ["Georgia", "Times New Roman", "serif"],
+    "body": ["Georgia", "Times New Roman", "serif"]
+  }
+}
