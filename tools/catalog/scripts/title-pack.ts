@@ -3,6 +3,7 @@ import { existsSync, linkSync, mkdirSync, readFileSync, writeFileSync, unlinkSyn
 import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
+import type { CatalogBucket } from "../bucket.ts";
 import { overlayRecords } from "../changes.ts";
 
 import { INDEX_SHARDS } from "../identifiers.ts";
@@ -31,19 +32,29 @@ import {
 import { FACTS_MANIFEST_KEY, parseFactManifest } from "../wikidata-facts.ts";
 import { rowsOf } from "./catalog-source.ts";
 
+/** Local snapshot or a private catalog bucket with no delete permission needed. */
+type Source = string | Pick<CatalogBucket, "get" | "put" | "list">;
+
+/** Load one published object by its manifest key. */
+async function bytesOf(source: Source, key: string) {
+  if (typeof source !== "string") return source.get(key);
+  const path = resolve(source, key);
+  if (!path.startsWith(resolve(source) + sep)) throw new Error("invalid snapshot path");
+  return existsSync(path) ? readFileSync(path) : undefined;
+}
+
 /** Reject missing files and size mismatches instead of publishing an incomplete join. */
-async function read(snapshot: string, file: Pick<NameFile, "path" | "size">) {
-  const path = resolve(snapshot, file.path);
-  if (!path.startsWith(resolve(snapshot) + sep)) throw new Error("invalid snapshot path");
-  const bytes = readFileSync(path);
-  if (bytes.length !== file.size) throw new Error("wrong size for " + file.path);
+async function read(snapshot: Source, file: Pick<NameFile, "path" | "size">) {
+  const bytes = await bytesOf(snapshot, file.path);
+  if (!bytes || bytes.length !== file.size)
+    throw new Error("missing or wrong size for " + file.path);
   return rowsOf(bytes);
 }
 
 /** Streams one sorted layer, keeping one Parquet file in memory.
  * @yields Each validated entry.
  */
-async function* entries(snapshot: string, files: readonly NameFile[]): AsyncGenerator<NameEntry> {
+async function* entries(snapshot: Source, files: readonly NameFile[]): AsyncGenerator<NameEntry> {
   let last = "";
   for (const file of files) {
     for (const { key, name, kind, cid } of await read(snapshot, file)) {
@@ -148,14 +159,14 @@ export function packShard(pages: ReadonlyMap<number, Buffer>): Buffer {
 }
 
 /** Read a source manifest, distinguishing absent optional layers from invalid ones. */
-function manifest<T>(
-  folder: string,
+async function manifest<T>(
+  folder: Source,
   key: string,
   parse: (value: unknown) => T | undefined,
-): T | undefined {
-  const path = join(folder, key);
-  if (!existsSync(path)) return undefined;
-  const result = parse(JSON.parse(readFileSync(path, "utf8")));
+): Promise<T | undefined> {
+  const bytes = await bytesOf(folder, key);
+  if (!bytes) return undefined;
+  const result = parse(JSON.parse(new TextDecoder().decode(bytes)));
   if (!result) throw new Error("invalid " + key);
   return result;
 }
@@ -171,27 +182,63 @@ function publish(path: string, bytes: Buffer): void {
   }
 }
 
-/** Build immutable objects in a persistent destination, using scratch SQLite only for the offline join. */
-export async function buildTitles(snapshot: string, out: string) {
-  const base = manifest(snapshot, MANIFEST_KEY, parseManifest);
+/** Read only the source manifests to size a build before fetching Parquet. */
+export async function titlePlan(snapshot: Source) {
+  const [base, facts, audio] = await Promise.all([
+    manifest(snapshot, MANIFEST_KEY, parseManifest),
+    manifest(snapshot, FACTS_MANIFEST_KEY, parseFactManifest),
+    manifest(snapshot, LIBRIVOX_MANIFEST_KEY, parseLibrivoxManifest),
+  ]);
   if (!base) throw new Error("missing catalog manifest");
-  const facts = manifest(snapshot, FACTS_MANIFEST_KEY, parseFactManifest);
-  const audio = manifest(snapshot, LIBRIVOX_MANIFEST_KEY, parseLibrivoxManifest);
-  const generation = manifestVersion(base);
-  const root = await titleRoot(generation, facts?.generation, audio?.generation);
+  const root = await titleRoot(manifestVersion(base), facts?.generation, audio?.generation);
+  const records = [...generations(base), facts, audio].flatMap((layer) => layer?.records ?? []);
+  const index = generations(base).flatMap((layer) => layer.indexSizes.filter((size) => size > 0));
+  const recordBytes = records.reduce((sum, file) => sum + file.size, 0);
+  const indexBytes = index.reduce((sum, size) => sum + size, 0);
+  return {
+    root,
+    base,
+    facts,
+    audio,
+    recordBytes,
+    indexBytes,
+    files: records.length + index.length,
+  };
+}
+
+/** List once per build instead of downloading every old shard. */
+async function existing(bucket: Exclude<Source, string>) {
+  const keys = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list("titles/objects/v2/", cursor);
+    for (const key of page.keys) keys.add(key);
+    cursor = page.cursor;
+  } while (cursor !== undefined);
+  return keys;
+}
+
+/** Build immutable objects, using scratch SQLite only for the offline join. */
+export async function buildTitles(snapshot: Source, out: string, expectedRoot?: string) {
+  const { root, base, facts, audio } = await titlePlan(snapshot);
+  if (expectedRoot !== undefined && expectedRoot !== root)
+    throw new Error("title snapshot changed since sizing");
+  const cloud = typeof snapshot === "string" ? undefined : snapshot;
+  const live = cloud ? await existing(cloud) : undefined;
+  const present = (key: string) => (live ? live.has(key) : existsSync(join(out, key)));
   const dir = join(out, root);
   const map = Buffer.alloc(TITLE_MAP_BYTES);
   const objects = join(out, "titles/objects/v2");
   // The map is the completion marker. Repeated runs use the same object store.
-  const complete = join(dir, "shards.bin");
-  if (existsSync(complete)) {
-    const published = readFileSync(complete);
+  const complete = root + "/shards.bin";
+  const published = await bytesOf(cloud ?? out, complete);
+  if (published) {
     if (published.length !== TITLE_MAP_BYTES) throw new Error("incomplete title map");
     let reused = 0;
     for (let shard = 0; shard < INDEX_SHARDS; shard++) {
       const key = titleObject(published, shard);
       if (key) {
-        if (!existsSync(join(out, key))) throw new Error("missing title object");
+        if (!present(key)) throw new Error("missing title object");
         reused++;
       }
     }
@@ -276,7 +323,7 @@ export async function buildTitles(snapshot: string, out: string) {
       const object = titleObject(map, shard);
       if (!object) throw new Error("empty title digest");
       const target = join(out, object);
-      if (existsSync(target)) {
+      if (present(object)) {
         reused++;
         continue;
       }
@@ -292,7 +339,8 @@ export async function buildTitles(snapshot: string, out: string) {
         packed++;
       }
       const file = packShard(pages);
-      publish(target, file);
+      if (cloud) await cloud.put(object, file);
+      else publish(target, file);
       rebuilt++;
       bytes += file.length;
     }
@@ -301,6 +349,12 @@ export async function buildTitles(snapshot: string, out: string) {
     unlinkSync(path);
   }
   if (!packed && !reused) throw new Error("no title pages produced");
-  publish(complete, map);
+  if (cloud) {
+    if ((await titlePlan(cloud)).root !== root) throw new Error("sources changed during build");
+    if (await cloud.get(complete)) throw new Error("another build published this snapshot");
+    await cloud.put(complete, map);
+    if (!map.equals((await cloud.get(complete)) ?? new Uint8Array()))
+      throw new Error("map verification failed");
+  } else publish(join(out, complete), map);
   return { root, unchanged: false, rebuilt, reused, packed, skipped, bytes };
 }

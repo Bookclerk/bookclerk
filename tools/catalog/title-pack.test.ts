@@ -9,9 +9,10 @@ import { formatId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
 import { NAME_KINDS, nameKeys } from "./names.ts";
 import { writeNameFile } from "./name-files.ts";
 import { writeIndexFile } from "./parquet-index.ts";
-import { RECORD_KINDS, recordKey } from "./records.ts";
+import { RECORD_KINDS, recordKey, recordAnswers } from "./records.ts";
 import { indexPath, MANIFEST_KEY } from "./storage.ts";
-import { buildTitles } from "./scripts/title-pack.ts";
+import { buildTitles, summary } from "./scripts/title-pack.ts";
+import { memoryBucket } from "./test-support/memory-bucket.ts";
 import { readTitles } from "./title-index.ts";
 
 it("joins an author and work, reuses unaffected shards across contributions and author changes", async () => {
@@ -60,6 +61,31 @@ it("joins an author and work, reuses unaffected shards across contributions and 
     );
     write(MANIFEST_KEY, manifest);
     write("vectors/manifest.json", Buffer.from("untouched"));
+    const objects = new Map<string, Uint8Array>([
+      [MANIFEST_KEY, manifest],
+      [path, records],
+      [indexPath(generation, shard), index],
+      ["vectors/manifest.json", Buffer.from("untouched")],
+    ]);
+    const bucket = memoryBucket(objects);
+    const writes: string[] = [];
+    const remote = {
+      ...bucket,
+      put: async (key: string, data: Uint8Array) => {
+        writes.push(key);
+        await bucket.put(key, data);
+      },
+    };
+    const scratch = join(folder, "remote");
+    const uploaded = await buildTitles(remote, scratch);
+    assert.equal(uploaded.rebuilt, 1);
+    assert.equal(writes.length, 2);
+    assert.match(writes[0] ?? "", /^titles\/objects\/v2\/[0-9a-f]{64}\.bin$/);
+    assert.equal(writes[1], uploaded.root + "/shards.bin");
+    assert.equal((await buildTitles(remote, scratch)).unchanged, true);
+    assert.equal(writes.length, 2);
+    assert.equal(objects.get(MANIFEST_KEY), manifest);
+    assert.equal(Buffer.from(objects.get("vectors/manifest.json") ?? []).toString(), "untouched");
     const out = join(folder, "side");
     const result = await buildTitles(folder, out);
     assert.equal(result.packed, 1);
@@ -143,4 +169,27 @@ it("joins an author and work, reuses unaffected shards across contributions and 
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+it("a vested edition changes the work links but leaves the title projection intact", async () => {
+  const work = await openLibraryWorkId("OL11W");
+  const key = recordKey(work.bytes);
+  const own = {
+    key,
+    kind: RECORD_KINDS.work,
+    cid: work.bytes,
+    name: JSON.stringify({ title: "Example", authors: [], subjects: [] }),
+  };
+  const link = {
+    key,
+    kind: RECORD_KINDS.contributedEditionOf,
+    cid: new Uint8Array(16).fill(3),
+    name: JSON.stringify({ media: "audio", identifiers: [] }),
+  };
+  const [before] = recordAnswers([own]),
+    [after] = recordAnswers([own, link]);
+  assert.ok(before && after);
+  assert.equal(after.editions?.length, 1);
+  assert.equal(before.editions, undefined);
+  assert.deepEqual(summary(after), summary(before));
 });

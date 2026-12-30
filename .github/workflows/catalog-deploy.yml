@@ -47,6 +47,14 @@ on:
       - "tools/catalog/**"
   workflow_dispatch:
     inputs:
+      title_build:
+        description: "Size or publish the private B2 title index without deploying"
+        type: choice
+        options:
+          - "off"
+          - plan
+          - build
+        default: "off"
       title_probe:
         description: "Benchmark two isolated B2 title pages without deploying"
         type: boolean
@@ -58,7 +66,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: catalog-deploy
+  group: ${{ (inputs.title_probe || inputs.title_build == 'plan' || inputs.title_build == 'build') && 'catalog-titles' || 'catalog-deploy' }}
   cancel-in-progress: false
 
 # No job here may restore or save a cache
@@ -67,9 +75,9 @@ cache-mode: none
 
 jobs:
   title-probe:
-    if: github.event_name == 'workflow_dispatch' && inputs.title_probe
+    if: github.event_name == 'workflow_dispatch' && (inputs.title_probe || inputs.title_build == 'plan' || inputs.title_build == 'build')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 330
     defaults:
       run:
         working-directory: tools/catalog
@@ -83,14 +91,22 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
+      - name: Size or build the immutable title snapshot
+        if: inputs.title_build == 'plan' || inputs.title_build == 'build'
+        env:
+          B2_KEY_ID: ${{ secrets.CATALOG_B2_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.CATALOG_B2_APPLICATION_KEY }}
+          MODE: ${{ inputs.title_build }}
+        run: node scripts/cloud-titles.ts "$MODE"
       - name: Verify title pages against the catalog
+        if: inputs.title_probe
         env:
           B2_KEY_ID: ${{ secrets.CATALOG_B2_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.CATALOG_B2_APPLICATION_KEY }}
         run: node scripts/title-probe.ts
 
   deploy:
-    if: github.ref == 'refs/heads/main' && !inputs.title_probe
+    if: github.ref == 'refs/heads/main' && !inputs.title_probe && (github.event_name == 'push' || inputs.title_build == 'off')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:

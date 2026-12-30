@@ -378,3 +378,32 @@ describe("the podcast search routes", () => {
       );
   });
 });
+
+it("reads the snapshot map whole and only the requested slice of a title object", async () => {
+  const root = "titles/v2/" + "a".repeat(64);
+  const key = root + "/shards.bin";
+  const object = "titles/objects/v2/" + "b".repeat(64) + ".bin";
+  const inner = memoryBucket(
+    new Map([
+      [key, new Uint8Array([3, 4])],
+      [object, new Uint8Array([1, 2, 3])],
+    ]),
+  );
+  const operations: unknown[] = [];
+  const read = bucketRanges(
+    {
+      ...inner,
+      get: (name, range) => {
+        operations.push([name, range]);
+        return inner.get(name, range);
+      },
+    },
+    caches.default,
+  );
+  assert.deepEqual([...(await read(key, 0, 2))], [3, 4]);
+  assert.deepEqual([...(await read(object, 0, 2))], [1, 2]);
+  assert.deepEqual(operations, [
+    [key, undefined],
+    [object, { offset: 0, length: 2 }],
+  ]);
+});
