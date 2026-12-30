@@ -1,4 +1,4 @@
-//! Follows: the series, authors and narrators one person follows
+//! Follows: the series and people one person follows
 //! (`patron_follows`, `docs/internals/discovery.md#follows`).
 //!
 //! A follow is keyed by the person's Discover subject, so the operator, a
@@ -55,23 +55,20 @@ pub const MAX_FOLLOWS: usize = 500;
 pub enum FollowKind {
     /// A series.
     Series,
-    /// A person, as an author (or a podcast's host).
-    Author,
-    /// A person, as a narrator.
-    Narrator,
+    /// A person, for everything they write, host or read.
+    Person,
 }
 
 impl FollowKind {
     /// Every kind, in the order of the `entity_kind` CHECK list.
-    pub const ALL: [Self; 3] = [Self::Series, Self::Author, Self::Narrator];
+    pub const ALL: [Self; 2] = [Self::Series, Self::Person];
 
     /// The stored spelling.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Series => "series",
-            Self::Author => "author",
-            Self::Narrator => "narrator",
+            Self::Person => "person",
         }
     }
 
@@ -80,19 +77,8 @@ impl FollowKind {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "series" => Some(Self::Series),
-            "author" => Some(Self::Author),
-            "narrator" => Some(Self::Narrator),
+            "person" => Some(Self::Person),
             _ => None,
-        }
-    }
-
-    /// The role a person is followed in; `None` for a series.
-    #[must_use]
-    pub fn person_role(self) -> Option<PersonRole> {
-        match self {
-            Self::Series => None,
-            Self::Author => Some(PersonRole::Author),
-            Self::Narrator => Some(PersonRole::Narrator),
         }
     }
 }
@@ -255,6 +241,9 @@ pub struct FollowedWorks {
     /// A series' entries, which say what recordings of each work it lists;
     /// empty for a person.
     pub entries: Vec<SeriesEntryRow>,
+    /// Those of `work_ids` a person reads without having written them; empty
+    /// for a series.
+    pub only_read: BTreeSet<String>,
     /// Its store ids, which a catalog fill lists for new titles.
     pub keys: Vec<StoreEntityKey>,
 }
@@ -295,7 +284,7 @@ impl LibraryStore {
     pub(super) async fn resolve_followed(&self, kind: FollowKind, id: &str) -> Result<Option<EntityRef>> {
         match kind {
             FollowKind::Series => self.resolve_series(id).await,
-            FollowKind::Author | FollowKind::Narrator => self.resolve_contributor(id).await,
+            FollowKind::Person => self.resolve_contributor(id).await,
         }
     }
 
@@ -304,7 +293,7 @@ impl LibraryStore {
     async fn follow_aliases(&self, kind: FollowKind, survivor: &str) -> Result<Vec<String>> {
         let merge_kind = match kind {
             FollowKind::Series => "series",
-            FollowKind::Author | FollowKind::Narrator => "contributor",
+            FollowKind::Person => "contributor",
         };
         let mut ids = vec![survivor.to_string()];
         ids.extend(
@@ -379,7 +368,7 @@ impl LibraryStore {
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .map(str::to_string),
-            FollowKind::Author | FollowKind::Narrator => None,
+            FollowKind::Person => None,
         };
         let now = now_rfc3339();
         let keeper = mine
@@ -863,19 +852,26 @@ impl LibraryStore {
         kind: FollowKind,
         id: &str,
     ) -> Result<Option<FollowedWorks>> {
-        Ok(match kind.person_role() {
-            None => self.series_page_rows(id).await?.map(|rows| FollowedWorks {
+        Ok(match kind {
+            FollowKind::Series => self.series_page_rows(id).await?.map(|rows| FollowedWorks {
                 entity: rows.series,
                 work_ids: rows.entries.iter().map(|e| e.work_id.clone()).collect(),
                 entries: rows.entries,
+                only_read: BTreeSet::new(),
                 keys: rows.store.keys,
             }),
-            Some(role) => self
-                .person_page_rows(id, role)
+            FollowKind::Person => self
+                .person_page_rows(id)
                 .await?
                 .map(|rows| FollowedWorks {
+                    work_ids: rows.work_ids(),
+                    only_read: rows
+                        .works
+                        .into_iter()
+                        .filter(|(_, roles)| !roles.contains(&PersonRole::Author))
+                        .map(|(work, _)| work)
+                        .collect(),
                     entity: rows.person,
-                    work_ids: rows.work_ids,
                     entries: Vec::new(),
                     keys: rows.store.keys,
                 }),

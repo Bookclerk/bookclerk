@@ -29,6 +29,7 @@ pub fn family_keyword(family: PluginFamily) -> &'static str {
         PluginFamily::Output => "bookclerk-output",
         PluginFamily::Database => "bookclerk-database",
         PluginFamily::Ingress => "bookclerk-ingress",
+        PluginFamily::Theme => "bookclerk-theme",
     }
 }
 
@@ -67,7 +68,7 @@ impl PluginCrateName {
         let family = parse_family(kind_str).ok_or_else(|| {
             PluginError::message(format!(
                 "crate name `{name}`: unknown family `{kind_str}` \
-                 (expected source|integration|output|database)"
+                 (expected source|integration|output|database|theme)"
             ))
         })?;
         validate_plugin_id(id)?;

@@ -156,6 +156,8 @@ PUT /api/config/plugins/{key}/active Operator require_operator_auth
 POST /api/config/plugins/{key}/versions/{version}/approve Operator require_operator_auth
 POST /api/config/reload Operator require_operator_auth
 GET /api/config/shared-branches OperatorOrNodeOwner require_operator_or_node_owner_auth
+GET /api/config/themes OperatorOrAdministrator require_operator_or_administrator_auth
+PUT /api/config/themes OperatorOrAdministrator require_operator_or_administrator_auth
 GET /api/contributors/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 DELETE /api/contributors/{id}/biography OperatorOrUser require_operator_or_user_auth
 PUT /api/contributors/{id}/biography OperatorOrUser require_operator_or_user_auth
@@ -166,6 +168,7 @@ POST /api/database/migrate Operator require_operator_auth
 GET /api/diagnostics/reports Operator require_operator_auth
 DELETE /api/diagnostics/reports/{id} Operator require_operator_auth
 GET /api/diagnostics/reports/{id} Operator require_operator_auth
+POST /api/discover/price-history OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/purchase-hints OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/discover/purchase-hints/batch OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/discover/recommendations OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
@@ -354,6 +357,9 @@ GET /api/status/media OperatorOrAdministrator require_operator_or_administrator_
 POST /api/store-books/take OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/store-books/{store}/{product_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/stores/{id}/icon OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/theme Public -
+GET /api/theme.css Public -
+GET /api/theme/logos/{revision}/{slot} Public -
 GET /api/uploads OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/uploads OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/uploads/review OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth

@@ -79,8 +79,9 @@ describe("launchPage", () => {
       html,
       /<a class="demo-back" href="https:\/\/bookclerk\.example\.test">Back to bookclerk\.example\.test<\/a>/,
     );
-    for (const store of ["Audible", "Libro.fm", "Chirp", "GraphicAudio"])
+    for (const store of ["Libro.fm", "Chirp", "GraphicAudio"])
       assert.match(html, new RegExp(`<li>${store}</li>`));
+    assert.doesNotMatch(html, /audible/i);
     assert.equal(html.match(/class="demo-icon"/g)?.length, 4);
     assert.match(html, /Usually ready in about 20 seconds/);
     assert.match(html, /Up to 30 minutes\./);

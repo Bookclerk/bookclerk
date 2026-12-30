@@ -29,7 +29,7 @@ use crate::{PluginError, Result};
 pub enum ActivityArea {
     /// Wishes.
     Wishlist,
-    /// Followed series, authors and narrators.
+    /// Followed series and people.
     Follows,
     /// Progress and reading status.
     Progress,

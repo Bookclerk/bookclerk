@@ -1,10 +1,11 @@
 /**
- * What a series, author or narrator page shows, as its address holds it, so
+ * What a series or person page shows, as its address holds it, so
  * a reload, a shared link and Back show the same books.
  *
  * @module
  */
-import type { SharedLabel } from "@/lib/api";
+import type { SharedLabel, WorkFormat } from "@/lib/api";
+import { parseFormat } from "@/lib/formats";
 
 /** Which of a page's shared labels the books are kept to. */
 export interface LabelChoice {
@@ -18,12 +19,14 @@ export interface LabelChoice {
 export interface EntityAddress {
   /** Key of the series' recording tab picked; absent for the usual one. */
   recording?: string;
+  /** The format a person's works are kept to; absent for every format. */
+  format?: WorkFormat;
   /** The genre or theme the books are kept to; absent for all of them. */
   label?: LabelChoice;
 }
 
 /** The address parameters these pages own. */
-const PARAMS = ["recording", "genre", "theme"] as const;
+const PARAMS = ["recording", "format", "genre", "theme"] as const;
 
 /**
  * Reads the page's state from an address.
@@ -37,6 +40,7 @@ export function readEntityAddress(search: string): EntityAddress {
   const theme = params.get("theme");
   return {
     recording: params.get("recording") || undefined,
+    format: parseFormat(params.get("format")) ?? undefined,
     label: genre
       ? { kind: "genre", value: genre }
       : theme
@@ -57,6 +61,7 @@ export function writeEntityAddress(search: string, state: EntityAddress): string
   const params = new URLSearchParams(search);
   for (const name of PARAMS) params.delete(name);
   if (state.recording) params.set("recording", state.recording);
+  if (state.format) params.set("format", state.format);
   if (state.label) params.set(state.label.kind, state.label.value);
   const text = params.toString();
   return text ? `?${text}` : "";

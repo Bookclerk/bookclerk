@@ -534,8 +534,8 @@ fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
 /// A catalog hit list with the structured records of a print edition.
 fn structured_catalog_hits() -> bookclerk_plugin_abi::CatalogHits {
     use bookclerk_plugin_abi::{
-        CatalogHit, CatalogHits, Credit, CreditRole, ExpressionKind, Identifier, IdentifierScheme,
-        MediaKind, WorkKind,
+        CatalogHit, CatalogHits, Credit, CreditRole, CreditSale, ExpressionKind, Identifier,
+        IdentifierScheme, MediaKind, WorkKind,
     };
     CatalogHits {
         hits: vec![CatalogHit {
@@ -563,6 +563,15 @@ fn structured_catalog_hits() -> bookclerk_plugin_abi::CatalogHits {
                 ..Credit::default()
             }],
             rank_hint: Some(21),
+            price_cents: Some(499),
+            currency: Some("USD".into()),
+            regular_price_cents: Some(1_999),
+            regular_price_label: Some("$19.99".into()),
+            sale_ends_at: Some("2027-01-03T23:59:59Z".into()),
+            credit_price: Some(1),
+            credit_sale: Some(CreditSale::Accepted),
+            member_price_cents: Some(349),
+            member_price_label: Some("$3.49".into()),
             ..CatalogHit::default()
         }],
     }
@@ -900,11 +909,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 272;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 274;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 273;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 275;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 274;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 276;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the

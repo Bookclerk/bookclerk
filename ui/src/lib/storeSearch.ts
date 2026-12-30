@@ -502,10 +502,10 @@ export function soldAtText(title: CatalogTitle): string | null {
   return `At ${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
-/** A series or author page the results lead to. */
+/** A series or author the results lead to the page of. */
 export interface NamedPage {
   /** Which kind of page. */
-  kind: "series" | "authors";
+  kind: "series" | "people";
   /** The page's id. */
   id: string;
   /** The series' or author's name. */
@@ -546,7 +546,9 @@ export function rankNamedPages(
   const unique = new Map(pages.map((page) => [`${page.kind}:${page.id}`, page]));
   const wanted = q.trim().toLowerCase();
   const results = (page: NamedPage) =>
-    titles.filter((title) => catalogMatchesFilter(title, page.kind, page.name)).length;
+    titles.filter((title) =>
+      catalogMatchesFilter(title, page.kind === "series" ? "series" : "authors", page.name),
+    ).length;
   return [...unique.values()]
     .map((page) => ({
       page,

@@ -8033,6 +8033,7 @@ test_visible_mod! {
     mod follow_request;
     mod follows;
     mod cdm_consent;
+    mod themes;
     mod library_stats;
     mod link_codes;
     mod listening;
@@ -8118,6 +8119,7 @@ pub mod keyset;
 pub mod library_index;
 #[doc(hidden)]
 pub mod library_model;
+pub mod price_history;
 #[doc(hidden)]
 pub mod taste_inputs;
 pub(crate) mod usage;

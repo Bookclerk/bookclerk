@@ -162,6 +162,10 @@ supports_suspend = true
 
 ## Identity and runtime
 
+- `runtime` is `native`, `workerd` or `data`. A `data` plugin has no code:
+  it is a [theme](themes.md), its `[theme]` table names the document
+  (`file = "theme.json"`), and it declares no `command`, `[workerd]`,
+  entrypoints, settings, events or capabilities.
 - There is **no** `protocol` or `kind` key. `api_version` must be `3`.
 - The handler family shown in the UI is derived from `entrypoints`,
   `[[events.consumers]]` and `[triggers]`.

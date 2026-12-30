@@ -21,9 +21,9 @@ use super::sign_in_throttle::{SIGN_IN_CLIENT_TTL, SIGN_IN_QUIET_PERIOD};
 use super::LibraryStore;
 use crate::entities::{
     bookclerk_receipts, claim_tickets, configuration_audit, configuration_changes, copy_grants,
-    edition_files, node_enrollment_links, node_upload_sessions, nodes, oidc_auth_codes,
-    oidc_refresh_tokens, portal_sessions, security_audit_events, sign_in_clients, sign_in_counts,
-    user_invites,
+    edition_files, listing_price_history, node_enrollment_links, node_upload_sessions, nodes,
+    oidc_auth_codes, oidc_refresh_tokens, portal_sessions, security_audit_events, sign_in_clients,
+    sign_in_counts, user_invites,
 };
 use crate::error::{LibraryError, Result};
 
@@ -93,6 +93,9 @@ pub enum RecordPruneStep {
     /// [`crate::notifications::ACCOUNT_MAIL_RETENTION_DAYS`] that are no
     /// longer pending, and expired email-verification links.
     AccountMail,
+    /// Prices last seen more than [`super::price_history::PRICE_HISTORY_DAYS`]
+    /// ago. A listing's history also goes with the listing.
+    PriceHistory,
     /// Sign-in counts without an attempt for [`SIGN_IN_QUIET_PERIOD`],
     /// once their lockout is over.
     SignInCounts,
@@ -102,7 +105,7 @@ pub enum RecordPruneStep {
 
 impl RecordPruneStep {
     /// Every step, in the order a maintenance pass runs them.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::OidcAuthCodes,
         Self::OidcRefreshTokens,
         Self::PortalSessions,
@@ -117,6 +120,7 @@ impl RecordPruneStep {
         Self::ConfigurationChanges,
         Self::Notifications,
         Self::AccountMail,
+        Self::PriceHistory,
         Self::SignInCounts,
         Self::SignInClients,
     ];
@@ -222,6 +226,15 @@ impl LibraryStore {
                     .exec(&self.db)
                     .await
             }
+            RecordPruneStep::PriceHistory => {
+                listing_price_history::Entity::delete_many()
+                    .filter(
+                        listing_price_history::Column::LastSeenAt
+                            .lte(days_before(now, super::price_history::PRICE_HISTORY_DAYS)),
+                    )
+                    .exec(&self.db)
+                    .await
+            }
             RecordPruneStep::EnrollmentLinks => {
                 node_enrollment_links::Entity::delete_many()
                     .filter(node_enrollment_links::Column::ExpiresAt.lte(token_cutoff()))
@@ -316,9 +329,7 @@ impl LibraryStore {
                     .filter(
                         Condition::any()
                             .add(sign_in_counts::Column::LockedUntilMs.is_null())
-                            .add(
-                                sign_in_counts::Column::LockedUntilMs.lte(now.timestamp_millis()),
-                            ),
+                            .add(sign_in_counts::Column::LockedUntilMs.lte(now.timestamp_millis())),
                     )
                     .exec(&self.db)
                     .await

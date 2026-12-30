@@ -249,6 +249,7 @@ async fn the_discord_notifier_takes_a_patrons_webhook_without_a_channel_of_its_o
                 destination_id: "c1".into(),
                 address_json: String::new(),
             },
+            theme: Default::default(),
         }),
     )
     .await
@@ -304,6 +305,7 @@ async fn a_stalled_notifier_is_cut_off_and_its_send_retried() {
                 destination_id: "c1".into(),
                 address_json: String::new(),
             },
+            theme: Default::default(),
         }),
     )
     .await

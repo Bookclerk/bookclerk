@@ -32,6 +32,166 @@
         "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
       }
     },
+    "/api/theme": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Describes the look the library uses now: its name, its logo and every\ncolor, font and measure. A theme that can't be read is answered with the\nclassic look.",
+        "operationId": "get_theme",
+        "responses": {
+          "200": {
+            "description": "The library's look.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThemeJson"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
+    "/api/theme.css": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Serves the library's look as a style sheet: the web app's theme variables\nfor the light and the dark mode, and the look's `revision` as\n`--library-theme`. It holds only the revision while the library uses the\nclassic look, which is built into the web app.",
+        "operationId": "get_theme_css",
+        "responses": {
+          "200": {
+            "description": "The style sheet.",
+            "content": {
+              "text/css; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": ":root {\n  --library-theme: \"ab12\";\n}\n:root:root {\n  --color-paper: #fbf7ee;\n}\n"
+              }
+            }
+          },
+          "304": {
+            "description": "The caller's copy is current (`If-None-Match`)."
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
+    "/api/theme/logos/{revision}/{slot}": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Serves one logo of a theme the library uses or used lately. The address\ncarries the theme's digest, so a browser may keep the image for good.",
+        "operationId": "get_theme_logo",
+        "parameters": [
+          {
+            "name": "revision",
+            "in": "path",
+            "description": "The theme's `revision`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "description": "Which logo.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Which of a theme's logos a request names.",
+              "enum": [
+                "light",
+                "dark"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The logo.",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The caller's copy is current (`If-None-Match`)."
+          },
+          "400": {
+            "description": "The slot is neither `light` nor `dark`.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Invalid URL: unknown variant `wide`, expected `light` or `dark`"
+              }
+            }
+          },
+          "404": {
+            "description": "No stored theme with a logo has this revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "not_found",
+                  "message": "That page or resource was not found.",
+                  "status": 404
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
     "/api/live": {
       "get": {
         "tags": [
@@ -9188,6 +9348,357 @@
                       "status": 403
                     }
                   }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Administrator, Owner or user allowed to acquire."
+      }
+    },
+    "/api/config/themes": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Lists the installed themes, each with every value for a preview, and says\nwhich one the library uses.",
+        "operationId": "get_themes",
+        "responses": {
+          "200": {
+            "description": "The themes and the choice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThemesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The installed plugins could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the themes could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Administrator, Owner or user allowed to acquire."
+      },
+      "put": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Chooses the library's look for every patron's web app and for the email\nBookclerk sends, or goes back to the classic one. The theme is copied into\nthe library, so changing or updating its package changes nothing until it\nis chosen again.",
+        "operationId": "put_theme",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChooseThemeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The themes and the choice after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThemesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The theme breaks a rule of the format and can't be used. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "theme `reading-room`: light.text on light.page: contrast 2.1, needs 4.5"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no longer an active Owner or Administrator. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Owner or an Administrator can choose the look"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such theme is installed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "that theme is not installed"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The package has another version by now, or the choice kept changing; read the list again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "that theme is at version 1.2.0 now; look at it again"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `theme` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The choice could not be saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the look could not be saved"
                 }
               }
             }
@@ -39019,6 +39530,206 @@
         "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
       }
     },
+    "/api/discover/price-history": {
+      "post": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Returns what one title cost at each store since the library first saw a\nprice for it.",
+        "description": "Reads only prices the library kept, so no store is asked. Prices are the\nones the caller pays: a member's where they have an account at the store.",
+        "operationId": "discover_price_history",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PurchaseHintsQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One history per store; none when the caller may not see prices.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query is malformed or too large. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "examples": {
+                  "extractor": {
+                    "summary": "The JSON extractor's refusal",
+                    "value": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": "title, asin, isbn, or candidate_product_id is required"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `title` at line 1 column 2"
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
     "/api/discover/search": {
       "get": {
         "tags": [
@@ -46394,8 +47105,8 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Follows a series, author or narrator, or changes how.",
-        "description": "A new follow counts only titles the library learns from now on as\nnew. With `wish_track`, a series follow also keeps wishing for every\nentry of that track: when the follow starts wishing in it (a new\nfollow, or a changed track), up to 100 entries not held are wished for\nat once, and every new entry as the stores list it. Only entries the\ncaller's scope admits are wished for.",
+        "summary": "Follows a series or a person, or changes how.",
+        "description": "A person is followed for everything they write, host or read.\n\nA new follow counts only titles the library learns from now on as\nnew. With `wish_track`, a series follow also keeps wishing for every\nentry of that track: when the follow starts wishing in it (a new\nfollow, or a changed track), up to 100 entries not held are wished for\nat once, and every new entry as the stores list it. Only entries the\ncaller's scope admits are wished for.",
         "operationId": "put_follow",
         "parameters": [
           {
@@ -46439,7 +47150,7 @@
             }
           },
           "400": {
-            "description": "The caller follows too many already, or the series has no such recording track (JSON); a `kind` that is not `series`, `author` or `narrator`, or a body that is not the follow object, is refused as plain text. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The caller follows too many already, or the series has no such recording track (JSON); a `kind` that is not `series` or `person`, or a body that is not the follow object, is refused as plain text. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -46635,7 +47346,7 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Stops following a series, author or narrator.",
+        "summary": "Stops following a series or a person.",
         "operationId": "delete_follow",
         "parameters": [
           {
@@ -46662,13 +47373,13 @@
             "description": "The follow is gone."
           },
           "400": {
-            "description": "A `kind` that is not `series`, `author` or `narrator`, refused as plain text.",
+            "description": "A `kind` that is not `series` or `person`, refused as plain text.",
             "content": {
               "text/plain": {
                 "schema": {
                   "type": "string"
                 },
-                "example": "Invalid URL: unknown variant `editor`, expected one of `series`, `author`, `narrator`"
+                "example": "Invalid URL: unknown variant `editor`, expected `series` or `person`"
               }
             }
           },
@@ -47075,20 +47786,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "name": "role",
-            "in": "query",
-            "description": "`author` (default) or `narrator`.",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "description": "The role a person page lists.",
-              "enum": [
-                "author",
-                "narrator"
-              ]
-            }
           }
         ],
         "responses": {
@@ -47099,17 +47796,6 @@
                 "schema": {
                   "$ref": "#/components/schemas/PersonPageJson"
                 }
-              }
-            }
-          },
-          "400": {
-            "description": "`role` is neither `author` nor `narrator`.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to deserialize query string: role: unknown variant `editor`, expected `author` or `narrator`"
               }
             }
           },
@@ -47252,8 +47938,8 @@
         "tags": [
           "Discover"
         ],
-        "summary": "Lists the authors or narrators most like one, and what their books are\nknown for.",
-        "description": "Two people are alike when the books they wrote (or read) are, taken\ntogether, as the library's embedding model reads them. Someone most of\nwhose books are also this person's is left out. Otherwise as\n`GET /api/series/{id}/similar`.",
+        "summary": "Lists the people most like one, and what their books are known for.",
+        "description": "Two people are alike when the books they wrote are, taken together, as\nthe library's embedding model reads them. Someone with more books read\nthan written is measured by the ones they read, against other\nnarrators; `role` says which, and what they are known for is told from\nthe same books. Someone most of\nwhose books are also this person's is left out. Otherwise as\n`GET /api/series/{id}/similar`.",
         "operationId": "get_similar_people",
         "parameters": [
           {
@@ -47263,20 +47949,6 @@
             "required": true,
             "schema": {
               "type": "string"
-            }
-          },
-          {
-            "name": "role",
-            "in": "query",
-            "description": "`author` (default) or `narrator`.",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "description": "The role a person page lists.",
-              "enum": [
-                "author",
-                "narrator"
-              ]
             }
           }
         ],
@@ -47288,17 +47960,6 @@
                 "schema": {
                   "$ref": "#/components/schemas/SimilarEntitiesJson"
                 }
-              }
-            }
-          },
-          "400": {
-            "description": "`role` is neither `author` nor `narrator`.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to deserialize query string: role: unknown variant `editor`, expected `author` or `narrator`"
               }
             }
           },
@@ -78122,6 +78783,154 @@
           }
         }
       },
+      "AvailableThemeJson": {
+        "type": "object",
+        "description": "One theme the library can choose.",
+        "required": [
+          "key",
+          "name",
+          "version",
+          "in_use"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Key to choose it by.",
+            "example": "cargo:https://crates.io#bookclerk-theme-reading-room"
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name.",
+            "example": "Reading room"
+          },
+          "description": {
+            "type": "string",
+            "description": "What the package says about itself.",
+            "example": "Oak and green baize, after a library reading room.",
+            "nullable": true
+          },
+          "version": {
+            "type": "string",
+            "description": "Version of the package.",
+            "example": "1.1.0"
+          },
+          "in_use": {
+            "type": "boolean",
+            "description": "True when the library uses exactly this theme. False for the chosen\ntheme's package once it has another version to apply.",
+            "example": true
+          },
+          "problem": {
+            "type": "string",
+            "description": "Why it can't be used; `null` when it can.",
+            "example": null,
+            "nullable": true
+          },
+          "document": {
+            "type": "object",
+            "description": "Every value of the theme, in the shape of a package's `theme.json` with nothing left out and each logo as its SHA-256. `null` when the theme can't be used.",
+            "example": {
+              "corners": "rounded",
+              "dark": {
+                "accent": "#5aa8a2",
+                "accentText": "#7cc4be",
+                "attention": "#e06a52",
+                "attentionOnText": "#a33b28",
+                "attentionText": "#ec8a75",
+                "bar": "#182430",
+                "card": "#1f2d3a",
+                "cardInset": "#283746",
+                "control": "#2b3a49",
+                "page": "#121c26",
+                "panel": "#1a2834",
+                "panelStrong": "#243240",
+                "scrim": "#000000",
+                "scrimOpacity": 72,
+                "text": "#f3e5c6",
+                "textSoft": "#d4c4a0"
+              },
+              "email": {
+                "accent": "#c84a34",
+                "body": [
+                  "Source Sans 3",
+                  "-apple-system",
+                  "BlinkMacSystemFont",
+                  "Segoe UI",
+                  "Roboto",
+                  "Helvetica",
+                  "Arial",
+                  "sans-serif"
+                ],
+                "buttonBackground": "#0b3553",
+                "buttonText": "#fbf7ee",
+                "card": "#fffdf7",
+                "heading": [
+                  "Literata",
+                  "Georgia",
+                  "Times New Roman",
+                  "serif"
+                ],
+                "line": "#e7d3ac",
+                "mutedText": "#4a5d6b",
+                "page": "#fbf7ee",
+                "panel": "#f3e5c6",
+                "text": "#0b3553"
+              },
+              "light": {
+                "accent": "#3d7f7a",
+                "accentText": "#2a635e",
+                "attention": "#c84a34",
+                "attentionOnText": "#ec8a6f",
+                "attentionText": "#a33b28",
+                "bar": "#fffefa",
+                "card": "#fffefa",
+                "cardInset": "#f6f1e4",
+                "control": "#fffefa",
+                "page": "#fbf7ee",
+                "panel": "#f3e5c6",
+                "panelStrong": "#e7d3ac",
+                "scrim": "#0b3553",
+                "scrimOpacity": 40,
+                "text": "#0b3553",
+                "textSoft": "#1a4a6b"
+              },
+              "name": "Bookclerk classic",
+              "player": {
+                "accent": "#ec8a6f",
+                "bar": "#17222d",
+                "mark": "#f4c95d",
+                "page": "#0d1620",
+                "panel": "#1d2a37",
+                "text": "#fbf7ee",
+                "textSoft": "#d9d3c4"
+              },
+              "schemaVersion": 1,
+              "spacing": "comfortable",
+              "typography": {
+                "body": [
+                  "Source Sans 3",
+                  "Segoe UI",
+                  "Candara",
+                  "sans-serif"
+                ],
+                "heading": [
+                  "Literata",
+                  "Iowan Old Style",
+                  "Palatino Linotype",
+                  "Palatino",
+                  "serif"
+                ]
+              }
+            },
+            "nullable": true
+          },
+          "logo": {
+            "type": "string",
+            "description": "Its logo for light surfaces as a `data:` address; `null` without one.",
+            "example": "data:image/png;base64,iVBORw0KGgo=",
+            "nullable": true
+          }
+        }
+      },
       "AvatarChanged": {
         "type": "object",
         "description": "JSON body after the caller's avatar was stored or removed.",
@@ -80304,6 +81113,35 @@
               "8a7b6c5d-4e3f-4a2b-9c1d-0e9f8a7b6c5d"
             ],
             "maxItems": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChooseThemeBody": {
+        "type": "object",
+        "description": "`PUT /api/config/themes` body.",
+        "properties": {
+          "theme": {
+            "description": "The theme to use; `null` for the classic look.",
+            "type": "object",
+            "required": [
+              "key",
+              "version"
+            ],
+            "properties": {
+              "key": {
+                "type": "string",
+                "description": "Its `key`.",
+                "example": "cargo:https://crates.io#bookclerk-theme-reading-room"
+              },
+              "version": {
+                "type": "string",
+                "description": "Its `version`, so what is applied is what was looked at.",
+                "example": "1.1.0"
+              }
+            },
+            "additionalProperties": false,
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -85552,8 +86390,7 @@
         "description": "What a follow follows.",
         "enum": [
           "series",
-          "author",
-          "narrator"
+          "person"
         ]
       },
       "FollowRequest": {
@@ -85604,7 +86441,7 @@
       },
       "GenreRowJson": {
         "type": "object",
-        "description": "One genre row of a narrator page.",
+        "description": "One genre row of a narrator's page.",
         "required": [
           "name",
           "work_ids"
@@ -95830,7 +96667,6 @@
         "required": [
           "id",
           "name",
-          "role",
           "store",
           "about",
           "held",
@@ -95838,7 +96674,9 @@
           "others",
           "other_languages",
           "recordings",
-          "collaborators",
+          "works",
+          "read_by",
+          "reads",
           "genres"
         ],
         "properties": {
@@ -95851,14 +96689,6 @@
             "type": "string",
             "description": "Display name.",
             "example": "James S. A. Corey"
-          },
-          "role": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/RoleParam"
-              }
-            ],
-            "description": "The role the page lists books in."
           },
           "store": {
             "allOf": [
@@ -95911,22 +96741,36 @@
             },
             "description": "What the works of `held` and `others` are recorded as, by work id:\neach work is listed once above, whatever forms it comes in. A work\nwhose recordings are of no known kind is left out."
           },
-          "collaborators": {
+          "works": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonWorkJson"
+            },
+            "description": "What they did in each work of `held` and `others`, and the formats it\ncomes in, by work id. A page sorts its books by these: what someone\nwrote, what they only read, and their comics and podcasts."
+          },
+          "read_by": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CollaboratorJson"
             },
-            "description": "Who they make books with, most books first, without themselves: on an\nauthor page the narrators of their books, on a narrator page the\nauthors they read."
+            "description": "The narrators of the works they wrote, most works first, without\nthemselves."
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollaboratorJson"
+            },
+            "description": "The authors of the works they read, most works first, without\nthemselves."
           },
           "genres": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/GenreRowJson"
             },
-            "description": "On a narrator page, the top genres of `others`."
+            "description": "The top genres of `others`, for someone who reads more than they\nwrite; empty for anyone else."
           },
           "follow": {
-            "description": "The caller's follow of the person in this role; absent when they do\nnot follow them.",
+            "description": "The caller's follow of the person; absent when they do not follow\nthem.",
             "type": "object",
             "required": [
               "kind",
@@ -96007,6 +96851,14 @@
           }
         }
       },
+      "PersonRoleJson": {
+        "type": "string",
+        "description": "What a person did in a work.",
+        "enum": [
+          "author",
+          "narrator"
+        ]
+      },
       "PersonSeriesJson": {
         "type": "object",
         "description": "A series on a person page.",
@@ -96035,6 +96887,36 @@
             "example": [
               "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
             ]
+          }
+        }
+      },
+      "PersonWorkJson": {
+        "type": "object",
+        "description": "A person's part in one work of their page.",
+        "required": [
+          "work_id",
+          "roles",
+          "formats"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The work, one of `held` or `others`.",
+            "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonRoleJson"
+            },
+            "description": "What they did in it; both for an author who reads their own book."
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkFormatJson"
+            },
+            "description": "The formats the library or a store has it in, in the order of the\nformat tabs; empty when none is known."
           }
         }
       },
@@ -97257,7 +98139,7 @@
         "properties": {
           "target": {
             "type": "string",
-            "description": "Bookclerk target (`linux-x64-gnu`, …; `any` for workerd packages).",
+            "description": "Bookclerk target (`linux-x64-gnu`, …; `any` for packages without platform files).",
             "example": "linux-x64-gnu"
           },
           "url": {
@@ -98901,7 +99783,6 @@
         "description": "`POST /api/config/plugins` body: what the install did.",
         "required": [
           "created",
-          "plugin_instance_id",
           "version"
         ],
         "properties": {
@@ -98912,8 +99793,9 @@
           },
           "plugin_instance_id": {
             "type": "string",
-            "description": "Id of the plugin's default instance.",
-            "example": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b"
+            "description": "Id of the plugin's default instance; `null` for a theme, which has\nnone.",
+            "example": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b",
+            "nullable": true
           },
           "version": {
             "allOf": [
@@ -100320,7 +101202,7 @@
           },
           "approved": {
             "type": "boolean",
-            "description": "True once an operator approved the version's consent request.",
+            "description": "True once an operator approved the version's consent request; always\ntrue for a theme, which asks for nothing.",
             "example": true
           },
           "publisher_verified": {
@@ -100817,6 +101699,70 @@
           }
         }
       },
+      "PriceHistory": {
+        "type": "object",
+        "description": "What a title cost at the stores since the library first saw a price.",
+        "required": [
+          "stores"
+        ],
+        "properties": {
+          "stores": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorePriceHistory"
+            },
+            "description": "One history per store, in the order the library lists its stores. A\nstore no price is known from is left out."
+          }
+        }
+      },
+      "PricePeriod": {
+        "type": "object",
+        "description": "A stretch of time in which a store's price stayed the same.",
+        "required": [
+          "from",
+          "until",
+          "price_cents",
+          "price_label"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the store was first seen asking this.",
+            "example": "2026-11-24T09:00:00Z"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was last seen asking this. Between this and the next period's\n`from` nobody looked.",
+            "example": "2026-12-01T21:00:00Z"
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Price in minor units of the currency; `0` is free.",
+            "example": 499
+          },
+          "price_label": {
+            "type": "string",
+            "description": "The price as text.",
+            "example": "$4.99"
+          },
+          "regular_price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The usual price while this was a sale, in minor units.",
+            "example": 1999,
+            "nullable": true
+          },
+          "regular_price_label": {
+            "type": "string",
+            "description": "The usual price as text.",
+            "example": "$19.99",
+            "nullable": true
+          }
+        }
+      },
       "ProfileChanged": {
         "type": "object",
         "description": "JSON body after `PATCH /api/auth/profile`.",
@@ -101283,6 +102229,46 @@
             "description": "Human-readable member price from the storefront.",
             "example": "$14.99",
             "nullable": true
+          },
+          "regular_price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "While a sale open to everyone runs, the usual price it lowers, in\nminor units.",
+            "example": 2999,
+            "nullable": true
+          },
+          "regular_price_label": {
+            "type": "string",
+            "description": "The store's text for the usual price.",
+            "example": "$29.99",
+            "nullable": true
+          },
+          "sale_ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the sale ends, when the store says.",
+            "example": "2027-01-02T23:59:59Z",
+            "nullable": true
+          },
+          "credit_price": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What the title costs in the store's credits, when it states that.",
+            "example": 1,
+            "nullable": true
+          },
+          "credits_accepted": {
+            "type": "boolean",
+            "description": "Whether the store sells the title for credits. Omitted when it does\nnot say, or has no credits.",
+            "example": true,
+            "nullable": true
+          },
+          "priced_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the store quoted these prices.",
+            "example": "2026-12-27T17:30:00Z",
+            "nullable": true
           }
         }
       },
@@ -101469,6 +102455,46 @@
                 "type": "string",
                 "description": "Human-readable member price from the storefront.",
                 "example": "$14.99",
+                "nullable": true
+              },
+              "regular_price_cents": {
+                "type": "integer",
+                "format": "int64",
+                "description": "While a sale open to everyone runs, the usual price it lowers, in\nminor units.",
+                "example": 2999,
+                "nullable": true
+              },
+              "regular_price_label": {
+                "type": "string",
+                "description": "The store's text for the usual price.",
+                "example": "$29.99",
+                "nullable": true
+              },
+              "sale_ends_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the sale ends, when the store says.",
+                "example": "2027-01-02T23:59:59Z",
+                "nullable": true
+              },
+              "credit_price": {
+                "type": "integer",
+                "format": "int64",
+                "description": "What the title costs in the store's credits, when it states that.",
+                "example": 1,
+                "nullable": true
+              },
+              "credits_accepted": {
+                "type": "boolean",
+                "description": "Whether the store sells the title for credits. Omitted when it does\nnot say, or has no credits.",
+                "example": true,
+                "nullable": true
+              },
+              "priced_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the store quoted these prices.",
+                "example": "2026-12-27T17:30:00Z",
                 "nullable": true
               }
             },
@@ -103938,14 +104964,6 @@
           }
         }
       },
-      "RoleParam": {
-        "type": "string",
-        "description": "The role a person page lists.",
-        "enum": [
-          "author",
-          "narrator"
-        ]
-      },
       "RouteJson": {
         "type": "object",
         "description": "One route: a channel, or the built-in \"In app\" target, and the least\nseverity it takes.",
@@ -104311,6 +105329,38 @@
               "$ref": "#/components/schemas/LibraryItem"
             },
             "description": "Its items."
+          }
+        }
+      },
+      "SelectedThemeJson": {
+        "type": "object",
+        "description": "The theme an administrator chose.",
+        "required": [
+          "key",
+          "name",
+          "version",
+          "unavailable"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Key of its package.",
+            "example": "cargo:https://crates.io#bookclerk-theme-reading-room"
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name.",
+            "example": "Reading room"
+          },
+          "version": {
+            "type": "string",
+            "description": "Version it was chosen at.",
+            "example": "1.0.0"
+          },
+          "unavailable": {
+            "type": "boolean",
+            "description": "True when the stored copy can't be read and the classic look shows in\nits place.",
+            "example": false
           }
         }
       },
@@ -106486,6 +107536,16 @@
           "similar"
         ],
         "properties": {
+          "role": {
+            "description": "What a person is compared as: the role with more of their books,\nauthor when both have as many. Absent for a series.",
+            "type": "string",
+            "enum": [
+              "author",
+              "narrator",
+              null
+            ],
+            "nullable": true
+          },
           "known_for": {
             "allOf": [
               {
@@ -107386,6 +108446,46 @@
           }
         }
       },
+      "StorePriceHistory": {
+        "type": "object",
+        "description": "What one store asked for a title over time.",
+        "required": [
+          "source",
+          "product_id",
+          "member",
+          "currency",
+          "periods"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Storefront id.",
+            "example": "libro"
+          },
+          "product_id": {
+            "type": "string",
+            "description": "The store's product the prices are for.",
+            "example": "9780441478125"
+          },
+          "member": {
+            "type": "boolean",
+            "description": "Whether these are the prices the caller pays with their account at the\nstore: a member's, and everyone's while the store had no member price.",
+            "example": false
+          },
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 code of every price here.",
+            "example": "USD"
+          },
+          "periods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PricePeriod"
+            },
+            "description": "The prices, oldest first, each for the time nothing changed."
+          }
+        }
+      },
       "StoreSearchLayout": {
         "type": "string",
         "description": "How a person's store search shows its results.",
@@ -107945,6 +109045,393 @@
             "type": "string",
             "description": "Its delivery; follow it in the delivery log.",
             "example": "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b"
+          }
+        }
+      },
+      "ThemeChoice": {
+        "type": "object",
+        "description": "A theme from the list, as it was shown.",
+        "required": [
+          "key",
+          "version"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Its `key`.",
+            "example": "cargo:https://crates.io#bookclerk-theme-reading-room"
+          },
+          "version": {
+            "type": "string",
+            "description": "Its `version`, so what is applied is what was looked at.",
+            "example": "1.1.0"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ThemeJson": {
+        "type": "object",
+        "description": "What a page needs to wear the library's look.",
+        "required": [
+          "name",
+          "revision",
+          "classic",
+          "document"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The theme's name.",
+            "example": "Reading room"
+          },
+          "revision": {
+            "type": "string",
+            "description": "Digest of the frozen theme; another value means another look.",
+            "example": "4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091"
+          },
+          "classic": {
+            "type": "boolean",
+            "description": "True for the look built into Bookclerk.",
+            "example": false
+          },
+          "logos": {
+            "description": "The library's logo; `null` to show Bookclerk's own.",
+            "type": "object",
+            "required": [
+              "alt",
+              "light",
+              "dark"
+            ],
+            "properties": {
+              "alt": {
+                "type": "string",
+                "description": "Text to show or read out in its place.",
+                "example": "Reading room"
+              },
+              "light": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/ThemeLogoJson"
+                  }
+                ],
+                "description": "The logo for light surfaces."
+              },
+              "dark": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/ThemeLogoJson"
+                  }
+                ],
+                "description": "The logo for dark surfaces."
+              }
+            },
+            "nullable": true
+          },
+          "document": {
+            "type": "object",
+            "description": "Every value of the theme, in the shape of a package's `theme.json` with nothing left out and each logo as its SHA-256.",
+            "example": {
+              "corners": "rounded",
+              "dark": {
+                "accent": "#5aa8a2",
+                "accentText": "#7cc4be",
+                "attention": "#e06a52",
+                "attentionOnText": "#a33b28",
+                "attentionText": "#ec8a75",
+                "bar": "#182430",
+                "card": "#1f2d3a",
+                "cardInset": "#283746",
+                "control": "#2b3a49",
+                "page": "#121c26",
+                "panel": "#1a2834",
+                "panelStrong": "#243240",
+                "scrim": "#000000",
+                "scrimOpacity": 72,
+                "text": "#f3e5c6",
+                "textSoft": "#d4c4a0"
+              },
+              "email": {
+                "accent": "#c84a34",
+                "body": [
+                  "Source Sans 3",
+                  "-apple-system",
+                  "BlinkMacSystemFont",
+                  "Segoe UI",
+                  "Roboto",
+                  "Helvetica",
+                  "Arial",
+                  "sans-serif"
+                ],
+                "buttonBackground": "#0b3553",
+                "buttonText": "#fbf7ee",
+                "card": "#fffdf7",
+                "heading": [
+                  "Literata",
+                  "Georgia",
+                  "Times New Roman",
+                  "serif"
+                ],
+                "line": "#e7d3ac",
+                "mutedText": "#4a5d6b",
+                "page": "#fbf7ee",
+                "panel": "#f3e5c6",
+                "text": "#0b3553"
+              },
+              "light": {
+                "accent": "#3d7f7a",
+                "accentText": "#2a635e",
+                "attention": "#c84a34",
+                "attentionOnText": "#ec8a6f",
+                "attentionText": "#a33b28",
+                "bar": "#fffefa",
+                "card": "#fffefa",
+                "cardInset": "#f6f1e4",
+                "control": "#fffefa",
+                "page": "#fbf7ee",
+                "panel": "#f3e5c6",
+                "panelStrong": "#e7d3ac",
+                "scrim": "#0b3553",
+                "scrimOpacity": 40,
+                "text": "#0b3553",
+                "textSoft": "#1a4a6b"
+              },
+              "name": "Bookclerk classic",
+              "player": {
+                "accent": "#ec8a6f",
+                "bar": "#17222d",
+                "mark": "#f4c95d",
+                "page": "#0d1620",
+                "panel": "#1d2a37",
+                "text": "#fbf7ee",
+                "textSoft": "#d9d3c4"
+              },
+              "schemaVersion": 1,
+              "spacing": "comfortable",
+              "typography": {
+                "body": [
+                  "Source Sans 3",
+                  "Segoe UI",
+                  "Candara",
+                  "sans-serif"
+                ],
+                "heading": [
+                  "Literata",
+                  "Iowan Old Style",
+                  "Palatino Linotype",
+                  "Palatino",
+                  "serif"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "ThemeLogoJson": {
+        "type": "object",
+        "description": "One logo image.",
+        "required": [
+          "url",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Path of the PNG on this server.",
+            "example": "/api/theme/logos/4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091/light"
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Width in pixels.",
+            "example": 240,
+            "minimum": 0
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Height in pixels.",
+            "example": 60,
+            "minimum": 0
+          }
+        }
+      },
+      "ThemeLogosJson": {
+        "type": "object",
+        "description": "A theme's logo, for light and dark surfaces.",
+        "required": [
+          "alt",
+          "light",
+          "dark"
+        ],
+        "properties": {
+          "alt": {
+            "type": "string",
+            "description": "Text to show or read out in its place.",
+            "example": "Reading room"
+          },
+          "light": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ThemeLogoJson"
+              }
+            ],
+            "description": "The logo for light surfaces."
+          },
+          "dark": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ThemeLogoJson"
+              }
+            ],
+            "description": "The logo for dark surfaces."
+          }
+        }
+      },
+      "ThemesResponse": {
+        "type": "object",
+        "description": "The themes the library can choose from, and its choice.",
+        "required": [
+          "classic",
+          "themes"
+        ],
+        "properties": {
+          "selected": {
+            "description": "The theme in use; `null` for the classic look.",
+            "type": "object",
+            "required": [
+              "key",
+              "name",
+              "version",
+              "unavailable"
+            ],
+            "properties": {
+              "key": {
+                "type": "string",
+                "description": "Key of its package.",
+                "example": "cargo:https://crates.io#bookclerk-theme-reading-room"
+              },
+              "name": {
+                "type": "string",
+                "description": "Its name.",
+                "example": "Reading room"
+              },
+              "version": {
+                "type": "string",
+                "description": "Version it was chosen at.",
+                "example": "1.0.0"
+              },
+              "unavailable": {
+                "type": "boolean",
+                "description": "True when the stored copy can't be read and the classic look shows in\nits place.",
+                "example": false
+              }
+            },
+            "nullable": true
+          },
+          "classic": {
+            "type": "object",
+            "description": "Every value of the theme, in the shape of a package's `theme.json` with nothing left out and each logo as its SHA-256.",
+            "example": {
+              "corners": "rounded",
+              "dark": {
+                "accent": "#5aa8a2",
+                "accentText": "#7cc4be",
+                "attention": "#e06a52",
+                "attentionOnText": "#a33b28",
+                "attentionText": "#ec8a75",
+                "bar": "#182430",
+                "card": "#1f2d3a",
+                "cardInset": "#283746",
+                "control": "#2b3a49",
+                "page": "#121c26",
+                "panel": "#1a2834",
+                "panelStrong": "#243240",
+                "scrim": "#000000",
+                "scrimOpacity": 72,
+                "text": "#f3e5c6",
+                "textSoft": "#d4c4a0"
+              },
+              "email": {
+                "accent": "#c84a34",
+                "body": [
+                  "Source Sans 3",
+                  "-apple-system",
+                  "BlinkMacSystemFont",
+                  "Segoe UI",
+                  "Roboto",
+                  "Helvetica",
+                  "Arial",
+                  "sans-serif"
+                ],
+                "buttonBackground": "#0b3553",
+                "buttonText": "#fbf7ee",
+                "card": "#fffdf7",
+                "heading": [
+                  "Literata",
+                  "Georgia",
+                  "Times New Roman",
+                  "serif"
+                ],
+                "line": "#e7d3ac",
+                "mutedText": "#4a5d6b",
+                "page": "#fbf7ee",
+                "panel": "#f3e5c6",
+                "text": "#0b3553"
+              },
+              "light": {
+                "accent": "#3d7f7a",
+                "accentText": "#2a635e",
+                "attention": "#c84a34",
+                "attentionOnText": "#ec8a6f",
+                "attentionText": "#a33b28",
+                "bar": "#fffefa",
+                "card": "#fffefa",
+                "cardInset": "#f6f1e4",
+                "control": "#fffefa",
+                "page": "#fbf7ee",
+                "panel": "#f3e5c6",
+                "panelStrong": "#e7d3ac",
+                "scrim": "#0b3553",
+                "scrimOpacity": 40,
+                "text": "#0b3553",
+                "textSoft": "#1a4a6b"
+              },
+              "name": "Bookclerk classic",
+              "player": {
+                "accent": "#ec8a6f",
+                "bar": "#17222d",
+                "mark": "#f4c95d",
+                "page": "#0d1620",
+                "panel": "#1d2a37",
+                "text": "#fbf7ee",
+                "textSoft": "#d9d3c4"
+              },
+              "schemaVersion": 1,
+              "spacing": "comfortable",
+              "typography": {
+                "body": [
+                  "Source Sans 3",
+                  "Segoe UI",
+                  "Candara",
+                  "sans-serif"
+                ],
+                "heading": [
+                  "Literata",
+                  "Iowan Old Style",
+                  "Palatino Linotype",
+                  "Palatino",
+                  "serif"
+                ]
+              }
+            }
+          },
+          "themes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AvailableThemeJson"
+            },
+            "description": "Every installed theme, by name."
           }
         }
       },

@@ -1219,6 +1219,13 @@ input_from = "third-party service"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.audible_price]
+crate = "bookclerk-plugin-source-audible"
+boundary = "The price object of an Audible catalog product: list, sale and member prices, currencies and the credit price"
+input_from = "store"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.audible_catalog]
 crate = "bookclerk-audible-catalog"
 boundary = "Audible public catalog answers: search results and a title's similar titles"
@@ -1275,6 +1282,13 @@ input_from = "store"
 # installer decides registry download resumes with the same functions.
 side = "host"
 artifacts = ["bookclerk", "rust-sdk"]
+
+[targets.offer_terms]
+crate = "bookclerk-storefront"
+boundary = "The offer on a storefront guest's catalog hit and purchase hint: prices, sale end and credits"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
 
 [targets.throttle_reason]
 crate = "bookclerk-storefront"
@@ -1394,6 +1408,13 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-fingerprint"
 boundary = "One stored segment of an audio fingerprint, as the database plugin hands it back (and, later, as another library or the catalog sends it)"
 input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.theme_package]
+crate = "bookclerk-theme"
+boundary = "A theme plugin's theme.json and PNG logos, and the frozen theme the library stores and reads back"
+input_from = "plugin package"
 side = "host"
 artifacts = ["bookclerk"]
 

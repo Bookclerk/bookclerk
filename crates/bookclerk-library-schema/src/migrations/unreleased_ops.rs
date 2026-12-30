@@ -536,9 +536,33 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         price_cents INTEGER,
         price_label TEXT,
         currency TEXT,
+        regular_price_cents INTEGER,
+        regular_price_label TEXT,
+        sale_ends_at TEXT,
+        credit_price INTEGER,
+        credit_sale TEXT NOT NULL DEFAULT 'unknown' CHECK (credit_sale IN ('unknown', 'accepted', 'refused')),
         observed_at TEXT NOT NULL,
         PRIMARY KEY (listing_id, audience)
     )",
+    ),
+    // What a listing used to cost (docs/adr/store-prices.md): one row per
+    // stretch in which its price did not change. `last_seen_at` is written
+    // at most once an hour.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS listing_price_history (
+        listing_id TEXT NOT NULL REFERENCES store_listings(id) ON DELETE CASCADE,
+        audience TEXT NOT NULL CHECK (audience IN ('non_member', 'member')),
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        price_cents INTEGER,
+        currency TEXT,
+        regular_price_cents INTEGER,
+        credit_price INTEGER,
+        PRIMARY KEY (listing_id, audience, first_seen_at)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_listing_price_history_seen ON listing_price_history(last_seen_at)",
     ),
     // An Administrator's decision the resolver obeys: pin a listing to an
     // edition, or keep the work matcher away from a work it split.
@@ -597,7 +621,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_user_title_state_work ON user_title_state(work_id)",
     ),
-    // A series, author or narrator one person follows
+    // A series or person one person follows
     // (docs/internals/discovery.md#follows), keyed by their Discover
     // subject (`operator`, `user:<id>`, `portal:<id>`); `identity_id` is the
     // portal identity a series follow wishes as. `notify` sends them a
@@ -610,7 +634,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE TABLE IF NOT EXISTS patron_follows (
         subject_key TEXT NOT NULL,
         identity_id INTEGER,
-        entity_kind TEXT NOT NULL CHECK (entity_kind IN ('series', 'author', 'narrator')),
+        entity_kind TEXT NOT NULL CHECK (entity_kind IN ('series', 'person')),
         entity_id TEXT NOT NULL,
         notify INTEGER NOT NULL DEFAULT 1,
         wish_track TEXT,
@@ -3184,6 +3208,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Data(
         r"INSERT OR IGNORE INTO live_topic_revisions (topic, revision) VALUES ('accounts', 0)",
     ),
+    // The `theme` live topic: the library's look changed.
+    MigrationOp::Data(
+        r"INSERT OR IGNORE INTO live_topic_revisions (topic, revision) VALUES ('theme', 0)",
+    ),
     // Notifications (`store::notifications`, `docs/adr/notifications.md`).
     // A destination is where a notifier instance sends: a library channel
     // the instance's own settings point at (`user_id` NULL, no address) or
@@ -4095,6 +4123,29 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         data BLOB NOT NULL,
         PRIMARY KEY (destination, storage_key, stream_index, seq),
         FOREIGN KEY(destination, storage_key) REFERENCES edition_files(destination, storage_key) ON DELETE CASCADE
+    )",
+    ),
+    // Frozen themes (`store::themes`, `docs/plugins/themes.md`), named by the
+    // SHA-256 of `document_json`. The one in use is named by the
+    // `core.theme` library document; the others wait out their retention,
+    // counted from `last_used_at`.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS theme_revisions (
+        revision TEXT PRIMARY KEY,
+        plugin_key TEXT NOT NULL,
+        plugin_version TEXT NOT NULL,
+        document_json TEXT NOT NULL,
+        last_used_at TEXT NOT NULL
+    )",
+    ),
+    // Their logo files, at most 32 KiB each.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS theme_logos (
+        revision TEXT NOT NULL,
+        slot TEXT NOT NULL CHECK (slot IN ('light', 'dark')),
+        png BLOB NOT NULL,
+        PRIMARY KEY (revision, slot),
+        FOREIGN KEY(revision) REFERENCES theme_revisions(revision) ON DELETE CASCADE
     )",
     ),
     // Sign-in attempts that missed, per account and step

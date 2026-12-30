@@ -170,13 +170,15 @@ export function readCatalogAudiobook(value) {
  * @returns The pricing.
  * @throws `unavailable` when it is not one.
  */
-function readPricing(value) {
+export function readPricing(value) {
     const o = asObject(value);
     if (o === undefined)
         throw shapeError("pricing is not an object");
     return compact({
         discountPrice: optString(o, "discountPrice") ?? "",
+        salePriceCents: optInt(o, "salePriceCents", Number.MIN_SAFE_INTEGER),
         discountedPriceCents: optInt(o, "discountedPriceCents", Number.MIN_SAFE_INTEGER),
+        timeLeftInDays: optInt(o, "timeLeftInDays", Number.MIN_SAFE_INTEGER),
         isFreeListing: optBool(o, "isFreeListing") ?? false,
         purchaseUrl: optString(o, "purchaseUrl"),
     });

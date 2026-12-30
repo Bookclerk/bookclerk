@@ -27,12 +27,14 @@ use bookclerk_cover::http_cache::{if_none_match, EntityTag};
 /// `Cache-Control` for web app files whose name carries a hash of their
 /// contents (Vite's `/assets/` output): a change is a new URL, so browsers
 /// and proxies may keep these for a year.
-pub(crate) const IMMUTABLE_ASSET: &str = "public, max-age=31536000, immutable";
+#[doc(hidden)]
+pub const IMMUTABLE_ASSET: &str = "public, max-age=31536000, immutable";
 
 /// `Cache-Control` for web app files under a fixed name (icons, the web
 /// manifest, fonts, `theme-init.js`): kept, but checked with the server
 /// (`Last-Modified`) before each use, so a rebuilt `ui/dist` shows at once.
-pub(crate) const REVALIDATE: &str = "no-cache";
+#[doc(hidden)]
+pub const REVALIDATE: &str = "no-cache";
 
 /// `Cache-Control` for everything without a policy of its own: API JSON is
 /// per-user and changes often, so nothing may store it.
@@ -166,14 +168,15 @@ pub async fn apply(req: Request, next: Next) -> Response {
 /// # Arguments
 ///
 /// * `request` - The request's headers.
-/// * `body` - The image bytes.
+/// * `body` - The bytes to serve.
 /// * `content_type` - `Content-Type` of the body.
 /// * `cache_control` - `Cache-Control` for both answers.
 ///
 /// # Returns
 ///
 /// The `200` or `304` response.
-pub(crate) fn image_response(
+#[doc(hidden)]
+pub fn image_response(
     request: &HeaderMap,
     body: Vec<u8>,
     content_type: &'static str,

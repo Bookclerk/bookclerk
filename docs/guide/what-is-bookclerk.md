@@ -1,23 +1,29 @@
 # What is Bookclerk?
 
-Bookclerk gathers the audiobooks you bought from Audible, Libro.fm, Chirp
-and GraphicAudio into one library on your own computer. It keeps copies you
-control, and saves them where your player already looks.
+Bookclerk is your personal book clerk. It gives every reader the freedom to
+discover, buy, organize and enjoy books across formats, stores and devices.
+It starts with audiobooks.
 
-You use it in a web browser, on the computer that runs it or anywhere on
-your home network.
+It is independent and open source. You run it on your own computer and use
+it in a web browser, there or anywhere on your home network.
 
 ## What it does
 
-- **One library for every store.** Connect each store you buy from, and
+- **Suggestions you have a say in.** Discover suggests books from what you
+  finish, rate and wish for, and says why. You can turn each interest up or
+  down. See [Discover and wishlist](discover.md).
+- **One wishlist for every store.** Search all your stores at once, compare
+  their prices, and wish for a book once, whoever sells it.
+- **One library, whichever store.** Connect each store you buy from, and
   Bookclerk lists all your books together, with covers, series and authors.
   See [Stores](stores.md).
-- **Copies you keep.** Bookclerk downloads each book as an ordinary audio
-  file with its chapters and cover, and saves it to a folder, a network
+- **Every purchase, properly placed.** Bookclerk saves each book as an
+  ordinary audio file with its chapters and cover, in a folder, a network
   drive or cloud storage. See [Where your books go](where-books-go.md).
-- **Plays where you listen.** Save books into the folder your
-  Audiobookshelf or Plex server reads, named the way it expects, and new
-  books simply appear there.
+- **Plays where you listen.** Listen [in the web app](listening.md) or in
+  [phone apps](../server/player-apps.md) made for Audiobookshelf. Or save
+  books into the folder your Audiobookshelf or Plex server reads, named the
+  way it expects.
 - **Runs on your hardware.** A spare computer, a home server or a NAS is
   enough. A second computer can [join as a branch](branches.md) and share
   the work.
@@ -28,6 +34,15 @@ your home network.
   store sign-ins are stored encrypted on your own computer and sent only to
   the store they belong to. Add-ons run sealed off from your files and
   reach only the sites you approve.
+
+## What is planned
+
+Bookclerk is for audiobooks today. These are planned and not built yet:
+
+- eBooks, comics and graphic novels
+- following podcasts
+- alerts when a book on your wishlist goes on sale
+- ruling a genre or a kind of content out of your suggestions for good
 
 ## Is it ready?
 

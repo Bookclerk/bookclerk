@@ -12,6 +12,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::money::OfferTerms;
+
 /// One allowed value for a [`SourceConfigOption`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConfigOptionValue {
@@ -437,7 +439,8 @@ pub struct CatalogHit {
     /// Content language (BCP-47 or storefront display name).
     #[serde(default)]
     pub language: Option<String>,
-    /// List / deal price from the same catalog payload (optional).
+    /// What someone without an account at the store pays, from the same
+    /// catalog payload, in minor units.
     #[serde(default)]
     pub price_cents: Option<i64>,
     /// ISO 4217 currency code for [`Self::price_cents`] when priced.
@@ -446,6 +449,13 @@ pub struct CatalogHit {
     /// Pre-formatted price string for UI (e.g. `$14.95`).
     #[serde(default)]
     pub price_label: Option<String>,
+    /// What a member pays, in minor units, when the storefront tells it
+    /// apart from [`Self::price_cents`].
+    #[serde(default)]
+    pub member_price_cents: Option<i64>,
+    /// Pre-formatted member price.
+    #[serde(default)]
+    pub member_price_label: Option<String>,
     /// Community overall rating (0–5) when the storefront returned it.
     #[serde(default)]
     pub rating_overall: Option<f64>,
@@ -491,6 +501,9 @@ pub struct CatalogHit {
     /// same-origin path, never by handing the URL to a client.
     #[serde(default)]
     pub sample_url: Option<String>,
+    /// The regular price of a sale, and the price in credits.
+    #[serde(default, flatten)]
+    pub terms: OfferTerms,
 }
 
 impl CatalogHit {
@@ -517,6 +530,7 @@ impl CatalogHit {
         }
         crate::text::decode_html_entities_in_place(&mut self.origin);
         crate::text::decode_html_entities_opt_in_place(&mut self.price_label);
+        crate::text::decode_html_entities_opt_in_place(&mut self.member_price_label);
         // Identifiers / URLs are left alone (must stay wire-exact).
         self
     }
@@ -705,7 +719,8 @@ pub struct SourcePurchaseHint {
     pub title: Option<String>,
     /// Deep link to buy / open the title on the storefront.
     pub url: Option<String>,
-    /// Primary / best known sell price in minor units (prefer member when dual).
+    /// Primary / best known sell price in minor units (prefer member
+    /// when dual): cents for most currencies, whole yen for `JPY`.
     pub price_cents: Option<i64>,
     /// ISO 4217 currency code for the primary price.
     pub currency: Option<String>,
@@ -723,6 +738,9 @@ pub struct SourcePurchaseHint {
     /// Pre-formatted member / subscriber price when distinct from list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member_price_label: Option<String>,
+    /// The regular price of a sale, and the price in credits.
+    #[serde(default, flatten)]
+    pub terms: OfferTerms,
 }
 
 impl SourcePurchaseHint {
@@ -733,6 +751,7 @@ impl SourcePurchaseHint {
         crate::text::decode_html_entities_opt_in_place(&mut self.price_label);
         crate::text::decode_html_entities_opt_in_place(&mut self.list_price_label);
         crate::text::decode_html_entities_opt_in_place(&mut self.member_price_label);
+        crate::text::decode_html_entities_opt_in_place(&mut self.terms.regular_price_label);
         self
     }
 }

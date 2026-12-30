@@ -1629,7 +1629,7 @@ class WishlistActivity(_ActivityPart):
 
 
 class FollowsActivity(_ActivityPart):
-    """``env.ACTIVITY.follows``: the series, authors and narrators patrons follow."""
+    """``env.ACTIVITY.follows``: the series and people patrons follow."""
 
     async def list(
         self,
@@ -1654,11 +1654,11 @@ class FollowsActivity(_ActivityPart):
     async def add(
         self, patron_id: str, kind: abi.ActivityFollowKind, followed_id: str
     ) -> abi.ActivityOutcome:
-        """Follow a series, author or narrator (``activity.follows:write``).
+        """Follow a series or a person (``activity.follows:write``).
 
         Args:
             patron_id: The patron to act for.
-            kind: What it is followed as.
+            kind: ``series`` or ``person``.
             followed_id: The library's series or person id, as events carry it.
 
         Returns:
@@ -1673,7 +1673,7 @@ class FollowsActivity(_ActivityPart):
 
         Args:
             patron_id: The patron to act for.
-            kind: What it is followed as.
+            kind: ``series`` or ``person``.
             followed_id: The library's series or person id.
 
         Returns:
@@ -2110,7 +2110,7 @@ class LibraryBooks:
 
     async def names(
         self,
-        kind: abi.ActivityFollowKind,
+        kind: abi.LibraryNameKind,
         *,
         for_patron: str | None = None,
         cursor: str | None = None,

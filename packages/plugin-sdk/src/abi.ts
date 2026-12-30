@@ -188,6 +188,9 @@ export const MAX_NOTIFICATION_FIELD_BYTES = 1024 as const;
 /** Longest destination address document (`addressJson`), in UTF-8 bytes. */
 export const MAX_NOTIFIER_ADDRESS_BYTES = 4096 as const;
 
+/** Largest `MessageThemeLogo.png`, in bytes. */
+export const MAX_MESSAGE_THEME_LOGO_BYTES = 32768 as const;
+
 /**
  * Most `NotifyRecipientResult`s one `Notifier.send` answers, and most
  * recipient keys `NotifySendParams.recipients` names.
@@ -1104,6 +1107,16 @@ export const ABRIDGEMENTS = ["unknown", "unabridged", "abridged"] as const;
 export type Abridgement = (typeof ABRIDGEMENTS)[number];
 
 /**
+ * Whether a store sells an edition for its membership credits.
+ *
+ * Ordinal-ordered `CreditSale` wire names (index = Cap'n Proto ordinal).
+ */
+export const CREDIT_SALES = ["unknown", "accepted", "refused"] as const;
+
+/** Union of `CREDIT_SALES` wire names. */
+export type CreditSale = (typeof CREDIT_SALES)[number];
+
+/**
  * Whether an edition is marked as explicit (adult) content. A patron scope
  * can hide explicit editions; `unknown` and `clean` editions stay visible.
  *
@@ -1297,7 +1310,7 @@ export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
  *
  * Ordinal-ordered `ActivityFollowKind` wire names (index = Cap'n Proto ordinal).
  */
-export const ACTIVITY_FOLLOW_KINDS = ["series", "author", "narrator"] as const;
+export const ACTIVITY_FOLLOW_KINDS = ["series", "person"] as const;
 
 /** Union of `ACTIVITY_FOLLOW_KINDS` wire names. */
 export type ActivityFollowKind = (typeof ACTIVITY_FOLLOW_KINDS)[number];
@@ -1382,6 +1395,16 @@ export const PERSONAL_WRITE_STATUSS = ["unknown", "applied", "refused", "failed"
 
 /** Union of `PERSONAL_WRITE_STATUSS` wire names. */
 export type PersonalWriteStatus = (typeof PERSONAL_WRITE_STATUSS)[number];
+
+/**
+ * What a name of the library's books is the name of.
+ *
+ * Ordinal-ordered `LibraryNameKind` wire names (index = Cap'n Proto ordinal).
+ */
+export const LIBRARY_NAME_KINDS = ["series", "author", "narrator"] as const;
+
+/** Union of `LIBRARY_NAME_KINDS` wire names. */
+export type LibraryNameKind = (typeof LIBRARY_NAME_KINDS)[number];
 
 /**
  * How far the download of an edition is. A download just asked for shows once

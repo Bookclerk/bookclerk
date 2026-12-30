@@ -188,12 +188,8 @@ pub struct CatalogProduct {
     /// (`abridged` / `unabridged`); `None` when it gave no format the
     /// parser knows.
     pub is_abridged: Option<bool>,
-    /// List or deal price in integer cents of [`Self::currency`].
-    pub price_cents: Option<i64>,
-    /// ISO 4217 currency code for price fields (`USD`, `EUR`, …).
-    pub currency: Option<String>,
-    /// Human-readable price string from the storefront (e.g. `$14.95`).
-    pub price_label: Option<String>,
+    /// What it costs when the `price` response group is present.
+    pub price: Option<crate::CatalogPrice>,
     /// Overall community rating when the `rating` response group is present.
     pub rating_overall: Option<f64>,
     /// Count of star ratings (`rating.num_ratings`) when present.
@@ -1427,7 +1423,6 @@ fn parse_catalog_product(p: &Value) -> Option<CatalogProduct> {
     let categories = categories_from_catalog_product(p);
     let genre_roots = genre_roots_from_catalog_product(p);
     let genre_ladders = genre_ladders(p);
-    let (price_cents, currency, price_label) = price_from_catalog_product(p);
     let rating = parse_catalog_rating(p);
     let rating_overall = rating.as_ref().and_then(|r| r.overall);
     let rating_count = rating.as_ref().and_then(|r| r.num_ratings);
@@ -1451,9 +1446,7 @@ fn parse_catalog_product(p: &Value) -> Option<CatalogProduct> {
         language,
         isbn,
         is_abridged,
-        price_cents,
-        currency,
-        price_label,
+        price: p.get("price").and_then(crate::parse_catalog_price),
         rating_overall,
         rating_count,
         is_explicit: p.get("is_adult_product").and_then(Value::as_bool),
@@ -1892,42 +1885,6 @@ fn genre_roots_from_catalog_product(p: &Value) -> Vec<String> {
         }
     }
     roots
-}
-
-/// Lowest/list price as cents, currency code, and a display label (`FREE` when zero).
-fn price_from_catalog_product(p: &Value) -> (Option<i64>, Option<String>, Option<String>) {
-    let Some(price) = p.get("price") else {
-        return (None, None, None);
-    };
-    let Some(lowest) = price
-        .get("lowest_price")
-        .or_else(|| price.get("list_price"))
-    else {
-        return (None, None, None);
-    };
-    let Some(amount) = lowest.get("base").and_then(Value::as_f64) else {
-        return (None, None, None);
-    };
-    let currency = lowest
-        .get("currency_code")
-        .and_then(Value::as_str)
-        .unwrap_or("USD")
-        .to_string();
-    let cents = saturating_i64((amount * 100.0).round());
-    let cents = cents.max(0);
-    let label = if cents == 0 {
-        String::from("FREE")
-    } else {
-        let major = cents / 100;
-        let minor = (cents % 100).unsigned_abs();
-        match currency.to_ascii_uppercase().as_str() {
-            "USD" | "" => format!("${major}.{minor:02}"),
-            "GBP" => format!("£{major}.{minor:02}"),
-            "EUR" => format!("€{major}.{minor:02}"),
-            other => format!("{major}.{minor:02} {other}"),
-        }
-    };
-    (Some(cents), Some(currency), Some(label))
 }
 
 /// The cover URL of a catalog product or library item: its `product_images`
@@ -2682,16 +2639,13 @@ mod tests {
             "asin": "B0BOOK0001",
             "title": "Float Fields",
             "runtime_length_min": 61.6,
-            "price": {"lowest_price": {"base": 14.996, "currency_code": "GBP"}}
+            "price": {"list_price": {"base": 14.996, "currency_code": "GBP"}}
         }))
         .unwrap();
         assert_eq!(product.length_minutes, Some(62));
-        assert_eq!(product.price_cents, Some(1500));
-        assert_eq!(product.currency.as_deref(), Some("GBP"));
-        let (cents, currency, _label) = price_from_catalog_product(&serde_json::json!({
-            "price": {"list_price": {"base": 0.004, "currency_code": "USD"}}
-        }));
-        assert_eq!((cents, currency.as_deref()), (Some(0), Some("USD")));
+        let price = product.price.unwrap();
+        assert_eq!(price.list_cents, Some(1500));
+        assert_eq!(price.currency, "GBP");
     }
 
     /// Each ladder adds its first rung once, whichever casing repeats it,

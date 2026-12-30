@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import {
   setFollow,
   wishForSeries,
-  type EntityKind,
+  type Collaborator,
   type EntityLink,
   type EntityStoreText,
   type Follow,
@@ -19,7 +19,7 @@ import {
 } from "@/lib/api";
 import { storeLabel } from "@/lib/catalogTitle";
 import { labelValue, type LabelChoice } from "@/lib/entityAddress";
-import { ENTITY_NOUN, missingLine } from "@/lib/entityText";
+import { missingLine, personTitle } from "@/lib/entityText";
 import { cn } from "@/lib/utils";
 
 /**
@@ -32,11 +32,11 @@ export type ChangeFollow = <T>(
   confirm?: (result: T) => string | null,
 ) => Promise<void>;
 
-/** The page's kind over its name. */
-function Heading({ kind, name }: { kind: EntityKind; name: string }) {
+/** What the page is about, over its name. */
+function Heading({ about, name }: { about: string; name: string }) {
   return (
     <div>
-      <p className="text-sm font-semibold text-ink/70">{ENTITY_NOUN[kind]}</p>
+      {about ? <p className="text-sm font-semibold text-ink/70">{about}</p> : null}
       <h1 className="font-display text-4xl leading-tight font-bold text-balance text-ink lg:text-5xl short:text-3xl">
         {name}
       </h1>
@@ -53,16 +53,19 @@ interface LinkedName extends EntityLink {
   note?: string;
 }
 
-/** One line of linked names, such as who reads an author's books. */
-function NameLine({
-  label,
-  kind,
-  names,
-}: {
-  label: string;
-  kind: EntityKind;
-  names: readonly LinkedName[];
-}) {
+/**
+ * People with how many of the page's books each is in, once that is more
+ * than one.
+ *
+ * @param people - The people.
+ * @returns The names for a line.
+ */
+function withCounts(people: readonly Collaborator[]): LinkedName[] {
+  return people.map((p) => ({ ...p, note: p.works > 1 ? `${p.works} books` : undefined }));
+}
+
+/** One line of linked people, such as who reads an author's books. */
+function NameLine({ label, names }: { label: string; names: readonly LinkedName[] }) {
   const [all, setAll] = useState(false);
   if (names.length === 0) return null;
   const shown = all ? names : names.slice(0, NAMES_SHOWN);
@@ -72,7 +75,9 @@ function NameLine({
       {shown.map((entity, i) => (
         <span key={entity.id}>
           {i > 0 ? <span className="text-ink/70">, </span> : null}
-          <EntityLinkButton route={{ kind, id: entity.id }}>{entity.name}</EntityLinkButton>
+          <EntityLinkButton route={{ kind: "people", id: entity.id }}>
+            {entity.name}
+          </EntityLinkButton>
           {entity.note ? <span className="text-base text-ink/70"> ({entity.note})</span> : null}
         </span>
       ))}
@@ -262,10 +267,10 @@ export function SeriesHead({
         />
       ) : null}
       <div className="flex min-w-0 flex-1 flex-col gap-4">
-        <Heading kind="series" name={series.name} />
+        <Heading about="Series" name={series.name} />
         <div className="-mt-2 flex flex-wrap gap-x-6">
-          <NameLine label="By" kind="authors" names={series.authors} />
-          <NameLine label="Read by" kind="narrators" names={series.narrators} />
+          <NameLine label="By" names={series.authors} />
+          <NameLine label="Read by" names={series.narrators} />
         </div>
         <p className="text-lg text-ink/75">
           {series.held} of {series.books} in your library.
@@ -331,21 +336,19 @@ export function SeriesHead({
 }
 
 /**
- * The top of an author's or narrator's page: their picture, name, who
- * they work with and biography.
+ * The top of a person's page: their picture, name, who they work with and
+ * biography.
  *
- * @param props - The kind and page as read; `onChanged` reads it again
+ * @param props - The page as read; `onChanged` reads it again
  *   after a biography changes; `controls` are the follow buttons and
  *   `labels` the genres and themes.
  */
 export function PersonHead({
-  kind,
   person,
   onChanged,
   controls,
   labels,
 }: {
-  kind: "authors" | "narrators";
   person: PersonPage;
   onChanged: () => Promise<void>;
   controls: ReactNode;
@@ -357,19 +360,13 @@ export function PersonHead({
       <PersonPortrait
         name={person.name}
         path={about.picture?.image_path}
-        className="h-30 w-30 rounded-[2.5rem] shadow-md sm:h-57 sm:w-48 sm:rounded-2xl lg:h-72 lg:w-60 min-[152rem]:h-90 min-[152rem]:w-75 short:h-39 short:w-33"
+        className="h-36 w-30 rounded-2xl shadow-md sm:h-57 sm:w-48 lg:h-72 lg:w-60 min-[152rem]:h-90 min-[152rem]:w-75 short:h-39 short:w-33"
       />
       <div className="flex min-w-0 flex-1 flex-col gap-4">
-        <Heading kind={kind} name={person.name} />
+        <Heading about={personTitle(person.works.map((w) => w.roles))} name={person.name} />
         <div className="-mt-2 flex flex-wrap gap-x-6">
-          <NameLine
-            label={kind === "authors" ? "Read by" : "Reads"}
-            kind={kind === "authors" ? "narrators" : "authors"}
-            names={person.collaborators.map((p) => ({
-              ...p,
-              note: p.works > 1 ? `${p.works} books` : undefined,
-            }))}
-          />
+          <NameLine label="Read by" names={withCounts(person.read_by)} />
+          <NameLine label="Reads" names={withCounts(person.reads)} />
         </div>
         <p className="text-lg text-ink/75">
           {person.held.length} in your library

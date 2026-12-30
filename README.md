@@ -8,11 +8,11 @@
 </h1>
 
 <p align="center">
-  <strong>Every purchase, properly placed.</strong>
+  <strong>Your personal book clerk.</strong>
   <br/>
-  One library for the audiobooks you bought from every store,
+  The freedom to discover, buy, organize and enjoy books
   <br/>
-  with copies you control, shelved where your player already looks.
+  across formats, stores and devices, starting with audiobooks.
 </p>
 
 <div align="center">
@@ -35,28 +35,68 @@
 > and may break your library. See
 > [what pre-release means](https://bookclerk.app/download#pre-release).
 
-Bookclerk is a headless-first **multi-storefront audiobook library manager**.
-It syncs owned titles from multiple stores into one library, acquires and
-decrypts media with a native pipeline, writes to local disk and/or object
-storage, and hooks into library servers through pluggable integrations.
+Bookclerk is an independent, open-source app that gives every reader the
+freedom to discover, buy, organize and enjoy books across formats, stores and
+devices. It brings together your library, your favorite bookstores and the
+tools you read and listen with, and it runs on your own computer or server.
+It starts with audiobooks.
 
-It began as a Rust rewrite of [Libation](https://github.com/rmcrackan/Libation)
-for Audible. It is now a broader toolkit: several content sources, multiple
-output destinations, a daemon control plane, third-party plugins, and a Connect
-portal for services like [Audiobookshelf](https://www.audiobookshelf.org/).
+Stores, players and storage each want to decide how you read. Bookclerk is
+built so that you do: buy from any store, keep your books where you like, and
+get suggestions you can see the reasons for and correct.
 
-## What you get
+## What you can do today
 
-| Area | Capabilities |
-| --- | --- |
-| **Sources** | Audible, Libro.fm, Chirp, GraphicAudio, LibriVox (enable/disable per store) |
-| **Library** | Unified SQLite catalog (UUID keys; ASIN/ISBN as attributes), Tantivy search, tags/ratings |
-| **Acquire** | Native Adrm + Widevine/CENC decrypt, optional MP3, covers/PDFs/cues/chapters |
-| **Destinations** | Local filesystem and/or S3/MinIO (write to every enabled destination) |
-| **Integrations** | Audiobookshelf scan notify, claim tickets, SPA Accounts |
-| **Plugins** | External source/integration plugins over Workers RPC (`api_version = 3`), each in a host-imposed jail |
-| **Ops** | `bookclerk` CLI + `bookclerkd` daemon, Docker, systemd |
-| **GUI** | Shared React web UI served by `bookclerkd` (native/tray deferred) |
+- **Discover.** Suggestions built from what you finish, rate and wish for, each
+  row with its reason. Turn an interest up or down, follow a series, author or
+  narrator, and search every store at once.
+- **Collect.** Compare prices across stores, keep one wishlist for all of them,
+  and see what you already own before you buy. Stores: Libro.fm, Chirp,
+  GraphicAudio and LibriVox.
+- **Organize.** One library for every store's books and the files you upload,
+  with series, authors, narrators, tags, ratings, chapters and covers. Every
+  purchase, properly placed.
+- **Connect.** Listen in the browser, in phone apps made for Audiobookshelf, or
+  through your own [Audiobookshelf](https://www.audiobookshelf.org/) server.
+  Save to folders, a NAS, or S3-compatible storage.
+- **Control.** Self-hosted, with no Bookclerk account. Plugins add stores,
+  storage and services in TypeScript, Python or Rust, each in its own sandbox
+  by default, with only the access it declares.
+
+### Planned, not built yet
+
+Bookclerk is for audiobooks today. These are where it is heading, with no
+dates:
+
+- eBooks, comics and graphic novels beside the audiobooks
+- Following podcasts
+- Alerts when a book on your wishlist goes on sale
+- Ruling a genre or a kind of content out of your suggestions for good
+
+## Principles
+
+Readers come first, nobody can pay for a place in your suggestions, and you
+choose where you buy and which tools you use. The
+[Bookclerk principles](https://bookclerk.app/principles) say what we hold
+ourselves to.
+
+## Build with Bookclerk
+
+Every store, storage service and integration is a plugin, ours included. Write
+one in TypeScript, Python or Rust, test it against the same checks as the
+first-party plugins, and license it as you like: the SDKs are MIT OR
+Apache-2.0. By default each plugin runs in its own sandbox with only
+the access it declares, and one that cannot be confined is not loaded.
+
+Start with [Writing plugins](docs/plugins/README.md) and the
+[example plugins](examples), or see
+[what you can build](https://bookclerk.app/developers).
+
+## Under the hood
+
+A daemon (`bookclerkd`) serves the web app and the HTTP API, a CLI
+(`bookclerk`) does the same work from a terminal, and stores, destinations,
+databases and integrations are plugins.
 
 The library GUI and `/api/*` control plane live in Rust (`bookclerkd`) with
 operator-token auth. See [docs/server/sign-in.md](docs/server/sign-in.md).
@@ -66,14 +106,13 @@ operator-token auth. See [docs/server/sign-in.md](docs/server/sign-in.md).
 ```mermaid
 flowchart LR
   subgraph Storefronts
-    Audible
     Libro["Libro.fm"]
     Chirp
     GA["GraphicAudio"]
     LibriVox
     ExtSource["external source plugins*"]
   end
-  Audible & Libro & Chirp & GA & ExtSource --> Scan["scan"]
+  Libro & Chirp & GA & ExtSource --> Scan["scan"]
   LibriVox -- "Add to library" --> DB
   Scan --> DB[("library.db")]
   DB --> Acquire["acquire (+ pack)"]
@@ -103,14 +142,12 @@ export BOOKCLERK_FILES_DIR=./BookclerkFiles
 mkdir -p "$BOOKCLERK_FILES_DIR"
 cp config/config.example.toml "$BOOKCLERK_FILES_DIR/config.toml"
 
-# Connect stores in the web UI (Accounts): Audible via browser / QR OAuth
-# (OTP/2FA completed in the browser); Libro.fm, Chirp and GraphicAudio via
-# email + password, sealed into the database. Passwords are never read from
-# the environment or argv.
+# Connect stores in the web UI (Accounts). Sign-ins are sealed into the
+# database; passwords are never read from the environment or argv.
 bookclerk login   # prints a loopback sign-in URL for a running bookclerkd
 
 bookclerk library scan
-bookclerk library acquire --asin B0EXAMPLE   # or --isbn / UUID / product id
+bookclerk library acquire --isbn 9780000000000   # or a store's product id
 ```
 
 First-time setup, auth notes, and “existing files” workflows:
@@ -145,7 +182,6 @@ Minimal multi-store, local + S3 sketch (full example:
 [library]
 auto_acquire = false
 scan_interval_minutes = 60
-enrich_from_audible = true
 
 [output]
 format = "enriched_m4b"
@@ -197,9 +233,11 @@ Headless multi-source acquire, daemon, destinations, Audiobookshelf
 integration, the plugin host, an MVP web library GUI, and an optional
 in-process tray→browser companion are in active development. An early desktop
 window (Tauri, no listener) can be built from source (see
-[docs/contributing/ui/README.md](docs/contributing/ui/README.md#the-desktop-window)). Libation Classic/Chardonnay CLI parity for the
-Audible acquire surface is tracked in
-[docs/contributing/research/libation-parity.md](docs/contributing/research/libation-parity.md).
+[docs/contributing/ui/README.md](docs/contributing/ui/README.md#the-desktop-window)). Parity with the Libation Classic/Chardonnay
+CLI is tracked in
+[docs/contributing/research/libation-parity.md](docs/contributing/research/libation-parity.md):
+Bookclerk began as a Rust rewrite of
+[Libation](https://github.com/rmcrackan/Libation).
 
 ## License
 
@@ -216,8 +254,7 @@ License](LICENSE) for more details.
 
 Some parts carry other licenses: the plugin SDKs and examples (so plugin
 authors can pick their own license), code ported from other projects, and
-vendored third-party code such as
-[audible-rs](https://github.com/mkb79/audible-rs). Each crate's `Cargo.toml`
+vendored third-party code. Each crate's `Cargo.toml`
 states its license, and
 [docs/contributing/licensing.md](docs/contributing/licensing.md) lists them.
 

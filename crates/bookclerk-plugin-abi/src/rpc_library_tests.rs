@@ -8,7 +8,7 @@ use crate::generated::{
     DownloadState, EditionListing, FingerprintedCopy, HoldingEntry, LibraryName, RecordingVector,
     ShelfInfo, StoreBook, StoreListing,
 };
-use crate::{ActivityFollowKind, PluginErrorCode};
+use crate::{LibraryNameKind, PluginErrorCode};
 
 /// The digest of the one fingerprint [`Recording`] has.
 const DIGEST: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
@@ -267,7 +267,7 @@ async fn guest_calls_reach_the_host_binding() {
     assert_eq!(found.work_id, "w1");
     let names = library
         .names(NameQuery {
-            kind: ActivityFollowKind::Narrator,
+            kind: LibraryNameKind::Narrator,
             ..NameQuery::default()
         })
         .await

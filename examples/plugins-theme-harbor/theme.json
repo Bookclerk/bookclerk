@@ -1,0 +1,65 @@
+{
+  "$schema": "../../crates/bookclerk-theme/schema/theme.json",
+  "schemaVersion": 1,
+  "light": {
+    "page": "#f2f6fa",
+    "bar": "#ffffff",
+    "card": "#ffffff",
+    "cardInset": "#eaf1f7",
+    "control": "#ffffff",
+    "panel": "#dbe7f1",
+    "panelStrong": "#bfd3e4",
+    "text": "#14283c",
+    "textSoft": "#2b445c",
+    "accent": "#1f6fae",
+    "accentText": "#175585",
+    "attention": "#c2413b",
+    "attentionText": "#9e2f2a",
+    "attentionOnText": "#f2938c",
+    "scrim": "#0d1b2a"
+  },
+  "dark": {
+    "page": "#0f1822",
+    "bar": "#15212e",
+    "card": "#1a2938",
+    "cardInset": "#223446",
+    "control": "#263a4e",
+    "panel": "#172533",
+    "panelStrong": "#22364a",
+    "text": "#e6eef6",
+    "textSoft": "#b9cadb",
+    "accent": "#5aa6de",
+    "accentText": "#86c1ee",
+    "attention": "#e8756d",
+    "attentionText": "#f59a92",
+    "attentionOnText": "#a83a33"
+  },
+  "player": {
+    "page": "#0a1119",
+    "bar": "#121d29",
+    "panel": "#192737",
+    "text": "#f2f6fa",
+    "textSoft": "#c9d5e0",
+    "accent": "#86c1ee",
+    "mark": "#ffd166"
+  },
+  "typography": {
+    "heading": ["Source Sans 3", "Segoe UI", "sans-serif"],
+    "body": ["Source Sans 3", "Segoe UI", "sans-serif"]
+  },
+  "corners": "round",
+  "spacing": "roomy",
+  "email": {
+    "page": "#f2f6fa",
+    "card": "#ffffff",
+    "panel": "#dbe7f1",
+    "text": "#14283c",
+    "mutedText": "#4b6075",
+    "accent": "#175585",
+    "line": "#bfd3e4",
+    "buttonBackground": "#175585",
+    "buttonText": "#ffffff",
+    "heading": ["Helvetica", "Arial", "sans-serif"],
+    "body": ["Helvetica", "Arial", "sans-serif"]
+  }
+}
