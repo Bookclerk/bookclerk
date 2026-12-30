@@ -357,6 +357,40 @@ describe("a search over episodes", () => {
     assert.notEqual((await find("business", { 1: 1 })).episodes[0]?.show, 1);
   });
 
+  it("lets three shows of one title lead, the one spelled as the search first", async () => {
+    const shows = [
+      ...[1, 2, 3, 4].map((n) => row(n, 0, { title: "Crime", near: { 5: 1 } })),
+      row(5, 0, { title: "The Crime", near: { 6: 1 } }),
+      row(6, 0, { title: "Criminal cases", notes: "Crime, told weekly.", near: { 1: 1 } }),
+      row(7, 0, { title: "Crimes", near: { 6: 1 } }),
+    ];
+    const set = await publish(SHOWS_SET, [found([...shows, ...FILLER])]);
+    const search = async (text: string) =>
+      (
+        await searchPodcasts(
+          text,
+          7,
+          Promise.resolve({ revision: MADE.revision, vector: vectorOf({ 1: 1 }) }),
+          set,
+          memoryRanges(objects),
+          new SetCache(),
+        )
+      ).podcasts;
+    const crime = await search("crime");
+    assert.deepEqual(
+      crime.slice(0, 4).map(({ title, score }) => [title, score === 1]),
+      [
+        ["Crime", true],
+        ["Crime", true],
+        ["Crime", true],
+        ["Criminal cases", false],
+      ],
+    );
+    assert.deepEqual(new Set(crime.map(({ show }) => show)), new Set([1, 2, 3, 4, 5, 6, 7]));
+    assert.equal((await search("The crime"))[0]?.title, "The Crime");
+    assert.equal((await search("crimes"))[0]?.title, "Crimes");
+  });
+
   it("answers no episode twice", async () => {
     await publish("seed-00", [found([...FILLER, row(1, 1, { title: "Whales" })])]);
     await publish("2026-12", [found([row(1, 1, { title: "Whales" })])]);

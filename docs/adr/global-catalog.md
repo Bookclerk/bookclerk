@@ -424,8 +424,7 @@ edition are Wikidata's, and so are the links between a translated work and
 its original (37 and 38); a work's or edition's plot and a person's bio are
 Wikipedia's; a recording, its chapters, a work's links to its recordings
 and a person only LibriVox names (31 to 35) are
-[LibriVox's](#librivox-import), and a podcast and its description (39 and
-40) are [Podcast Index's](#podcast-index-import), with 41 to 43 kept for
+[LibriVox's](#librivox-import), and a podcast and its description (39 and 40) are [Podcast Index's](#podcast-index-import), with 41 to 43 kept for
 episodes. What libraries' stores say about an edition,
 and a work's link to such an edition (23 and 22), are
 [contributed](#edition-claims), and 24 is kept for vested claims about a
@@ -707,12 +706,12 @@ cut a long title, so it also holds a hash of the whole one to compare.
 **The files** are a set of their own under `search/<generation>/`, with
 `search/manifest.json` naming the live one:
 
-| File | Holds |
-| --- | --- |
-| `works.bin` | A fixed-size row a work: id, int8 vector, title, authors, and a hash of the whole title and first author. Rows are grouped into clusters of about 512 works near in meaning |
-| `centers.bin` | Where each cluster starts, its center, and the sample. About 2 MB, kept in memory |
-| `terms.bin` | A hash table of 4 KB pages from a word's stem to its posting list |
-| `postings.bin` | For each stem, the works that hold it and how much each counts, one byte a weight |
+| File           | Holds                                                                                                                                                                       |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `works.bin`    | A fixed-size row a work: id, int8 vector, title, authors, and a hash of the whole title and first author. Rows are grouped into clusters of about 512 works near in meaning |
+| `centers.bin`  | Where each cluster starts, its center, and the sample. About 2 MB, kept in memory                                                                                           |
+| `terms.bin`    | A hash table of 4 KB pages from a word's stem to its posting list                                                                                                           |
+| `postings.bin` | For each stem, the works that hold it and how much each counts, one byte a weight                                                                                           |
 
 - A search reads the clusters nearest its vector until they hold 8,192
   works, one page and one list for each word, and the rows of the 32 works
@@ -758,12 +757,12 @@ of run:
 - **Full runs**, every few months, read the whole dump, build new files
   without the layer and delete the old ones.
 
-| Source | Small runs | Full runs |
-| --- | --- | --- |
-| Open Library | When a monthly dump appears | About every three months |
-| Wikidata | None: a day's changes are about 3 GB compressed, nearly all of it about other things than books | Every four months, and the join again after each Open Library run |
-| LibriVox | Daily, from the feed's `since` filter | After each Open Library or Wikidata run |
-| Podcasts | Hourly, from the shows' own feeds ([Feed checks](#feed-checks)) | Weekly, when Podcast Index publishes its export ([The weekly run](#the-weekly-run)) |
+| Source       | Small runs                                                                                      | Full runs                                                                           |
+| ------------ | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Open Library | When a monthly dump appears                                                                     | About every three months                                                            |
+| Wikidata     | None: a day's changes are about 3 GB compressed, nearly all of it about other things than books | Every four months, and the join again after each Open Library run                   |
+| LibriVox     | Daily, from the feed's `since` filter                                                           | After each Open Library or Wikidata run                                             |
+| Podcasts     | Hourly, from the shows' own feeds ([Feed checks](#feed-checks))                                 | Weekly, when Podcast Index publishes its export ([The weekly run](#the-weekly-run)) |
 
 Only a work whose text changed is embedded again. That runs in a Worker,
 with the model compiled to Wasm. At an assumed 2 million changed texts a
@@ -1261,12 +1260,12 @@ newest episode and the score change every week, so records leave them out.
 
 Shows are looked up as works, by four labels:
 
-| Label | Value |
-| --- | --- |
-| `podcast-index` | its Podcast Index number |
-| `podcast-guid` | its podcast GUID in lower case |
-| `apple-podcasts` | its Apple Podcasts number |
-| `podcast-feed` | its feed's address without the scheme, the fragment and slashes at the end of the path; `sha256:` and the hash in hex when that is over 128 bytes |
+| Label            | Value                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `podcast-index`  | its Podcast Index number                                                                                                                          |
+| `podcast-guid`   | its podcast GUID in lower case                                                                                                                    |
+| `apple-podcasts` | its Apple Podcasts number                                                                                                                         |
+| `podcast-feed`   | its feed's address without the scheme, the fragment and slashes at the end of the path; `sha256:` and the hash in hex when that is over 128 bytes |
 
 The address a feed had before leads to the show too. A feed can claim any
 GUID, so a GUID is a way to find shows and no proof of which one is meant;
@@ -1501,11 +1500,11 @@ A feed can say in [tags of the podcast namespace](https://podcasting2.org/docs/p
 what its notes only mention. `podcast-tags.ts` keeps every one that says
 something of the content:
 
-| Of | Kept |
-| --- | --- |
-| A show | GUID; medium (such as `audiobook`), and whether it is a list; the shows it recommends (`podroll`); its publisher's feed; its trailers' titles, dates and seasons; its live broadcasts, on now or announced, with their title and times |
-| An episode | Its season's name and the name for its number; transcripts and chapters (addresses and types); soundbites |
-| Both | People with their role and page; places with coordinates, OpenStreetMap id and country; license; funding; whether generated content was used (`txt` with the purpose `ai-content`) |
+| Of         | Kept                                                                                                                                                                                                                                   |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A show     | GUID; medium (such as `audiobook`), and whether it is a list; the shows it recommends (`podroll`); its publisher's feed; its trailers' titles, dates and seasons; its live broadcasts, on now or announced, with their title and times |
+| An episode | Its season's name and the name for its number; transcripts and chapters (addresses and types); soundbites                                                                                                                              |
+| Both       | People with their role and page; places with coordinates, OpenStreetMap id and country; license; funding; whether generated content was used (`txt` with the purpose `ai-content`)                                                     |
 
 - A tag that makes no sense is left out and the others stay. An address
   that looks like one person's is not kept.
@@ -1626,11 +1625,14 @@ embeds them into rows under `podcasts/found/shows/`, and the set is built from
 all of those rows.
 
 A show is mostly looked for by its name, so unlike a book or an episode a show
-whose title is the search comes first, with a score of 1. Case, accents,
-punctuation and a leading "the", "a" or "an" make no difference. The set holds
+whose title is the search comes first, with a score of 1. Case, accents and
+punctuation make no difference, and a leading "the", "a" or "an" only decides
+between two such shows. Words are compared whole: "Politically" does not lead a
+search for politics. At most three shows lead this way, since dozens share a
+title such as "Conversations"; the others are weighed as usual. The set holds
 each whole title as one more term, so this costs one page and one short list,
 and it finds titles such as "The Business", whose every word is too common to
-have a list. Shows that share the title follow each other by meaning.
+have a list.
 
 **The running month.** Every day at 04:40 UTC an object starts a Container
 (`episode-import.ts`, `scripts/episode-job.ts`) that builds the running
@@ -1657,9 +1659,9 @@ would embed them again.
 **Measured** on a workstation with made-up episodes of 150 words of notes;
 nothing has run on Cloudflare yet:
 
-| Episodes | Build | Memory |
-| --- | --- | --- |
-| 300,000 | 2.5 minutes | 1.6 GB |
+| Episodes                 | Build            | Memory |
+| ------------------------ | ---------------- | ------ |
+| 300,000                  | 2.5 minutes      | 1.6 GB |
 | 1,300,000 (a full month) | about 17 minutes | 6.8 GB |
 
 The Container therefore has 12 GiB. A month of builds comes to less than $1
@@ -2286,13 +2288,13 @@ Measured on public reader ratings of 7,755 popular books, as the share of
 a reader's hidden liked books found in the top 20 (average of three
 splits):
 
-| Ranking | All books | Authors new to the reader |
-| --- | --- | --- |
-| Vectors alone | 0.18 | 0.03 |
-| With a layer from 200 patrons | 0.21 | 0.09 |
-| With a layer from 500 patrons | 0.22 | 0.10 |
-| With a layer from 2,000 patrons | 0.23 | 0.12 |
-| 500 patrons, with Open Library rating counts | 0.23 | 0.13 |
+| Ranking                                      | All books | Authors new to the reader |
+| -------------------------------------------- | --------- | ------------------------- |
+| Vectors alone                                | 0.18      | 0.03                      |
+| With a layer from 200 patrons                | 0.21      | 0.09                      |
+| With a layer from 500 patrons                | 0.22      | 0.10                      |
+| With a layer from 2,000 patrons              | 0.23      | 0.12                      |
+| 500 patrons, with Open Library rating counts | 0.23      | 0.13                      |
 
 Real libraries hold less popular books and shorter lists, so expect less:
 with 15 likes per patron, 200 patrons added almost nothing.

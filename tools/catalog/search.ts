@@ -22,7 +22,7 @@ import {
   type SearchManifest,
   type TermEntry,
 } from "./search-files.ts";
-import { searchTerms, termHash, titleTerm } from "./search-terms.ts";
+import { foldedWords, searchTerms, termHash, titleTerm } from "./search-terms.ts";
 
 /** Longest search read, in characters; the rest of a longer one is ignored. */
 export const MAX_SEARCH = 1600;
@@ -163,7 +163,7 @@ export interface ReadSet {
   readonly centers: () => Promise<Centers | undefined>;
   /** Tells by its key whether a work is gone; without it none is. */
   readonly gone?: () => Promise<(key: string) => boolean>;
-  /** True when its works' whole titles are terms too (titleTerm), and one that is the search leads. */
+  /** True when its works' whole titles are terms too (titleTerm), and ones that are the search lead. */
   readonly titles?: boolean;
 }
 
@@ -178,6 +178,9 @@ const MAX_REPLACED = 512;
  * share alone is at most 1, so the sum tells the two apart.
  */
 const TITLE_SHARE = 2;
+
+/** Most works whose title is the search that lead; dozens can share one such as "True Crime". */
+const MAX_TITLED = 3;
 
 /** The posting lists of a search's words in one set. */
 type WordLists = readonly { readonly list: Uint8Array; readonly share: number }[];
@@ -463,16 +466,18 @@ export async function weighSets(
   ]);
 
   const candidates: Candidate[] = [];
+  const titled: Candidate[] = [];
   const weigh = (set: number, rows: SearchRows, shareOf: (row: number) => number): void => {
     const cosines = meaning?.compared[set] === true ? rows.closeness(meaning.query) : undefined;
     for (let at = 0; at < rows.count; at++) {
       const cosine = cosines?.[at] ?? 0;
       const near = meaning === undefined ? 0 : meaning.scale(cosine);
-      const share = shareOf(rows.first + at);
-      // A title that is the search fits in full, whatever its text says.
-      const titled = share >= TITLE_SHARE;
-      const score = titled ? 1 : meaning === undefined ? share : (near + share) / 2;
-      if (score > 0) candidates.push({ set, rows, at, score, cosine });
+      const total = shareOf(rows.first + at);
+      const share = total < TITLE_SHARE ? total : total - TITLE_SHARE;
+      const score = meaning === undefined ? share : (near + share) / 2;
+      const candidate = { set, rows, at, score, cosine };
+      if (total >= TITLE_SHARE) titled.push(candidate);
+      else if (score > 0) candidates.push(candidate);
     }
   };
   const most = meaning === undefined ? wanted * WEIGHED_PER_FOUND : reads.wordWorks;
@@ -512,10 +517,18 @@ export async function weighSets(
       weigh(set, own, () => share);
     });
   }
-  // The scale ends at 1, so the very near ones and those of one title are told
-  // apart by their closeness.
-  candidates.sort((a, b) => b.score - a.score || b.cosine - a.cosine);
-  return { candidates, meaning: meaning !== undefined };
+  // The scale ends at 1, so the very near ones are told apart by their closeness.
+  const byFit = (a: Candidate, b: Candidate): number => b.score - a.score || b.cosine - a.cosine;
+  // The best of those titled as the search fit in full, whatever their texts
+  // say; a leading article counts between them. The rest are works like any other.
+  const asked = foldedWords(text).join(" ");
+  const whole = new Set(
+    titled.filter(({ rows, at }) => foldedWords(rows.work(at)?.title ?? "").join(" ") === asked),
+  );
+  titled.sort((a, b) => Number(whole.has(b)) - Number(whole.has(a)) || byFit(a, b));
+  const lead = titled.slice(0, MAX_TITLED).map((own) => ({ ...own, score: 1 }));
+  const rest = [...candidates, ...titled.slice(MAX_TITLED).filter(({ score }) => score > 0)];
+  return { candidates: [...lead, ...rest.sort(byFit)], meaning: meaning !== undefined };
 }
 
 /**
