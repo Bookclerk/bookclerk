@@ -75,6 +75,10 @@ impl From<CustomerReviewsError> for PluginError {
 }
 
 /// Checks one review against the schema's bounds.
+///
+/// # Errors
+///
+/// Returns the first bound the review breaks.
 fn check_review(review: &CustomerReview) -> Result<(), CustomerReviewsError> {
     if review.body.trim().is_empty() || review.body.len() > MAX_CUSTOMER_REVIEW_TEXT_BYTES {
         return Err(CustomerReviewsError::Body);
@@ -215,6 +219,11 @@ mod tests {
         }
     }
 
+    /// A page exactly at each bound is accepted.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a page at a bound is refused.
     #[test]
     fn accepts_a_page_at_every_bound() {
         assert_eq!(validate_customer_reviews(&page(10), 2, 10), Ok(()));
@@ -226,6 +235,11 @@ mod tests {
         );
     }
 
+    /// Every rule is refused with the error that names it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a broken page is accepted or gets another rule's error.
     #[test]
     fn refuses_each_broken_rule() {
         assert_eq!(
@@ -265,6 +279,11 @@ mod tests {
         assert!(err.to_string().contains("five stars"));
     }
 
+    /// A page survives encoding and decoding, and short bytes are refused.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the page changes or the short bytes decode.
     #[test]
     fn a_reply_round_trips_through_bytes() {
         let reply = page(2);
