@@ -1115,6 +1115,7 @@ repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`:
 | `link-deploy.yml` | `bookclerk-link` | `link.<DOMAIN>` |
 | `catalog-deploy.yml` | `bookclerk-catalog` | `api.<DOMAIN>` |
 | `discord-deploy.yml` | `bookclerk-discord` | `discord.<DOMAIN>` |
+| `search-words-deploy.yml` | `bookclerk-search-words` | None: other Workers bind it |
 
 `DOMAIN` is the organization variable (default `bookclerk.app` for the
 site). With `DOMAIN` unset, the diagnostics collector and the demo are
@@ -1134,6 +1135,11 @@ The Discord bot needs `DOMAIN` and the secrets `DISCORD_BOT_ID`,
 Its deploy also registers the bot's commands and address with Discord, so
 the bot answers people as soon as the first run ends (see
 [`tools/discord/README.md`](../../tools/discord/README.md#deploy)).
+
+The search-words Worker's deploy compiles its Wasm module in a job without the
+Cloudflare token, then puts the embedding model in the R2 bucket
+`bookclerk-models` if it isn't there (see
+[`tools/search-words/README.md`](../../tools/search-words/README.md#the-model)).
 
 These jobs hold deploy credentials, so they restore no
 [cache](ci.md#who-may-write-the-cache) and never see the automation App's
@@ -1268,8 +1274,15 @@ Worker the workflows deploy:
   Cloudflare refused a token limited to named Workers with
   `workflows.api.error.authentication.not_entitled` (code 10105), although
   its API reference lists that role as enough.
+- **Account → D1 → Edit**: the first deploy creates its `INTAKE` database, and
+  every deploy applies its migrations.
 - **Account → Containers → Edit**, since every deploy pushes the import
   job's image and updates the container application.
+
+`bookclerk-search-words` also needs:
+
+- **Account → Workers R2 Storage → Edit**, since a deploy creates the model's
+  bucket and uploads a model that isn't in it.
 
 ### First deploy of a new Worker
 
@@ -1286,9 +1299,11 @@ Workers product. So the first deploy of a new Worker needs one of these:
 See
 [Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/).
 
-After that, the two base permissions are enough, plus the per-Worker
-permissions that every deploy uses: D1 for `bookclerk-diagnostics`,
-`bookclerk-demo` and `bookclerk-discord`, Containers for the demo and the
+After that, the two base permissions are enough (with Editor on all Workers
+for the catalog), plus the per-Worker permissions that every deploy uses: R2
+for `bookclerk-search-words`, D1 for `bookclerk-diagnostics`,
+`bookclerk-demo`, `bookclerk-discord` and `bookclerk-catalog`, Containers for
+the demo and the
 catalog, and Turnstile for the demo.
 
 > [!WARNING]

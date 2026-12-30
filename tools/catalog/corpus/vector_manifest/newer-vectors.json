@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "generation": "v-2026-12-26",
+  "models": {
+    "bookclerk-a8m-1": {
+      "dims": 384,
+      "text_format": 4,
+      "files": [
+        {
+          "path": "vectors/v-2026-12-26/bookclerk-a8m-1/000-000.parquet",
+          "first": "00000a",
+          "size": 1000
+        }
+      ],
+      "changes": {
+        "generation": "changes-0f3a5c7e9b1d2468",
+        "records": "ol-2026-12-31-changes",
+        "files": [
+          {
+            "path": "vectors/changes-0f3a5c7e9b1d2468/bookclerk-a8m-1/000-000.parquet",
+            "first": "0001",
+            "size": 10
+          },
+          {
+            "path": "vectors/changes-0f3a5c7e9b1d2468/bookclerk-a8m-1/000-255.parquet",
+            "first": "ff01",
+            "size": 12
+          }
+        ]
+      }
+    }
+  }
+}

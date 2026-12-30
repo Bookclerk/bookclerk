@@ -10,12 +10,15 @@
 
 import {
   B2Error,
+  B2RedirectError,
+  B2SsrfError,
   classifyError,
   bucketId as toBucketId,
   ExpiredAuthTokenError,
   BadAuthTokenError,
   FetchTransport,
   fileId as toFileId,
+  NetworkError,
   RawClient,
   type HttpTransport,
 } from "@backblaze-labs/b2-sdk";
@@ -73,6 +76,13 @@ export const MAX_OBJECT_BYTES = 64 * 1024 * 1024;
 /** A session is signed in again after this long; B2's last 24 hours. */
 export const SESSION_MS = 23 * 60 * 60 * 1000;
 
+/**
+ * How long a call that failed for a moment waits before each new try, in
+ * milliseconds. B2 answers 503 when the server a file is on is busy and
+ * wants the call repeated.
+ */
+export const RETRY_WAITS_MS: readonly number[] = [150, 450, 1350];
+
 /** Deletes sent at once. */
 const DELETE_CONCURRENCY = 32;
 
@@ -105,6 +115,33 @@ function isMissing(error: unknown): boolean {
 /** A download refused for its token, which the SDK answers rather than throws. */
 class StaleDownloadToken extends Error {}
 
+/** A download B2 did not answer for a moment, which the SDK answers rather than throws. */
+class BusyDownload extends Error {}
+
+/**
+ * Whether a call may work when it is made again shortly: B2 was busy or the
+ * connection failed.
+ *
+ * @param error - What was thrown.
+ * @returns True for a failure that passes.
+ */
+function isPassing(error: unknown): boolean {
+  return (
+    error instanceof BusyDownload ||
+    error instanceof NetworkError ||
+    (error instanceof B2Error && error.retryable && !isStaleToken(error))
+  );
+}
+
+/**
+ * Waits.
+ *
+ * @param ms - Milliseconds.
+ */
+async function sleep(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * Whether an SDK error says the session's token is no longer good.
  *
@@ -124,7 +161,8 @@ function isStaleToken(error: unknown): boolean {
  *
  * The SDK's raw client reads every reply as a result, so without this an
  * upload or delete that B2 refused would look like it succeeded. Downloads
- * (paths under `/file/`) pass through: `get` reads their status itself.
+ * (paths under `/file/`) pass through: `get` reads their status itself. A
+ * connection that failed becomes a NetworkError.
  *
  * @param inner - The transport that sends requests.
  * @returns The checked transport.
@@ -132,7 +170,18 @@ function isStaleToken(error: unknown): boolean {
 export function checkedTransport(inner: HttpTransport): HttpTransport {
   return {
     async send(request) {
-      const response = await inner.send(request);
+      let response: Awaited<ReturnType<HttpTransport["send"]>>;
+      try {
+        response = await inner.send(request);
+      } catch (error) {
+        const refused =
+          error instanceof B2Error ||
+          error instanceof B2SsrfError ||
+          error instanceof B2RedirectError;
+        if (refused) throw error;
+        // fetch names a lost connection in no way of its own.
+        throw new NetworkError("the connection to B2 failed", error);
+      }
       if (response.status < 300 || new URL(request.url).pathname.startsWith("/file/"))
         return response;
       let reply: unknown;
@@ -245,12 +294,14 @@ export async function readAtMost(
  * @param config - The checked settings.
  * @param transport - HTTP for the SDK; tests replace it.
  * @param clock - Milliseconds since the epoch, for session expiry; tests replace it.
+ * @param wait - Waits some milliseconds before a new try; tests replace it.
  * @returns The bucket.
  */
 export function b2Bucket(
   config: BucketConfig,
   transport: HttpTransport = new FetchTransport(),
   clock: () => number = Date.now,
+  wait: (ms: number) => Promise<void> = sleep,
 ): CatalogBucket {
   const raw = new RawClient({ transport: checkedTransport(transport) });
   /** The current session and when it was made, shared by concurrent calls. */
@@ -285,18 +336,35 @@ export function b2Bucket(
   };
 
   /**
-   * Runs a call with the session, signing in again once if its token went stale.
+   * Runs a call with the session, signing in again once if its token went
+   * stale, and again after each of RETRY_WAITS_MS while B2 is busy. Every
+   * call may be made twice: a second upload is one more version of the same
+   * bytes, and a delete removes every version.
    *
    * @param call - The call.
    * @returns What the call returns.
    */
   const withSession = async <T>(call: (s: Session) => Promise<T>): Promise<T> => {
-    try {
-      return await call(await session());
-    } catch (error) {
-      if (!isStaleToken(error)) throw error;
-      idle.length = 0;
-      return call(await session(true));
+    let renewed = false;
+    let fresh = false;
+    let tries = 0;
+    for (;;) {
+      try {
+        const signedIn = session(fresh);
+        fresh = false;
+        return await call(await signedIn);
+      } catch (error) {
+        const pause = RETRY_WAITS_MS[tries];
+        if (isStaleToken(error) && !renewed) {
+          idle.length = 0;
+          renewed = true;
+          fresh = true;
+        } else if (isPassing(error) && pause !== undefined) {
+          tries++;
+          // At different moments, so calls that failed together do not return together.
+          await wait(pause * (0.5 + Math.random() / 2));
+        } else throw error;
+      }
     }
   };
 
@@ -356,7 +424,9 @@ export function b2Bucket(
           await reply.body?.cancel();
           if (reply.status === 404) return undefined;
           if (reply.status === 401) throw new StaleDownloadToken();
-          throw new Error(`B2 read of ${key} failed: HTTP ${reply.status}`);
+          const why = `B2 read of ${key} failed: HTTP ${reply.status}`;
+          const passing = reply.status >= 500 || reply.status === 429 || reply.status === 408;
+          throw passing ? new BusyDownload(why) : new Error(why);
         }
         if (range === undefined) return bodyAtMost(reply.body, MAX_OBJECT_BYTES);
         // A server that ignores the range answers 200 with the whole object.

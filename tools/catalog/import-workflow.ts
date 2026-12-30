@@ -112,7 +112,7 @@ export function httpSource(url: string, fetcher: typeof fetch = fetch): Source {
 }
 
 /** Retries and timeout for every step: network reads can fail and are retried. */
-const STEP_CONFIG = {
+export const STEP_CONFIG = {
   retries: { limit: 5, delay: "30 seconds", backoff: "exponential" },
   timeout: "10 minutes",
 } as const;

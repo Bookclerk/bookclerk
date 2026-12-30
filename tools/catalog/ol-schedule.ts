@@ -69,20 +69,36 @@ export function datedDump(kind: DumpKind, day: string): string {
  *
  * @param manifest - The live manifest.
  * @param day - The latest dump's day.
- * @returns The import's parameters, or undefined when the dump is not newer
- *   than what is live. A base whose name holds no day is built anew.
+ * @param embedded - The record changes that have vectors, `none` when none
+ *   have; undefined when vectors are not kept current.
+ * @returns The import's parameters, or undefined when there is nothing to
+ *   import: the dump is not newer than what is live, and no new base waits
+ *   for the vectors of its last changes. A base whose name holds no day is
+ *   built anew.
  */
-export function planImport(manifest: Manifest, day: string): ImportParams | undefined {
+export function planImport(
+  manifest: Manifest,
+  day: string,
+  embedded?: string,
+): ImportParams | undefined {
   const base = generationDay(manifest.generation);
   const live = generationDay(manifest.changes?.generation ?? manifest.generation);
-  if (live !== undefined && day <= live) return undefined;
+  const age = base === undefined ? Infinity : (Date.parse(day) - Date.parse(base)) / DAY_MS;
+  const old = age >= FULL_AFTER_DAYS;
+  // A new base replaces the changes, and vectors are made from the changes
+  // (embed-changes.ts). So the dump that makes the base old is first imported
+  // as changes, and as the new base once those have their vectors.
+  const changesFirst = old && base !== undefined && embedded !== undefined;
+  const changesDone = manifest.changes !== undefined && embedded === manifest.changes.generation;
+  if (live !== undefined && day < live) return undefined;
+  if (live === day && !(changesFirst && changesDone)) return undefined;
   const dumps = {
     url: datedDump("editions", day),
     authorsUrl: datedDump("authors", day),
     worksUrl: datedDump("works", day),
   };
-  const age = base === undefined ? Infinity : (Date.parse(day) - Date.parse(base)) / DAY_MS;
-  if (base === undefined || age >= FULL_AFTER_DAYS) return { generation: `ol-${day}`, ...dumps };
+  if (base === undefined || (old && (!changesFirst || live === day)))
+    return { generation: `ol-${day}`, ...dumps };
   const since = new Date(Date.parse(base) - OVERLAP_DAYS * DAY_MS).toISOString().slice(0, 10);
   return {
     generation: `ol-${day}-changes`,
@@ -107,11 +123,11 @@ export type ScheduleOutcome =
   | { readonly state: "failed"; readonly generation: string };
 
 /** The part of a Workflow binding the schedule uses. */
-export interface ImportStarter {
+export interface ImportStarter<P = ImportParams> {
   /** Finds an instance; rejects when there is none with the id. */
   get(id: string): Promise<{ status(): Promise<{ status: string }> }>;
   /** Starts an instance; rejects when the id is taken. */
-  create(options: { id: string; params: ImportParams }): Promise<unknown>;
+  create(options: { id: string; params: P }): Promise<unknown>;
 }
 
 /** Statuses of an instance that ended without publishing. */
@@ -126,18 +142,20 @@ const FAILED: ReadonlySet<string> = new Set(["errored", "terminated"]);
  * @param imports - Finds and starts imports.
  * @param manifest - The live manifest.
  * @param fetcher - fetch; tests replace it.
+ * @param embedded - Which record changes have vectors, as planImport takes it.
  * @returns What came of it.
  */
 export async function startOpenLibrary(
   imports: ImportStarter,
   manifest: Manifest,
   fetcher: typeof fetch = fetch,
+  embedded?: string,
 ): Promise<ScheduleOutcome> {
   const latest = await fetcher(LATEST, { method: "HEAD", redirect: "manual" });
   const day = dumpDay(latest.headers.get("location"));
   if (day === undefined)
     return { state: "waiting", reason: `the latest dump is unknown (HTTP ${latest.status})` };
-  const plan = planImport(manifest, day);
+  const plan = planImport(manifest, day, embedded);
   if (plan === undefined) return { state: "current", live: manifestVersion(manifest) };
   for (const url of [
     plan.url,
@@ -150,17 +168,34 @@ export async function startOpenLibrary(
     const { ok, status } = await fetcher(url, { method: "HEAD" });
     if (!ok) return { state: "waiting", reason: `${url} answered ${status}` };
   }
+  return startOnce(imports, plan.generation, (generation) => ({ ...plan, generation }));
+}
+
+/**
+ * Starts a Workflow instance unless one of its name is going on or done. A
+ * failed one is tried again under a new name, ATTEMPTS times in all.
+ *
+ * @param starter - Finds and starts instances.
+ * @param name - The instance's name.
+ * @param params - The parameters of the attempt with a name.
+ * @returns What came of it; `generation` is the attempt's name.
+ */
+export async function startOnce<P>(
+  starter: ImportStarter<P>,
+  name: string,
+  params: (attempt: string) => P,
+): Promise<Extract<ScheduleOutcome, { generation: string }>> {
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
-    const generation = attempt === 1 ? plan.generation : `${plan.generation}-try${attempt}`;
-    const status = await instanceStatus(imports, generation);
+    const generation = attempt === 1 ? name : `${name}-try${attempt}`;
+    const status = await instanceStatus(starter, generation);
     if (status === undefined) {
-      await imports.create({ id: generation, params: { ...plan, generation } });
+      await starter.create({ id: generation, params: params(generation) });
       return { state: "started", generation };
     }
     if (!FAILED.has(status))
       return { state: status === "complete" ? "complete" : "running", generation };
   }
-  return { state: "failed", generation: plan.generation };
+  return { state: "failed", generation: name };
 }
 
 /**
@@ -170,7 +205,10 @@ export async function startOpenLibrary(
  * @param id - The instance.
  * @returns Its status, or undefined when there is no such instance.
  */
-async function instanceStatus(imports: ImportStarter, id: string): Promise<string | undefined> {
+async function instanceStatus(
+  imports: Pick<ImportStarter, "get">,
+  id: string,
+): Promise<string | undefined> {
   let instance: Awaited<ReturnType<ImportStarter["get"]>>;
   try {
     instance = await imports.get(id);
