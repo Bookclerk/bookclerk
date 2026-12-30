@@ -1937,6 +1937,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         schema_version INTEGER NOT NULL,
         settings_json TEXT NOT NULL,
         families_json TEXT NOT NULL DEFAULT '[]',
+        account_permissions_json TEXT NOT NULL DEFAULT '[]',
         recorded_at TEXT NOT NULL,
         recorded_by_node TEXT NOT NULL
     )",

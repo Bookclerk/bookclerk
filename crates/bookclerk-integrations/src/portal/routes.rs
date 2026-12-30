@@ -15,7 +15,9 @@ use bookclerk_config::{session_cookie_flags, Config};
 use bookclerk_library::{
     classify_session_client, hash_new_password, hash_token, parse_claim_redeem_nonce, LibraryStore,
 };
-use bookclerk_source::{ContentSource, LoginOptions, PortalAuthMode, SourceRegistry};
+use bookclerk_source::{
+    ContentSource, DeclaredAccountPermission, LoginOptions, PortalAuthMode, SourceRegistry,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
@@ -1352,18 +1354,9 @@ async fn connections(
             }
             None => None,
         };
-        let permissions = match content.as_ref() {
-            Some(content) => {
-                permission_views(
-                    &library,
-                    content.as_ref(),
-                    &link.plugin_key,
-                    &link.account_id,
-                )
-                .await?
-            }
-            None => Vec::new(),
-        };
+        let declared = declared_permissions(&library, content.as_deref(), &link.plugin_key).await?;
+        let permissions =
+            permission_views(&library, &declared, &link.plugin_key, &link.account_id).await?;
         let pace = pace_view(
             &library,
             &link.plugin_key,
@@ -1711,6 +1704,42 @@ struct ConnectionPermissionView {
     answer: &'static str,
 }
 
+/// The outside services a store's plugin may ask an account's owner for:
+/// from the plugin while it is deployed here, and otherwise from the version
+/// the library pinned, since a branch or another node may be the one that
+/// downloads and needs the answer.
+///
+/// # Arguments
+///
+/// * `content` - The deployed storefront, when this node has it.
+/// * `plugin_key` - The storefront's key.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn declared_permissions(
+    library: &bookclerk_library::LibraryStore,
+    content: Option<&dyn ContentSource>,
+    plugin_key: &str,
+) -> Result<Vec<DeclaredAccountPermission>, PortalError> {
+    if let Some(content) = content {
+        return Ok(content.account_permissions().to_vec());
+    }
+    let pinned = bookclerk_control_plane::load_plugin_schema(library, plugin_key).await?;
+    Ok(pinned
+        .map(|pinned| pinned.account_permissions)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|row| {
+            Some(DeclaredAccountPermission {
+                key: bookclerk_plugin_abi::PermissionKey::parse(&row.key)?,
+                title: row.title.trim().to_owned(),
+                description: row.description.trim().to_owned(),
+            })
+        })
+        .collect())
+}
+
 /// The questions one account's owner is asked, for the permissions its
 /// plugin declares, in the plugin's order. A stored question about a
 /// permission the plugin no longer declares is left out.
@@ -1720,11 +1749,10 @@ struct ConnectionPermissionView {
 /// Returns the library error.
 async fn permission_views(
     library: &bookclerk_library::LibraryStore,
-    content: &dyn ContentSource,
+    declared: &[DeclaredAccountPermission],
     plugin_key: &str,
     account_id: &str,
 ) -> Result<Vec<ConnectionPermissionView>, PortalError> {
-    let declared = content.account_permissions();
     if declared.is_empty() {
         return Ok(Vec::new());
     }
@@ -1824,23 +1852,16 @@ async fn set_connection_permission(
         || PortalError::bad("no download from this account has asked for this permission");
     // Only a permission the plugin declares is shown to its owner, so only
     // such a one is answered.
-    let content = find_source(&state, &link.plugin_key)
-        .await
-        .ok_or_else(not_asked)?;
-    let key = content
-        .account_permissions()
+    let content = find_source(&state, &link.plugin_key).await;
+    let declared = declared_permissions(&library, content.as_deref(), &link.plugin_key).await?;
+    let key = declared
         .iter()
         .find(|declared| declared.key.as_str() == permission)
         .map(|declared| declared.key.clone())
         .ok_or_else(not_asked)?;
     let view = || async {
-        let views = permission_views(
-            &library,
-            content.as_ref(),
-            &link.plugin_key,
-            &link.account_id,
-        )
-        .await?;
+        let views =
+            permission_views(&library, &declared, &link.plugin_key, &link.account_id).await?;
         views
             .into_iter()
             .find(|view| view.permission == key.as_str())
@@ -2120,8 +2141,7 @@ struct ConnectionInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     personal_sync: Option<PersonalSyncView>,
     /// The outside services a download from this account needed, each with
-    /// its owner's answer; empty until a download needed one, and while the
-    /// store's plugin is not deployed here.
+    /// its owner's answer; empty until a download needed one.
     permissions: Vec<ConnectionPermissionView>,
 }
 

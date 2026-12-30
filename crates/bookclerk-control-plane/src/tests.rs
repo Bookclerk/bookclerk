@@ -1894,6 +1894,7 @@ pub(crate) async fn pin_storage_plugin(store: &LibraryStore, plugin_key: &str) {
             package_version: "0.1.0",
             schema: &schema,
             families: &[super::PluginFamily::Output],
+            account_permissions: &[],
             node_id: "node-test",
         },
     )

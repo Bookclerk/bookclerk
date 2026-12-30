@@ -81146,7 +81146,7 @@
             "items": {
               "$ref": "#/components/schemas/ConnectionPermissionView"
             },
-            "description": "The outside services a download from this account needed, each with\nits owner's answer; empty until a download needed one, and while the\nstore's plugin is not deployed here."
+            "description": "The outside services a download from this account needed, each with\nits owner's answer; empty until a download needed one."
           }
         }
       },

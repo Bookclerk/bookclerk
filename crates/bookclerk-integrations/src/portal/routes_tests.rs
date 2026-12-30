@@ -1213,6 +1213,66 @@ async fn only_the_owner_answers_a_permission_the_plugin_declares() {
     assert!(left.is_empty());
 }
 
+/// A store that runs only on a branch or another node is asked about from
+/// what the library pinned, and the answer is taken here.
+#[tokio::test]
+async fn a_permission_is_answered_where_the_store_is_not_deployed() {
+    use bookclerk_control_plane::{pin_plugin_schema, AccountPermissionManifest, SchemaPin};
+    const KEY: &str = "test:source-elsewhere";
+    let (app, library, cookie) = harness(Vec::new()).await;
+    let user = library.list_users().await.unwrap()[0].id;
+    let person = library.ensure_local_portal_identity(user, None).await;
+    let identity = person.unwrap().id;
+    library
+        .upsert_account(KEY, "a1", "us", None, true, "elsewhere")
+        .await
+        .unwrap();
+    library
+        .link_account(identity, KEY, "a1", "elsewhere")
+        .await
+        .unwrap();
+    let covers = bookclerk_plugin_abi::AccountPermission::parse("covers", "one.example").unwrap();
+    library
+        .ask_account_permission(KEY, "a1", &covers)
+        .await
+        .unwrap();
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
+    assert_eq!(body["connections"][0]["permissions"], json!([]), "{body}");
+
+    let declared = [AccountPermissionManifest {
+        key: "covers".into(),
+        title: "Look up covers".into(),
+        description: "Sends the book's title.".into(),
+    }];
+    let schema = Default::default();
+    // The same version pinned again with a question it lacked takes it up.
+    for account_permissions in [&[][..], &declared[..]] {
+        let pin = SchemaPin {
+            plugin_key: KEY,
+            manifest_id: "elsewhere",
+            package_version: "1.0.0",
+            schema: &schema,
+            families: &[],
+            account_permissions,
+            node_id: "node-b",
+        };
+        let pinned = pin_plugin_schema(&library, &pin).await.unwrap();
+        assert_eq!(pinned.schema.account_permissions, account_permissions);
+    }
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
+    let shown = &body["connections"][0]["permissions"][0];
+    assert_eq!(shown["title"], "Look up covers", "{body}");
+    let route = format!(
+        "/sources/elsewhere/connections/a1/permissions/covers?question={}",
+        shown["question"].as_str().unwrap()
+    );
+    let allow = Some(json!({"enabled": true}));
+    let (status, _, body) = call(&app, "POST", &route, Some(&cookie), allow).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let allowed = library.allowed_account_permissions(KEY, "a1").await;
+    assert_eq!(allowed.unwrap(), [covers]);
+}
+
 /// A person turns the checks of their own account off and on; a stranger's
 /// or a revoked account is refused and stays as it was.
 #[tokio::test]

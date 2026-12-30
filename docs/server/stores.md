@@ -240,8 +240,10 @@ The answer can be changed on the card at any time. It covers that one
 service: if the plugin turns to another, the owner is asked again. Revoking
 the account forgets the answer, and so does linking it to somebody else.
 
-A download that a [branch](branches.md) runs for the library follows the
-answer given in the library.
+A download that a [branch](branches.md) or another node runs for the
+library follows the answer given in the library. The question is on the
+Accounts page there even when the store's plugin runs only on the other
+one.
 
 ### Matching to Audible's catalog
 

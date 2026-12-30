@@ -1114,6 +1114,7 @@ async fn the_store_gets_its_demo_settings_and_observability_turns_on() {
             package_version: "0.1.0",
             schema: &schema,
             families: &[],
+            account_permissions: &[],
             node_id: "node-a",
         },
     )

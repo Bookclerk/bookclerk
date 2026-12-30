@@ -1124,8 +1124,9 @@ keys, labels and values, or the spawn is refused.
 ### Versions pin the schema
 
 The schema is pinned in the database at enrollment (`plugin_schemas`),
-together with the manifest's semver `version` and its entrypoint families,
-so writes are checked on any host.
+together with the manifest's semver `version`, its entrypoint families and
+its `[[account_permissions]]`, so any host can check writes and ask an
+account's owner, also for a plugin that runs elsewhere.
 
 - `version` is required. A manifest without one isn't enrolled, and the
   author CLI's `check`
