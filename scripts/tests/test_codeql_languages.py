@@ -71,6 +71,8 @@ def oracle_needs_rust(raw: bytes) -> bool:
         base = path[path.rfind("/") + 1 :]
         if base in ORACLE_NAMES or base.endswith(ORACLE_SUFFIXES):
             return True
+        if path.startswith("packages/plugin-sdk/embed/") and path.endswith(".js"):
+            return True
         if path.startswith(".cargo/") or "/.cargo/" in path or path in ORACLE_EXACT:
             return True
     return False
@@ -122,8 +124,9 @@ class CorpusTests(unittest.TestCase):
                 named += 1
                 with self.subTest(script=script, path=rel):
                     self.assertTrue(cl.is_rust_input(rel))
-        # The plugin ABI's Cap'n Proto schemas and audible-rs's protobuf.
-        self.assertGreaterEqual(named, 3)
+        # The plugin ABI's Cap'n Proto schemas, audible-rs's protobuf and the
+        # SDK bundle.
+        self.assertGreaterEqual(named, 4)
 
     def test_matrix_is_build_mode_none_for_every_language(self) -> None:
         doc = json.loads(cl.matrix_json(cl.choose("pull_request", ["docs/a.md"])))

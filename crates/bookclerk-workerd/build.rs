@@ -7,9 +7,12 @@
 //! needs no Node.js and never embeds an out-of-date SDK.
 
 use std::error::Error;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
+
+/// The committed bundle, from this crate's folder.
+const READABLE: &str = "../../packages/plugin-sdk/embed/bookclerk_plugin.js";
 
 /// Copies the chosen bundle to `$OUT_DIR/sdk-workerd.js`.
 ///
@@ -18,15 +21,17 @@ use sha2::{Digest, Sha256};
 /// Returns an error when the readable bundle cannot be read or the copy cannot
 /// be written.
 fn main() -> Result<(), Box<dyn Error>> {
-    let embed =
-        Path::new(&std::env::var("CARGO_MANIFEST_DIR")?).join("../../packages/plugin-sdk/embed");
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
+    let readable = root.join(READABLE);
     // The folder, not the minified file: Cargo reruns a build script on every
     // build while a file it watches is missing.
-    println!("cargo::rerun-if-changed={}", embed.display());
+    let folder = readable.parent().unwrap_or(&root);
+    println!("cargo::rerun-if-changed={}", folder.display());
     println!("cargo::rerun-if-changed=build.rs");
 
-    let readable = std::fs::read(embed.join("bookclerk_plugin.js"))?;
-    let bundle = std::fs::read(embed.join("bookclerk_plugin.min.js"))
+    let minified = readable.with_extension("min.js");
+    let readable = std::fs::read(&readable)?;
+    let bundle = std::fs::read(minified)
         .ok()
         .filter(|minified| is_built_from(minified, &readable))
         .unwrap_or(readable);

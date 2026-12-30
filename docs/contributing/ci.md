@@ -1582,7 +1582,8 @@ input reuses `main`'s Rust results instead:
    treats a path as a Rust input when it is a `.rs` file, a `.capnp` or
    `.proto` schema that a build script compiles into Rust, a `.c`, `.cc`
    or `.h` file (C or C++ a build script compiles into a crate: the FFmpeg
-   shim), a `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, anything under a `.cargo/`
+   shim), the SDK bundle in `packages/plugin-sdk/embed/` that
+   `bookclerk-workerd`'s build script embeds, a `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, anything under a `.cargo/`
    directory at any depth, the workflow, or the scripts that choose and
    reuse. A name that isn't UTF-8 also counts. A test fails when a
    `build.rs` reads a file the chooser doesn't count, because CodeQL runs

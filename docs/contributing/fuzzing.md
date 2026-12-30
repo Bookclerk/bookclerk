@@ -2853,7 +2853,8 @@ the records come from Bookclerk's own importer.
     or `norust__<case>`).
   - Oracle: Rust is analyzed exactly when some NUL-separated name is not
     UTF-8, ends in `.rs`, `.capnp`, `.proto`, `.cc` or `.h`, is named `Cargo.toml`, `Cargo.lock`
-    or `rust-toolchain.toml`, sits under a `.cargo/` directory, or is the
+    or `rust-toolchain.toml`, sits under a `.cargo/` directory, is a `.js`
+    file under `packages/plugin-sdk/embed/`, or is the
     workflow or one of the three scripts that choose and reuse, checked with string operations
     rather than glob patterns.
 
