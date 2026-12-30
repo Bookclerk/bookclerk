@@ -696,31 +696,88 @@ impl LibraryStore {
         let Some(scope) = scope else {
             return Ok(true);
         };
-        let one = [work_id.to_owned()];
-        if !self.held_works_among(&one, None).await?.is_empty() {
-            return self.work_in_scope(work_id, scope).await;
+        Ok(self
+            .works_visible_in(&[work_id.to_owned()], scope)
+            .await?
+            .contains(work_id))
+    }
+
+    /// The works among `work_ids` a patron limited to `scope` may see, each
+    /// judged as [`Self::work_visible_in`] judges one, in a fixed number of
+    /// reads.
+    ///
+    /// # Arguments
+    ///
+    /// * `work_ids` - The works asked about, held or not.
+    /// * `scope` - What the patron may see.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error; callers fail closed on it.
+    pub async fn works_visible_in(
+        &self,
+        work_ids: &[String],
+        scope: &WorkScope,
+    ) -> Result<BTreeSet<String>> {
+        if work_ids.is_empty() {
+            return Ok(BTreeSet::new());
         }
+        let works: Vec<String> = work_ids
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         // The Library lists a podcast, never its episodes, so what hides the
         // podcast hides them.
-        if let Some(podcast) = self.podcast_of(work_id).await? {
-            let podcast = [podcast];
-            if !self.held_works_among(&podcast, None).await?.is_empty()
-                && !self.work_in_scope(&podcast[0], scope).await?
-            {
-                return Ok(false);
+        let podcast_of: BTreeMap<String, String> =
+            super::library_model::find_chunked::<works::Entity, _>(self, &works, |part| {
+                works::Entity::find().filter(works::Column::Id.is_in(part.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .filter_map(|work| work.parent_work_id.map(|podcast| (work.id, podcast)))
+            .collect();
+        let judged: Vec<String> = works
+            .iter()
+            .chain(podcast_of.values())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let ids_of = |rows: Vec<crate::LibraryWorkRow>| -> BTreeSet<String> {
+            rows.into_iter().map(|row| row.work_id).collect()
+        };
+        let held = ids_of(self.held_works_among(&judged, None).await?);
+        let admitted = ids_of(self.held_works_among(&judged, Some(scope)).await?);
+        let mut visible: BTreeSet<String> = BTreeSet::new();
+        let mut unheld: Vec<String> = Vec::new();
+        for work in works {
+            let podcast = podcast_of.get(&work);
+            if podcast.is_some_and(|show| held.contains(show) && !admitted.contains(show)) {
+                continue;
+            }
+            if !held.contains(&work) {
+                unheld.push(work);
+            } else if admitted.contains(podcast.unwrap_or(&work)) {
+                visible.insert(work);
             }
         }
-        let listings: Vec<String> = self
-            .pool_listings_of_works(&one)
+        let listed = self.pool_listings_of_works(&unheld).await?;
+        let ids: Vec<String> = listed.values().flatten().cloned().collect();
+        let listings: BTreeMap<String, CatalogListingRecord> = self
+            .catalog_listings(&ids)
             .await?
-            .into_values()
-            .flatten()
+            .into_iter()
+            .map(|listing| (listing.id.clone(), listing))
             .collect();
-        let listings = self.catalog_listings(&listings).await?;
-        Ok(!listings.is_empty()
-            && listings
-                .iter()
-                .all(|listing| listing_admitted(listing, scope)))
+        for (work, of_work) in listed {
+            let mut known = of_work.iter().filter_map(|id| listings.get(id)).peekable();
+            if known.peek().is_some() && known.all(|listing| listing_admitted(listing, scope)) {
+                visible.insert(work);
+            }
+        }
+        Ok(visible)
     }
 
     /// Whether `scope` hides every one of `work_ids` that says what it is,

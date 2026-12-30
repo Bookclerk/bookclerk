@@ -539,3 +539,66 @@ async fn a_patrons_own_wish_is_shown_and_someone_elses_is_not() {
     .await;
     shows_nothing(&state, &library, &reader, &["Bread at Home"]).await;
 }
+
+#[tokio::test]
+async fn a_visited_book_nobody_holds_is_judged_by_its_store_listing() {
+    use bookclerk_resolve as resolve;
+    let files = tempfile::tempdir().unwrap();
+    let model = FakeModel::new();
+    let (state, library) = library(&files, Some(&model)).await;
+    sign_in_required(&state).await;
+    let reader = reader(&library).await;
+    let listing = resolve::Listing::from_draft(&resolve::ListingDraft {
+        plugin_key: "libro".into(),
+        marketplace: Some("us".into()),
+        product_id: "visited-1".into(),
+        work_kind: Some(resolve::WorkKind::Book),
+        expression_kind: Some(resolve::ExpressionKind::Narration),
+        media_kind: Some(resolve::MediaKind::Audio),
+        language: Some("en".into()),
+        title: "A Visited Tale".into(),
+        categories: Some("Westerns".into()),
+        ..resolve::ListingDraft::default()
+    })
+    .unwrap();
+    library.record_catalog_listing(&listing).await.unwrap();
+    embed(&state, &library).await;
+    let tale = work_id(&library, "A Dragon Tale").await;
+    let visited = work_id(&library, "A Visited Tale").await;
+    let space = space(&state, &library).await;
+    put_profile(
+        &state,
+        &library,
+        &reader.subject,
+        &profile(
+            &space,
+            &[(
+                "Dragons",
+                &[
+                    (tale.as_str(), Evidence::Finished),
+                    (visited.as_str(), Evidence::Visited),
+                ],
+            )],
+        ),
+    )
+    .await;
+
+    // A scope that admits the listing shows the profile, and names the book.
+    hide_genre(&library, &reader, Some("Cooking")).await;
+    let taste = page(&state, &reader).await;
+    assert_eq!(taste.state, RadarState::Ready);
+    let mut titles: Vec<&str> = taste.axes[0]
+        .works
+        .iter()
+        .map(|work| work.title.as_str())
+        .collect();
+    titles.sort_unstable();
+    assert_eq!(titles, ["A Dragon Tale", "A Visited Tale"]);
+    let radar = radar_of(&state, &library, &reader, "Dragon Song").await;
+    assert_eq!(radar.state, RadarState::Ready);
+    assert!(orders_search(&state, &library, &reader).await);
+
+    // One that refuses it hides the profile, as for a held book.
+    hide_genre(&library, &reader, Some("Westerns")).await;
+    shows_nothing(&state, &library, &reader, &["A Visited Tale"]).await;
+}

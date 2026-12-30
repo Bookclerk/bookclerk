@@ -42,8 +42,8 @@ use crate::http_error::ErrorMessage;
 use crate::library_meaning::{MeaningState, Standing};
 use crate::library_works::{caller_scope, read_failed};
 use crate::taste_radar::{
-    group_name, hidden_members, hidden_works, is_own_wish, provenance, shows_only_visible,
-    AxisProvenance, RadarState, UNNAMED_AXIS,
+    admit_visited, group_name, hidden_members, hidden_works, is_own_wish, provenance,
+    shows_only_visible, AxisProvenance, RadarState, UNNAMED_AXIS,
 };
 
 /// The route these errors are logged under.
@@ -405,7 +405,16 @@ async fn my_taste(
         .collect();
     let hidden = match &caller.scope {
         None => HashSet::new(),
-        Some(scope) => hidden_works(library, scope, ids).await?,
+        Some(scope) => {
+            let mut hidden = hidden_works(library, scope, ids).await?;
+            let members: Vec<&ProfileMember> = profile
+                .iter()
+                .flat_map(|profile| profile.axes.iter())
+                .flat_map(|axis| axis.members.iter())
+                .collect();
+            admit_visited(library, scope, &members, &mut hidden).await?;
+            hidden
+        }
     };
     let may_see = |member: &ProfileMember| is_own_wish(member) || !hidden.contains(&member.work_id);
     let shown_work = |member: &ProfileMember| -> Option<TasteWork> {
