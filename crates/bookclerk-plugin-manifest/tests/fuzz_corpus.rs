@@ -197,6 +197,8 @@ fn fuzz_corpus_plugin_manifest_judges_each_graphics_card_seed() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/plugin_manifest");
     for (name, verdict) in [
         ("native", Ok(())),
+        // `"\u0067pu"` is the key `gpu`: the text never says the word.
+        ("escaped-key", Ok(())),
         ("workerd", Err("needs runtime = \"native\"")),
         (
             "blank-reason",

@@ -6,7 +6,9 @@
 //! kernel driver, which an Administrator approves on the strength of the
 //! reason shown. The invariants, restated apart from the crate's checks:
 //!
-//! - a manifest whose text never says `gpu` asks for no card;
+//! - a manifest whose text cannot spell `gpu` asks for no card: the key is
+//!   there as written, or a quoted key spells it with an escape, which
+//!   takes a backslash;
 //! - only a native plugin asks for one: an isolate has no way to reach a
 //!   card, so a table on one is refused, never ignored;
 //! - the reason shown for approval is one line of 1 to 300 characters with
@@ -29,7 +31,10 @@ pub fn check(text: &str, manifest: &PluginManifest) -> bool {
     let Some(gpu) = &manifest.capabilities.gpu else {
         return false;
     };
-    assert!(text.contains("gpu"), "a card nobody asked for");
+    assert!(
+        text.contains("gpu") || text.contains('\\'),
+        "a card nobody asked for"
+    );
     assert_eq!(
         manifest.runtime,
         PluginRuntimeKind::Native,
