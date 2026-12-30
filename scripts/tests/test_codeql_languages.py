@@ -292,7 +292,7 @@ class RepoScanTests(unittest.TestCase):
         for path in (
             "crates/bookclerk-plugins/platform/database-sqlite/plugin.toml",
             "assets/brand/svg/bookclerk-logo.svg",
-            "packages/plugin-sdk/embed/bookclerk_plugin.min.js",
+            "crates/bookclerk-plugin-sdk/embed/bookclerk_plugin.js",
         ):
             with self.subTest(path=path):
                 self.assertFalse(self.reuses(path))
@@ -468,7 +468,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(keep["with"]["name"], reuse.ARTIFACT)
         self.assertEqual(keep["with"]["if-no-files-found"], "error")
         self.assertEqual(keep["with"]["path"], "${{ runner.temp }}/sarif/*.sarif")
-        self.assertEqual(self.wf["jobs"]["analyze"]["name"].replace("${{ matrix.language }}", "rust"), reuse.RUST_JOB)
+        # The slot label after the language is empty outside pull requests.
+        name = self.wf["jobs"]["analyze"]["name"]
+        name = name.replace("${{ matrix.language }}", "rust").split("${{", 1)[0]
+        self.assertEqual(name, reuse.RUST_JOB)
         self.assertEqual(WORKFLOW.name, reuse.WORKFLOW_FILE)
 
     def test_actions_are_pinned_and_permissions_are_narrow(self) -> None:

@@ -2,6 +2,7 @@
 // `JobController`, named entrypoints) against the built `dist/` without a
 // workerd runtime. `cloudflare:workers` is stubbed through a module hook.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -837,14 +838,22 @@ const jobInvocation = {
   assert.equal(oneFails.asked, PURCHASE_HINTS_CONCURRENCY, "no lookup starts after a failure");
 }
 
-// --- Native-behind-workerd control plane (dist + bundled embed) ---
+// --- Native-behind-workerd control plane (dist + both bundled embeds) ---
 
 const embed = await import(join(root, "../embed/bookclerk_plugin.js"));
+const minified = await import(join(root, "../embed/bookclerk_plugin.min.js"));
+assert.deepEqual(Object.keys(minified).sort(), Object.keys(embed).sort());
+assert.equal(minified.PluginError.name, "PluginError", "minifying keeps class names");
+// A character past Latin-1 would double what V8 keeps of the source.
+assert.ok(
+  readFileSync(join(root, "../embed/bookclerk_plugin.min.js")).every((byte) => byte < 0x80),
+);
 const distAdapter = await import(join(dist, "plugin.js"));
 
 for (const [label, mod] of [
   ["dist", distAdapter],
   ["embed", embed],
+  ["minified embed", minified],
 ]) {
   const { allowedEntrypointFamilies, wrapPluginFromNative, PluginError: Err } = mod;
   assert.equal(typeof allowedEntrypointFamilies, "function", `${label} exports the filter`);

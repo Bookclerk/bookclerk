@@ -476,6 +476,19 @@ class WorkflowTest(unittest.TestCase):
         self.assertGreater(builds, 0)
         self.assertEqual(workflow.count("bad-build-check: false"), builds)
 
+    def test_pull_request_builds_are_checked_by_starting_each_target(self) -> None:
+        """The stock check disassembles every binary, which took 50 minutes."""
+        jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "cflite-pr.yml").read_text(encoding="utf-8"))["jobs"]
+        steps = jobs["pr"]["steps"]
+        build = next(s for s in steps if "actions/build_fuzzers@" in s.get("uses", ""))
+        self.assertIs(build["with"]["bad-build-check"], False)
+        self.assertEqual(build["env"]["CFL_EXTRA_FUZZ_TARGETS"], "${{ steps.choose.outputs.targets }}")
+        self.assertTrue(any(s.get("uses") == "./.clusterfuzzlite/actions/run-fuzzers" for s in steps))
+        action = (CFLITE_ACTIONS / "run-fuzzers" / "action.yml").read_text(encoding="utf-8")
+        self.assertIn("scripts/cflite_artifacts.py", action)
+        script = (ROOT / ".clusterfuzzlite" / "build.sh").read_text(encoding="utf-8")
+        self.assertIn('fuzz_shard.py --manifest Cargo.toml --targets "$CFL_EXTRA_FUZZ_TARGETS"', script)
+
     def test_every_fuzz_build_frees_disk_first(self) -> None:
         """With every target built, the binaries outgrew the runner's free disk."""
         for name in ("cflite-pr.yml", "cflite-batch.yml"):
@@ -620,6 +633,33 @@ class FuzzShardTest(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(fuzz_shard.main(["--manifest", str(manifest), "--shard", "2/2"]), 2)
             self.assertEqual(manifest.read_text(encoding="utf-8"), '[[bin]]\nname = "one"\n')
+
+
+    def test_targets_keep_only_what_they_use(self) -> None:
+        whole = tomllib.loads(self.MANIFEST)
+        narrowed = tomllib.loads(fuzz_shard.narrow_to_targets(self.MANIFEST, ["mp4_parse"], ROOT))
+        self.assertEqual([entry["name"] for entry in narrowed["bin"]], ["mp4_parse"])
+        self.assertIn("bookclerk-mp4", narrowed["dependencies"])
+        self.assertIn("libfuzzer-sys", narrowed["dependencies"])
+        self.assertNotIn("datafusion", narrowed["dependencies"])
+        for name, spec in narrowed["dependencies"].items():
+            self.assertEqual(spec, whole["dependencies"][name])
+        rest = ("bin", "dependencies")
+        self.assertEqual({k: v for k, v in narrowed.items() if k not in rest}, {k: v for k, v in whole.items() if k not in rest})
+        # Together the targets use every dependency, so nothing is dropped.
+        names = fuzz_shard.target_names(self.MANIFEST)
+        self.assertEqual(tomllib.loads(fuzz_shard.narrow_to_targets(self.MANIFEST, names, ROOT)), whole)
+        for bad in ([], ["no_such_target"], ["mp4_parse", "../x"]):
+            with self.assertRaises(ValueError):
+                fuzz_shard.narrow_to_targets(self.MANIFEST, bad, ROOT)
+
+    def test_a_dependency_table_it_cannot_read_is_refused(self) -> None:
+        manifest = '[dependencies]\n"quoted" = "1"\nplain = "1"\n'
+        with self.assertRaises(ValueError):
+            fuzz_shard.drop_dependencies(manifest, {"plain"})
+        self.assertEqual(fuzz_shard.drop_dependencies(manifest, {"quoted", "plain"}), manifest)
+        with self.assertRaises(ValueError):
+            fuzz_shard.drop_dependencies('[dependencies]\nplain = "1"\n', {"plain", "missing"})
 
 
 class RouteAndRenderTest(unittest.TestCase):

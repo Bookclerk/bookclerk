@@ -10,14 +10,18 @@ is exactly one request, whatever the answer.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import random
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = Path(__file__).resolve().parent / "cflite_artifacts_corpus"
@@ -253,6 +257,66 @@ class InstallTests(unittest.TestCase):
             else:
                 ca.os.environ["GITHUB_API_URL"] = old
         self.assertEqual(calls[0][0], "https://ghe.example/api/v3/repos/Bookclerk/bookclerk/actions/artifacts")
+
+
+class CheckBuildsTests(unittest.TestCase):
+    """Scripts stand in for the built targets."""
+
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.out = Path(self.dir.name)
+
+    def target(self, name: str, body: str) -> Path:
+        """Writes an executable shell script."""
+        path = self.out / name
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def check(self, sanitizer: str = "address") -> tuple[bool, str]:
+        """Runs the check and returns its answer and output."""
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            passed = ca.check_builds(self.out, sanitizer)
+        return passed, printed.getvalue()
+
+    # Prints the runtime's help only when asked, as the sanitizer does.
+    GOOD = f'[ "$ASAN_OPTIONS" = help=1 ] && echo "{ca.ASAN_HELP}:" >&2; [ "$1" = -runs=4 ]'
+
+    def test_working_targets_pass(self) -> None:
+        self.target("one", self.GOOD)
+        self.target("two", self.GOOD)
+        (self.out / "one_seed_corpus.zip").write_bytes(b"")
+        self.target("one.dict", "exit 1")
+        passed, printed = self.check()
+        self.assertTrue(passed)
+        self.assertIn("started 2 fuzz targets, 0 broken", printed)
+
+    def test_broken_targets_fail_and_are_named(self) -> None:
+        self.target("fine", self.GOOD)
+        self.target("crashes", "echo boom >&2; exit 77")
+        self.target("plain", "exit 0")
+        unloadable = self.out / "unloadable"
+        unloadable.write_bytes(b"\x7fELF")
+        unloadable.chmod(0o755)
+        passed, printed = self.check()
+        self.assertFalse(passed)
+        self.assertRegex(printed, r"fuzz target crashes: exit code 77\nboom")
+        self.assertIn("fuzz target plain: built without AddressSanitizer", printed)
+        self.assertIn("fuzz target unloadable: does not start", printed)
+        self.assertNotIn("fuzz target fine", printed)
+        self.assertIn("started 4 fuzz targets, 3 broken", printed)
+
+    def test_hanging_target_fails(self) -> None:
+        self.target("hangs", "exec sleep 30")
+        with mock.patch.object(ca, "START_TIMEOUT_SECONDS", 0.2):
+            passed, printed = self.check()
+        self.assertFalse(passed)
+        self.assertIn("still running", printed)
+
+    def test_no_target_fails(self) -> None:
+        self.assertFalse(self.check()[0])
 
 
 class MainTests(unittest.TestCase):

@@ -16,10 +16,12 @@
 /// Plugin id advertised in describe and `plugin.toml`.
 pub const ID: &str = "sqlite";
 
+#[cfg(feature = "host-helpers")]
+pub mod library;
 pub mod plugin;
 pub mod sqlite;
 mod vfs;
 
 #[cfg(feature = "host-helpers")]
-pub use sqlite::open_memory;
+pub use library::{open_library, open_memory};
 pub use sqlite::{checkpoint_open_databases, drop_unit_files, open, open_memory_unmigrated};

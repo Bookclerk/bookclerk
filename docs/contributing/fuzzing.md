@@ -2825,6 +2825,19 @@ the records come from Bookclerk's own importer.
     out by hand and the signature and target checked character by
     character, accepts the same files and reads the same findings.
 
+### Fuzz target chooser (Python)
+
+- **Affected targets** (`affected` in `scripts/fuzz_affected.py`).
+  `cflite-pr.yml` reads the pull request's changed file names, manifests and
+  lockfile, which its author chose, and decides which targets to build (see
+  [Build time](#build-time)). A wrong answer can only leave a target to the
+  daily batch run, and an unreadable file fails the job.
+  - Test and corpus: `scripts/tests/test_fuzz_affected.py`, over the
+    repository's own manifest, lockfile and targets.
+  - Oracle: for random sets of changed files, no target is left out that
+    links a changed crate according to the crates' own manifests, which the
+    chooser doesn't read (it follows the lockfile).
+
 ### CodeQL language chooser (Python)
 
 - **Changed-path reader** (`parse_paths` and `rust_reason` in
@@ -2844,18 +2857,19 @@ the records come from Bookclerk's own importer.
     workflow or one of the three scripts that choose and reuse, checked with string operations
     rather than glob patterns.
 
-- **Rust result reuse** (`candidate_runs`, `rust_job_succeeded` and
-  `sarif_problem` in `scripts/codeql_reuse.py`). It reads GitHub API
+- **Rust result reuse** (`candidate_runs`, `earlier_commits`,
+  `rust_job_succeeded` and `sarif_problem` in `scripts/codeql_reuse.py`). It reads GitHub API
   responses and SARIF that `main`'s own runs kept, not pull request
   content, so it isn't an untrusted boundary. Its output decides what a
   pull request uploads, though, so it is fuzzed the same way.
   - Test and corpus: `scripts/tests/test_codeql_reuse.py`,
     `scripts/tests/codeql_reuse_corpus/` (files named `runs__<case>`,
-    `jobs__<case>` or `sarif__<case>`), replayed and mutated both as
+    `jobs__<case>`, `commits__<case>` or `sarif__<case>`), replayed and mutated both as
     bytes and as JSON values.
   - Oracle: explicit walks with exact type checks. A run qualifies only
     when its id is an integer and it is a completed run on `main` for the
-    base commit from a push, the schedule or a manual run. A run is
+    wanted commit from a push, the schedule or a manual run. Earlier commits
+    are read only from a listing that starts at the base. A run is
     reused only when it has exactly one successful `Analyze (rust)` job.
     A SARIF file is accepted only when it is version 2.1.0, every run is
     from CodeQL, and every run carries the id `/language:rust`.
@@ -2929,8 +2943,8 @@ the records come from Bookclerk's own importer.
     integer `id` and `run_number`, a string head branch and a timestamp
     `created_at`.
 
-- **Pull request lanes** (`active_runs`, `queue_holds_runners` and `lane_loads` in
-  `scripts/ci_lanes.py`). It reads GitHub API responses about this
+- **Pull request lanes** (`active_runs`, `queue_holds_runners`, `lane_loads` and
+  `slot_loads` in `scripts/ci_lanes.py`). It reads GitHub API responses about this
   repository's active CI runs and their jobs, so it isn't an untrusted
   boundary. Its output decides which lane each pull request job waits in
   and whether lanes are lent (see [Pull request lanes](ci.md#pull-request-lanes)),
@@ -2949,6 +2963,9 @@ the records come from Bookclerk's own importer.
     A job counts toward a lane only when its status is one of those and its
     name ends in `· lane` and a lane number below 54 with no leading
     zero, split off with `rpartition` and checked digit by digit.
+    It counts toward a CodeQL or ClusterFuzzLite slot on the same terms,
+    with a name that ends in `· slot`, the pool, a hyphen and a number
+    below the pool's size.
 
 - **Workspace-only manifest changes** (`workspace_manifest_scope` in
   `scripts/ci_plan/plan.py`). It reads the root `Cargo.lock` and
@@ -5365,7 +5382,7 @@ pull-request workflow's path filter.
 
 | Workflow           | When                                                                             | What                                                                                                                            |
 | ------------------ | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `cflite-pr.yml`    | Pull requests touching `fuzz/`, the fuzzed crates, or the ClusterFuzzLite config | 10 minutes, AddressSanitizer, code-change mode through `.clusterfuzzlite/actions/run-fuzzers`; fails on a new crash             |
+| `cflite-pr.yml`    | Pull requests touching `fuzz/`, the fuzzed crates, or the ClusterFuzzLite config | Builds the targets the change [can reach](#build-time), then 10 minutes, AddressSanitizer, code-change mode through `.clusterfuzzlite/actions/run-fuzzers`; fails on a new crash |
 | `cflite-batch.yml` | Daily, and `workflow_dispatch`                                                   | 20 minutes of batch fuzzing in each of three [shards](#build-disk-use), then [crash triage](#fuzz-crash-triage), corpus pruning and a coverage report |
 
 The batch run's triage is private, and its corpus and coverage report are
@@ -5401,7 +5418,38 @@ instead of fuzzing with the stock lookup. Bump the image as described in
 
 The build config lives in `.clusterfuzzlite/` (`Dockerfile`, `build.sh`,
 `project.yaml`). `build.sh` packages every target `cargo fuzz list`
-reports, or one [shard](#build-disk-use) of them.
+reports, one [shard](#build-disk-use) of them, or the ones a pull request
+[can change](#build-time).
+
+### Build time
+
+A pull request's fuzzing took about two hours, and only 17 minutes of one
+such run were spent fuzzing. The rest was building all 180 targets and then
+checking them. Two things keep it short:
+
+1. **Only targets the change can reach are built.**
+   [`scripts/fuzz_affected.py`](../../scripts/fuzz_affected.py) keeps a
+   target when the pull request touches its source, an oracle it includes,
+   its corpus or its dictionary; a crate it links, directly or through
+   others; a file such a crate embeds; or a dependency whose entry in
+   `fuzz/Cargo.lock` changed. The build's own files, the toolchain and
+   Cargo's configuration keep every target. A target left out would build to
+   the same program as on `main`. Over 103 pull requests the median kept 73
+   of 193. `scripts/fuzz_shard.py` then removes the other targets from the
+   build's copy of `fuzz/Cargo.toml`, with the dependencies only they use
+   (DataFusion serves five). ClusterFuzzLite picks among the kept ones by
+   coverage, as before. When none is left, the job ends without a build.
+2. **Each built target is started once instead of disassembled.**
+   ClusterFuzzLite's "bad build check" runs every target briefly and also
+   disassembles it to count sanitizer calls, which took 50 minutes. The
+   workflow turns it off, and `check_builds` in
+   `scripts/cflite_artifacts.py` starts every target for a few inputs
+   before fuzzing. It fails the job when a target doesn't start, fails,
+   hangs, or lacks AddressSanitizer, whose runtime must answer
+   `ASAN_OPTIONS=help=1`.
+
+A manual run of `cflite-pr.yml` builds every target, and so does the daily
+batch run.
 
 ### Build memory use
 
@@ -5436,8 +5484,8 @@ inside it:
    `scripts/fuzz_shard.py` narrows the build's own copy of `fuzz/Cargo.toml`
    to every third target by name. Corpora are kept per target, so the shards
    never write to the same one, and a target's corpus survives a change of
-   the number of shards. `cflite-pr.yml` builds every target in one job,
-   because its run picks targets by the files a pull request changes.
+   the number of shards. `cflite-pr.yml` isn't split: it builds only the
+   targets a pull request [can change](#build-time), in one job.
 4. The `coverage` job makes one report out of every target, so it is not
    split. Its binaries need no debug info: `llvm-cov` reads the coverage map
    inside them. The base image's wrapper built them with it, incrementally,
