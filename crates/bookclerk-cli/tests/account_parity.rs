@@ -16,7 +16,7 @@ const THIRD_PARTY_KEY: &str = "path:file:///opt/plugins/audible#audible";
 
 async fn open_store(files: &std::path::Path) -> LibraryStore {
     bookclerk_library::configure_master_key(files).expect("load the minted master key");
-    let db = bookclerk_plugin_database_sqlite::open(&files.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&files.join("library.db"))
         .await
         .expect("open library.db");
     LibraryStore::from_connection(db)

@@ -20,7 +20,7 @@ fn stmt(sql: &str, txn_id: Option<String>) -> GuestStatement {
 #[tokio::test]
 async fn guest_rollback_discards_insert() {
     let _lock = SESSION_LOCK.lock().await;
-    let db = bookclerk_plugin_database_sqlite::open_memory()
+    let db = bookclerk_plugin_database_sqlite::open_memory_unchecked()
         .await
         .unwrap();
     set_connection(db).await;
@@ -57,7 +57,7 @@ async fn guest_rollback_discards_insert() {
 #[tokio::test]
 async fn guest_commit_persists_insert() {
     let _lock = SESSION_LOCK.lock().await;
-    let db = bookclerk_plugin_database_sqlite::open_memory()
+    let db = bookclerk_plugin_database_sqlite::open_memory_unchecked()
         .await
         .unwrap();
     set_connection(db).await;
@@ -83,7 +83,7 @@ async fn guest_commit_persists_insert() {
 #[tokio::test]
 async fn guest_nested_savepoint_rollback() {
     let _lock = SESSION_LOCK.lock().await;
-    let db = bookclerk_plugin_database_sqlite::open_memory()
+    let db = bookclerk_plugin_database_sqlite::open_memory_unchecked()
         .await
         .unwrap();
     set_connection(db).await;
@@ -126,7 +126,7 @@ async fn guest_nested_savepoint_rollback() {
 #[tokio::test]
 async fn guest_nested_savepoint_commit() {
     let _lock = SESSION_LOCK.lock().await;
-    let db = bookclerk_plugin_database_sqlite::open_memory()
+    let db = bookclerk_plugin_database_sqlite::open_memory_unchecked()
         .await
         .unwrap();
     set_connection(db).await;

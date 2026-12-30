@@ -1390,7 +1390,7 @@ mod typed_value_matrix {
     };
 
     async fn mem_db() -> sea_orm::DatabaseConnection {
-        bookclerk_plugin_database_sqlite::open_memory()
+        bookclerk_plugin_database_sqlite::open_memory_unchecked()
             .await
             .expect("in-memory sqlite")
     }

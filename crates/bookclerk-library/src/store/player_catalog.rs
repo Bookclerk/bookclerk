@@ -12,9 +12,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use bookclerk_resolve::MediaKind;
 use chrono::{DateTime, Utc};
-use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::{Expr, Query};
 use sea_orm::{
-    ColumnTrait, EntityTrait, PaginatorTrait as _, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
+    ColumnTrait, ConnectionTrait as _, EntityTrait, FromQueryResult as _, PaginatorTrait as _,
+    QueryFilter, QueryOrder, QuerySelect, QueryTrait,
 };
 
 use super::library_index::{facet_key, filtered_rows, FacetValue, WorkFacet, WorkPageQuery};
@@ -222,13 +223,13 @@ impl LibraryStore {
             /// Their representative editions' runtime.
             minutes: i64,
         }
-        /// Aggregate columns of the visible facet query.
-        #[derive(Default, sea_orm::FromQueryResult)]
-        struct Facets {
-            /// Number of distinct authors.
-            authors: i64,
-            /// Number of distinct genres.
-            genres: i64,
+        /// How many distinct keys one facet has over the visible works.
+        #[derive(sea_orm::FromQueryResult)]
+        struct FacetKeys {
+            /// The facet's stored name.
+            facet: String,
+            /// Its distinct keys.
+            keys: i64,
         }
         use library_work_facets::Column as F;
         use library_work_rows::Column as W;
@@ -239,16 +240,12 @@ impl LibraryStore {
             .await
             .map_err(LibraryError::Orm)?
             .unwrap_or_default();
-        let Facets { authors, genres } = library_work_facets::Entity::find()
+        // SQL-v1 has no `COUNT(DISTINCT x)`: the inner query lists each
+        // facet's keys once and the outer one counts them.
+        let keys = library_work_facets::Entity::find()
             .select_only()
-            .column_as(
-                Expr::cust("COUNT(DISTINCT CASE WHEN facet = 'author' THEN key END)"),
-                "authors",
-            )
-            .column_as(
-                Expr::cust("COUNT(DISTINCT CASE WHEN facet = 'genre' THEN key END)"),
-                "genres",
-            )
+            .column(F::Facet)
+            .column(F::Key)
             .filter(
                 F::WorkId.in_subquery(
                     filtered_rows(query)
@@ -258,11 +255,29 @@ impl LibraryStore {
                 ),
             )
             .filter(F::Facet.is_in([WorkFacet::Author.as_str(), WorkFacet::Genre.as_str()]))
-            .into_model::<Facets>()
-            .one(self.db())
+            .group_by(F::Facet)
+            .group_by(F::Key)
+            .into_query();
+        let counts = Query::select()
+            .column("facet")
+            .expr_as(Expr::cust("COUNT(*)"), "keys")
+            .from_subquery(keys, "facet_keys")
+            .group_by_col("facet")
+            .to_owned();
+        let counts: HashMap<String, i64> = self
+            .db()
+            .query_all(&counts)
             .await
             .map_err(LibraryError::Orm)?
-            .unwrap_or_default();
+            .iter()
+            .map(|row| {
+                let row = FacetKeys::from_query_result(row, "")?;
+                Ok((row.facet, row.keys))
+            })
+            .collect::<std::result::Result<_, sea_orm::DbErr>>()
+            .map_err(LibraryError::Orm)?;
+        let keys_of = |facet: WorkFacet| counts.get(facet.as_str()).copied().unwrap_or(0);
+        let (authors, genres) = (keys_of(WorkFacet::Author), keys_of(WorkFacet::Genre));
         Ok(PlayerCatalogTotals {
             items: u64::try_from(items).unwrap_or(0),
             minutes: u64::try_from(minutes).unwrap_or(0),

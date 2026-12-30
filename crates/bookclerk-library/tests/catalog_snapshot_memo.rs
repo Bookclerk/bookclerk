@@ -138,7 +138,7 @@ async fn the_snapshot_key_changes_with_the_schema_and_the_ledger() {
 
 #[tokio::test]
 async fn an_in_memory_database_is_never_remembered() {
-    let db = bookclerk_plugin_database_sqlite::open_memory()
+    let db = bookclerk_plugin_database_sqlite::open_memory_unchecked()
         .await
         .unwrap();
     assert_eq!(bookclerk_db_exec::sqlite_snapshot_key(&db).await, None);
@@ -176,7 +176,7 @@ async fn a_read_view_loads_the_snapshot_it_keys() {
 
 #[tokio::test]
 async fn a_read_view_without_a_key_still_loads() {
-    let db = bookclerk_plugin_database_sqlite::open_memory()
+    let db = bookclerk_plugin_database_sqlite::open_memory_unchecked()
         .await
         .unwrap();
     let (_, physical) = bookclerk_db_exec::load_in_read_view(&db, false, None)
