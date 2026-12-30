@@ -190,7 +190,7 @@ mod personal_oracle;
 
 /// Replays every seed of `fuzz/corpus/audible_personal/` through the
 /// personal-state oracle; the seeds include positions, paged finished
-/// marks, reviews and non-JSON bodies.
+/// marks, reviews, wishlist cursors and non-JSON bodies.
 #[test]
 fn audible_personal_corpus_keeps_every_invariant() {
     let files = corpus_files("audible_personal");

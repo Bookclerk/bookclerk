@@ -71,6 +71,8 @@ def oracle_needs_rust(raw: bytes) -> bool:
         base = path[path.rfind("/") + 1 :]
         if base in ORACLE_NAMES or base.endswith(ORACLE_SUFFIXES):
             return True
+        if path.startswith("packages/plugin-sdk/embed/") and path.endswith(".js"):
+            return True
         if path.startswith(".cargo/") or "/.cargo/" in path or path in ORACLE_EXACT:
             return True
     return False
@@ -122,8 +124,9 @@ class CorpusTests(unittest.TestCase):
                 named += 1
                 with self.subTest(script=script, path=rel):
                     self.assertTrue(cl.is_rust_input(rel))
-        # The plugin ABI's Cap'n Proto schemas and audible-rs's protobuf.
-        self.assertGreaterEqual(named, 3)
+        # The plugin ABI's Cap'n Proto schemas, audible-rs's protobuf and the
+        # SDK bundle.
+        self.assertGreaterEqual(named, 4)
 
     def test_matrix_is_build_mode_none_for_every_language(self) -> None:
         doc = json.loads(cl.matrix_json(cl.choose("pull_request", ["docs/a.md"])))
@@ -292,7 +295,7 @@ class RepoScanTests(unittest.TestCase):
         for path in (
             "crates/bookclerk-plugins/platform/database-sqlite/plugin.toml",
             "assets/brand/svg/bookclerk-logo.svg",
-            "packages/plugin-sdk/embed/bookclerk_plugin.min.js",
+            "crates/bookclerk-plugin-sdk/embed/bookclerk_plugin.js",
         ):
             with self.subTest(path=path):
                 self.assertFalse(self.reuses(path))
@@ -468,7 +471,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(keep["with"]["name"], reuse.ARTIFACT)
         self.assertEqual(keep["with"]["if-no-files-found"], "error")
         self.assertEqual(keep["with"]["path"], "${{ runner.temp }}/sarif/*.sarif")
-        self.assertEqual(self.wf["jobs"]["analyze"]["name"].replace("${{ matrix.language }}", "rust"), reuse.RUST_JOB)
+        # The slot label after the language is empty outside pull requests.
+        name = self.wf["jobs"]["analyze"]["name"]
+        name = name.replace("${{ matrix.language }}", "rust").split("${{", 1)[0]
+        self.assertEqual(name, reuse.RUST_JOB)
         self.assertEqual(WORKFLOW.name, reuse.WORKFLOW_FILE)
 
     def test_actions_are_pinned_and_permissions_are_narrow(self) -> None:

@@ -1,0 +1,1 @@
+p<form name="signIn" action="/ap/signin"><input type="hidden" name="appAction" value="SIGNIN_PWD_COLLECT"/><input type="hidden" name="subPageType" value="SignInClaimCollect"/><input name="email"/><input type="password" name="password"/></form>

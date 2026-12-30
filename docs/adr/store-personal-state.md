@@ -17,7 +17,10 @@
   sign-in (decision 7), and a store's want-to-read list and the
   patron's wishlist are kept the same (decision 13). Also amended
   2026-12-22: a patron's change is carried by an event and a job
-  (decision 7).
+  (decision 7). Amended 2026-12-27: the Audible plugin keeps its wishlist
+  as a want-to-read list, so a store matched by product ids may take
+  wishes too; an account's first wishlist sync runs before its first
+  scan, and a sync of the whole account works in parts (decision 13).
 - **Date:** 2026-12-16
 - **Related:** [State that follows the person](person-state.md),
   [Library catalog network](library-catalog-network.md),
@@ -278,8 +281,11 @@ Constraints:
       is newer than the removal and stays.
     - *To the store.* There is no method of its own: the host reads and
       writes the title's `readingStatus` through `readPersonalState` and
-      `writePersonalState`, so only a store matched by identifiers that
-      reads and writes it takes wishes. A new wish is put on *want to read*
+      `writePersonalState`, so a store that lists
+      wanted titles and reads and writes it takes wishes. Wished titles are
+      asked for by their identifiers (`ReadPersonalStateParams.titles`),
+      also on a store matched by product ids such as Audible: a wished
+      title is in no account's library, so it has no product id. A new wish is put on *want to read*
       when the title is on no shelf; a title on another shelf stays there. A
       cancelled wish takes the title off only while it is still on *want to
       read*. A wish cancelled before its title is sent is not sent, and one
@@ -297,6 +303,10 @@ Constraints:
     - Making or removing a wish syncs that title about a minute later, as
       other edits do; the store's own changes arrive with the sync of the
       whole account.
+    - An account that has never synced reads the list before its first scan,
+      so the wishes are there while a large library still arrives. The sync
+      of a whole account then reads and writes 50 titles at a time and keeps
+      each part, so a run cut short has kept what it read.
     - A wish that folds into another one hands its row over, so the fold is
       not mistaken for a cancel.
 

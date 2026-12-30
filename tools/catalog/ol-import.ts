@@ -26,6 +26,16 @@
 // those files are cached as immutable by path, so a generation's files are
 // written once.
 //
+// An import of changes (ImportParams.changes) runs the same phases over the
+// records that changed since the base's dump, and over the dumps of deleted
+// and merged records, and publishes them beside the base (changes.ts) in
+// place of the changes before it.
+//
+// A replaced generation is listed in the manifest and its files are
+// deleted by the first import that ends RETIRE_SECONDS later: until then a
+// reader with an older manifest, or a person undoing an import, still
+// finds them.
+//
 // Steps are plain functions over a Store and a Source, so tests drive them
 // in memory; import-workflow.ts runs them as a Workflow.
 
@@ -37,7 +47,12 @@ import {
   type Checkpoint,
 } from "./inflate.ts";
 import { indexKey, INDEX_SHARDS, levelOf, rowCode } from "./identifiers.ts";
-import { openLibraryEditionId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
+import {
+  openLibraryEditionId,
+  openLibraryPersonId,
+  openLibraryWorkId,
+  type CatalogId,
+} from "./ids.ts";
 import {
   buildRun,
   PARTITIONS,
@@ -62,7 +77,7 @@ import {
 import type { NameFile } from "./name-files.ts";
 import { buildNameRun, RUN_SETS, type NameEntry, type NameSet, type RunSet } from "./name-runs.ts";
 import { NAME_KINDS, nameForms, nameKeys, type NameKind } from "./names.ts";
-import { parseDumpLine, type SkipReason } from "./ol-dump.ts";
+import { isDay, changedSince, parseDumpLine, type SkipReason } from "./ol-dump.ts";
 import {
   descriptionJson,
   editionData,
@@ -76,7 +91,16 @@ import {
   workSameKey,
 } from "./records.ts";
 import { writeIndexFile, type IndexRow } from "./parquet-index.ts";
-import { indexPath, MANIFEST_KEY } from "./storage.ts";
+import {
+  generations,
+  indexPath,
+  MANIFEST_KEY,
+  MAX_RETIRED,
+  parseManifest,
+  type GenerationFiles,
+  type Manifest,
+  type RetiredGeneration,
+} from "./storage.ts";
 
 /** Compressed bytes a decoding step fetches. */
 export const INPUT_FETCH = 8 * 1024 * 1024;
@@ -116,6 +140,15 @@ export const CLEANUP_BATCH = 1000;
 
 /** Scratch objects each decoding step writes: its run, a run per set and its state. */
 const DECODE_OBJECTS = 2 + RUN_SETS.length;
+
+/** Seconds a replaced generation's files are kept. */
+export const RETIRE_SECONDS = 14 * 86_400;
+
+/**
+ * Steps the step count allows for deleting replaced generations: a full
+ * one has under 9,000 files, and an import finds one or two of them due.
+ */
+export const RETIRE_STEPS = 64;
 
 /** Look-alike record runs the step count allows for (stepsNeeded). */
 export const LOOKALIKE_RUNS = 1024;
@@ -221,7 +254,7 @@ export function stepsNeeded(counts: StepCounts): number {
     2 * extraGroups;
   // The last cleanup step finds nothing left and ends the loop.
   const cleanup = Math.ceil(objects / CLEANUP_BATCH) + 1;
-  return 1 + counts.decode + counts.indexGroups + PARTITIONS + names + 1 + cleanup;
+  return 1 + counts.decode + counts.indexGroups + PARTITIONS + names + 1 + cleanup + RETIRE_STEPS;
 }
 
 /**
@@ -277,6 +310,12 @@ export interface Store {
    *   written (the writer retrying); false when other bytes are held.
    */
   putIfAbsent(key: string, bytes: Uint8Array): Promise<boolean>;
+  /**
+   * Takes or renews a lease, atomically; 0 seconds gives it up.
+   *
+   * @returns False when another holder's lease has not ended.
+   */
+  lease(key: string, holder: string, seconds: number): Promise<boolean>;
   /** Lists up to 1,000 keys under a prefix, from a cursor. */
   list(prefix: string, cursor?: string): Promise<{ keys: string[]; cursor?: string }>;
   /** Deletes up to 1,000 objects. */
@@ -291,6 +330,15 @@ export interface Store {
  * @returns The bytes.
  */
 export type Source = (offset: number, length: number) => Promise<Uint8Array>;
+
+/** The lease an import holds while it reads and rewrites the manifest. */
+const MANIFEST_LEASE = "leases/manifest";
+
+/**
+ * How long that lease lasts, in seconds: as long as a step may run, and less
+ * than a step's retries wait, so a run that died does not fail the next.
+ */
+const MANIFEST_LEASE_SECONDS = 600;
 
 /** What an import is asked to do. */
 export interface ImportParams {
@@ -313,6 +361,23 @@ export interface ImportParams {
    * only lists its editions.
    */
   readonly worksUrl?: string;
+  /**
+   * Imports only what changed since the base. The authors and works dumps
+   * and both dumps below are then required.
+   */
+  readonly changes?: ChangesParams;
+  /** HTTPS URL of the dump of deleted records of the same date; only with `changes`. */
+  readonly deletesUrl?: string;
+  /** HTTPS URL of the dump of merged records of the same date; only with `changes`. */
+  readonly redirectsUrl?: string;
+}
+
+/** What an import of changes is relative to. */
+export interface ChangesParams {
+  /** The base generation, which must be live when the import starts and when it ends. */
+  readonly base: string;
+  /** First UTC day whose changes are read, `YYYY-MM-DD`: the base's dump date or before. */
+  readonly since: string;
 }
 
 /** Hosts the dump may be fetched from: Open Library and its archive.org mirror. */
@@ -326,18 +391,56 @@ const DUMP_HOSTS = /^(?:openlibrary\.org|archive\.org|[a-z0-9-]+\.us\.archive\.o
  */
 export function parseImportParams(value: unknown): ImportParams | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { generation, url, authorsUrl, worksUrl } = value as Record<string, unknown>;
+  const { generation, url, authorsUrl, worksUrl, changes, deletesUrl, redirectsUrl } =
+    value as Record<string, unknown>;
   if (typeof generation !== "string" || !/^[a-z0-9-]{1,40}$/.test(generation)) return undefined;
   if (!dumpUrl(url)) return undefined;
   if (authorsUrl !== undefined && (!dumpUrl(authorsUrl) || authorsUrl === url)) return undefined;
   if (worksUrl !== undefined && (!dumpUrl(worksUrl) || worksUrl === url || worksUrl === authorsUrl))
     return undefined;
-  return {
+  const full = {
     generation,
     url,
     ...(authorsUrl === undefined ? {} : { authorsUrl }),
     ...(worksUrl === undefined ? {} : { worksUrl }),
   };
+  if (changes === undefined)
+    return deletesUrl === undefined && redirectsUrl === undefined ? full : undefined;
+  const over = parseChanges(changes);
+  if (over === undefined || over.base === generation) return undefined;
+  if (!dumpUrl(deletesUrl) || !dumpUrl(redirectsUrl)) return undefined;
+  const urls = [url, authorsUrl, worksUrl, deletesUrl, redirectsUrl];
+  if (urls.includes(undefined) || new Set(urls).size !== urls.length) return undefined;
+  return { ...full, changes: over, deletesUrl, redirectsUrl };
+}
+
+/**
+ * Validates what an import of changes is relative to. The base's name must
+ * hold its dump's day, which `since` may not be after.
+ *
+ * @param value - Untrusted value.
+ * @returns The base and the day, or undefined when malformed.
+ */
+function parseChanges(value: unknown): ChangesParams | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { base, since } = value as Record<string, unknown>;
+  if (typeof base !== "string" || !/^[a-z0-9-]{1,40}$/.test(base)) return undefined;
+  if (typeof since !== "string" || !isDay(since)) return undefined;
+  // A later day would leave out what changed between the base and it.
+  const built = generationDay(base);
+  if (built === undefined || since > built) return undefined;
+  return { base, since };
+}
+
+/**
+ * The day of the dump a generation was built from.
+ *
+ * @param generation - Its name, such as `ol-2026-11-30` or `ol-2026-11-30-b`.
+ * @returns The day, or undefined when the name holds none.
+ */
+export function generationDay(generation: string): string | undefined {
+  const day = /^ol-(\d{4}-\d{2}-\d{2})(?:-|$)/.exec(generation)?.[1];
+  return day !== undefined && isDay(day) ? day : undefined;
 }
 
 /**
@@ -373,6 +476,8 @@ export interface DecodeResult {
   readonly people: number;
   /** Works read in this step. */
   readonly works: number;
+  /** Deleted and merged records read in this step; an import of changes only. */
+  readonly removed: number;
   /** Index rows written in this step. */
   readonly rows: number;
   /** Partition offsets of this step's run (index-runs.ts). */
@@ -505,7 +610,7 @@ export const MAX_SERIES = 8;
 /** What one dump line gave the index, the autocomplete files and the records. */
 interface LineRows {
   /** What the line was. */
-  readonly kind: "edition" | "person" | "work";
+  readonly kind: "edition" | "person" | "work" | "removed";
   /** Its index rows. */
   readonly rows: IndexRow[];
   /** Its entries for the set sorted by name. */
@@ -573,6 +678,17 @@ function pushDescription(
 }
 
 /**
+ * The catalog id of any Open Library record.
+ *
+ * @param olid - Its Open Library id, which parseDumpLine checked.
+ * @returns The id.
+ */
+function openLibraryId(olid: string): Promise<CatalogId> {
+  if (olid.endsWith("M")) return openLibraryEditionId(olid);
+  return olid.endsWith("W") ? openLibraryWorkId(olid) : openLibraryPersonId(olid);
+}
+
+/**
  * Index rows of one dump line.
  *
  * - An edition gets one row per identifier, pointing at itself (or at its
@@ -587,6 +703,8 @@ function pushDescription(
  * - Every edition, work and author also gets its record entry, a work or
  *   edition with a description a description entry, and an edition that
  *   names a work a link entry under the work (records.ts).
+ * - A deleted or merged record gets an entry saying so, which only an
+ *   import of changes keeps.
  *
  * @param line - The line.
  * @param skipped - Skip counts to add to.
@@ -629,8 +747,12 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
     case "edition":
       break;
     case "redirect":
-    case "delete":
-      return undefined;
+    case "delete": {
+      const out = emptyRows("removed");
+      const { bytes: cid } = await openLibraryId(record.olid);
+      out.records.push({ key: recordKey(cid), name: "{}", kind: RECORD_KINDS.removed, cid });
+      return out;
+    }
   }
   const out = emptyRows("edition");
   const edition = await openLibraryEditionId(record.olid);
@@ -716,6 +838,8 @@ async function firstState(source: Source): Promise<DecodeState> {
  * @param limits - Step sizes; DEFAULT_LIMITS unless a test needs others.
  * @param first - The step that starts this dump: it decodes from the gzip
  *   header, and later steps from the state the step before saved.
+ * @param since - Reads only records changed on or after this day, and
+ *   deleted and merged ones too; every record when left out.
  * @returns What the step wrote.
  * @throws InflateError when the dump is not valid gzip, and Error when a
  *   DEFLATE block does not fit in one fetch or the previous state is missing.
@@ -727,6 +851,7 @@ export async function decodeStep(
   step: number,
   limits: DecodeLimits = DEFAULT_LIMITS,
   first = 0,
+  since?: string,
 ): Promise<DecodeResult> {
   let state: DecodeState;
   if (step === first) {
@@ -791,13 +916,17 @@ export async function decodeStep(
   let editions = 0;
   let people = 0;
   let works = 0;
+  let removed = 0;
   while (start < end) {
     const newline = bytes.indexOf(0x0a, start);
     const stop = newline < 0 || newline >= end ? end : newline;
     if (stop > start) {
-      const found = await lineRows(decoder.decode(bytes.subarray(start, stop)), skipped);
-      if (found !== undefined) {
+      const line = decoder.decode(bytes.subarray(start, stop));
+      const read = since === undefined || changedSince(line, since);
+      const found = read ? await lineRows(line, skipped) : undefined;
+      if (found !== undefined && (since !== undefined || found.kind !== "removed")) {
         if (found.kind === "edition") editions++;
+        else if (found.kind === "removed") removed++;
         else if (found.kind === "person") people++;
         else works++;
         for (const row of found.rows) rows.push(row);
@@ -823,6 +952,7 @@ export async function decodeStep(
     editions,
     people,
     works,
+    removed,
     rows: run.bytes.length / ROW_BYTES,
     nameSizes,
     offsets: run.offsets,
@@ -841,6 +971,22 @@ export function claimPath(generation: string): string {
 }
 
 /**
+ * The live manifest as the import reads it.
+ *
+ * @param store - The bucket.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function liveFiles(store: Store): Promise<Manifest | undefined> {
+  const bytes = await store.get(MANIFEST_KEY);
+  if (bytes === undefined) return undefined;
+  try {
+    return parseManifest(JSON.parse(new TextDecoder().decode(bytes)));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Refuses a generation whose files may already be served (the live one,
  * or one with index files), then claims it for one import. The claim is
  * written only if absent, so of two imports started with the same name
@@ -849,28 +995,24 @@ export function claimPath(generation: string): string {
  * @param store - The bucket.
  * @param generation - The generation to build.
  * @param owner - Who is importing: the Workflow instance id.
- * @throws Error when another import holds the claim, or the generation is
- *   live or has index files.
+ * @param base - The generation an import of changes is relative to.
+ * @throws Error when another import holds the claim, the generation is
+ *   live or has index files, or the base is not live.
  */
 export async function checkGenerationStep(
   store: Store,
   generation: string,
   owner: string,
+  base?: string,
 ): Promise<void> {
   // Checked on every attempt, the owner's retries included: the step's
   // result is kept once it succeeds, so it never runs after this import
   // has written index files of its own.
-  const manifest = await store.get(MANIFEST_KEY);
-  if (manifest !== undefined) {
-    let live: unknown;
-    try {
-      live = (JSON.parse(new TextDecoder().decode(manifest)) as { generation?: unknown })
-        .generation;
-    } catch {
-      live = undefined;
-    }
-    if (live === generation) throw new Error(`generation ${generation} is live; pick a new name`);
-  }
+  const live = await liveFiles(store);
+  if (live?.generation === generation || live?.changes?.generation === generation)
+    throw new Error(`generation ${generation} is live; pick a new name`);
+  if (base !== undefined && live?.generation !== base)
+    throw new Error(`the changes are relative to ${base}, which is not live`);
   if ((await store.list(`index/${generation}/`)).keys.length > 0)
     throw new Error(`generation ${generation} already has index files; pick a new name`);
   const claim = new TextEncoder().encode(JSON.stringify({ owner }));
@@ -979,14 +1121,23 @@ export async function partitionStep(
 }
 
 /**
- * Publishes a generation: writes the manifest naming it.
+ * Publishes a generation: writes the manifest naming it, and lists the
+ * generation it replaces as retired. A full import replaces the base and
+ * its changes; an import of changes replaces only the changes before it.
+ * A retry finds its own generation live and writes the same again.
  *
  * @param store - The bucket.
  * @param generation - The generation built.
  * @param partitionSizes - Each partition step's shard sizes, by partition.
  * @param names - Each autocomplete set's files, in key order.
  * @param records - The record files, in key order.
+ * @param base - The generation the changes are relative to; a full import
+ *   when left out.
+ * @param now - The time, in seconds since the epoch.
  * @throws RangeError when there is not one size per shard.
+ * @throws Error when the base is no longer live, what is live comes from a
+ *   later dump, the generation was replaced already, or another run is
+ *   changing the manifest.
  */
 export async function publishStep(
   store: Store,
@@ -994,12 +1145,158 @@ export async function publishStep(
   partitionSizes: readonly number[][],
   names: Readonly<Record<NameSet, readonly NameFile[]>> = { names: [], sounds: [] },
   records: readonly NameFile[] = [],
+  base?: string,
+  now: number = Math.floor(Date.now() / 1000),
 ): Promise<void> {
   const indexSizes = partitionSizes.flat();
   if (partitionSizes.length !== PARTITIONS || indexSizes.length !== INDEX_SHARDS)
     throw new RangeError("one size per index shard is needed");
-  const manifest = { version: 1, generation, indexSizes, names, records };
-  await store.put(MANIFEST_KEY, new TextEncoder().encode(JSON.stringify(manifest)));
+  const files: GenerationFiles = { generation, indexSizes, names, records };
+  await withManifest(store, () => publishFiles(store, files, base, now));
+}
+
+/**
+ * Makes a generation live. The caller holds the manifest's lease.
+ *
+ * @param store - The bucket.
+ * @param files - The generation built.
+ * @param base - The generation the changes are relative to; undefined for a
+ *   full import.
+ * @param now - The time, in seconds since the epoch.
+ * @throws Error when the base is no longer live, what is live comes from a
+ *   later dump, or the generation was replaced already.
+ */
+async function publishFiles(
+  store: Store,
+  files: GenerationFiles,
+  base: string | undefined,
+  now: number,
+): Promise<void> {
+  const { generation } = files;
+  const live = await liveFiles(store);
+  const newest = live?.changes?.generation ?? live?.generation;
+  // Two imports can overlap, and a delayed one must not take the catalog back.
+  if (newest !== undefined && (generationDay(newest) ?? "") > (generationDay(generation) ?? "~"))
+    throw new Error(`${newest} is live, from a later dump than ${generation}`);
+  // A step retried after another import replaced what it published.
+  if (live?.retired?.some((old) => old.generation === generation))
+    throw new Error(`${generation} was replaced already`);
+  let next: Manifest = files;
+  const replaced: string[] = [];
+  if (base !== undefined) {
+    if (live?.generation !== base)
+      throw new Error(`the changes are relative to ${base}, which is not live any more`);
+    const { changes, ...kept } = live;
+    next = { ...kept, changes: files };
+    if (changes !== undefined) replaced.push(changes.generation);
+  } else if (live !== undefined) {
+    replaced.push(live.generation);
+    if (live.changes !== undefined) replaced.push(live.changes.generation);
+  }
+  const known = live?.retired ?? [];
+  // A retry of this step finds what its first run listed.
+  for (const name of earlierAttempts(generation))
+    if (!known.some((old) => old.generation === name)) replaced.push(name);
+  // An earlier name can be live all the same: the base an import is relative to.
+  const inUse = new Set(generations(next).map((files) => files.generation));
+  const retired = [
+    ...known,
+    ...replaced.filter((name) => !inUse.has(name)).map((name) => ({ generation: name, at: now })),
+  ];
+  await writeManifest(store, next, retired);
+}
+
+/**
+ * Reads and rewrites the manifest with no other import doing so in between,
+ * so none writes back a manifest that another has replaced.
+ *
+ * @param store - The bucket.
+ * @param change - Reads the manifest and writes it.
+ * @throws Error when another run holds the lease; the step is retried.
+ */
+async function withManifest(store: Store, change: () => Promise<void>): Promise<void> {
+  const holder = crypto.randomUUID();
+  if (!(await store.lease(MANIFEST_LEASE, holder, MANIFEST_LEASE_SECONDS)))
+    throw new Error("another import is changing the manifest");
+  try {
+    await change();
+  } finally {
+    // A lease that could not be given up ends by itself.
+    await store.lease(MANIFEST_LEASE, holder, 0).catch(() => false);
+  }
+}
+
+/**
+ * Writes the manifest. The caller holds its lease (withManifest).
+ *
+ * @param store - The bucket.
+ * @param manifest - What it says is live; its own retired list is not used.
+ * @param retired - The replaced generations whose files are left.
+ * @throws RangeError when more than MAX_RETIRED generations are listed.
+ * @throws Error when a live generation is listed, which readers would refuse.
+ */
+async function writeManifest(
+  store: Store,
+  manifest: Manifest,
+  retired: readonly RetiredGeneration[],
+): Promise<void> {
+  const inUse = generations(manifest).map((files) => files.generation);
+  if (retired.some((old) => inUse.includes(old.generation)))
+    throw new Error("a live generation is listed as replaced");
+  if (retired.length > MAX_RETIRED) throw new RangeError("too many replaced generations are left");
+  const { retired: _, ...live } = manifest;
+  const text = JSON.stringify({ version: 1, ...live, ...(retired.length > 0 ? { retired } : {}) });
+  await store.put(MANIFEST_KEY, new TextEncoder().encode(text));
+}
+
+/**
+ * The names of a generation's attempts before it, which failed: their files
+ * are in no manifest, so the attempt that succeeds retires them.
+ *
+ * @param generation - The generation; a later attempt ends in `-try` and
+ *   its number (ol-schedule.ts).
+ * @returns The names; none for a first attempt.
+ */
+export function earlierAttempts(generation: string): string[] {
+  const match = /^(.+)-try([2-9])$/.exec(generation);
+  if (match === null) return [];
+  const [, first = "", last] = match;
+  return Array.from({ length: Number(last) - 1 }, (_, i) =>
+    i === 0 ? first : `${first}-try${i + 1}`,
+  );
+}
+
+/**
+ * Deletes up to CLEANUP_BATCH files of the generations replaced at least
+ * RETIRE_SECONDS ago, and takes them off the manifest's list once none is
+ * left. Only generations the manifest lists as replaced are touched, and
+ * parseManifest refuses a list that names a live one.
+ *
+ * @param store - The bucket.
+ * @param now - The time, in seconds since the epoch.
+ * @returns True when nothing is left to delete.
+ * @throws Error when another run is changing the manifest.
+ */
+export async function retireStep(
+  store: Store,
+  now: number = Math.floor(Date.now() / 1000),
+): Promise<boolean> {
+  const live = await liveFiles(store);
+  const due = (live?.retired ?? []).filter(({ at }) => at + RETIRE_SECONDS <= now);
+  if (live === undefined || due.length === 0) return true;
+  for (const { generation } of due)
+    for (const set of ["index", "names", "records", "import"])
+      if (await deleteSome(store, `${set}/${generation}/`)) return false;
+  // Deleting took a while, so what is live is read again under the lease.
+  await withManifest(store, async () => {
+    const current = await liveFiles(store);
+    if (current === undefined) return;
+    const left = (current.retired ?? []).filter(
+      (old) => !due.some(({ generation, at }) => old.generation === generation && old.at === at),
+    );
+    await writeManifest(store, current, left);
+  });
+  return true;
 }
 
 /**
@@ -1012,7 +1309,17 @@ export async function publishStep(
  * @returns True when nothing was left to delete.
  */
 export async function cleanupStep(store: Store, generation: string): Promise<boolean> {
-  const prefix = `import/${generation}/`;
+  return !(await deleteSome(store, `import/${generation}/`));
+}
+
+/**
+ * Deletes CLEANUP_BATCH objects under a prefix, or all that are left.
+ *
+ * @param store - The bucket.
+ * @param prefix - The prefix.
+ * @returns True when it deleted any.
+ */
+async function deleteSome(store: Store, prefix: string): Promise<boolean> {
   const keys: string[] = [];
   let cursor: string | undefined;
   do {
@@ -1021,7 +1328,7 @@ export async function cleanupStep(store: Store, generation: string): Promise<boo
     cursor = page.cursor;
   } while (cursor !== undefined && keys.length < CLEANUP_BATCH);
   if (keys.length > 0) await store.delete(keys);
-  return keys.length === 0;
+  return keys.length > 0;
 }
 
 /** The part of a Workflow step runner the import uses. */
@@ -1042,6 +1349,8 @@ export interface ImportSummary {
   readonly people: number;
   /** Works read. */
   readonly works: number;
+  /** Deleted and merged records read; 0 for a full import. */
+  readonly removed: number;
   /** Index rows written. */
   readonly rows: number;
   /** Lines skipped, by reason. */
@@ -1062,6 +1371,8 @@ export interface ImportSummary {
  *   the import has no authorsUrl.
  * @param works - The works dump, decoded after the authors; none when the
  *   import has no worksUrl.
+ * @param removals - The dumps of deleted and of merged records, decoded
+ *   last; used by an import of changes only.
  * @returns A summary.
  * @throws Error as soon as the dumps would need more than MAX_STEPS steps.
  */
@@ -1074,14 +1385,18 @@ export async function runImport(
   owner = "import",
   authors?: Source,
   works?: Source,
+  removals: readonly Source[] = [],
 ): Promise<ImportSummary> {
-  const { generation } = params;
-  await step.do("check generation", () => checkGenerationStep(store, generation, owner));
+  const { generation, changes } = params;
+  await step.do("check generation", () =>
+    checkGenerationStep(store, generation, owner, changes?.base),
+  );
   const runs: number[][] = [];
   const nameSizes: number[][] = [];
   let editions = 0;
   let people = 0;
   let workCount = 0;
+  let removed = 0;
   let rows = 0;
   const skipped: SkipCounts = {};
   // Merge groups are counted as runs arrive, so an import too large for
@@ -1093,11 +1408,12 @@ export async function runImport(
   const dumps: [string, Source][] = [["decode", source]];
   if (authors !== undefined) dumps.push(["decode authors", authors]);
   if (works !== undefined) dumps.push(["decode works", works]);
+  for (const [n, dump] of removals.entries()) dumps.push([`decode removals ${n}`, dump]);
   for (const [label, dump] of dumps) {
     const first = runs.length;
     for (let n = first; ; n++) {
       const result = await step.do(`${label} ${n}`, () =>
-        decodeStep(store, dump, generation, n, limits, first),
+        decodeStep(store, dump, generation, n, limits, first, changes?.since),
       );
       runs.push(result.offsets);
       nameSizes.push(result.nameSizes);
@@ -1113,6 +1429,7 @@ export async function runImport(
       editions += result.editions;
       people += result.people;
       workCount += result.works;
+      removed += result.removed;
       rows += result.rows;
       for (const [reason, count] of Object.entries(result.skipped) as [keyof SkipCounts, number][])
         skipped[reason] = (skipped[reason] ?? 0) + count;
@@ -1176,10 +1493,23 @@ export async function runImport(
       sizes,
       { names: names.names ?? [], sounds: names.sounds ?? [] },
       names.records ?? [],
+      changes?.base,
     ),
   );
   for (let n = 0; ; n++) {
     if (await step.do(`cleanup ${n}`, () => cleanupStep(store, generation))) break;
   }
-  return { generation, steps: runs.length, editions, people, works: workCount, rows, skipped };
+  for (let n = 0; n < RETIRE_STEPS; n++) {
+    if (await step.do(`retire ${n}`, () => retireStep(store))) break;
+  }
+  return {
+    generation,
+    steps: runs.length,
+    editions,
+    people,
+    works: workCount,
+    removed,
+    rows,
+    skipped,
+  };
 }

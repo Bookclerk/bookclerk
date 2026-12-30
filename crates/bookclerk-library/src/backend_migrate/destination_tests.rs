@@ -114,8 +114,9 @@ async fn destination(
 ) -> (LibraryStore, Arc<Mutex<Vec<Attempt>>>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.sqlite");
-    let db = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
-    crate::apply_host_schema(&db).await.unwrap();
+    let db = bookclerk_plugin_database_sqlite::open_library(&path)
+        .await
+        .unwrap();
     drop(db);
     let inserts = Arc::new(Mutex::new(Vec::new()));
     let caps = profile.capabilities();
@@ -139,10 +140,9 @@ async fn destination(
 /// description so the source can return each cell, even when that row's
 /// combined values exceed the destination's statement payload limit.
 async fn source(payload_sizes: &[usize]) -> LibraryStore {
-    let db = bookclerk_plugin_database_sqlite::open_memory_unmigrated()
+    let db = bookclerk_plugin_database_sqlite::open_memory()
         .await
         .unwrap();
-    crate::apply_host_schema(&db).await.unwrap();
     let store = LibraryStore::from_connection(db);
     for (i, &size) in payload_sizes.iter().enumerate() {
         let id = format!("w{i:04}");

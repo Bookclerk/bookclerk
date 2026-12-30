@@ -1,0 +1,2 @@
+1.0.0
+{"crates":[{"name":"bookclerk-plugin-source-example","max_version":"1.2.0","downloads":5,"repository":"https://x.example"},{"name":"serde"},{"name":"bookclerk-plugin-nonsense"}]}

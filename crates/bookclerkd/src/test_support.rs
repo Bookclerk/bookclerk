@@ -68,9 +68,6 @@ pub(crate) async fn enrolled() -> (
     let db = bookclerk_plugin_database_sqlite::open_memory()
         .await
         .expect("sqlite");
-    bookclerk_library::apply_host_schema(&db)
-        .await
-        .expect("schema");
     let store = bookclerk_library::LibraryStore::from_connection(db);
     let files = tempfile::tempdir().expect("files");
     let mut config = bookclerk_config::Config::default();

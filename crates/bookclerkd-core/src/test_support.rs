@@ -33,6 +33,7 @@ pub fn control_plane_test_state(store: LibraryStore, config: bookclerk_config::C
         work_lock: Mutex::new(()),
         discover_gate: Arc::new(Semaphore::new(1)),
         work_vectors: Arc::default(),
+        taste_jobs: Default::default(),
         integrations: Arc::new(RwLock::new(
             bookclerk_integrations::IntegrationRegistry::new(),
         )),
@@ -81,10 +82,9 @@ pub async fn test_state_with(
 ) -> (Arc<crate::api::AppState>, bookclerk_library::LibraryStore) {
     let files_path = files.path();
     std::fs::write(files_path.join("config.toml"), config_toml).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&files_path.join("library.db"))
         .await
         .unwrap();
-    bookclerk_library::apply_host_schema(&db).await.unwrap();
     let store = bookclerk_library::LibraryStore::from_connection(db);
     bootstrap_control_plane(
         &store,

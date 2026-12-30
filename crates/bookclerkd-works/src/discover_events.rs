@@ -27,7 +27,7 @@ use tracing::{debug, warn};
 
 use crate::api::AppState;
 use crate::discover_jobs::{enqueue_discover_candidates, enqueue_discover_feed};
-use crate::jobs::starts_too_soon;
+use crate::jobs::{starts_too_soon, AdmitJob};
 use crate::request_queue_job::{enqueue_request_queue_rank, request_queue_ranked_since};
 
 /// Catalog id of Discover's consumer. The `host:` scheme is not a plugin
@@ -348,12 +348,16 @@ async fn queue_for(
     let with_feeds = library.list_discover_feed_subjects().await?;
     let plan = plan_refresh(taste, owner.clone(), with_feeds);
     let mut outcome = Queued::Done;
+    // The jobs that wait for this change, while every one it needs does:
+    // the next change the whole library reads needs only them.
+    let mut waiting = Some(Vec::new());
     // Host-initiated, like the daily refresh: no person asked for it.
     // A retry skips subjects an earlier attempt already covered, so jobs
     // that finished in between are not queued again ahead of the subjects
     // still waiting for room in the queue.
     for subject in &plan.fetch {
         if covered_since(library, JobKind::DiscoverCandidates, subject, since).await? {
+            waiting = None;
             continue;
         }
         // The wish owner waits less: they just acted and are watching.
@@ -369,6 +373,7 @@ async fn queue_for(
         if starts_too_soon(library, &admitted).await? {
             outcome = Queued::Later;
         }
+        note_waiting(&mut waiting, admitted);
     }
     for subject in &plan.rank {
         if covered_since(library, JobKind::DiscoverFeed, subject, since).await? {
@@ -384,12 +389,21 @@ async fn queue_for(
     // wish adds or drops an entry, an acquire or a new holding hides one,
     // listening shifts taste.
     let moves_queue = !matches!(taste, Taste::Follow(_));
-    if moves_queue && !request_queue_ranked_since(library, since).await? {
-        let admitted =
-            enqueue_request_queue_rank(state, JobTrigger::Scheduler, EVENT_DEBOUNCE).await?;
-        if starts_too_soon(library, &admitted).await? {
-            outcome = Queued::Later;
+    if moves_queue {
+        if request_queue_ranked_since(library, since).await? {
+            waiting = None;
+        } else {
+            let admitted =
+                enqueue_request_queue_rank(state, JobTrigger::Scheduler, EVENT_DEBOUNCE).await?;
+            if starts_too_soon(library, &admitted).await? {
+                outcome = Queued::Later;
+            }
+            note_waiting(&mut waiting, admitted);
         }
+    }
+    if taste == Taste::Household {
+        let jobs = waiting.filter(|_| outcome == Queued::Done);
+        state.taste_jobs.keep(jobs.unwrap_or_default());
     }
     debug!(
         fetch = plan.fetch.len(),
@@ -398,6 +412,19 @@ async fn queue_for(
         "discover refresh queued for a taste event"
     );
     Ok(outcome)
+}
+
+/// Adds the job `admitted` left waiting to `waiting`, or clears it when
+/// there is none.
+fn note_waiting(waiting: &mut Option<Vec<String>>, admitted: AdmitJob) {
+    match admitted {
+        AdmitJob::Created(id) | AdmitJob::Duplicate(id) => {
+            if let Some(waiting) = waiting {
+                waiting.push(id);
+            }
+        }
+        AdmitJob::QueueFull => *waiting = None,
+    }
 }
 
 /// True when a `kind` job for `subject` was admitted at or after `since`
@@ -446,6 +473,20 @@ pub async fn run_discover_delivery(
             return;
         }
     };
+    // A scan adds one holding per book: while the jobs the first of them
+    // queued have not started, they read the rest too.
+    if taste == Taste::Household
+        && library
+            .jobs_still_pending(&state.taste_jobs.kept())
+            .await
+            .unwrap_or(false)
+    {
+        crate::catalog_fill::note_holding(state, event);
+        if let Err(err) = library.ack_event_delivery(&fence).await {
+            warn!(delivery_id = %delivery.id, error = %err, "discover delivery update failed");
+        }
+        return;
+    }
     // Catalog fill wants the series and people of a newly held or wished
     // book; best effort, apart from the delivery's outcome.
     crate::catalog_fill::on_event(state, library, event).await;
@@ -492,7 +533,6 @@ mod tests {
     };
 
     use super::*;
-    use crate::jobs::AdmitJob;
 
     /// An outbox record with `event_type` and `payload`, for the parser.
     fn event(event_type: &str, payload: &str) -> DomainEventRecord {
@@ -949,5 +989,62 @@ mod tests {
             .expect("read")
             .expect("row");
         assert_eq!(parked.state, "dead_letter");
+    }
+
+    /// While the jobs one new holding queued wait, the next holdings only
+    /// note their listing for catalog fill; once one started, the next
+    /// holding queues again and takes the noted listings with it.
+    #[tokio::test]
+    async fn holdings_of_one_scan_queue_their_jobs_once() {
+        use sea_orm::ConnectionTrait;
+        let files = tempfile::tempdir().expect("tempdir");
+        let (state, library) = crate::node_api::tests::test_state(&files).await;
+        upsert_catalog_row(&library, "node-a").await;
+        library
+            .put_discover_feed(&DiscoverSubject::Operator, "{}", SeedScope::Own, None)
+            .await
+            .expect("feed");
+        let hold = |listing: &'static str| {
+            let (state, library) = (&state, &library);
+            async move {
+                library
+                    .publish_domain_event(PublishDomainEventSpec {
+                        event_type: HOLDING_ADDED.into(),
+                        schema_version: 1,
+                        dedup_key: format!("holding_added:{listing}"),
+                        payload: format!(r#"{{"listingId":"{listing}"}}"#),
+                        ..PublishDomainEventSpec::default()
+                    })
+                    .await
+                    .expect("publish");
+                let (event, delivery) = claim(library, HOLDING_ADDED).await;
+                run_discover_delivery(state, library, &event, &delivery).await;
+                library
+                    .get_event_delivery(&delivery.id)
+                    .await
+                    .expect("read")
+                    .expect("row")
+                    .state
+            }
+        };
+        assert_eq!(hold("l1").await, "acked");
+        let kept = state.taste_jobs.kept();
+        assert_eq!(kept.len(), 2, "one fetch and one queue ranking");
+        assert_eq!(hold("l2").await, "acked");
+        assert_eq!(state.taste_jobs.take_held(), ["l2"]);
+        assert_eq!(state.taste_jobs.kept(), kept);
+
+        // The fetch starts: it may have read the library already.
+        library
+            .db()
+            .execute_unprepared(&format!(
+                "UPDATE jobs SET state = 'running' WHERE id = '{}'",
+                kept[0]
+            ))
+            .await
+            .expect("start");
+        assert_eq!(hold("l3").await, "pending", "comes back for a new fetch");
+        assert!(state.taste_jobs.kept().is_empty());
+        assert!(state.taste_jobs.take_held().is_empty());
     }
 }

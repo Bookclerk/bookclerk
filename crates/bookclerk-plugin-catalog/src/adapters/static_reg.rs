@@ -1,11 +1,10 @@
 //! Static HTTPS / local JSON registry.
 
-use bookclerk_tls::ureq;
 use std::fs;
 
 use serde::{Deserialize, Serialize};
 
-use crate::adapters::RegistryAdapter;
+use crate::adapters::{answer, RegistryAdapter};
 use crate::catalog::{CatalogHit, SearchQuery, CATALOG_DTO_SCHEMA_VERSION};
 use crate::coordinate::{PackageCoordinate, RegistrySource};
 use crate::error::{CatalogError, Result};
@@ -33,6 +32,19 @@ pub struct StaticPackage {
     pub versions: std::collections::BTreeMap<String, BookclerkPackageManifest>,
 }
 
+/// Reads a static index document.
+///
+/// # Arguments
+///
+/// * `document` - The JSON index, as a file or a registry gave it.
+///
+/// # Errors
+///
+/// Returns an error when the document is not a static index.
+pub fn parse_static_index(document: &[u8]) -> Result<StaticIndex> {
+    Ok(serde_json::from_slice(document)?)
+}
+
 /// Load a static index from a file path or `file://` URL.
 ///
 /// # Errors
@@ -41,32 +53,14 @@ pub struct StaticPackage {
 pub fn load_static_index(path_or_url: &str) -> Result<StaticIndex> {
     let path = local_path(path_or_url);
     if path.exists() {
-        let text = fs::read_to_string(path)?;
-        return Ok(serde_json::from_str(&text)?);
+        return parse_static_index(&fs::read(path)?);
     }
     if let Ok(url) = check_remote_url(path_or_url) {
-        let mut response = ureq::get(url.as_str())
-            .header(
-                "User-Agent",
-                concat!("bookclerk/", env!("CARGO_PKG_VERSION"), " (plugin-catalog)"),
-            )
-            .config()
-            // An encrypted transfer is never redirected to a plain one.
-            .https_only(url.scheme() == "https")
-            .build()
-            .call()
-            .map_err(|e| CatalogError::message(format!("static index fetch failed: {e}")))?;
-        if !response.status().is_success() {
-            return Err(CatalogError::message(format!(
-                "static index HTTP {}",
-                response.status()
-            )));
-        }
-        let text = response
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| CatalogError::message(e.to_string()))?;
-        return Ok(serde_json::from_str(&text)?);
+        return parse_static_index(&answer::get(
+            "static index",
+            url.as_str(),
+            answer::MAX_JSON_BYTES,
+        )?);
     }
     Err(CatalogError::message(format!(
         "cannot load static index from `{path_or_url}`"
@@ -201,7 +195,7 @@ mod tests {
         }
         // One that may be fetched is: nothing listens on this port.
         let err = load_static_index("http://127.0.0.1:1/index.json").unwrap_err();
-        assert!(err.to_string().contains("fetch failed"), "{err}");
+        assert!(err.to_string().contains("request failed"), "{err}");
     }
 
     /// A local index or package is found by its path, by `file://` before
