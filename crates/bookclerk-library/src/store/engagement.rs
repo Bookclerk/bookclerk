@@ -100,8 +100,13 @@ fn stored_attribution(row: &engagement_exposures::Model) -> Result<Attribution> 
 ///   [`MAX_EXPOSED_WORKS`] are kept.
 /// * `now` - The time the visit window starts.
 /// * `most` - How many exposures the patron may have in the run; `None` for
-///   any number. A caller that sets it locks the patron's consent row first
-///   ([`lock_consent`]), so requests at once are counted one after another.
+///   any number.
+///
+/// # Returns
+///
+/// The statements in order. The first is [`lock_consent`], so requests at
+/// once are counted one after another, and a patron who turns visits off
+/// meanwhile leaves no row behind.
 pub(super) fn exposure_statements(
     user_id: i64,
     surface: Surface,
@@ -132,14 +137,15 @@ pub(super) fn exposure_statements(
         " AND (SELECT COUNT(*) FROM engagement_exposures \
          WHERE user_id = ? AND campaign = ? AND run = ?) < ?"
     });
-    let mut statements = vec![batch::exec(
+    let mut statements = vec![lock_consent(user_id)];
+    statements.push(batch::exec(
         &format!(
             "INSERT OR IGNORE INTO engagement_exposures \
              (id, user_id, surface, campaign, run, placement, landing, created_at) \
              SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE {RECORDS_VISITS}{room}"
         ),
         row,
-    )];
+    ));
     let distinct: BTreeSet<&String> = works.iter().take(MAX_EXPOSED_WORKS).collect();
     statements.extend(distinct.into_iter().map(|work| {
         let mut parameters = vec![batch::text(work)];
@@ -156,9 +162,14 @@ pub(super) fn exposure_statements(
     statements
 }
 
-/// Locks the patron's consent row for the rest of the batch, so two batches
-/// that count the same patron's exposures run one after the other also where
-/// a statement sees only what was committed before it.
+/// Locks the patron's consent row for the rest of the batch.
+///
+/// Every batch that adds records about a patron starts with it, and saving
+/// their consent writes the same row first. So a batch either finishes
+/// before they turn recording off, which then deletes what it added, or
+/// reads the new choice; and two that count the same patron's exposures run
+/// one after the other. Without it neither holds where a statement sees only
+/// what was committed before it (PostgreSQL at `READ COMMITTED`).
 fn lock_consent(user_id: i64) -> TypedDbStatement {
     batch::exec(
         "UPDATE engagement_consents SET visits = visits WHERE user_id = ?",
@@ -630,8 +641,7 @@ impl LibraryStore {
         }
         let batch_id = uuid::Uuid::new_v4().to_string();
         let works = vec![work_id.to_owned()];
-        let mut statements = vec![lock_consent(user_id)];
-        statements.extend(exposure_statements(
+        let mut statements = exposure_statements(
             user_id,
             Surface::Discover,
             &at,
@@ -639,7 +649,7 @@ impl LibraryStore {
             &works,
             now,
             Some(MAX_DISCOVER_VISITS),
-        ));
+        );
         let visit_at = statements.len();
         statements.extend(visit_statements(
             user_id,
@@ -991,6 +1001,7 @@ impl LibraryStore {
         self.execute_host_batch(batch::request(
             &format!("engagement-image-{batch_id}"),
             vec![
+                lock_consent(user_id),
                 batch::exec(
                     &format!(
                         "INSERT INTO engagement_open_images \
