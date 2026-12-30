@@ -422,6 +422,9 @@ describe("bucketBlocks", () => {
     assert.equal(reads, 1);
     // The answers above did not wait for the cache.
     assert.equal(deferred.length, 1);
+    // A later read needs no second bucket read while the cache is written.
+    assert.deepEqual(await read("index/g/000.parquet", 0, BLOCK), file);
+    assert.equal(reads, 1);
     stored();
     await deferred[0];
     // Nothing is held once a read is over, a failed one included.
