@@ -5430,8 +5430,8 @@ checking them. Two things keep it short:
 
 1. **Only targets the change can reach are built.**
    [`scripts/fuzz_affected.py`](../../scripts/fuzz_affected.py) keeps a
-   target when the pull request touches its source, an oracle it includes,
-   its corpus or its dictionary; a crate it links, directly or through
+   target when the pull request touches its manifest entry, its source, an
+   oracle it includes, its corpus or its dictionary; a crate it links, directly or through
    others; a file such a crate embeds; or a dependency whose entry in
    `fuzz/Cargo.lock` changed. The build's own files, the toolchain and
    Cargo's configuration keep every target. A target left out would build to

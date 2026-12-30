@@ -243,6 +243,12 @@ class CliTests(unittest.TestCase):
         manifest = self.FILES["fuzz/Cargo.toml"]
         self.commit({"fuzz/Cargo.toml": manifest.replace('"../crates/one" }', '"../crates/one", features = ["x"] }')})
         self.assertEqual(self.run_cli(), "targets=t1\n")
+        # Another entry for a target whose source is as before.
+        self.commit({"fuzz/Cargo.toml": manifest})
+        self.commit({"fuzz/Cargo.toml": manifest.replace('path = "fuzz_targets/t2.rs"', 'path = "fuzz_targets/t1.rs"')})
+        self.assertEqual(self.run_cli(), "targets=t2\n")
+        self.commit({"fuzz/Cargo.toml": manifest + '[[bin]]\nname = "t3"\npath = "fuzz_targets/t1.rs"\n'})
+        self.assertEqual(self.run_cli(), "targets=t2 t3\n")
         self.commit({"fuzz/Cargo.toml": manifest + "[profile.release]\nlto = true\n"})
         self.assertEqual(self.run_cli(), "targets=t1 t2\n")
 

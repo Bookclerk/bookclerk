@@ -9,7 +9,7 @@ an hour of each pull request (docs/contributing/fuzzing.md#build-time). This
 runs first and leaves out only targets the change cannot reach at all: a
 target is kept when the change touches
 
-- its own source, an oracle it includes, its seed corpus or its dictionary;
+- its ``[[bin]]`` entry, its own source, an oracle it includes, its seed corpus or its dictionary;
 - a crate it links, directly or through others, a file such a crate embeds
   from elsewhere (``scripts/ci_plan/relations.toml``), or a dependency whose
   entry in ``fuzz/Cargo.lock`` changed;
@@ -190,14 +190,28 @@ def changed_dependencies(old: Mapping[str, Any], new: Mapping[str, Any]) -> set[
 
     Returns:
         The dependencies whose requirement differs, or ``None`` when anything
-        else but the list of targets does. A new or moved target is seen by
-        its own source file.
+        else but the list of targets does (``changed_targets`` reads that).
     """
     rest = [{k: v for k, v in m.items() if k not in ("bin", "dependencies")} for m in (old, new)]
     if rest[0] != rest[1]:
         return None
     before, after = old.get("dependencies", {}), new.get("dependencies", {})
     return {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+
+
+def changed_targets(old: Mapping[str, Any], new: Mapping[str, Any]) -> set[str]:
+    """Compares the target lists of two versions of ``fuzz/Cargo.toml``.
+
+    Args:
+        old: The base's parsed manifest.
+        new: The change's.
+
+    Returns:
+        The names of the targets that are new or whose ``[[bin]]`` entry
+        differs, such as one that names another source file.
+    """
+    before = {entry["name"]: entry for entry in old.get("bin", [])}
+    return {entry["name"] for entry in new.get("bin", []) if before.get(entry["name"]) != entry}
 
 
 def affected(
@@ -322,8 +336,11 @@ def choose(root: Path, base: str) -> tuple[list[str], int]:
     lock = (root / LOCK).read_text(encoding="utf-8")
     targets = read_targets(manifest, read)
     packages: set[str] = set()
+    redefined: set[str] = set()
     if MANIFEST in changed:
-        edited = changed_dependencies(tomllib.loads(git(root, "show", f"{base}:{MANIFEST}").decode()), manifest)
+        before = tomllib.loads(git(root, "show", f"{base}:{MANIFEST}").decode())
+        redefined = changed_targets(before, manifest)
+        edited = changed_dependencies(before, manifest)
         if edited is None:
             return sorted(targets), len(targets)
         packages |= edited
@@ -333,7 +350,7 @@ def choose(root: Path, base: str) -> tuple[list[str], int]:
     # target's dependency, so a change to it alone picks nothing.
     dirs, embeds = read_tree(root)
     dirs.pop(manifest["package"]["name"], None)
-    return sorted(affected(changed, targets, lock, dirs, embeds, packages)), len(targets)
+    return sorted(redefined | affected(changed, targets, lock, dirs, embeds, packages)), len(targets)
 
 
 def main(argv: list[str] | None = None) -> int:
