@@ -950,11 +950,11 @@ jobs:
     # build leg (macOS) per run, so the matrix legs can't overwrite it.
     outputs:
       archive-id: ${{ steps.share.outputs.artifact-id }}
-    # On a pull request (a dependency bump's), one macOS job at a time across
-    # all of them, so the merge queue keeps the other four Macs
+    # On a pull request (a dependency bump's) or for an unpublished security
+    # bump, one macOS job at a time across all of them, so the merge queue keeps the other four Macs
     # (docs/contributing/ci.md#sizing-the-queue-to-the-runner-pool).
     concurrency:
-      group: ${{ github.event_name == 'pull_request' && 'ci-pr-macos' || format('ci-{0}-{1}-test-os-build-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
+      group: ${{ (github.event_name == 'pull_request' || inputs.private-head) && 'ci-pr-macos' || format('ci-{0}-{1}-test-os-build-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
       queue: max
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 90 || 75 }}
@@ -1087,11 +1087,11 @@ jobs:
     # Runs whenever the archive was shared, even if the build job's later
     # extras failed, so one run reports every macOS failure.
     if: ${{ !cancelled() && needs.plan.outputs.os_archive_matrix != '[]' && needs.test-os-build.outputs.archive-id != '' }}
-    # On a pull request (a dependency bump's), one macOS job at a time across
-    # all of them, so the merge queue keeps the other four Macs
+    # On a pull request (a dependency bump's) or for an unpublished security
+    # bump, one macOS job at a time across all of them, so the merge queue keeps the other four Macs
     # (docs/contributing/ci.md#sizing-the-queue-to-the-runner-pool).
     concurrency:
-      group: ${{ github.event_name == 'pull_request' && 'ci-pr-macos' || format('ci-{0}-{1}-test-os-shared-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
+      group: ${{ (github.event_name == 'pull_request' || inputs.private-head) && 'ci-pr-macos' || format('ci-{0}-{1}-test-os-shared-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
       queue: max
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -1732,11 +1732,11 @@ jobs:
       needs.plan.outputs.job_confinement == 'true' ||
       needs.plan.outputs.job_native_gateway == 'true' ||
       needs.plan.outputs.job_tray == 'true')
-    # On a pull request (a dependency bump's), one macOS job at a time across
-    # all of them, so the merge queue keeps the other four Macs
+    # On a pull request (a dependency bump's) or for an unpublished security
+    # bump, one macOS job at a time across all of them, so the merge queue keeps the other four Macs
     # (docs/contributing/ci.md#sizing-the-queue-to-the-runner-pool).
     concurrency:
-      group: ${{ github.event_name == 'pull_request' && 'ci-pr-macos' || format('ci-{0}-{1}-macos', github.run_id, github.run_attempt) }}
+      group: ${{ (github.event_name == 'pull_request' || inputs.private-head) && 'ci-pr-macos' || format('ci-{0}-{1}-macos', github.run_id, github.run_attempt) }}
       queue: max
     runs-on: macos-latest
     steps:

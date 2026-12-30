@@ -1208,15 +1208,15 @@ class DraftDeferredWorkflowTests(unittest.TestCase):
         "ci-gate",
     }
     def test_pull_request_macos_jobs_share_one_runner(self) -> None:
-        """Dependency bumps take turns on one Mac; the merge queue never waits for them."""
+        """Dependency bumps, published or not, take turns on one Mac; the merge queue never waits for them."""
         wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
         for job in ("macos", "test-os-build", "test-os-shared"):
             with self.subTest(job=job):
                 conc = wf["jobs"][job]["concurrency"]
                 self.assertEqual(conc["queue"], "max")
                 self.assertNotIn("cancel-in-progress", conc)
-                pull, other = conc["group"].split(" || ")
-                self.assertEqual(pull, "${{ github.event_name == 'pull_request' && 'ci-pr-macos'")
+                pull, other = conc["group"].split(" && 'ci-pr-macos' || ")
+                self.assertEqual(pull, "${{ (github.event_name == 'pull_request' || inputs.private-head)")
                 self.assertIn(f"-{job}", other)
                 self.assertIn("github.run_id, github.run_attempt", other)
                 if "strategy" in wf["jobs"][job]:

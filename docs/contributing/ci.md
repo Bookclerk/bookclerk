@@ -143,8 +143,9 @@ Branches named `deps/` count only from this repository, never from a fork.
 The Windows legs of the matrix jobs take [lanes](#pull-request-lanes) like
 any other leg. The other `test-os` jobs have no lane, so a bump's run
 holds up to three Windows runners beyond them. Its macOS jobs take turns
-with those of every other pull request, one at a time (the `ci-pr-macos`
-group), so a batch of bumps leaves the merge queue
+with those of every other pull request and of the
+[OSV remediation](automation.md#osv-remediation) run, one at a time (the
+`ci-pr-macos` group), so a batch of bumps leaves the merge queue
 [four of the five Macs](#sizing-the-queue-to-the-runner-pool).
 
 Every Linux job, coverage, CodeQL, OSV and fuzzing still run on the pull
