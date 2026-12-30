@@ -120,7 +120,7 @@ const FORMATS: Readonly<Record<string, Format>> = {
 describe("transcripts", () => {
   it("read the same speech from every format of the corpus", () => {
     const texts = ["captions.vtt", "captions.srt", "rolling.srt", "segments.json", "speakers.html"]
-      .concat("plain.txt")
+      .concat("plain.txt", "whole.html", "captions.html", "decimals.srt")
       .map((file) => read(seed("transcript", file)));
     assert.ok(texts[0]?.startsWith("Welcome back to the show, and thank you"));
     assert.ok(texts[0]?.endsWith("after the break."));
@@ -154,7 +154,8 @@ describe("a transcript that is none", () => {
   const speech = read(seed("transcript", "plain.txt")) as string;
 
   it("is refused for its bytes", () => {
-    for (const start of ["%PDF-1.7 ", "PK\u0003\u0004 "])
+    const style = "<body><style>p { color: red }</style>";
+    for (const start of [style, "%PDF-1.7 ", "PK\u0003\u0004 "])
       assert.equal(read(start + speech), undefined);
     assert.equal(read("\u0001".repeat(20) + speech), undefined);
   });

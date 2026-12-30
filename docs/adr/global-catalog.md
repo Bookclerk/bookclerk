@@ -1690,7 +1690,7 @@ namespace's JSON, plain text and pieces of HTML are read, up to 4 MB, without
 times, speakers' markup and repeated captions. These are left out, about 2% in
 a sample of 1,293:
 
-- PDF and Word files and whole web pages;
+- PDF and Word files, and web pages with scripts, menus or forms;
 - texts that are damaged, under 400 characters, or mostly no letters;
 - words of no language, for shows in eleven languages of which we know the
   commonest words;

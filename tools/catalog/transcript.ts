@@ -59,13 +59,16 @@ export function chooseTranscript(
 }
 
 /** The line that gives a caption's times. */
-const TIMING = /\d{1,2}:\d{2}[.,]\d{1,3}[ \t]*-->[ \t]*\d/;
+const TIMING = /\d{1,2}:\d{2}[.,]\d{1,20}(?:\.\d{1,20})?[ \t]*-->[ \t]*\d/;
 
 /** A time, alone or in brackets. */
 const TIME = /[[(]?(?<![\d:])\d{1,2}(?::\d{2}){1,2}(?:[.,]\d{1,3})?(?![\d:])[\])]?/g;
 
 /** A whole web page, whose menus and scripts are not told from its text. */
-const PAGE = /<(?:html|head|body|script|nav|form)[\s>]/i;
+const PAGE = /<(?:script|nav|form)[\s>]/i;
+
+/** Where what a page shows begins. */
+const BODY = /<body[\s>]|<\/head>/i;
 
 /** Who speaks and when, in transcripts written as HTML. */
 const SPEAKER = /<(cite|time)(?:\s[^<>]{0,200})?>[^<]{0,200}<\/\1>/gi;
@@ -188,7 +191,7 @@ function occurrences(text: string, pattern: RegExp): number {
 /**
  * Whether a text is plainly no transcript: damaged, code or data, words of no
  * language, or the same few words again and again. The limits are from 1,293
- * transcripts, of which these and the closeness below refused 23.
+ * transcripts, of which these and the closeness below refused 22.
  *
  * @param text - The text, white space made single.
  * @param language - The show's language tag, if it has one.
@@ -232,7 +235,13 @@ export function readTranscript(
   else if (/^\s*[{[]/.test(file) && segmentLines(file) !== undefined)
     lines = segmentLines(file) ?? [];
   else if (PAGE.test(file)) return undefined;
-  else lines = textLines(file.replace(SPEAKER, " "));
+  else {
+    const shown = file.slice(Math.max(file.search(BODY), 0));
+    if (/<style[\s>]/i.test(shown)) return undefined;
+    lines = textLines(shown.replace(SPEAKER, " "));
+    // Captions written as HTML.
+    if (lines.some((line) => TIMING.test(line))) lines = captionLines(lines.join("\n"));
+  }
   const text = lines
     .join(" ")
     .replace(TIME, " ")
