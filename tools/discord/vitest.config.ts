@@ -1,7 +1,6 @@
 // Test runner configuration (`npm test`): every test runs inside the Workers
 // runtime through the Workers Vitest integration, with the Worker's
-// compatibility date and wrangler.toml's bindings, plus a D1 database
-// (wrangler.toml has none until one is created).
+// compatibility date and wrangler.toml's bindings.
 
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
@@ -27,7 +26,7 @@ export default defineConfig({
     testTimeout: 120_000,
     coverage: {
       provider: "v8",
-      include: ["*.ts"],
+      include: ["*.ts", "scripts/*.ts"],
       exclude: ["*.test.ts", "vitest.config.ts"],
       reporter: ["text-summary", "lcov"],
     },
@@ -40,10 +39,9 @@ export default defineConfig({
               compatibilityDate: COMPATIBILITY_DATE,
               // Test files use node:assert; the Worker itself does not.
               compatibilityFlags: ["nodejs_compat"],
-              d1Databases: ["ROUTING"],
               bindings: {
                 ROUTING_SCHEMA,
-                DISCORD_APPLICATION_ID: "123456789012345678",
+                DISCORD_BOT_ID: "123456789012345678",
                 DISCORD_BOT_TOKEN: "test-bot-token",
               },
             },

@@ -129,7 +129,7 @@ async function interact(
   routing: Routing,
   ctx: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Response> {
-  const { DISCORD_PUBLIC_KEY: key, DISCORD_APPLICATION_ID: application } = env;
+  const { DISCORD_BOT_KEY: key, DISCORD_BOT_ID: application } = env;
   if (key === undefined || key === "" || application === undefined || application === "")
     return json({ error: "not_configured" }, 503);
   const body = await readCapped(request, MAX_INTERACTION);

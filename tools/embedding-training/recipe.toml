@@ -1,0 +1,74 @@
+# How bookclerk-a8m-1 was made. A retrained model gets a new id and a recipe
+# of its own values; docs/internals/embedding-training.md explains each one.
+id = "bookclerk-a8m-1"
+seed = 0
+
+# The model that is trained: its layers learn, its token table does not.
+[base]
+repository = "hotchpotch/bekko-embedding-v1-a8m"
+revision = "c721113d59a1d91b447450324f51c4b3332c924a"
+graph = "onnx/model.onnx"
+tokenizer = "tokenizer.json"
+
+# The models it learns from. The mean of their similarities is the target.
+[teachers]
+instruction = "Instruct: Given a book description, find books of the same genre\nQuery: "
+
+[teachers.models.qwen3-embedding-4b-genre]
+repository = "Qwen/Qwen3-Embedding-4B"
+revision = "5cf2132abc99cad020ac570b19d031efec650f2b"
+
+[teachers.models."harrier-oss-v1-0.6b-genre"]
+repository = "microsoft/harrier-oss-v1-0.6b"
+revision = "f9b9dc8d367d443f2479d27aa5d8d2850c0774ee"
+
+# The chat model that writes search phrases, asked over HTTP.
+[phrases]
+repository = "google/gemma-4-12B-it-qat-q4_0-gguf"
+revision = "29d097773436b69ff9feafd636ab4cf873786537"
+books = 60000
+test_books = 1000
+seed = 3
+temperature = 0.9
+top_p = 0.95
+max_tokens = 90
+
+# The first stage, on catalog data.
+[train]
+books = 1000000
+batch = 256
+rate = 0.001
+epochs = 10
+
+# What each goal weighs in the loss.
+[train.weights]
+teachers = 1.0
+title = 0.3
+translations = 1.0
+general_anchor = 3.0
+book_anchor = 3.0
+second_descriptions = 1.0
+phrases = 0.3
+
+# The last step, on transcripts of audiobooks you own.
+[tune]
+steps = 150
+rate = 0.0001
+anchor = 100.0
+translations = 1.0
+
+# Matrix products that stay in 32-bit floats in the 8-bit form.
+[pack]
+full_precision = [
+  "/layers.0/mlp/Wo/MatMul",
+  "/layers.1/mlp/Wo/MatMul",
+  "/layers.3/mlp/Wo/MatMul",
+]
+base_full_precision = ["/layers.3/mlp/Wo/MatMul"]
+
+# What a new model has to reach: percent, points under the base model, and the
+# least cosine similarity between the 32-bit and the 8-bit form.
+[bar]
+same_genre = 55.0
+slack = 2.0
+agreement = 0.99

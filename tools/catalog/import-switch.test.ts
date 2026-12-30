@@ -11,6 +11,8 @@ describe("importEnabled", () => {
       for (const source of IMPORT_SOURCES) assert.equal(importEnabled(off, source), false);
     assert.equal(importEnabled("wikidata", "wikidata"), true);
     assert.equal(importEnabled(" wikidata ,", "wikidata"), true);
+    assert.equal(importEnabled("wikidata", "podcast-feeds"), false);
+    assert.equal(importEnabled("wikidata,podcast-feeds", "podcast-feeds"), true);
   });
 
   it("refuses a name that is no import", () => {

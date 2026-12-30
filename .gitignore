@@ -20,6 +20,8 @@ ui/*.local
 # TypeScript packages / examples
 packages/**/node_modules/
 packages/**/dist/
+# Written by `npm run build` in packages/plugin-sdk; release builds make it.
+packages/plugin-sdk/embed/bookclerk_plugin.min.js
 examples/**/dist/
 examples/**/node_modules/
 crates/bookclerk-plugins/**/node_modules/

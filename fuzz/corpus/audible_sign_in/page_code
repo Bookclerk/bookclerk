@@ -1,0 +1,1 @@
+p<form id="auth-mfa-form" action="/ap/mfa"><input name="otpCode"></form>

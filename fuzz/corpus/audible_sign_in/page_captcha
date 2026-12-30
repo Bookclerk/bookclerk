@@ -1,0 +1,1 @@
+p<img id="auth-captcha-image" src="https://x/captcha.jpg"/><form name="signIn" action="/"><input name="email"/><input name="password"/></form>

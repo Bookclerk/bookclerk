@@ -392,7 +392,7 @@ jobs:
           set -euo pipefail
           python3 scripts/model_packs.py publish --model "$MODEL" | tee -a "$GITHUB_OUTPUT"
 
-      - name: Keep the digest for the attest job
+      - name: Keep the digest and description for the attest job
         env:
           MODEL: ${{ matrix.model }}
           NAME: ${{ steps.publish.outputs.name }}
@@ -400,7 +400,9 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          printf '{"name":"%s","digest":"%s"}\n' "$NAME" "$DIGEST" > "published-$MODEL.json"
+          jq -e --arg name "$NAME" --arg digest "$DIGEST" \
+            '{name: $name, digest: $digest, description: .annotations["org.opencontainers.image.description"]}' \
+            "target/model-packs/out/$MODEL.oci-manifest.json" > "published-$MODEL.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -480,3 +482,22 @@ jobs:
           # As in images-publish.yml: no storage record, which its API
           # refuses for these packages with a warning.
           create-storage-record: false
+
+      # GitHub shows the description of a package's newest version, and that is
+      # now the index the attestation is under (the tag
+      # `sha256-<the digest>`), which has none. This writes the same
+      # index again with the description; what it lists is unchanged. The
+      # attestation is already in place, so a failure here only warns.
+      # Writing it again unchanged adds no version.
+      - name: Describe the package's newest version
+        env:
+          MODEL: ${{ matrix.model }}
+        run: |
+          set -euo pipefail
+          name="$(jq -er .name "published-$MODEL.json")"
+          digest="$(jq -er .digest "published-$MODEL.json")"
+          description="$(jq -er .description "published-$MODEL.json")"
+          ref="$name:sha256-${digest#sha256:}"
+          docker buildx imagetools create -t "$ref" \
+            --annotation "index:org.opencontainers.image.description=$description" "$ref" \
+            || echo "::warning::$name: the package page shows no description until the next publish"

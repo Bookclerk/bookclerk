@@ -52,12 +52,16 @@ use axum::response::{IntoResponse, Redirect, Response};
 use bookclerk_config::{cookie_secure_suffix, hold_secret};
 use bookclerk_plugin_abi::sign_in::{
     check_sign_in_response, check_sign_in_target, forwarded_request_headers, ServedSignIn,
-    SIGN_IN_SECURITY_HEADERS,
+    SubmittedForm, SIGN_IN_OTHER_FIELD, SIGN_IN_PASSWORD_PREFIX, SIGN_IN_SECURITY_HEADERS,
+    SIGN_IN_USERNAME_PREFIX,
 };
-use bookclerk_plugin_abi::{SignInResponse, MAX_SIGN_IN_REQUEST_BODY_BYTES};
+use bookclerk_plugin_abi::{
+    SignInField, SignInFieldKind, SignInForm, SignInResponse, MAX_SIGN_IN_REQUEST_BODY_BYTES,
+};
 use bookclerk_source::{ContentSource, SignInHttpRequest, SignInRoute};
 use tracing::warn;
 
+use super::gate::GateRefusal;
 use super::routes::{require_identity, PortalState};
 use super::sign_in_visit::{
     carries_page_cookie, opens_kept_answer, sign_in_visit, SignInAdmission, SignInVisit,
@@ -75,6 +79,13 @@ const APP_LINK: &str = "bookclerk://open";
 /// script, no request, no form and no frame around them.
 const OWN_PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; \
      form-action 'none'; frame-ancestors 'none'";
+
+/// Content-Security-Policy of the page [`form_page`] writes: as
+/// [`OWN_PAGE_CSP`], with the form. Its address is the checked one the page
+/// was written with, so nothing else needs a narrower rule; `https:` lets
+/// the answer send the browser on to the store.
+const FORM_PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; \
+     form-action 'self' https:; frame-ancestors 'none'";
 
 /// How long a one-use hand-off waits for the browser to open it.
 const HAND_OFF_TTL: Duration = Duration::from_secs(120);
@@ -266,8 +277,8 @@ struct KeptAnswer {
     target: String,
     /// The sign-in's proof, which that request must carry.
     proof: PageProof,
-    /// The answer, checked.
-    answer: ServedSignIn,
+    /// The page that shows it.
+    answer: Response,
     /// When it is thrown away.
     expires_at: Instant,
 }
@@ -282,6 +293,8 @@ pub(crate) struct LiveSignIn {
     path: String,
     /// Where it was started.
     from: StartedFrom,
+    /// The portal identity signing in.
+    identity_id: i64,
     /// Which browsers may open its pages.
     access: SignInAccess,
 }
@@ -434,7 +447,7 @@ impl SignInRoutes {
 
     /// Keeps the answer to a form posted under `token`, in place of an
     /// earlier one, until the browser asks for its target again.
-    fn keep(&self, token: &str, target: String, proof: PageProof, answer: ServedSignIn) {
+    fn keep(&self, token: &str, target: String, proof: PageProof, answer: Response) {
         if let Ok(mut map) = self.kept.lock() {
             let now = Instant::now();
             map.retain(|_, kept| kept.expires_at > now);
@@ -452,7 +465,7 @@ impl SignInRoutes {
 
     /// The answer kept for `target` under `token`, once, for a request that
     /// opens it ([`opens_kept_answer`]).
-    fn take_kept(&self, token: &str, target: &str, parts: &Parts) -> Option<ServedSignIn> {
+    fn take_kept(&self, token: &str, target: &str, parts: &Parts) -> Option<Response> {
         let mut map = self.kept.lock().ok()?;
         let kept = map.get(token)?;
         if !opens_kept_answer(
@@ -511,6 +524,7 @@ impl SignInRoutes {
             session_id: entry.session_id.clone(),
             path: entry.path.clone(),
             from: entry.from,
+            identity_id: entry.identity_id,
             access: entry.access.clone(),
         })
     }
@@ -595,6 +609,159 @@ fn introduction_page(started: &StartedSignIn) -> Response {
     )
 }
 
+/// The library's own page around a form the storefront asks for. The page is
+/// written here, from checked plain text, so it can stand outside the
+/// sandbox: password managers fill it, and it can hold nothing the person
+/// does not see.
+///
+/// # Arguments
+///
+/// * `store` - The storefront's name.
+/// * `form` - The checked form.
+fn form_page(store: &str, form: &SignInForm) -> Response {
+    let store = escape_html(store);
+    let mut content = String::from("<div style=\"max-width:22rem;margin:0 auto;text-align:left\">");
+    if let Some(error) = &form.error {
+        content.push_str(&format!(
+            "<p role=\"alert\" style=\"padding:.7rem;border:1px solid #b3261e;\
+             border-radius:.5rem;color:#b3261e\">{}</p>",
+            escape_html(error)
+        ));
+    }
+    if let Some(note) = &form.note {
+        content.push_str(&format!("<p>{}</p>", escape_html(note)));
+    }
+    content.push_str(&format!(
+        "<p>Enter your {store} account, not your Bookclerk password.</p>\
+         <form method=\"post\" action=\"{}\">",
+        escape_html(&form.action)
+    ));
+    for field in &form.fields {
+        content.push_str(&form_field(field));
+    }
+    content.push_str(&format!(
+        "<p><button type=\"submit\" style=\"{BUTTON_STYLE};{FORM_BUTTON_STYLE}\">{}</button></p>",
+        escape_html(&form.submit_label)
+    ));
+    if let Some(other) = &form.other_label {
+        content.push_str(&format!(
+            "<p><button type=\"submit\" name=\"{SIGN_IN_OTHER_FIELD}\" value=\"1\" formnovalidate \
+             style=\"{FORM_BUTTON_STYLE};padding:.7rem;border:1px solid #1f4e3d;\
+             border-radius:.5rem;background:#fff;color:#1f4e3d\">{}</button></p>",
+            escape_html(other)
+        ));
+    }
+    content.push_str("</form></div>");
+    let mut response = own_page(&format!("Sign in to {store}"), &content);
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(FORM_PAGE_CSP),
+    );
+    response
+}
+
+/// One field of [`form_page`], as HTML.
+fn form_field(field: &SignInField) -> String {
+    let name = escape_html(&field.name);
+    let value = escape_html(field.value.as_deref().unwrap_or_default());
+    let input = match field.kind {
+        SignInFieldKind::Hidden => {
+            return format!("<input type=\"hidden\" name=\"{name}\" value=\"{value}\">");
+        }
+        SignInFieldKind::Username => format!(
+            "<input id=\"{name}\" name=\"{SIGN_IN_USERNAME_PREFIX}{name}\" value=\"{value}\" type=\"text\" \
+             inputmode=\"email\" autocomplete=\"username\" autocapitalize=\"none\" \
+             spellcheck=\"false\" required style=\"{FIELD_STYLE}\">"
+        ),
+        SignInFieldKind::Password => format!(
+            "<input id=\"{name}\" name=\"{SIGN_IN_PASSWORD_PREFIX}{name}\" type=\"password\" \
+             autocomplete=\"current-password\" required style=\"{FIELD_STYLE}\">"
+        ),
+        SignInFieldKind::Choice => {
+            let options: String = field
+                .options
+                .iter()
+                .map(|option| {
+                    let chosen = if field.value.as_deref() == Some(option.value.as_str()) {
+                        " selected"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "<option value=\"{}\"{chosen}>{}</option>",
+                        escape_html(&option.value),
+                        escape_html(&option.label)
+                    )
+                })
+                .collect();
+            format!(
+                "<select id=\"{name}\" name=\"{name}\" style=\"{FIELD_STYLE}\">{options}</select>"
+            )
+        }
+    };
+    format!(
+        "<p><label for=\"{name}\" style=\"font-weight:600\">{}</label>{input}</p>",
+        escape_html(&field.label)
+    )
+}
+
+/// Keeps a login of the library itself from a plugin: a browser fills in the
+/// one it saved for this address when it knows none of the store's.
+///
+/// # Returns
+///
+/// The page to answer with when `form` may not be handed on.
+async fn refuse_library_login(
+    state: &PortalState,
+    identity_id: i64,
+    form: Option<&SubmittedForm>,
+) -> Option<Response> {
+    let form = form?;
+    for password in &form.passwords {
+        let checked = state
+            .sign_in_gate
+            .is_library_login(identity_id, form.username.as_deref(), password)
+            .await;
+        return Some(match checked {
+            Ok(false) => continue,
+            Ok(true) => page(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "That is your Bookclerk password",
+                "It was not sent to the store. Your browser may have filled it in. Go back \
+                 and enter your store account, or use the button below the form if both have \
+                 the same password.",
+            ),
+            Err(GateRefusal::TooMany(wait)) => {
+                let mut response = page(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many tries",
+                    "Wait a few minutes, then go back and try again.",
+                );
+                response.headers_mut().insert(
+                    header::RETRY_AFTER,
+                    HeaderValue::from(wait.as_secs().max(1)),
+                );
+                response
+            }
+            Err(GateRefusal::Unavailable) => page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Bookclerk is busy",
+                "Go back and try again in a moment.",
+            ),
+        });
+    }
+    None
+}
+
+/// Inline style of a field [`form_page`] shows; 16px keeps phones from
+/// zooming in on it.
+const FIELD_STYLE: &str = "display:block;box-sizing:border-box;width:100%;margin-top:.3rem;\
+     padding:.6rem;border:1px solid #767676;border-radius:.4rem;font-size:16px";
+
+/// Inline style the buttons of [`form_page`] share.
+const FORM_BUTTON_STYLE: &str = "width:100%;box-sizing:border-box;border-style:solid;\
+     border-width:1px;border-color:#1f4e3d;font:inherit;cursor:pointer";
+
 /// Inline style of the one button on the library's own pages.
 const BUTTON_STYLE: &str = "display:inline-block;padding:.7rem 1.4rem;border-radius:.5rem;\
      background:#1f4e3d;color:#fff;text-decoration:none";
@@ -671,7 +838,7 @@ pub(crate) async fn forward(
         });
     let (parts, body) = request.into_parts();
     if let Some(kept) = state.sign_ins.take_kept(token, &target, &parts) {
-        return serve(kept);
+        return kept;
     }
     let Some(live) = state.sign_ins.lookup(token) else {
         return page(
@@ -734,8 +901,8 @@ async fn answer(
         session_id,
         path,
         from,
+        identity_id,
         access,
-        ..
     } = live;
     let Some(session_id) = session_id else {
         return page(
@@ -759,6 +926,19 @@ async fn answer(
             "Go back and try again.",
         );
     };
+    let submitted = SubmittedForm::read(&body);
+    // Before the check or the plugin, either of which could quote one in an
+    // error that is logged.
+    let _typed: Vec<_> = submitted
+        .iter()
+        .flat_map(|form| &form.passwords)
+        .map(|password| hold_secret(password))
+        .collect();
+    if let Some(refusal) = refuse_library_login(state, identity_id, submitted.as_ref()).await {
+        return refusal;
+    }
+    let from_form = submitted.is_some();
+    let body = submitted.map_or_else(|| body.to_vec(), SubmittedForm::into_body);
     let headers = forwarded_request_headers(
         parts
             .headers
@@ -772,7 +952,7 @@ async fn answer(
             .into_iter()
             .map(|header| (header.name, header.value))
             .collect(),
-        body: body.to_vec(),
+        body,
     };
     let answer = match source.sign_in_request(&session_id, forwarded).await {
         Ok(answer) => answer,
@@ -795,6 +975,7 @@ async fn answer(
                 .collect(),
             body: answer.body,
             finished: answer.finished,
+            form: answer.form,
         },
         &path,
     );
@@ -814,18 +995,40 @@ async fn answer(
     }
     // A redirect shows nothing here, and where it leads is a GET.
     let redirects = served.headers.iter().any(|kept| kept.name == "location");
+    let response = serve(source.display_name(), served, from_form);
     if fetch_again && !redirects {
         let again = secure(Redirect::to(&target).into_response());
-        state.sign_ins.keep(token, target, access.proof, served);
+        state.sign_ins.keep(token, target, access.proof, response);
         return again;
     }
-    serve(served)
+    response
 }
 
-/// Serves a storefront's checked answer under the sign-in policy.
-fn serve(served: ServedSignIn) -> Response {
+/// Serves a storefront's checked answer: a page under the sign-in policy, or
+/// the form it describes as the library's own page.
+///
+/// # Arguments
+///
+/// * `store` - The storefront's name, for the form's page.
+/// * `served` - The checked answer.
+/// * `from_form` - Whether it answers a submitted form.
+fn serve(store: &str, served: ServedSignIn, from_form: bool) -> Response {
+    if let Some(form) = served.form {
+        return form_page(store, &form);
+    }
     let mut response = Response::new(Body::from(served.body));
-    *response.status_mut() = StatusCode::from_u16(served.status).unwrap_or(StatusCode::OK);
+    let mut status = StatusCode::from_u16(served.status).unwrap_or(StatusCode::OK);
+    // These two make the browser send the form again, password and all, to
+    // wherever the plugin points.
+    if from_form
+        && matches!(
+            status,
+            StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT
+        )
+    {
+        status = StatusCode::SEE_OTHER;
+    }
+    *response.status_mut() = status;
     for kept in served.headers {
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_bytes(kept.name.as_bytes()),

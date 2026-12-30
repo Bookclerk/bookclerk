@@ -48,6 +48,7 @@ types are:
 | Type | Audience | Sent when |
 | --- | --- | --- |
 | `test` | `operational` | An administrator sends a channel the test notification |
+| `library_books_arrived` | `patron` | A scan of a patron's own store account brought the library books it did not hold for that account; one notification per scan, with how many, also when the scan stopped part way |
 | `follow_new_title` | `patron` | Bookclerk first learns of a title in a series or by a person the patron follows, after the follow's last check, with notifications on (see [Follows](../internals/discovery.md#follows)) |
 | `job_failed` | `operational` | A job failed with no try left, such as a scan or a download (severity `warning`) |
 | `store_sign_in_expired` | `operational` | A store scan failed with no try left because the store turned an account's saved sign-in down (severity `warning`) |
@@ -89,6 +90,9 @@ offer for `new_books`).
 - `new_books` and `staff_alerts` are raised only for patrons who have an
   address they go to. Those patrons also find them in their inbox; nobody
   else's inbox changes.
+- `library_books_arrived` is separate and needs no setup: it tells the
+  patrons a store account belongs to how many books its scan brought. A
+  patron who also has `new_books` sent to an address gets both.
 
 > [!NOTE]
 > Another plugin, such as a chat bot, may post new books from the
@@ -270,8 +274,11 @@ A person can also turn on alerts for one device from the bell:
 - **In a browser**, **Show browser notifications on this device** asks for
   the browser's permission. New unread entries then show as browser
   notifications while the app is open in a tab that does not have focus;
-  clicking one focuses the tab and opens the entry's page. A browser that
-  blocked the site says so, and only its site settings can undo that.
+  clicking one focuses the tab and opens the entry's page. Turning it on
+  shows a first one, **Notifications are on**, so you can see that they
+  arrive. A browser that blocked the site says so, and only its site
+  settings can undo that; one that can't show them from a page says that
+  too.
 - **In the desktop window**, **Show system notifications on this device**
   posts each new unread entry as a native notification (D-Bus on Linux,
   the notification center on macOS, a toast on Windows) while the window

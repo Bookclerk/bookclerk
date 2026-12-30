@@ -5,6 +5,9 @@
 # gets, and by the build job that then pushes the result. Keeping the steps
 # here lets the dry run hold no registry write rights while still exercising
 # exactly what a publish builds. Run it after actions/checkout.
+#
+# descriptions.json holds the text each package's page shows
+# (docs/contributing/packaging.md#package-descriptions).
 
 name: Image build
 description: Build and check one published container image as local/image.
@@ -69,7 +72,9 @@ runs:
         SOURCE: ${{ inputs.source }}
       run: |
         set -euo pipefail
-        labels=(--label "org.opencontainers.image.source=$SOURCE" --label "org.opencontainers.image.revision=$SHA")
+        description=$(jq -er --arg i "$IMAGE" '.[$i]' .github/actions/image-build/descriptions.json)
+        labels=(--label "org.opencontainers.image.source=$SOURCE" --label "org.opencontainers.image.revision=$SHA"
+          --label "org.opencontainers.image.description=$description")
         case "$IMAGE" in
           bookclerk)
             docker build "${labels[@]}" --build-arg "BUILD_COMMIT=$SHA" \
@@ -92,6 +97,7 @@ runs:
               --set "demo.labels.org.opencontainers.image.source=$SOURCE" \
               --set "demo.labels.org.opencontainers.image.revision=$SHA" \
               --set "demo.labels.org.opencontainers.image.licenses=AGPL-3.0-or-later" \
+              --set "demo.labels.org.opencontainers.image.description=$description" \
               demo
             ;;
           *)

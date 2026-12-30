@@ -6,7 +6,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { importSecret, signToken } from "./access.ts";
+import { FEED_PARTS } from "./feed-state.ts";
 import { indexKey, INDEX_SHARDS as BASE_SHARDS } from "./identifiers.ts";
+import { changesKeys, publishChanged } from "./feed-parts.ts";
 import { formatId } from "./ids.ts";
 import { formatPrefix } from "./lookup-request.ts";
 import { MCP_VERSION, META_CAPABILITIES, META_VERSION } from "./mcp-request.ts";
@@ -39,14 +41,18 @@ import {
   pauseOf,
   podcastWorkId,
   sharedGuids,
+  withAppleNumbers,
   showEntries,
   type ShowEntries,
 } from "./podcast-records.ts";
 import type { PodcastData, RecordAnswer, WorkData } from "./records.ts";
 import { MANIFEST_KEY } from "./storage.ts";
+import { publishEpisodes } from "./show-episodes.ts";
 import { seed } from "./test-support/fuzz.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 import {
+  CHANGED_PATH,
+  EPISODES_PATH,
   handle,
   LOOKUP_PATH,
   MCP_PATH,
@@ -61,6 +67,12 @@ const TODAY = Date.UTC(2026, 11, 26) / 86_400_000;
 
 /** A row every check passes. */
 const ROW = JSON.parse(seed("podcast_export", "plain.json")) as Record<string, unknown>;
+
+/** Object keys of feed lists, one for each part. */
+const FEEDS = Array.from(
+  { length: FEED_PARTS },
+  (_, part) => `podcasts/f-${part.toString(16).padStart(2, "0")}-${"5".repeat(16)}.txt`,
+);
 
 /**
  * A show made from the plain row.
@@ -287,6 +299,30 @@ describe("a podcast's entries", () => {
     assert.match(long ?? "", /^sha256:[0-9a-f]{64}$/);
   });
 
+  it("gives a show without an Apple number the one libraries agree on", () => {
+    const { apple: _apple, ...bare } = show(1, { url: "https://f.example/one/" });
+    const moved = {
+      ...bare,
+      id: 2,
+      feed: "https://f.example/2",
+      formerFeed: "http://old.example/2",
+    };
+    const own = { ...bare, id: 3, apple: 30 };
+    const taken = { ...bare, id: 4, feed: "https://f.example/4" };
+    const found = new Map([
+      ["f.example/one", 10],
+      ["old.example/2", 20],
+      ["f.example/4", 30],
+    ]);
+    assert.deepEqual(
+      withAppleNumbers(
+        [bare, moved, own, taken].map((show) => ({ show })),
+        found,
+      ).map(({ show }) => show.apple),
+      [10, 20, 30, undefined],
+    );
+  });
+
   it("does not look a show up by a GUID a host gives to all of its shows", () => {
     const guid = "11111111-1111-5111-8111-111111111111";
     const claiming = (n: number): ExportShow[] =>
@@ -338,6 +374,7 @@ describe("a run's files", () => {
       export: "2026-12-26",
       shows: 1,
       state,
+      feeds: FEEDS,
       files,
     });
     const one = nextManifest(run(await filesOf(shows)), undefined, 1000);
@@ -381,12 +418,14 @@ describe("podcasts through the Worker", () => {
    * @param path - The route.
    * @param body - The body.
    * @param headers - More headers.
+   * @param status - The status the answer must have.
    * @returns The answer.
    */
   async function ask(
     path: string,
     body: unknown,
     headers: Record<string, string> = {},
+    status = 200,
   ): Promise<Record<string, unknown>> {
     const token = await signToken(await importSecret(SECRET), {
       key: "podcasts",
@@ -426,7 +465,7 @@ describe("podcasts through the Worker", () => {
       env,
       deps,
     );
-    assert.equal(response.status, 200, path);
+    assert.equal(response.status, status, path);
     return (await response.json()) as Record<string, unknown>;
   }
 
@@ -439,6 +478,7 @@ describe("podcasts through the Worker", () => {
         export: "2026-12-26",
         shows: 2,
         state: `podcasts/state-${await contentName(new Uint8Array())}.txt`,
+        feeds: FEEDS,
         files,
       },
       undefined,
@@ -506,6 +546,54 @@ describe("podcasts through the Worker", () => {
     assert.deepEqual(await entries({ kind: "podcast" }), expected);
     assert.deepEqual(await entries({ kind: "podcast", match: "sound" }), expected);
     assert.deepEqual(await entries({}), []);
+  });
+
+  it("tells a library which shows changed since it last asked", async () => {
+    const { bucket } = await published;
+    await bucket.put(changesKeys(500_000, 1, 0).shows, new TextEncoder().encode("1\n65\n"));
+    await publishChanged(bucket, 500_000);
+    assert.deepEqual(await ask(CHANGED_PATH, { after: 499_999 }), {
+      hour: 500_000,
+      latest: 500_000,
+      complete: true,
+      shows: [1, 65],
+    });
+    assert.match(
+      String((await ask(CHANGED_PATH, { since: 1 }, {}, 400))["error"]),
+      /"after": <hour>/,
+    );
+  });
+
+  it("answers a podcast's episodes a page at a time", async () => {
+    const { bucket } = await published;
+    const episode = (n: number): object => ({
+      id: String(n).padStart(16, "0"),
+      guid: `g${n}`,
+      title: `Episode ${n}`,
+      notes: "",
+      at: n,
+      kind: "full",
+      explicit: false,
+    });
+    const line = JSON.stringify({
+      show: 1,
+      tags: { medium: "audiobook" },
+      episodes: [episode(1), episode(2)],
+      removed: [],
+    });
+    await publishEpisodes(bucket, [line], 500_000);
+    assert.deepEqual(await ask(EPISODES_PATH, { show: 1, limit: 1 }), {
+      show: 1,
+      hour: 500_000,
+      tags: { medium: "audiobook" },
+      total: 2,
+      episodes: [episode(2)],
+      more: true,
+    });
+    const next = await ask(EPISODES_PATH, { show: 1, after: "2".padStart(16, "0") });
+    assert.deepEqual([next["episodes"], next["more"]], [[episode(1)], false]);
+    assert.match(String((await ask(EPISODES_PATH, { show: 2 }, {}, 404))["error"]), /no episodes/);
+    assert.match(String((await ask(EPISODES_PATH, {}, {}, 400))["error"]), /"show"/);
   });
 
   it("serves podcasts to MCP clients", async () => {
