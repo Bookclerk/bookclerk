@@ -43,6 +43,9 @@
 #      (Dockerfile.refresh) neither downloads them again nor adds a second
 #      copy to the image: it starts from the models the image holds.
 #   6. The check below fails the build if any secret file is left.
+#   7. bookclerkd starts once more from a copy of the template in another
+#      folder, as a container does; the build fails if a plugin does not
+#      start there. The copy is deleted.
 #
 # The node identity (node-identity.json: node_id and library_id) is baked
 # too, so every demo container shares the same two ids. That is acceptable:
@@ -268,4 +271,31 @@ if [ -n "$leftover" ]; then
 	exit 1
 fi
 test -f "$dir/library.db"
+
+# A container runs from a copy of the template in another folder, as a
+# library somebody moved does. Start one here, and ship no template whose
+# plugins need the folder it was baked in. The kept describe answers are
+# left out of the copy, so every plugin really starts.
+moved=$(mktemp -d)
+cp -a "$dir/." "$moved/"
+rm -rf "$moved/cache/plugin-describe"
+printf '[plugins.models]\ndownload = false\n' >"$moved/config.toml"
+BOOKCLERK_FILES_DIR=$moved
+BOOKCLERK_CONFIG=$moved/config.toml
+BOOKCLERK_OPERATOR_TOKEN=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+export BOOKCLERK_FILES_DIR BOOKCLERK_CONFIG BOOKCLERK_OPERATOR_TOKEN
+moved_log=$(mktemp)
+moved_ok=1
+start_daemon >"$moved_log" 2>&1 || moved_ok=0
+stop_daemon
+unset BOOKCLERK_OPERATOR_TOKEN
+if grep -F 'plugin did not start' "$moved_log" >&2; then
+	moved_ok=0
+fi
+if [ "$moved_ok" -ne 1 ]; then
+	tail -n 40 "$moved_log" >&2
+	echo "bake-seed: the baked library does not run from another folder" >&2
+	exit 1
+fi
+rm -rf "$moved" "$moved_log"
 echo "bake-seed: baked $(du -sk "$dir" | cut -f1) KiB"

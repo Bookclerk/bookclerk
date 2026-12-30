@@ -787,6 +787,11 @@ binding.
 - The active adapter provisions each one: a SQLite file or a PostgreSQL
   **database**. It is recorded in the
   host's `plugin_databases` registry.
+- A SQLite file is
+  `$BOOKCLERK_FILES_DIR/plugin-databases/<plugin>/<BINDING>.db`, and the
+  registry keeps its path from the files directory on. You can move or copy
+  the whole directory: each library opens the files in its own. An older
+  library's registry holds full paths; they are read the same way.
 - On PostgreSQL they open with the library's own role, not one role per
   plugin (see [The PostgreSQL role](#the-postgresql-role)).
 - These SQL bindings don't replace `[[kv_namespaces]]`.

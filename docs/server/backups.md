@@ -94,6 +94,9 @@ recovery point made before it.
 - Each database is replaced as a whole on restore. A bundle of several
   databases is not one transaction across them.
 - An adapter that can't take part fails closed.
+- With SQLite, a restore writes the databases in this library's own files
+  directory, also when the recovery point comes from a library in another
+  one.
 - Plugin schema changes run as host-mediated BookclerkSQL in the
   plugin's own namespace, not through a migration framework of the
   plugin's.
