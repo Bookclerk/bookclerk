@@ -2700,7 +2700,17 @@ function signedIn(viewer: "owner" | "operator"): Routes {
               pushed_at: "2026-01-15T12:01:00Z",
               last_error: null,
             },
-            widevine_device: { question: "q1", answer: "asked" },
+            permissions: [
+              {
+                permission: "device_service",
+                title: "Get a device file",
+                description:
+                  "Some Audible books need a device file, which this outside service hands out. It would be sent a token that names your Audible sign-in, and could read your account details. It doesn't get your password and can't make other requests as you.",
+                service: "AudibleCdm",
+                question: "q1",
+                answer: "asked",
+              },
+            ],
           },
           {
             account_id: "robin@libro",
@@ -2717,6 +2727,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
               min_gap_seconds: 120,
               downloads_last_day: 0,
             },
+            permissions: [],
           },
         ],
       },
@@ -3381,8 +3392,6 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           "output.multi_destination": "sync_missing",
           "output.missing_files": "mark_missing",
           "output.overwrite_existing": "false",
-          "output.widevine": "true",
-          "output.xhe_aac": "false",
           "output.keep_codec_in_m4b": "false",
         },
         effective: {

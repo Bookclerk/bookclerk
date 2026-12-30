@@ -1,5 +1,6 @@
 //! Import classic `Settings.json` into bookclerk [`Config`].
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use bookclerk_config::{
@@ -38,11 +39,23 @@ pub struct ClassicPluginSettings {
     /// Libation `FileDownloadQuality` as the Audible plugin's `bitrate`
     /// (`high` or `normal`).
     pub audible_bitrate: Option<String>,
+    /// The Libation switches the Audible plugin has a setting for, each as
+    /// that plugin's setting key and value (`AUDIBLE_SWITCHES`). A switch
+    /// the settings file leaves out is absent.
+    pub audible_switches: BTreeMap<&'static str, bool>,
 }
+
+/// Libation's on/off settings that only concern Audible, each with the
+/// Audible plugin setting it becomes.
+const AUDIBLE_SWITCHES: &[(&str, &str)] = &[
+    ("UseWidevine", "widevine"),
+    ("Request_xHE_AAC", "xhe_aac"),
+    ("StripAudibleBrandAudio", "strip_brand_audio"),
+];
 
 /// Apply classic Settings.json keys onto `config`.
 ///
-/// Keys that configure a plugin (the books directory, the Audible bitrate)
+/// Keys that configure a plugin (the books directory, the Audible settings)
 /// are returned instead so the caller can write them on the plugin instance.
 ///
 /// # Arguments
@@ -71,11 +84,10 @@ pub fn apply_settings_json(config: &mut Config, settings: &Value) -> ClassicPlug
         };
     }
 
-    if let Some(wv) = bool_at(settings, "UseWidevine") {
-        config.output.widevine = wv;
-    }
-    if let Some(xhe) = bool_at(settings, "Request_xHE_AAC") {
-        config.output.xhe_aac = xhe;
+    for (classic, setting) in AUDIBLE_SWITCHES {
+        if let Some(on) = bool_at(settings, classic) {
+            plugin_settings.audible_switches.insert(setting, on);
+        }
     }
 
     if let Some(folder) = string_at(settings, "FolderTemplate") {
@@ -159,9 +171,6 @@ pub fn apply_settings_json(config: &mut Config, settings: &Value) -> ClassicPlug
     if let Some(v) = bool_at(settings, "StripUnabridged") {
         config.output.strip_unabridged = v;
     }
-    if let Some(v) = bool_at(settings, "StripAudibleBrandAudio") {
-        config.output.strip_audible_brand_audio = v;
-    }
     if let Some(v) = bool_at(settings, "DownloadClipsBookmarks") {
         config.output.download_clips_bookmarks = v;
     }
@@ -228,7 +237,7 @@ fn bool_at(value: &Value, key: &str) -> Option<bool> {
 /// # Arguments
 ///
 /// * `config` - Loaded Bookclerk configuration.
-/// * `plugin_settings` - Books directory and Audible bitrate from the plugin
+/// * `plugin_settings` - Books directory and Audible settings from the plugin
 ///   instances, when the caller could read them.
 ///
 /// # Returns
@@ -263,8 +272,10 @@ pub fn config_to_settings_json(config: &Config, plugin_settings: &ClassicPluginS
     );
     map.insert("FileDownloadQuality".into(), json!(quality));
     map.insert("DecryptToLossy".into(), json!(decrypt_to_lossy));
-    map.insert("UseWidevine".into(), json!(config.output.widevine));
-    map.insert("Request_xHE_AAC".into(), json!(config.output.xhe_aac));
+    for (classic, setting) in AUDIBLE_SWITCHES {
+        let on = plugin_settings.audible_switches.get(setting);
+        map.insert((*classic).into(), json!(on.copied().unwrap_or(false)));
+    }
     if let Some(folder) = &config.output.folder_template {
         map.insert("FolderTemplate".into(), json!(folder));
     }
@@ -346,10 +357,6 @@ pub fn config_to_settings_json(config: &Config, plugin_settings: &ClassicPluginS
         json!(config.output.strip_unabridged),
     );
     map.insert(
-        "StripAudibleBrandAudio".into(),
-        json!(config.output.strip_audible_brand_audio),
-    );
-    map.insert(
         "DownloadClipsBookmarks".into(),
         json!(config.output.download_clips_bookmarks),
     );
@@ -429,7 +436,7 @@ mod tests {
             "FileDownloadQuality": "Normal",
             "DecryptToLossy": true,
             "UseWidevine": true,
-            "Request_xHE_AAC": true,
+            "Request_xHE_AAC": false,
             "FolderTemplate": "<author>/<title>",
             "FileTemplate": "<title> [<asin>]",
             "DownloadCoverArt": true,
@@ -447,8 +454,15 @@ mod tests {
         );
         assert_eq!(plugin_settings.audible_bitrate.as_deref(), Some("normal"));
         assert_eq!(cfg.output.format, OutputFormat::SingleMp3);
-        assert!(cfg.output.widevine);
-        assert!(cfg.output.xhe_aac);
+        assert_eq!(
+            plugin_settings.audible_switches,
+            BTreeMap::from([("widevine", true), ("xhe_aac", false)]),
+            "a switch the file leaves out is not set"
+        );
+        let exported = config_to_settings_json(&cfg, &plugin_settings);
+        assert_eq!(exported["UseWidevine"], serde_json::json!(true));
+        assert_eq!(exported["Request_xHE_AAC"], serde_json::json!(false));
+        assert_eq!(exported["StripAudibleBrandAudio"], serde_json::json!(false));
         assert!(cfg.output.download_cover);
         assert!(cfg.output.create_cue);
         assert!(!cfg.output.fixup_metadata);

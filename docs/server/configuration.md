@@ -107,7 +107,7 @@ Environment variables win over `config.toml`. Settings the database owns
 > database.
 
 The `BOOKCLERK_OUTPUT_*` packaging variables that remain (format,
-Widevine, naming, sidecars) only seed `core.output` on the first
+naming, sidecars) only seed `core.output` on the first
 enrollment; see [Output (shared)](#output-shared).
 
 ### Platform variables
@@ -586,8 +586,6 @@ configured.
 ```toml
 [output]
 format = "enriched_m4b"
-widevine = false
-xhe_aac = false
 naming_profile = "audiobookshelf"
 download_cover = true
 download_pdf = true
@@ -602,8 +600,7 @@ the extra copies of each book (`copies`, see
 languages a copy of one stream is written in (`languages`, see
 [One file per language](output.md#one-file-per-language)), whether an
 M4B keeps unusual audio unchanged (`keep_codec_in_m4b`, see
-[Keeping unusual audio in M4B](output.md#keeping-unusual-audio-in-m4b)), Widevine
-and CDM provider, naming profile and templates, sidecars, cover
+[Keeping unusual audio in M4B](output.md#keeping-unusual-audio-in-m4b)), naming profile and templates, sidecars, cover
 and chapter options, LAME settings, timestamps, path sanitization and
 replacement rules, file name length, the multi-destination policy, and
 what happens when a stored file disappears (`missing_files`, see
@@ -613,7 +610,7 @@ It follows the same rules as `core.events`:
 
 - **Seeding.** The `[output]` table and the `BOOKCLERK_OUTPUT_*`
   packaging variables (`BOOKCLERK_OUTPUT_FORMAT`,
-  `BOOKCLERK_OUTPUT_WIDEVINE` and so on) are imported once, when a host
+  `BOOKCLERK_OUTPUT_NAMING_PROFILE` and so on) are imported once, when a host
   enrolls against a database without a `core.output` document. A seed
   value out of bounds (such as `split_mp3_max_mb = 0`) is replaced by its
   default, with a warning naming the `output.*` key.

@@ -11,6 +11,7 @@ import {
   emptySearch,
   isSetName,
   MAX_GONE,
+  SHOWS_SET,
   writeGone,
   type EpisodeSet,
   type SetFile,
@@ -154,7 +155,7 @@ export async function buildEpisodeSet(
       }
       if (bytes.length !== dims) throw new Error(`episode ${key} has a vector of another size`);
       vectors.set(new Int8Array(bytes.buffer, bytes.byteOffset, dims), works.length * dims);
-      words.add([title, show, notes].join("\n"));
+      words.add([title, show, notes].join("\n"), name === SHOWS_SET ? title : "");
       works.push({ key, title, authors: rowNames(at, showOf(show, title)) });
     }
     number++;

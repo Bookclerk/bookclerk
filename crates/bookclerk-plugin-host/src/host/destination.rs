@@ -892,6 +892,7 @@ mod registry_tests {
                 package_version: "0.1.0",
                 schema: &schema,
                 families: &[bookclerk_control_plane::PluginFamily::Output],
+                account_permissions: &[],
                 node_id: "node-test",
             },
         )

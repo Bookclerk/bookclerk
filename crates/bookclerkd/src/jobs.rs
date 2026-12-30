@@ -2870,7 +2870,6 @@ mod tests {
         let opts = bookclerk_source::FetchOptions {
             download: bookclerk_source::DownloadOptions::default(),
             cache_dir: tmp.path().join("cache"),
-            files_dir: tmp.path().join("files"),
             budget: None,
             cancel: None,
             resume_dir: None,
@@ -2909,7 +2908,7 @@ mod tests {
     async fn a_spawned_stored_copies_run_ends_and_gives_up_its_place() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = bookclerk_config::Config::load(Some(tmp.path().to_path_buf()), None).unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(&tmp.path().join("library.db"))
+        let db = bookclerk_plugin_database_sqlite::open_library(&tmp.path().join("library.db"))
             .await
             .unwrap();
         let state = Arc::new(crate::config_authority::control_plane_test_state(

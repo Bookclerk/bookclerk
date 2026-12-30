@@ -1,7 +1,7 @@
 // The model the Worker runs: loaded from its bucket once, then only the
 // token rows some words need are read, a 4 KB block at a time.
 
-import { Engine, ROWS_START_BYTES, type Block, type ModelFiles } from "./engine.ts";
+import { Engine, ROWS_START_BYTES, type Block, type ModelFiles, type Role } from "./engine.ts";
 
 /** Row blocks kept in memory: at most 4 MB, the rows of the commonest tokens. */
 export const MAX_BLOCKS = 1024;
@@ -123,13 +123,16 @@ export class SearchModel {
   }
 
   /**
-   * The vector of some words.
+   * The vector of a text.
    *
-   * @param words - The words.
+   * @param words - The text.
+   * @param role - What it is to the model.
    * @returns The vector, of length one.
    */
-  async vector(words: string): Promise<Float32Array<ArrayBuffer>> {
-    const blocks = await Promise.all(this.#engine.plan(words).map((block) => this.#block(block)));
-    return this.#engine.vector(words, blocks);
+  async vector(words: string, role: Role = "query"): Promise<Float32Array<ArrayBuffer>> {
+    const blocks = await Promise.all(
+      this.#engine.plan(words, role).map((block) => this.#block(block)),
+    );
+    return this.#engine.vector(words, role, blocks);
   }
 }

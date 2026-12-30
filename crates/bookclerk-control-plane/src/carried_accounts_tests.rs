@@ -782,9 +782,10 @@ async fn disconnecting_everywhere_withdraws_only_the_persons_links() {
             "{name}"
         );
 
-        let service = crate::CdmService::Default;
+        let needed =
+            bookclerk_plugin_abi::AccountPermission::parse("device", "one.example").unwrap();
         store
-            .ask_cdm_consent(SHAREABLE, "ana@example.com", &service)
+            .ask_account_permission(SHAREABLE, "ana@example.com", &needed)
             .await
             .unwrap();
         // Ana's own: her link goes, and the account with it.
@@ -810,8 +811,10 @@ async fn disconnecting_everywhere_withdraws_only_the_persons_links() {
             .unwrap();
         assert_eq!(account.connection_status, "revoked", "{name}");
         assert!(!account.scan_enabled, "{name}");
-        let consent = store.cdm_consent(SHAREABLE, "ana@example.com").await;
-        assert!(consent.unwrap().is_none(), "{name}");
+        let asked = store
+            .account_permissions(SHAREABLE, "ana@example.com")
+            .await;
+        assert!(asked.unwrap().is_empty(), "{name}");
         assert!(
             secret_of(store, SHAREABLE, "ana@example.com")
                 .await

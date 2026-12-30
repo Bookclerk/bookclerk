@@ -303,6 +303,8 @@ export const MAX_NAME_GROUPS = 4;
  * @param limit - Most entries returned.
  * @param budget - Row groups this request may still read; spent here.
  * @param keep - Which matching entries count; all when omitted.
+ * @param together - Read every row group the budget allows at once: for a
+ *   caller that wants all entries, not the first few.
  * @returns The entries, in key order. Rows whose name, kind or id is not
  *   what the import writes are skipped.
  */
@@ -313,6 +315,7 @@ export async function readNamePrefix(
   limit: number,
   budget: ReadBudget,
   keep: (entry: NameEntry) => boolean = () => true,
+  together = false,
 ): Promise<NameEntry[]> {
   const out: NameEntry[] = [];
   let rowStart = 0;
@@ -321,14 +324,9 @@ export async function readNamePrefix(
     rowStart += Number(group.num_rows);
     return start;
   });
-  for (const g of prefixRowGroups(metadata, prefix)) {
-    if (out.length >= limit || budget.groups <= 0) {
-      budget.stopped = true;
-      break;
-    }
-    budget.groups--;
+  const read = async (g: number): Promise<Record<string, unknown>[]> => {
     const start = starts[g] ?? 0;
-    const rows = await parquetReadObjects({
+    return parquetReadObjects({
       file,
       metadata,
       // Keys and names are annotated as strings; the id stays bytes.
@@ -337,6 +335,18 @@ export async function readNamePrefix(
       rowStart: start,
       rowEnd: start + Number(metadata.row_groups[g]?.num_rows ?? 0),
     });
+  };
+  const groups = prefixRowGroups(metadata, prefix);
+  const started = together ? groups.slice(0, Math.max(0, budget.groups)).map(read) : [];
+  // The loop meets a failed read when it gets there, or never.
+  for (const one of started) one.catch(() => undefined);
+  for (const [i, g] of groups.entries()) {
+    if (out.length >= limit || budget.groups <= 0) {
+      budget.stopped = true;
+      break;
+    }
+    budget.groups--;
+    const rows = await (started[i] ?? read(g));
     for (const row of rows) {
       const { key, name, kind, cid } = row;
       if (typeof key !== "string" || !key.startsWith(prefix)) continue;

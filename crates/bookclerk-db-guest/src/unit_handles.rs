@@ -1089,7 +1089,7 @@ mod tests {
 
     /// An in-memory database with the host schema.
     async fn memory() -> DatabaseConnection {
-        bookclerk_plugin_database_sqlite::open_memory()
+        bookclerk_plugin_database_sqlite::open_memory_unchecked()
             .await
             .expect("memory database")
     }

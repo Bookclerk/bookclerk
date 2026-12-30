@@ -3162,7 +3162,7 @@ async fn diagnostics_reports_list_newest_first() {
 
     let dir = tempfile::tempdir().unwrap();
     let cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-    let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open_library(&dir.path().join("library.db"))
         .await
         .unwrap();
     let store = LibraryStore::from_connection(db);
@@ -3386,7 +3386,7 @@ async fn output_settings_patch_commits_and_rejects_mixed_or_invalid_requests() {
     std::fs::write(
         dir.path().join("config.toml"),
         "[daemon]\nlisten = \"127.0.0.1:8787\"\n\n[daemon.auth]\nenabled = true\n\n\
-             [output]\nwidevine = true\nnaming_profile = \"classic\"\n",
+             [output]\ncreate_cue = true\nnaming_profile = \"classic\"\n",
     )
     .unwrap();
     let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
@@ -3398,7 +3398,7 @@ async fn output_settings_patch_commits_and_rejects_mixed_or_invalid_requests() {
     let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)
         .await
         .unwrap();
-    assert!(session.output.body.widevine);
+    assert!(session.output.body.create_cue);
     overlay_core_documents(&mut cfg, &session);
     let state = std::sync::Arc::new(crate::config_authority::control_plane_test_state(
         store.clone(),

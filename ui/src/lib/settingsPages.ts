@@ -425,7 +425,7 @@ export const FINDABLE_SETTINGS: readonly FindableSetting[] = [
     words: "output template folder",
   },
   { label: "Saved with each book", page: "files", words: "cover pdf cue chapters json metadata" },
-  { label: "Audio quality", page: "files", words: "widevine xhe aac opus flac codec" },
+  { label: "Audio quality", page: "files", words: "aac opus flac codec" },
   {
     label: "The library's look",
     page: "look",

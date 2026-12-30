@@ -139,7 +139,6 @@ async fn a_python_storefront_signs_in_scans_and_fetches() {
     let options = FetchOptions {
         download: DownloadOptions::default(),
         cache_dir: files.path().join("fetch"),
-        files_dir: files.path().to_path_buf(),
         budget: None,
         cancel: None,
         resume_dir: None,

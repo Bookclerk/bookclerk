@@ -12,32 +12,14 @@ pub use bookclerk_storefront::abi::*;
 use crate::options::DownloadOptions;
 use bookclerk_storefront::CatalogHit;
 
-/// The CDM provider as every guest call gets it: `off` when the operator
-/// turned it off, otherwise absent. Naming the service takes the account
-/// owner's permission, so only the fetch of that account adds it
-/// ([`bookclerk_library::CdmService::as_wire`]).
-fn widevine_cdm_provider_to_abi(provider: Option<&str>) -> Option<String> {
-    bookclerk_library::CdmService::from_setting(provider)
-        .is_none()
-        .then(|| "off".into())
-}
-
 impl From<&DownloadOptions> for abi::FetchOptions {
     /// Only fetch-time knobs cross the ABI; packaging / naming stays host-side.
     fn from(download: &DownloadOptions) -> Self {
         Self {
-            widevine: download.widevine,
-            xhe_aac: download.xhe_aac,
-            // Retired: the file was never readable in the guest's jail.
-            widevine_cdm_path: None,
-            widevine_cdm_provider: widevine_cdm_provider_to_abi(
-                download.widevine_cdm_provider.as_deref(),
-            ),
             download_cover: download.download_cover,
             download_pdf: download.download_pdf,
             cover_size: download.cover_size.clone(),
             chapter_layout: download.chapter_layout.clone(),
-            strip_audible_brand_audio: download.strip_audible_brand_audio,
             download_clips_bookmarks: download.download_clips_bookmarks,
             // Retired: a kept encrypted download plays only with its keys.
             retain_aax_file: false,
@@ -61,9 +43,6 @@ impl DownloadOptions {
 
     /// Overlays wire fetch knobs onto these options (packaging knobs untouched).
     pub fn apply_fetch_options(&mut self, fetch: &abi::FetchOptions) {
-        self.widevine = fetch.widevine;
-        self.xhe_aac = fetch.xhe_aac;
-        self.widevine_cdm_provider = fetch.widevine_cdm_provider.clone();
         self.download_cover = fetch.download_cover;
         self.download_pdf = fetch.download_pdf;
         if !fetch.cover_size.is_empty() {
@@ -72,7 +51,6 @@ impl DownloadOptions {
         if !fetch.chapter_layout.is_empty() {
             self.chapter_layout = fetch.chapter_layout.clone();
         }
-        self.strip_audible_brand_audio = fetch.strip_audible_brand_audio;
         self.download_clips_bookmarks = fetch.download_clips_bookmarks;
         self.download_speed_limit_kbps = fetch.download_speed_limit_kbps;
         self.save_metadata_json = fetch.save_metadata_json;
@@ -663,23 +641,16 @@ mod tests {
     }
 
     #[test]
-    fn fetch_options_never_name_a_cdm_service_by_themselves() {
-        let mut download = DownloadOptions {
-            widevine_cdm_provider: Some(String::new()),
+    fn fetch_options_carry_the_fetch_knobs_to_the_guest() {
+        let download = DownloadOptions {
+            cover_size: "1215".into(),
+            download_pdf: true,
             ..DownloadOptions::default()
         };
         let fetch = abi::FetchOptions::from(&download);
-        assert_eq!(fetch.widevine_cdm_provider.as_deref(), Some("off"));
-        for service in [None, Some("https://cdm.example/".to_string())] {
-            download.widevine_cdm_provider = service;
-            assert!(abi::FetchOptions::from(&download)
-                .widevine_cdm_provider
-                .is_none());
-        }
-        download.cover_size = "1215".into();
-        let fetch = abi::FetchOptions::from(&download);
         let rebuilt = DownloadOptions::from_fetch_options(&fetch);
         assert_eq!(rebuilt.cover_size, "1215");
+        assert!(rebuilt.download_pdf);
     }
 }
 

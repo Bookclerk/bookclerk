@@ -54,7 +54,7 @@ async fn configuration_and_cluster_state_survive_the_copy() {
 
     let seed = Config {
         output: OutputConfig {
-            widevine: true,
+            create_cue: true,
             ..OutputConfig::default()
         },
         ..Config::default()

@@ -23,5 +23,5 @@ pub mod sqlite;
 mod vfs;
 
 #[cfg(feature = "host-helpers")]
-pub use library::{open_library, open_memory};
+pub use library::{open_library, open_library_unchecked, open_memory, open_memory_unchecked};
 pub use sqlite::{checkpoint_open_databases, drop_unit_files, open, open_memory_unmigrated};

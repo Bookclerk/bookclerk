@@ -77076,14 +77076,14 @@
         "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
       }
     },
-    "/api/portal/sources/{source}/connections/{account_id}/widevine-device": {
+    "/api/portal/sources/{source}/connections/{account_id}/permissions/{permission}": {
       "post": {
         "tags": [
           "Accounts"
         ],
-        "summary": "Answers whether an outside service may be asked for a Widevine device\nfile with one of the caller's own store accounts.",
-        "description": "Asking sends the service one request signed with the account's sign-in.\nThe answer covers the service shown on the account only. A file the\naccount already has stays in use after a refusal.",
-        "operationId": "portal_set_connection_widevine_device",
+        "summary": "Answers whether a store's plugin may use an outside service with one of\nthe caller's own store accounts.",
+        "description": "The answer covers the permission and the service shown on the account\nonly: another service is asked about again.",
+        "operationId": "portal_set_connection_permission",
         "parameters": [
           {
             "name": "source",
@@ -77104,6 +77104,15 @@
             }
           },
           {
+            "name": "permission",
+            "in": "path",
+            "description": "Key of the permission, as the account lists it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "question",
             "in": "query",
             "description": "The `question` the owner was shown. The answer is refused when the\naccount is asked another one by now.",
@@ -77117,7 +77126,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/WidevineDeviceRequestBody"
+                "$ref": "#/components/schemas/PermissionRequestBody"
               }
             }
           },
@@ -77129,13 +77138,13 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WidevineDeviceView"
+                  "$ref": "#/components/schemas/ConnectionPermissionView"
                 }
               }
             }
           },
           "400": {
-            "description": "The body is not `{\"enabled\": true|false}`, the account is not linked to this identity, no download has needed the service, or the question is now about another service.",
+            "description": "The body is not `{\"enabled\": true|false}`, the account is not linked to this identity, no download has needed the permission, or the question is now about another service.",
             "content": {
               "application/json": {
                 "schema": {
@@ -77145,13 +77154,13 @@
                   "invalid": {
                     "summary": "Not a boolean.",
                     "value": {
-                      "error": "invalid input: widevine-device body: invalid type: string \"yes\", expected a boolean at line 1 column 16"
+                      "error": "invalid input: permission body: invalid type: string \"yes\", expected a boolean at line 1 column 16"
                     }
                   },
                   "not_asked": {
                     "summary": "Nothing to answer.",
                     "value": {
-                      "error": "no download from this account has needed a Widevine device file"
+                      "error": "no download from this account has asked for this permission"
                     }
                   },
                   "not_linked": {
@@ -77161,9 +77170,9 @@
                     }
                   },
                   "service_changed": {
-                    "summary": "The library's administrator chose another service since.",
+                    "summary": "The plugin asks about another service since.",
                     "value": {
-                      "error": "the device service changed since the page was loaded; reload it and answer again"
+                      "error": "the service changed since the page was loaded; reload it and answer again"
                     }
                   }
                 }
@@ -83374,7 +83383,8 @@
           "connection_status",
           "source_enabled",
           "scan",
-          "pace"
+          "pace",
+          "permissions"
         ],
         "properties": {
           "account_id": {
@@ -83518,32 +83528,56 @@
             },
             "nullable": true
           },
-          "widevine_device": {
-            "description": "The question whether an outside service may be asked for a Widevine\ndevice file; absent until a download from the account needed one.",
-            "type": "object",
-            "required": [
-              "question",
-              "answer"
-            ],
-            "properties": {
-              "question": {
-                "type": "string",
-                "description": "Id of this question, to send back with the answer; new whenever the\nservice changes.",
-                "example": "6f1c1f0e-6f0b-4a53-9a51-0c6b7d6f3f0a"
-              },
-              "answer": {
-                "type": "string",
-                "description": "`asked` while the owner has not answered, then `allowed` or\n`refused`. Nothing is sent to the service unless it is `allowed`.",
-                "example": "asked"
-              },
-              "service_host": {
-                "type": "string",
-                "description": "Host name of the service when the library's administrator chose\nanother one; absent for the store plugin's own (AudibleCdm).",
-                "example": "cdm.example.com",
-                "nullable": true
-              }
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectionPermissionView"
             },
-            "nullable": true
+            "description": "The outside services a download from this account needed, each with\nits owner's answer; empty until a download needed one."
+          }
+        }
+      },
+      "ConnectionPermissionView": {
+        "type": "object",
+        "description": "Whether a store's plugin may use one outside service with one store\naccount (`docs/server/stores.md#outside-services`).",
+        "required": [
+          "permission",
+          "title",
+          "description",
+          "service",
+          "question",
+          "answer"
+        ],
+        "properties": {
+          "permission": {
+            "type": "string",
+            "description": "Key of the permission in the plugin's manifest; names it in the route\nthat answers it.",
+            "example": "cover_lookup"
+          },
+          "title": {
+            "type": "string",
+            "description": "The plugin's own short name for what it asks for.",
+            "example": "Look up covers elsewhere"
+          },
+          "description": {
+            "type": "string",
+            "description": "The plugin's own account of what the service gets and why.",
+            "example": "Sends the book's title to the service."
+          },
+          "service": {
+            "type": "string",
+            "description": "The outside service, as a plain name or a host name with an optional\nport; never a URL.",
+            "example": "covers.example.com"
+          },
+          "question": {
+            "type": "string",
+            "description": "Id of this question, to send back with the answer; new whenever the\nservice changes.",
+            "example": "6f1c1f0e-6f0b-4a53-9a51-0c6b7d6f3f0a"
+          },
+          "answer": {
+            "type": "string",
+            "description": "`asked` while the owner has not answered, then `allowed` or\n`refused`. The plugin may use the service only while it is `allowed`.",
+            "example": "asked"
           }
         }
       },
@@ -95695,8 +95729,6 @@
         "description": "Typed `core.output` document, schema version 1.\n\nField meanings match [`OutputConfig`]. Unknown fields are rejected, inside\nthe nested `lame` and `replacement_characters` objects too, so a document\nwritten by a newer binary under the same schema version fails closed\ninstead of being silently truncated on the next write.",
         "required": [
           "format",
-          "widevine",
-          "xhe_aac",
           "naming_profile",
           "download_cover",
           "download_pdf",
@@ -95714,7 +95746,6 @@
           "combine_nested_chapter_titles",
           "merge_opening_and_end_credits",
           "strip_unabridged",
-          "strip_audible_brand_audio",
           "download_clips_bookmarks",
           "download_speed_limit_kbps",
           "lame",
@@ -95758,22 +95789,6 @@
               "es"
             ],
             "maxItems": 16
-          },
-          "widevine": {
-            "type": "boolean",
-            "description": "Prefer Widevine/CENC.",
-            "example": true
-          },
-          "xhe_aac": {
-            "type": "boolean",
-            "description": "Prefer xHE-AAC on the Widevine path when offered.",
-            "example": false
-          },
-          "widevine_cdm_provider": {
-            "type": "string",
-            "description": "Remote L3 CDM provider endpoint URL (`None` = the built-in AudibleCdm\nprovider, empty/`off` disables provisioning).",
-            "example": null,
-            "nullable": true
           },
           "naming_profile": {
             "allOf": [
@@ -95912,11 +95927,6 @@
             "type": "boolean",
             "description": "Strip an \"Unabridged\" suffix from titles used in naming.",
             "example": true
-          },
-          "strip_audible_brand_audio": {
-            "type": "boolean",
-            "description": "Trim Audible brand intro/outro audio.",
-            "example": false
           },
           "download_clips_bookmarks": {
             "type": "boolean",
@@ -97736,6 +97746,21 @@
             "nullable": true
           }
         }
+      },
+      "PermissionRequestBody": {
+        "type": "object",
+        "description": "Body of the permission route.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the store's plugin may use the service with this account.",
+            "example": true
+          }
+        },
+        "additionalProperties": false
       },
       "Permissions": {
         "type": "object",
@@ -113645,47 +113670,6 @@
           }
         },
         "additionalProperties": false
-      },
-      "WidevineDeviceRequestBody": {
-        "type": "object",
-        "description": "Body of the Widevine device route.",
-        "required": [
-          "enabled"
-        ],
-        "properties": {
-          "enabled": {
-            "type": "boolean",
-            "description": "Whether the service may be asked for a device file.",
-            "example": true
-          }
-        },
-        "additionalProperties": false
-      },
-      "WidevineDeviceView": {
-        "type": "object",
-        "description": "Whether an outside service may be asked for a Widevine device file with\none store account's sign-in\n(`docs/server/stores.md#the-widevine-cdm`).",
-        "required": [
-          "question",
-          "answer"
-        ],
-        "properties": {
-          "question": {
-            "type": "string",
-            "description": "Id of this question, to send back with the answer; new whenever the\nservice changes.",
-            "example": "6f1c1f0e-6f0b-4a53-9a51-0c6b7d6f3f0a"
-          },
-          "answer": {
-            "type": "string",
-            "description": "`asked` while the owner has not answered, then `allowed` or\n`refused`. Nothing is sent to the service unless it is `allowed`.",
-            "example": "asked"
-          },
-          "service_host": {
-            "type": "string",
-            "description": "Host name of the service when the library's administrator chose\nanother one; absent for the store plugin's own (AudibleCdm).",
-            "example": "cdm.example.com",
-            "nullable": true
-          }
-        }
       },
       "WindowBooks": {
         "type": "object",

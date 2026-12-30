@@ -153,7 +153,7 @@ reading dates in step with their store account. The design is in the
   pulled position short of the end reopens an edition the patron had
   finished here, so the next play starts there instead of at the start.
 - A copy downloaded with part of the store's recording trimmed (Audible's
-  brand intro and outro, with `output.strip_audible_brand_audio`) keeps
+  brand intro and outro, with the Audible plugin's `strip_brand_audio`) keeps
   its place on the store's timeline: the intro's length is added to a
   position sent to the store and taken off one pulled from it, a store
   position inside the trimmed intro is the start, one inside the trimmed
@@ -222,6 +222,28 @@ patron's wishlist, both ways. There is nothing to set up.
   one the store does not know, stays in Bookclerk alone.
 - Turning the account's sync off on **Accounts** stops it. Both lists stay
   as they are.
+
+### Outside services
+
+A store's plugin sometimes needs a service the store doesn't run. Sending
+that service something about an account is up to the person the account
+belongs to, so Bookclerk asks them:
+
+1. The first download that needs the service fails, and nothing is sent to
+   the service.
+2. The account's card on the **Accounts** page names the service and says
+   what it would get, in the plugin's words. Only the person the account is
+   linked to can answer; an administrator can't answer for them.
+3. After **Allow**, download the book again.
+
+The answer can be changed on the card at any time. It covers that one
+service: if the plugin turns to another, the owner is asked again. Revoking
+the account forgets the answer, and so does linking it to somebody else.
+
+A download that a [branch](branches.md) or another node runs for the
+library follows the answer given in the library. The question is on the
+Accounts page there even when the store's plugin runs only on the other
+one.
 
 ### Matching to Audible's catalog
 
@@ -320,11 +342,11 @@ MP3 or Opus.
 
 | Path | When it is used |
 | --- | --- |
-| **Adrm aaxc** | The default, while `output.widevine = false` |
-| **Widevine DASH fMP4/CENC** | With `output.widevine = true`, or automatically after Audible error `000307` |
+| **Adrm aaxc** | The default, while the plugin's `widevine` setting is off |
+| **Widevine DASH fMP4/CENC** | With `widevine` on, or automatically after Audible error `000307` |
 | **MP3** | With `output.format = "single_mp3"` (Symphonia and LAME) |
 | **Opus** | With `output.format = "opus"` (Symphonia and kodecs-opus) |
-| **xHE-AAC** | With `output.xhe_aac = true`, on the Widevine path |
+| **xHE-AAC** | With the plugin's `xhe_aac` setting on, on the Widevine path |
 
 Widevine **L3** (software) covers stereo and xHE-AAC. Spatial audio and
 Atmos need **L1**, which isn't available on a desktop, as in classic
@@ -342,27 +364,27 @@ AAC-LC at 44.1 kHz and 128 kbps). Nothing is licensed or downloaded.
 
 Spatial streams (Dolby E-AC-3 and AC-4) are never offered, since the
 plugin never downloads them, and an xHE-AAC stream is offered only while
-`output.xhe_aac` is on. A book Audible gives no usable answer for is
+the plugin's `xhe_aac` setting is on. A book Audible gives no usable answer for is
 skipped.
 
 ### The Widevine CDM
 
 A Widevine download needs an L3 device file (`.wvd`). The Audible plugin
 can get one from AudibleCdm, the service classic Libation uses, but only
-after the account's owner allows it:
+after the account's owner allows it, as for every
+[outside service](#outside-services):
 
 1. The first download that needs the file fails, and nothing is sent to the
    service.
 2. The account's card on the **Accounts** page then asks its owner whether
-   to get the file. Only the person the account is linked to can answer.
+   to get the file.
 3. Once they choose **Allow**, download the book again. The plugin gets the
    file, and the library seals it with the account's sign-in in the
    `encrypted_secrets` table. Later downloads use that copy.
 
-The owner can change the answer there at any time. After a refusal, a file
-the account already has stays in use. Signing in again registers a new
-Android device and gets a new file under the same answer. Revoking the
-account forgets the answer.
+After a refusal, a file the account already has stays in use. Signing in
+again registers a new Android device and gets a new file under the same
+answer.
 
 > [!NOTE]
 > AudibleCdm is an unofficial service that Audible doesn't run. To prove the
@@ -372,14 +394,17 @@ account forgets the answer.
 > Audible's answer. It never gets your password, your access or refresh
 > token, or the signing key, so it can't make other requests as you.
 
-- To never ask the service or the owners, set
-  `output.widevine_cdm_provider = "off"`. A file already kept with an account
-  stays in use. An account without one can't use the Widevine path.
-- To ask another service of the same kind, set
-  `output.widevine_cdm_provider` to its URL. The Audible plugin must be
-  allowed to reach its host. An owner's answer covers one service, so each
-  owner is asked again, and the question names the new host.
-- To use a device file of your own, save it as the Audible plugin's
+- To never ask the service or the owners, turn the plugin's
+  `device_service` setting off:
+  `bookclerk plugins config set audible device_service false`. A file
+  already kept with an account stays in use. An account without one can't
+  use the Widevine path.
+- To ask another service of the same kind, save its address as the
+  `device_service_url` setting. It is stored as a secret, since it may hold
+  a key: `bookclerk plugins config set audible device_service_url --secret`
+  reads it from standard input. The Audible plugin must be allowed to reach
+  its host. Each owner is asked again, and the question names the new host.
+- To use a device file of your own, save it as the plugin's
   `widevine_device` setting (see below).
 
 #### Your own device file
@@ -412,40 +437,39 @@ download instead of falling back. To go back, run
 > every job's secrets. Any other branch follows the rules above for
 > accounts without your own file.
 
-A download that a [branch](branches.md) runs for the library follows the
-answer given in the library.
-
 When a [branch keeps](branches.md#one-refresh-keeper) an account's
 sign-in, a download that the library runs itself has nowhere to keep a new
 file. The plugin then remembers the file only while it runs.
 
 ### Other Audible options
 
-- **Trim the Audible brand audio**: `output.strip_audible_brand_audio = true`.
-  The intro and outro are cut from every Audible download, decrypted or
-  already clear, and the chapters move with the audio, so each chapter
-  still starts where its narration does. A file that is not MP4 is
-  stored untrimmed.
-- **Bitrate**, a plugin setting:
+These are settings of the Audible plugin, in **Settings → Plugins →
+Audible** or with `bookclerk plugins config set audible <setting> <value>`:
 
-  | Setting | Default | Values |
-  | --- | --- | --- |
-  | `bitrate` | `high` | `high`, `normal` |
-
-  ```sh
-  bookclerk plugins config set audible bitrate normal
-  ```
-
-Widevine, xHE-AAC and the packaging format are shared `core.output`
-settings, seeded once from `[output]`:
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `bitrate` | `high` | `high` or `normal`: the bitrate asked for |
+| `widevine` | `false` | Asks for the Widevine delivery first |
+| `xhe_aac` | `false` | Asks for xHE-AAC on the Widevine path |
+| `strip_brand_audio` | `false` | Trims Audible's intro and outro |
+| `device_service` | `true` | Lets owners be asked about a [device file service](#the-widevine-cdm) |
 
 ```sh
-bookclerk config set output.widevine true
-bookclerk config set output.xhe_aac false
-bookclerk config set output.format enriched_m4b
+bookclerk plugins config set audible widevine true
+bookclerk plugins config set audible bitrate normal
 ```
 
-See [Configuration](configuration.md#output-shared).
+With `strip_brand_audio` on, the intro and outro are cut from every
+Audible download, decrypted or already clear, and the chapters move with
+the audio, so each chapter still starts where its narration does. Audible's
+own name is taken out of the chapter titles too. A file that is not MP4 is
+stored untrimmed.
+
+> [!NOTE]
+> Earlier versions kept these as `output.widevine`, `output.xhe_aac`,
+> `output.widevine_cdm_provider` and `output.strip_audible_brand_audio`.
+> Those keys are gone and their values are not carried over: set them again
+> on the plugin.
 
 ### Audible credentials
 

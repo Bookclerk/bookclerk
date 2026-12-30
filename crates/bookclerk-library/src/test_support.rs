@@ -199,6 +199,10 @@ impl ProfileStore {
         // Plain reads are held to the profile's result rows, bytes and cell
         // width from here on, the way the plugin host's proxy holds them.
         handle.cap_reads(Some(ReadCaps::from_capabilities(&caps)));
+        // The proxy also type-checks each statement against the host schema.
+        handle.check_statements(Some(
+            bookclerk_library_schema::test_support::check_host_statement,
+        ));
         let exec = Arc::new(ProfileExec::new(db.clone(), caps.clone()));
         let atomic = NamedAtomicBackend::new(ProfileAtomic::new(Arc::clone(&exec), caps.clone()));
         let store = LibraryStore::from_connection(db)
