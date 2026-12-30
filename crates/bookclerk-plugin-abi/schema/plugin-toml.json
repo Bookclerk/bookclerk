@@ -314,7 +314,10 @@
         "properties": { "runtime": { "const": "data" } },
         "required": ["runtime"]
       },
-      "then": { "required": ["theme"] },
+      "then": {
+        "required": ["theme"],
+        "properties": { "capabilities": { "properties": { "gpu": false } } }
+      },
       "else": { "not": { "required": ["theme"] } }
     },
     {

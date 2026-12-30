@@ -91337,7 +91337,7 @@
           },
           "gpu": {
             "type": "boolean",
-            "description": "False keeps this node's graphics card out of every plugin's jail,\nso plugins here compute on the processor. True offers the card to a\nplugin that asks for one and is allowed it. A change made on this\nnode holds for plugins started after its next heartbeat. A change\nwritten through another node waits for the node's cached copy of\nthis document (kept up to 60 seconds) to expire, then holds from the\nfollowing heartbeat; a plugin started in between can still get the\ncard. A plugin that is already running keeps what it has until it\nrestarts.",
+            "description": "False keeps this node's graphics card out of every plugin's jail,\nso plugins here compute on the processor. True offers the card to a\nplugin that asks for one and is allowed it. A change made on this\nnode holds for plugins started after its next heartbeat. A change\nwritten through another node waits for the node's cached copy of\nthis document (kept up to 60 seconds) to expire, then holds from the\nfollowing heartbeat; a plugin started in between can still get the\ncard. A plugin that is already running keeps what it has until it\nrestarts. A branch of another library reads only its own install's\nswitch: one set for it in the library it joined does not reach it.",
             "example": true
           }
         }
@@ -91526,7 +91526,7 @@
               "string",
               "null"
             ],
-            "description": "The graphics cards the node found for plugin jails, by name; `null`\nwhen it has none it could give a plugin.",
+            "description": "The graphics cards the node found for plugin jails, by name; `null`\nwhen it has none it could give a plugin, and always for a branch\nof another library, which reports no card to the library it joined\neven when it has one.",
             "example": "NVIDIA GeForce RTX 4060"
           },
           "gpu_offered": {
@@ -100293,7 +100293,7 @@
               "boolean",
               "null"
             ],
-            "description": "False keeps the node's graphics card out of every plugin's jail.\nA change made on the node itself holds for plugins started after\nits next heartbeat. A change written through another node waits\nfor the node's cached copy of the document (kept up to 60 seconds)\nto expire, then holds from the following heartbeat; a plugin\nstarted in between can still get the card. A plugin that is\nalready running keeps the card until it restarts.",
+            "description": "False keeps the node's graphics card out of every plugin's jail.\nA change made on the node itself holds for plugins started after\nits next heartbeat. A change written through another node waits\nfor the node's cached copy of the document (kept up to 60 seconds)\nto expire, then holds from the following heartbeat; a plugin\nstarted in between can still get the card. A plugin that is\nalready running keeps the card until it restarts. The switch\ndoes not reach a branch of another library: set it on the\nbranch's own install.",
             "example": true
           }
         }

@@ -370,6 +370,20 @@ fn a_first_party_model_plugin_has_its_models_installed_from_bookclerks_registry_
             reason: "Faster transcripts.".into(),
         });
         assert!(crate::consent::gpu_allowed(&asking, None));
+
+        // An archive file installed over the published package keeps its
+        // key, and with it would keep its standing: it gets neither the
+        // models nor the card until the operator approves the card.
+        let mut archive = asking.clone();
+        archive.origin = crate::PackageOrigin::LocalArchive;
+        assert!(!own_model_plugin(&archive));
+        assert!(model_want(&archive, &config, &request).is_none());
+        assert!(!crate::consent::gpu_allowed(&archive, None));
+        let mut approved = crate::PluginGrant::empty();
+        approved.bindings.insert(crate::consent::GPU_BINDING.into());
+        assert!(crate::consent::gpu_allowed(&archive, Some(&approved)));
+        archive.origin = crate::PackageOrigin::Registry;
+        assert!(own_model_plugin(&archive));
     }
 
     // Under another alias the package is not the one the host knows.

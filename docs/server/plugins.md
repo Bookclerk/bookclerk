@@ -600,7 +600,11 @@ device files present under `/dev`. On any other node plugins use the
 processor.
 
 - Bookclerk's own model plugins get the card without a question. Any other
-  plugin gets it only after you approve its `gpu` permission.
+  plugin gets it only after you approve its `gpu` permission. A version
+  you install from an archive file counts as any other plugin, even when
+  it updates one of Bookclerk's own: the file takes the installed plugin's
+  key, and nothing shows who made it. The host also downloads no models
+  for such a version.
 - Each node has a switch. `bookclerk nodes set --gpu off` (or **Let plugins
   use the graphics card** in **Settings → Branches**, shown for a node that
   reports a card) keeps the card out of every plugin's jail on that node;

@@ -3192,7 +3192,9 @@ pub struct PutNodeRuntime {
     /// for the node's cached copy of the document (kept up to 60 seconds)
     /// to expire, then holds from the following heartbeat; a plugin
     /// started in between can still get the card. A plugin that is
-    /// already running keeps the card until it restarts.
+    /// already running keeps the card until it restarts. The switch
+    /// does not reach a branch of another library: set it on the
+    /// branch's own install.
     #[serde(default)]
     #[schema(example = true)]
     gpu: Option<bool>,

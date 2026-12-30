@@ -134,13 +134,16 @@ impl ModelWant {
 /// That is a verified platform plugin, or a first-party model plugin
 /// ([`bookclerk_plugin_catalog::FIRST_PARTY_MODEL_PLUGINS`]) that is the
 /// exact published package, verified, under the alias the host knows it by.
-/// A development tree of the same name is neither.
+/// A development tree of the same name is neither, and nor is a release
+/// installed from an archive file: it takes the key its alias already had
+/// ([`crate::PackageOrigin`]), so the key alone does not say who made it.
 ///
 /// # Arguments
 ///
 /// * `plugin` - The discovered plugin.
 pub(crate) fn own_model_plugin(plugin: &crate::DiscoveredPlugin) -> bool {
-    let first_party = plugin.identity.provenance.is_verified_artifact()
+    let first_party = plugin.origin.earns_its_key()
+        && plugin.identity.provenance.is_verified_artifact()
         && bookclerk_plugin_catalog::first_party_model_plugin(plugin.plugin_key())
             .is_some_and(|artifact| artifact.manifest_id == plugin.manifest.id);
     platform_plugin(plugin) || first_party

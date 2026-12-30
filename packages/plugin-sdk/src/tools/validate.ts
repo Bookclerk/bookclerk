@@ -2794,12 +2794,26 @@ function validateOwnUserAgent(m: Manifest): void {
 }
 
 /**
- * The ends the host trims from a reason: Unicode's White_Space set, as Rust's
- * `str::trim` uses it. `String.prototype.trim` keeps U+0085, which the host
- * drops.
+ * The characters the host trims from the ends of a reason: Unicode's
+ * White_Space set, as Rust's `str::trim` uses it. `String.prototype.trim`
+ * keeps U+0085, which the host drops.
  */
-const HOST_TRIM =
-  /^[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+const HOST_SPACE = /[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+
+/**
+ * Trims `text` as the host does, one character at a time from each end, so
+ * a long run of spaces inside the text costs nothing.
+ *
+ * @param text - The text to trim.
+ * @returns The text without the white space at its ends.
+ */
+function hostTrim(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && HOST_SPACE.test(text.charAt(start))) start += 1;
+  while (end > start && HOST_SPACE.test(text.charAt(end - 1))) end -= 1;
+  return text.slice(start, end);
+}
 
 /**
  * Validates a consent `reason` the way the host does: one line of 1 to
@@ -2810,7 +2824,7 @@ const HOST_TRIM =
  * @throws {Error} When the reason is missing, empty, too long or has a control character.
  */
 function validateConsentReason(field: string, raw: unknown): void {
-  const reason = typeof raw === "string" ? raw.replace(HOST_TRIM, "") : "";
+  const reason = typeof raw === "string" ? hostTrim(raw) : "";
   // eslint-disable-next-line no-control-regex
   const hasControl = /[\u0000-\u001f\u007f-\u009f]/.test(reason);
   if (!reason || [...reason].length > MAX_OWN_USER_AGENT_REASON_CHARS || hasControl) {

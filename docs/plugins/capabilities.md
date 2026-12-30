@@ -501,7 +501,8 @@ reason = "Transcribes a book many times faster than the processor."
   A plugin other than a verified first-party model plugin also gets none
   until the operator approves the token; a verified first-party model
   plugin needs no approval, and the node's switch holds for it all the
-  same. The plugin must work on the processor
+  same. A version installed from an archive file is not that package,
+  whatever plugin it updates, and waits for approval. The plugin must work on the processor
   in each of those cases, and it finds out by trying: nothing in its
   environment promises a card.
 - The plugin names no device. The host finds the card and opens only its

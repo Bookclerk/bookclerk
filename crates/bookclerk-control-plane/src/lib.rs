@@ -592,7 +592,8 @@ pub struct NodeRuntimeSettingsV1 {
     /// this document (kept up to 60 seconds) to expire, then holds from the
     /// following heartbeat; a plugin started in between can still get the
     /// card. A plugin that is already running keeps what it has until it
-    /// restarts.
+    /// restarts. A branch of another library reads only its own install's
+    /// switch: one set for it in the library it joined does not reach it.
     #[serde(default = "default_gpu")]
     #[schema(example = true)]
     pub gpu: bool,

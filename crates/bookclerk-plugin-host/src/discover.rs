@@ -37,6 +37,40 @@ pub struct DiscoveredPlugin {
     /// Whose library the guest works for, which decides where its
     /// host-managed `data` and `tmp` directories live.
     pub state_scope: StateScope,
+    /// Where the package came from, which decides whether its plugin key
+    /// can be taken as the name of a published package.
+    pub origin: PackageOrigin,
+}
+
+/// Where a plugin's package came from.
+///
+/// A plugin key names a registry and a package there. Only a package the
+/// host resolved from that registry, or a tree whose receipt the host
+/// checked, has earned the key. A release installed from an archive file
+/// takes the key its alias was already installed under, so that an update
+/// from a file replaces the plugin it updates; nothing ties that file to
+/// the registry the key names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PackageOrigin {
+    /// A tree on this host, whose provenance the install receipt decides.
+    #[default]
+    HostTree,
+    /// A library release resolved from the coordinate its key names.
+    Registry,
+    /// A library release installed from an archive file.
+    LocalArchive,
+}
+
+impl PackageOrigin {
+    /// Whether the package may be taken for the published package its key
+    /// names, once its provenance is verified.
+    #[must_use]
+    pub fn earns_its_key(self) -> bool {
+        match self {
+            Self::HostTree | Self::Registry => true,
+            Self::LocalArchive => false,
+        }
+    }
 }
 
 /// Whose library a guest works for, which keeps one library's plugin state
@@ -137,6 +171,7 @@ impl DiscoveredPlugin {
             identity,
             version_grant: None,
             state_scope: StateScope::Local,
+            origin: PackageOrigin::HostTree,
         })
     }
 
@@ -153,6 +188,7 @@ impl DiscoveredPlugin {
             identity,
             version_grant: None,
             state_scope: StateScope::Local,
+            origin: PackageOrigin::HostTree,
         }
     }
 
@@ -161,6 +197,9 @@ impl DiscoveredPlugin {
     /// The caller has already verified the tree's payload-root digest
     /// against the release row; identity, version, and the consent grant
     /// come from that row, not from a receipt or the host grant file.
+    /// The plugin starts as [`PackageOrigin::LocalArchive`], the origin
+    /// that earns nothing; a caller that knows the release was resolved
+    /// from a registry says so with [`Self::with_origin`].
     ///
     /// # Errors
     ///
@@ -199,7 +238,15 @@ impl DiscoveredPlugin {
             identity,
             version_grant: Some(grant),
             state_scope: StateScope::Local,
+            origin: PackageOrigin::LocalArchive,
         })
+    }
+
+    /// The same plugin, with its package known to come from `origin`.
+    #[must_use]
+    pub fn with_origin(mut self, origin: PackageOrigin) -> Self {
+        self.origin = origin;
+        self
     }
 
     /// Display / CLI alias (`plugin.toml` id).

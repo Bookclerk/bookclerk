@@ -235,7 +235,9 @@ pub struct NodeStatus {
     #[schema(example = "https://branch.example")]
     pub public_origin: Option<String>,
     /// The graphics cards the node found for plugin jails, by name; `null`
-    /// when it has none it could give a plugin.
+    /// when it has none it could give a plugin, and always for a branch
+    /// of another library, which reports no card to the library it joined
+    /// even when it has one.
     #[schema(example = "NVIDIA GeForce RTX 4060")]
     pub gpu_model: Option<String>,
     /// True when the node has such a card and its `gpu` switch is on, so a
