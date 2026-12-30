@@ -138,6 +138,11 @@ When their works come in more than one format, tabs over them show one format
 at a time, and small icons on each book show its formats, as in the
 [Library](web-app.md).
 
+Stores often don't say whether two people of one name are the same person.
+Bookclerk takes them for one, authors and narrators alike, unless a store
+lists them as two people. New books join the pages of their people within
+about a minute.
+
 A book two stores sell counts once, and a book that isn't out yet doesn't
 count until you have it. A box set isn't a book of its own: having one counts
 as having the books in it. The book's own page and

@@ -40,8 +40,8 @@ library that had chosen it gets the default installed and embeds again.
 models give (Qwen3-Embedding-4B and Harrier 0.6b, run on one desktop
 graphics card) for the texts Bookclerk embeds:
 
-- about a million catalog works as the catalog writes them (title, genre
-  line, description);
+- about a million catalog works as the catalog writes them (title
+  and description);
 - pairs that should sit together: two descriptions of one work, and a
   work's title in two languages;
 - search phrases written by a language model for 40,000 books, each paired
@@ -60,7 +60,10 @@ text from an unlicensed source.
 genre first for at least 55% of books, no more than 2 points under Bekko
 on any other score, and the pack builder's unchanged checks. 109 of the
 transcribed books, sharing no author or series with the trained ones, are
-a test set that no run ever trains on.
+a test set that no run ever trains on. For this model, 23 translated titles
+and descriptions by those books' authors did slip into the last step;
+repeating it without them changed no test book's result
+([Limits](../internals/embedding-training.md#limits)).
 
 **The weights are MIT**, as Bekko's are, and Bekko's notice travels with
 them. The 32-bit graph the pack is built from is published in the project's
@@ -99,8 +102,20 @@ Scored through the plugin's own code from the published 8-bit pack, on
 | A description in another language finds the work | 63.5% | 65.7% |
 | A description finds its own audiobook's text first (109 test books) | 47.7% | 51.4% |
 | A search phrase finds its book in the first ten | 49% | 62% |
-| Titles never trained on find their translation first (3,872 pairs) | 57.2% | 59.8% |
+| Held-out pairs of titles find their translation first (3,872 pairs) | 57.2% | 59.8% |
 
+- **Some of these scores were taken on books the model had seen.** The sets
+  for series, descriptions in another language, titles and phrases were each
+  kept out of one training goal but not out of the others. On unseen books
+  the gains on phrases and titles hold, and the one on series does not. The
+  score for descriptions in another language says nothing about unseen
+  books (269 of its 279 works were seen), and a clean test without titles
+  puts the model 2 to 5 points under Bekko, outside the 2 points allowed
+  above. The same-genre test is clean
+  ([Books that were seen](../internals/embedding-training.md#books-that-were-seen)).
+- **It finds translations worse than Bekko among many books**, which was
+  measured after the model had shipped
+  ([Translations among many books](#translations-among-many-books)).
 - **A description finds the right series more often than the right
   volume.** For every model tried, about a third of misses are another
   volume of the same series. Search separates volumes by title, number and
@@ -118,8 +133,30 @@ Scored through the plugin's own code from the published 8-bit pack, on
   the two forms of a work's vector have a mean cosine similarity of
   0.9991, and 96% of the ten nearest works are the same.
 - **Retraining is a maintainer's job, not a workflow.** One run takes about
-  five hours on one desktop graphics card. The training scripts and their
-  runbook are not in the repository yet.
+  five hours on one desktop graphics card, once the larger models' vectors
+  are saved. [Training the embedding model](../internals/embedding-training.md)
+  has the method and the scripts.
 - **The check against "the published model"** in the pack builder now
   compares the 8-bit pack with the project's own 32-bit graph. Bekko's
   pack is no longer built.
+
+### Translations among many books
+
+Added on 2026-12-29. A larger test on 1,578 works the model never saw asks for
+a description in another language among 102,154 other unseen books. With
+titles, `bookclerk-a8m-1` puts the same work first for 55.2%, and Bekko for
+65.3%. Without titles it is 52.7% against 54.4%, and among the 1,578 partners
+alone 68.1% against 68.5%. On 1,844 unseen books in series it is 83.5% against
+84.2%, so there is no gain on series. With a title in the text, the model
+prefers books in the text's own language; among books in one language the two
+models are level
+([the full results](../internals/embedding-training.md#other-languages-in-a-large-catalog)).
+
+- **The model stays, and nothing is embedded again.** What it was chosen for
+  holds: genre, search phrases, and finding the right series from a
+  description. Suggestions leave out languages the reader does not listen in
+  before they are scored. Library search and More like this can place a
+  translation too low in a library with several languages.
+- **The bar for the next model gains this test**: with titles, among 100,000
+  other books in many languages, at most 2 points under Bekko.
+  `bookclerk-a8m-1` does not pass it.

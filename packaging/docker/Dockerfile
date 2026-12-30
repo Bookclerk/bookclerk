@@ -48,6 +48,10 @@ COPY tools/site/audit/pages.ts /src/tools/site/audit/pages.ts
 COPY tools/diagnostics-collector/package.json /src/tools/diagnostics-collector/package.json
 COPY tools/diagnostics-collector/visual/pages.ts /src/tools/diagnostics-collector/visual/pages.ts
 RUN npm run build
+# The minified SDK bundle bookclerk-workerd embeds, which is not committed.
+WORKDIR /src/packages/plugin-sdk
+COPY packages/plugin-sdk/ ./
+RUN npm ci --no-audit --no-fund && npm run build
 
 FROM rust:1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS builder
 RUN apt-get update \
@@ -55,9 +59,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
-# Built in the ui stage, so package-platform finds a current ui/dist and does
-# not need Node here.
+# Built in the ui stage, so package-platform finds a current ui/dist and SDK
+# bundle and does not need Node here.
 COPY --from=ui /src/ui/dist ui/dist
+COPY --from=ui /src/packages/plugin-sdk/embed/bookclerk_plugin.min.js packages/plugin-sdk/embed/
 # The release profile's link-time optimization. The defaults are
 # Cargo.toml's (fat LTO, one codegen unit), what every shipped image uses.
 # Only the hosted demo's build (packaging/demo/docker-bake.hcl) passes

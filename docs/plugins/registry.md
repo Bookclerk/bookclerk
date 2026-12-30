@@ -309,7 +309,7 @@ Registry-neutral types and adapters live in
 | **Source-qualified coordinates** | `cargo:name@version`, `npm:name@version`, `pypi:name==version`, `registry:<index_url>#name@version`, `local:/path/to/archive`. Search hits never merge by bare plugin id |
 | **Digest-required artifacts** | Install-grade manifests use an explicit `artifacts[]` array, and each entry needs `url` + `archive_sha256` (64 hex). URL templates alone are discovery-only |
 | **Static registry** | An HTTPS or local JSON index (`schema_version`, `packages[].name` → `versions` → manifest). Fixture: [`fixtures/static-index.example.json`](../../crates/bookclerk-plugin-catalog/fixtures/static-index.example.json) |
-| **PyPI** | **Exact-only**: there is no general search API, so use `pypi:project==version` or a static registry for discovery |
+| **PyPI** | **Exact-only**: there is no general search API, so use `pypi:project==version` or a static registry for discovery. The project's `Bookclerk-Manifest` URL must be `https` (or `http` on this host) without a password; a registry's `https` answer is never followed to plain `http` |
 
 Publisher and packaging examples (for reference only, never in
 `package-plugins`):

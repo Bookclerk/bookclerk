@@ -73,6 +73,7 @@ others go deeper.
 - [Library search](internals/library-search.md): how one search box finds books by their names and by what they are about
 - [Embedding model benchmarks](internals/embedding-benchmarks.md): how candidate models match taste across languages, and what they cost to run
 - [Taste evaluation](internals/taste-evaluation.md): how the taste profile's scoring is measured on real vectors, and what the measurements say
+- [Training the embedding model](internals/embedding-training.md): how the model behind Discover and search by meaning was trained, and how to train the next one
 - [Embedding model packs](internals/model-packs.md): how a model is stored on disk, how the `embedder` plugin runs it, and how it was checked
 - [Speech model packs](internals/speech-model-packs.md): how a speech-to-text model is stored on disk, how the optional `transcriber` plugin runs it, and how it was checked
 - [Durable job queue](internals/jobs.md): admission, leases and crash recovery
@@ -110,6 +111,7 @@ Build and agent conventions for this repository live in
 - [Plugin capabilities v3](adr/plugin-capabilities-v3.md): entrypoints, triggers, typed Cap'n Proto and `env.EVENTS`
 - [Workers RPC and workerd](adr/plugin-workers-rpc-workerd.md): jail, isolation and the workerd pin (partly superseded by v3)
 - [What the Linux jail needs from the kernel](adr/linux-jail-kernels.md): an allow-list of socket families, the minimum kernel, and why there is no network namespace
+- [Giving a jailed plugin a GPU](adr/plugin-gpu-access.md): a declared capability whose device files the host names; CUDA first, then Vulkan, then the CPU
 - [First-party identity](adr/first-party-identity.md): Owner, Administrator and Member, passkeys and OIDC
 - [Plugin-provided OIDC clients](adr/plugin-oidc-clients.md): players declare identity-provider clients
 - [SQL database contract](adr/sql-database-contract.md): host-resolved canonical SQL, adapter-owned lowering
@@ -171,7 +173,7 @@ Build and agent conventions for this repository live in
 - [Sealed CI reports](adr/sealed-ci-reports.md): private output of the fuzzing and OSV advisory workflows goes to the diagnostics collector, encrypted at rest, for repository maintainers only
 - [Sealed report lifetimes](adr/sealed-report-lifetimes.md): the collector keeps a sealed CI report only while a maintainer may need it, and public logs say the same thing whatever a run found
 - [Diagnostics MCP server](adr/diagnostics-mcp.md): agents a member approves read diagnostics through a read-only MCP server, with untrusted report text kept apart and cleaned
-- [Series and contributor identity](adr/entity-identity.md): a series or a person joins another record only through a store id, a work, a series or a co-author they share, never by name alone
+- [Series and contributor identity](adr/entity-identity.md): when two series or people are one: by a store id, a work, a series or a co-author they share, and people also by their name
 - [Work formats and shared pages](adr/work-formats.md): a format is worked out from a title's records, every page has one row of format tabs, and one card and one page show a book in all its formats
 - [One page per person](adr/person-pages.md): someone who writes, reads and hosts has one page and one follow, and every work on it says what they did
 - [Store state syncs both ways](adr/store-personal-state.md): a patron's position, finished mark, ratings and review sync with their store account through a three-way merge, and a review posts to the store only when the patron asks

@@ -1,0 +1,5 @@
+# Local settings and everything a run makes.
+environment.toml
+work/
+venv/
+__pycache__/

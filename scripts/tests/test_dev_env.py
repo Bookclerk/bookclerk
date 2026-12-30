@@ -725,6 +725,68 @@ class ImagePublishWorkflowTests(unittest.TestCase):
         self.assertIn('sources+=("$repo@$1")', join)
         self.assertIn("--metadata-file", join)
 
+    def test_every_image_has_a_description_of_its_own(self) -> None:
+        """Each image has one line within the registry's 512 characters, and every build and index gets it."""
+        action = ROOT / ".github" / "actions" / "image-build"
+        described = json.loads((action / "descriptions.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(described), {entry["image"] for entry in self.jobs["publish"]["strategy"]["matrix"]["include"]})
+        self.assertEqual(len(set(described.values())), len(described))
+        for image, text in described.items():
+            with self.subTest(image=image):
+                self.assertTrue(text.isprintable() and 0 < len(text) <= 512)
+        self.assertEqual((action / "action.yml").read_text(encoding="utf-8").count("org.opencontainers.image.description=$description"), 2)
+        self.assertIn("image-build/descriptions.json", next(s for s in self.jobs["plan"]["steps"] if s.get("id") == "plan")["run"])
+
+    def test_a_description_goes_on_a_new_index_and_never_on_a_retag(self) -> None:
+        """Annotating a retagged index would give it another digest than the one that was tested."""
+        join = next(s for s in self.jobs["publish"]["steps"] if s.get("id") == "join")["run"]
+        old, new = "sha256:" + "b" * 64, "sha256:" + "c" * 64
+        stub = (
+            'docker() { if [[ "$1" == login ]]; then cat >/dev/null; return; fi; printf "%s\\n" "$@" > "$CALLED"; '
+            """printf '{"containerimage.descriptor":{"digest":"%s"}}' "$RESULT" > "$METADATA"; }\n"""
+        )
+        for case, build, retag, result_digest in (("built", '["bookclerk"]', "{}", new), ("retagged", "[]", json.dumps({"bookclerk": old}), old)):
+            with self.subTest(case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "amd64.digest").write_text(old)
+                env = dict(os.environ, IMAGE="bookclerk", ARCHES="amd64", REGISTRY="ghcr.io/o", TAGS="edge", BUILD=build,
+                           RETAG=retag, GH_TOKEN="fixture", ACTOR="fixture", DIGESTS=directory, METADATA=str(root / "metadata"),
+                           INDEX_DIGEST=str(root / "index"), DESCRIPTION="One: a, b = c", CALLED=str(root / "called"),
+                           RESULT=result_digest, GITHUB_OUTPUT=str(root / "output"), GITHUB_STEP_SUMMARY=str(root / "summary"))
+                done = subprocess.run(["bash", "-c", stub + join], env=env, text=True, capture_output=True)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                called = (root / "called").read_text().splitlines()
+                self.assertEqual("index:org.opencontainers.image.description=One: a, b = c" in called, case == "built")
+                self.assertEqual("--annotation" in called, case == "built")
+
+    def test_the_attestation_index_is_described_after_it_is_stored(self) -> None:
+        """GitHub shows the newest version's description, and the attestation is pushed last."""
+        import yaml
+
+        packs = yaml.safe_load((PUBLISH_WORKFLOW.parent / "model-packs.yml").read_text(encoding="utf-8"))["jobs"]
+        digest = "sha256:" + "b" * 64
+        for name, jobs in (("images", self.jobs), ("packs", packs)):
+            steps = jobs["attest"]["steps"]
+            self.assertTrue(steps[-2]["uses"].startswith("actions/attest@"))
+            self.assertNotIn("${{", steps[-1]["run"])
+            for status in (0, 1):
+                with self.subTest(name, status=status), tempfile.TemporaryDirectory() as directory:
+                    called = Path(directory) / "called"
+                    (Path(directory) / "published-tiny.json").write_text(
+                        json.dumps({"name": "ghcr.io/o/x", "digest": digest, "description": "One: a, b"}))
+                    env = dict(os.environ, REPO="ghcr.io/o/x", DIGEST=digest, DESCRIPTION="One: a, b", MODEL="tiny",
+                               CALLED=str(called), STATUS=str(status))
+                    stub = 'docker() { printf "%s\\n" "$@" > "$CALLED"; return "$STATUS"; }\n'
+                    done = subprocess.run(["bash", "-c", stub + steps[-1]["run"]], env=env, cwd=directory,
+                                          text=True, capture_output=True)
+                    # The attestation is stored by now: a failure is only a warning.
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual("::warning::" in done.stdout, status == 1)
+                    ref = "ghcr.io/o/x:sha256-" + "b" * 64
+                    self.assertEqual(called.read_text().splitlines(), [
+                        "buildx", "imagetools", "create", "-t", ref,
+                        "--annotation", "index:org.opencontainers.image.description=One: a, b", ref])
+
     def test_an_unverified_published_image_is_built_again(self) -> None:
         """An image under the commit's tag counts only with this workflow's provenance."""
         step = next(step for step in self.jobs["plan"]["steps"] if step.get("id") == "plan")

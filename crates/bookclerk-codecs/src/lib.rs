@@ -58,6 +58,8 @@ pub use chapter_align::align_chapter_starts;
 #[doc(hidden)] // For the fuzz target and its replay test.
 pub use chapters_mp4::{main_stream_has_chapters, write_audiobook_chapters};
 pub use decode::{decode_pcm_bytes, decode_pcm_bytes_from, OutChannels, PcmFormat};
+#[doc(hidden)] // For the fuzz target and its replay test.
+pub use metadata::fixup_audiobook_sync;
 pub use mp3::write_output_within_budget;
 pub use mux_keep::package_keeping_codec;
 pub use native::remux_trimmed;

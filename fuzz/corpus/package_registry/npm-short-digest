@@ -1,0 +1,2 @@
+1.0.0
+{"name":"x","versions":{"1.0.0":{"bookclerk":{"schema_version":1,"api_version":1,"kind":"source","id":"example","artifacts":[{"target":"linux-x64-gnu","url":"https://registry.example/p-1.0.0.tar.gz","archive_sha256":"ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB","executable":"plugin"}]}}}}

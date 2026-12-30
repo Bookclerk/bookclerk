@@ -73,7 +73,7 @@ jobs:
 
       - name: Run scanner on existing code
         id: scan-old
-        uses: google/osv-scanner-action/osv-scanner-action@d3c1414ded37de590f207572e37a7d180f1d0ef7 # v2.7.1
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.7.1
         env:
           GOTOOLCHAIN: auto
         continue-on-error: true
@@ -89,7 +89,7 @@ jobs:
 
       - name: Run scanner on new code
         id: scan-new
-        uses: google/osv-scanner-action/osv-scanner-action@d3c1414ded37de590f207572e37a7d180f1d0ef7 # v2.7.1
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.7.1
         env:
           GOTOOLCHAIN: auto
         continue-on-error: true
@@ -124,7 +124,7 @@ jobs:
           exit "${status}"
 
       - name: Run osv-scanner-reporter
-        uses: google/osv-scanner-action/osv-reporter-action@d3c1414ded37de590f207572e37a7d180f1d0ef7 # v2.7.1
+        uses: google/osv-scanner-action/osv-reporter-action@b063649de1d90608953d3544d68935524358a428 # v2.7.1
         with:
           scan-args: |-
             --output=results.sarif

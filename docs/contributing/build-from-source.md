@@ -38,6 +38,13 @@ export PATH="$PWD/target/release:$PATH"
 > - `bookclerk-workerd` is the front door every plugin is spawned
 >   through, next to the pinned `workerd` binary (`cargo ensure-workerd`).
 
+> [!TIP]
+> With Node.js installed, run `npm ci && npm run build` in
+> `packages/plugin-sdk` before the build. The launcher then embeds the
+> minified plugin SDK, which saves memory in every TypeScript plugin process.
+> `cargo build-app --release --platform` and the packaging commands do this
+> for you.
+
 Or run from the workspace without installing:
 
 ```sh

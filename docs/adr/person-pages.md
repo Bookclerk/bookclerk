@@ -68,13 +68,13 @@ The Library's **Authors** and **Narrators** lists stay two lists, because a
 patron who looks for a voice does not look among writers. Someone who does
 both is in both, and both open the one page.
 
-### 6. A podcast joins a person only on evidence
+### 6. A podcast's host is joined like everyone else
 
 A podcast's host is credited like an author. Whether a host is the person of
-the same name is decided as for every other record: by a shared id, by a
-work, co-author or series both have, or by a librarian, never by the name
-alone
-([identity](entity-identity.md)).
+the same name is decided as for every other record
+([identity](entity-identity.md)): by a shared id or by a work, co-author or
+series both have, and otherwise the name joins them, unless a store lists two
+people of that name.
 
 ## Consequences
 

@@ -4654,10 +4654,9 @@ mode = "deny"
         assert!(!missing_parent.exists());
         assert!(!config.paths().library_db.exists());
         config.database.sqlite.path = None;
-        let db = bookclerk_plugin_database_sqlite::open(&config.paths().library_db)
+        let db = bookclerk_plugin_database_sqlite::open_library(&config.paths().library_db)
             .await
             .unwrap();
-        bookclerk_library::apply_host_schema(&db).await.unwrap();
         db.execute_raw(sea_orm::Statement::from_string(
             DbBackend::Sqlite,
             "INSERT INTO accounts (plugin_key, account_id, marketplace, source, created_at, updated_at) \

@@ -10,6 +10,7 @@ members = [
     "crates/bookclerk-control-plane",
     "crates/bookclerk-cover",
     "crates/bookclerk-fingerprint",
+    "crates/bookclerk-oidc",
     "crates/bookclerk-transcript",
     "crates/bookclerk-db-exec",
     "crates/bookclerk-db-guest",
@@ -180,6 +181,7 @@ bookclerk-naming = { path = "crates/bookclerk-naming" }
 bookclerk-observability = { path = "crates/bookclerk-observability" }
 bookclerk-node-client = { path = "crates/bookclerk-node-client" }
 bookclerk-node-proto = { path = "crates/bookclerk-node-proto" }
+bookclerk-oidc = { path = "crates/bookclerk-oidc" }
 bookclerk-window-policy = { path = "crates/bookclerk-window-policy" }
 bookclerk-migrate = { path = "crates/bookclerk-migrate" }
 bookclerk-search = { path = "crates/bookclerk-search" }
@@ -318,7 +320,7 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 email_address = "0.3"
 tantivy = "0.27"
 csv = "1"
-rust_xlsxwriter = "0.106"
+rust_xlsxwriter = "0.107"
 tar = "0.4"
 # The desktop window's shell. Only `bookclerk-desktop` uses it; it is here
 # because the Tauri CLI leaves the features of an inherited entry alone (see

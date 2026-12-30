@@ -1,5 +1,6 @@
 //! Federated registry adapters.
 
+mod answer;
 mod cargo;
 mod npm;
 mod pypi;
@@ -8,7 +9,9 @@ mod static_reg;
 pub use cargo::CargoAdapter;
 pub use npm::NpmAdapter;
 pub use pypi::PypiAdapter;
-pub use static_reg::{load_static_index, StaticAdapter, StaticIndex, StaticPackage};
+pub use static_reg::{
+    load_static_index, parse_static_index, StaticAdapter, StaticIndex, StaticPackage,
+};
 
 use crate::catalog::{CatalogHit, SearchQuery};
 use crate::coordinate::PackageCoordinate;

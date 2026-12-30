@@ -54,12 +54,15 @@ boundary extends it.
 | `model_pack`                 | Model files in a model plugin's data directory: an embedding or speech model description (`model.json`), the token-row packs and a Whisper model's token table (`tokens.bin`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `bookclerk-model-pack::ModelDescription::parse`, `PackManifest::parse`, `SpeechManifest::parse`, `RowIndex::parse`, `TokenTable::parse`                                                                                                                                                                                                                                                                                                                                               |
 | `sentencepiece_model`        | The embedder plugin's tokenizer: a tokenizer file (`tokenizer.spm.fb`), and the book descriptions and search queries it is given                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `bookclerk-sentencepiece::Tokenizer::from_bytes`, `Tokenizer::encode`                                                                                                                                                                                                                                                                                                                                        |
 | `artifact_url` | The address a registry's package manifest names for its archive, and the recorded package coordinate that says whether a file on this host may be named instead | `bookclerk-plugin-catalog::check_remote_url`, `ArtifactSource::of_coordinate` |
+| `package_registry` | What a registry answers about a plugin package: crates.io, npm and PyPI search and version answers, the `Cargo.toml` in a crate file, the manifest address a PyPI project names, and a static index | `bookclerk-plugin-catalog::{CargoAdapter, NpmAdapter, PypiAdapter}`, `parse_static_index` |
+| `storage_naming` | What a store says of a book (title, authors, narrators, series, chapter titles) where it names the files the book is stored in | `bookclerk-acquire::storage_key_with_contexts`, `ChapterNaming` |
 | `model_fetch`                | What the host parses while it downloads a model for a model plugin: the registry's token reply and the plugin package's model list (`models.json`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-plugin-catalog::parse_token_reply`, `ModelOffers::parse`                                                                                                                                                                                                                                                                                                                                         |
 | `archive_extract`            | Archives people upload (ZIP, tar and gzip tar): entry names, links, sizes and compression ratios, walked by the media worker's extract job; and plugin packages, walked by the installer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-archive::extract`                                                                                                                                                                                                                                                                                                                                                                                |
 | `native_backup`              | Backups given to `bookclerk import native` (gzip tar): which names, entry types and sizes may reach the files folder                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-archive::read_backup`                                                                                                                                                                                                                                                                                                                                                                            |
 | `libation_db`                | A Libation `LibationContext.db` given to `bookclerk import libation`: a SQLite file whose own schema could name views, triggers and virtual tables                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-migrate::read_libation_db`                                                                                                                                                                                                                                                                                                                                                                       |
 | `archive_report`             | The media worker's extract report, read by the host: written paths, sizes and totals                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `bookclerk-archive::ExtractReport::validate`                                                                                                                                                                                                                                                                                                                                                                |
 | `chapter_write` | M4B files the media worker writes a chapter list into (store downloads, and what a remux made of them): track ids, chapter references and chunk offsets in `moov`, and the boxes around the media | `bookclerk-media::write_audiobook_chapters` |
+| `tag_fixup` | Downloaded books the media worker rewrites tags, cover and chapters in: MP4, MP3, FLAC, Ogg Opus and Matroska | `bookclerk-codecs::fixup_audiobook_sync` |
 | `media_keep_codec`           | Audio parts the media worker copies into an M4B without re-encoding them (`output.keep_codec_in_m4b`): MP4 sample entries and tables, Ogg and FLAC headers and packets                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `bookclerk-media::package_keeping_codec`                                                                                                                                                                                                                                                                                                                                                                    |
 | `media_decode`               | Audio the media worker demuxes and decodes before it encodes or repackages it: store downloads, library copies and files on storage, recognised by their bytes, never their names                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-media::decode_pcm_bytes`                                                                                                                                                                                                                                                                                                                                                                         |
 | `media_job_reply`            | A media worker's reply to one job, which the host reads after the worker decoded untrusted audio or walked an untrusted archive: the kind of result, a package's or an alignment's chapters, a stream view's range, an expansion's report, and the words of a failure                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `bookclerk-media::parse_reply`                                                                                                                                                                                                                                                                                                                                                                              |
@@ -143,6 +146,7 @@ boundary extends it.
 | `destination_id`             | A destination id another node sends: an acquire plan's destination and upload records naming the owner's storage plugin instances                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-config::DestinationId::new`                                                                                                                                                                                                                                                                                                                                                                      |
 | `cache_settings`             | `cache.*` values from the settings API and CLI: the image caches' budget and unviewed age                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `bookclerk-config::parse_cache_setting`                                                                                                                                                                                                                                                                                                                                                                     |
 | `traceparent`                | A web request's W3C `traceparent` header, which continues the caller's trace when the request carries credentials                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-config::trace_context::TraceParent::parse`                                                                                                                                                                                                                                                                                                                                                       |
+| `client_address` | The `Forwarded` and `X-Forwarded-For` headers of a web request, which name the client sign-ins are throttled by when the peer is a trusted proxy | `bookclerk-config::client_address_key` |
 | `relayed_log_line`           | A jailed helper's or guest's stderr line, which the host relays into its own log at the level the line names (never above WARN)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `bookclerk-config::parse_relayed_line`                                                                                                                                                                                                                                                                                                                                                                      |
 | `diagnostics_submit_reply`   | The diagnostics collector's reply to an uploaded report, whose `report_id` and `access_code` join the install's report history                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `bookclerk-config::parse_submit_reply`                                                                                                                                                                                                                                                                                                                                                                      |
 | `diagnostics_lookup_reply`   | The diagnostics collector's answers to a report lookup and deletion, which the daemon and CLI show the operator with issue and pull request links                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-config::parse_lookup_reply`, `parse_delete_reply`                                                                                                                                                                                                                                                                                                                                                |
@@ -157,6 +161,9 @@ boundary extends it.
 | `plan_authz`                 | Scan, acquire and fill requests a Member sends (over HTTP or through their branch), authorized against the store accounts linked to them, and an operator's fill request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-control-plane::plan_scan` / `plan_acquire` / `plan_fill`                                                                                                                                                                                                                                                                                                                                                       |
 | `clerk_authorization`        | A clerk's library card, the `Authorization: Bookclerk-Clerk <token>` header value that signs a request in as a person                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `bookclerk-node-proto::parse_clerk_authorization`                                                                                                                                                                                                                                                                                                                                                           |
 | `clerk_authorize`            | A clerk's authorization request, the `/oidc/authorize` query that decides whether the library shows its library card consent page and where it sends the code                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `bookclerk-node-proto::parse_clerk_query`, `clerk_request_problem`                                                                                                                                                                                                                                                                                                                                          |
+| `branch_authorize` | A joining install's authorization request, the `/oidc/authorize` query that decides whether the library shows its branch approval page and where it sends the code | `bookclerk-node-proto::parse_branch_query`, `branch_request_problem` |
+| `id_token` | What a sign-in provider sends the library: its discovery document, its keys (JWKS), and the signed ID token | `bookclerk-oidc::verify_id_token_with_jwks`, `Endpoints::from_discovery` |
+| `sign_in_profile` | The profile a sign-in provider gives of the person signing in (ID token claims, userinfo, Apple's form post, GitHub and Discord profiles): their id, email, whether it is verified, picture and roles | `bookclerk-oidc::UpstreamProfile`, `github_verified_email`, `collect_role_claims` |
 | `clerk_token_request`        | A library card's token exchange, the body of `POST /api/clerk/v1/token` and its match against the code the library stored                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `bookclerk-node-proto::parse_clerk_token_request`, `clerk_exchange_matches`                                                                                                                                                                                                                                                                                                                                 |
 | `node_enroll`                | What a library and a joining install send each other before either knows the other: the invite token, the bodies of `POST /api/node/v1/enroll` and `/enroll/oauth`, the library's `info`, and its signed answer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `bookclerk-node-proto::parse_invite_token`, `parse_invite_enroll`, `parse_branch_enroll`, `OwnerInfo`, `LibraryKey::verify_enroll_answer`                                                                                                                                                                                                                                                                                            |
 | `branch_confirm_request`     | What a signed-in caller sends to let a branch in: the bodies of `POST /api/config/node-invites` and `POST /api/config/branches/confirm`, and the second factor those and the one of `POST /api/auth/branch-consent` carry                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `bookclerk-node-proto::parse_node_invite`, `parse_branch_confirm`, `parse_step_up`                                                                                                                                                                                                                                                                                                                                                  |
@@ -571,6 +578,13 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   there or continues after a dash. An accepted value formats back to the
   same fields. The shared oracle is `fuzz/oracles/traceparent.rs`, replayed
   from `bookclerk-config`.
+- **`client_address`**: the first line is the peer, the second the trusted
+  proxies and the rest are headers. A second reading of the rule decides
+  the answer: a peer that is not trusted is the client itself; a trusted
+  one's client is the rightmost address in the header that is not itself
+  trusted, `X-Forwarded-For` before `Forwarded`. Nothing written to the
+  left of that address changes the answer. The shared oracle is
+  `fuzz/oracles/client_address.rs`, replayed from `bookclerk-config`.
 - **`relayed_log_line`**: the parsed text is always a trimmed suffix of
   the line, and the level is never above WARN. A level other than INFO
   comes only from a line whose first word (or second word, after a
@@ -700,6 +714,24 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   or an index that is itself a file may name files on the host. The shared
   oracle is `fuzz/oracles/artifact_url.rs`, replayed from
   `bookclerk-plugin-catalog`.
+- **`package_registry`**: the first byte picks the registry, the next line
+  the version asked for, and the rest is its answer. A manifest is accepted
+  only when it is a version's own, was not yanked and names
+  whole SHA-256 digests; a version that is not in the answer has none. The
+  manifest address a PyPI project names is followed only when it is one
+  `check_remote_url` allows, so no publisher can point the host at an
+  address inside the network. Listed packages carry a plugin's name, and
+  a version offered as an update is one the answer lists and is newer. The shared oracle
+  is `fuzz/oracles/package_registry.rs`, replayed from
+  `bookclerk-plugin-catalog`.
+- **`storage_naming`**: the first byte picks the templates and the
+  replacement rules, the second the longest file name, and each line after
+  them is one field, the chapter titles last. Every name is a host key (no
+  empty, `.` or `..` segment), has no more folders than its template spells
+  and fits the limits. Two editions of one title, one copy per language and
+  the chapters of a split book never share a name, whatever the case. The
+  shared oracle is `fuzz/oracles/storage_naming.rs`, replayed from
+  `bookclerk-acquire`.
 - **`model_fetch`**: the first byte picks the reader: `0` reads the rest as
   a registry's token reply, any other value as a model list. An accepted
   token is 1 to 8,192 characters of the bearer-token alphabet, by a rule
@@ -737,6 +769,15 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   and to an audio track, two `mdat` boxes, and boxes cut short. The shared
   oracle is `fuzz/oracles/chapter_write.rs`, replayed from
   `bookclerk-codecs`.
+- **`tag_fixup`**: the first byte picks what to write (every tag or the
+  title alone, a cover, chapters, whether to replace the file's own, whether
+  to keep its album) and the rest is the book. Two
+  titles are written one after the other. In a book that is accepted the
+  audio is untouched, read by code that
+  shares nothing with the tag writer: the samples of every MP4 track, an
+  MP3's bytes after its ID3 tag and padding, a FLAC's frames and an Ogg file's audio
+  pages. The title reads back as the one written. The shared oracle is `fuzz/oracles/tag_fixup.rs`,
+  replayed from `bookclerk-codecs`, whose test generates the seeds.
 - **`media_keep_codec`**: the input is one audio part, packaged twice
   over into one M4B keeping its audio. A refused part leaves no file
   behind. An accepted M4B has two chapters, the first at 0 ms; the
@@ -1681,6 +1722,29 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   characters, and any state is at most 512 bytes without control
   characters. The shared oracle is `fuzz/oracles/clerk_authorize.rs`,
   replayed from `bookclerk-node-proto`.
+- **`branch_authorize`**: like `clerk_authorize`, for the branch client. It
+  is accepted exactly when the client, the response type, the challenge and
+  the `node:enroll` scope are the ones a branch sends, the redirect URI is
+  `https` or a loopback `http` address, and the branch name and state are
+  within their limits. The shared oracle is
+  `fuzz/oracles/branch_authorize.rs`, replayed from `bookclerk-node-proto`.
+- **`id_token`**: the first byte picks what the provider sent. For a header
+  and claims, the oracle signs them with the test key, so the fuzzer
+  reaches the checks behind the signature: a token is accepted only when
+  its algorithm is one the provider listed and never `none` or a shared
+  secret, and its issuer, audience, nonce and expiry are the expected ones,
+  read again from the JSON. A whole token is accepted only when it is the
+  one the test key signed, and a key set only when it holds that key. A
+  discovery document counts only when it names the issuer it was asked for.
+  The shared oracle is `fuzz/oracles/id_token.rs`, replayed from
+  `bookclerk-oidc`, whose test generates the signed seeds.
+- **`sign_in_profile`**: the first byte picks the provider and the lines
+  after it are its answers. The account id is the one the provider sent and
+  never empty. An email is used only when the same answer says it is
+  verified, never the one Apple's form carries. A picture is an `https`
+  address, a Discord avatar stays on Discord's image host, and every role is a
+  text the claims list. The shared oracle is
+  `fuzz/oracles/sign_in_profile.rs`, replayed from `bookclerk-oidc`.
 - **`clerk_token_request`**: the first byte picks the stored code (the
   clerk's, the branch client's, or one with the `plain` method) and
   the rest is the body. The body parses exactly when it is one JSON
@@ -2617,6 +2681,43 @@ kind: each is refused unless its size and SHA-256 match the pin in
 `scripts/model-packs/models.json` before anything parses it. That holds
 for a copy restored from the workflow's cache as for a download.
 
+### Embedding model training (Python)
+
+A maintainer runs `tools/embedding-training` by hand; no workflow does.
+
+- **Chat reply reader** (`read_reply` in
+  `tools/embedding-training/embedding_training/phrases.py`). A chat server
+  that the maintainer names writes search phrases, which the model is then
+  trained on.
+  - Test and corpus: `scripts/tests/test_embedding_training.py`,
+    `scripts/tests/embedding_training_corpus/chat/`.
+  - Oracle: the text at `choices`, first entry, `message`, `content`,
+    reached one step at a time by exact JSON types; anything else is
+    refused.
+- **Wikipedia reply reader** (`introductions` in
+  `tools/embedding-training/embedding_training/wikipedia.py`). The API's
+  answers give a test its introductions. They are measured on and never
+  trained on.
+  - Test and corpus: `scripts/tests/test_embedding_training.py`,
+    `scripts/tests/embedding_training_corpus/wikipedia/`.
+  - Oracle: a reader that gathers every `extract` in the reply; each
+    introduction must be the start of one of them, under a title that was
+    asked. Replies built from known renames and texts must give those texts
+    back.
+- **Sentence and debate readers** (`sentence` and `paragraphs` in
+  `tools/embedding-training/embedding_training/general.py`). Downloaded
+  archives of Tatoeba and Europarl give general text that the model is kept
+  steady on. The archives themselves are read by Python's `tarfile`, and
+  nothing is unpacked to disk.
+  - Test and corpus: `scripts/tests/test_embedding_training.py`,
+    `scripts/tests/embedding_training_corpus/tatoeba/` and `europarl/`.
+  - Oracle: a line cut at its tabs one at a time, and a scan of the
+    markup one character at a time. Both must give exactly the same texts.
+
+The model files and catalog records the scripts read are not a boundary of
+this kind: models are pinned to a commit and none of their code is run, and
+the records come from Bookclerk's own importer.
+
 ### Workerd pin bump (Python)
 
 - **Pyodide bundle reader** (`scripts/pyodide_bundle.py`).
@@ -2724,6 +2825,19 @@ for a copy restored from the workflow's cache as for a download.
     out by hand and the signature and target checked character by
     character, accepts the same files and reads the same findings.
 
+### Fuzz target chooser (Python)
+
+- **Affected targets** (`affected` in `scripts/fuzz_affected.py`).
+  `cflite-pr.yml` reads the pull request's changed file names, manifests and
+  lockfile, which its author chose, and decides which targets to build (see
+  [Build time](#build-time)). A wrong answer can only leave a target to the
+  daily batch run, and an unreadable file fails the job.
+  - Test and corpus: `scripts/tests/test_fuzz_affected.py`, over the
+    repository's own manifest, lockfile and targets.
+  - Oracle: for a change to each crate and random sets of changed files, no
+    target is left out that links a changed crate according to the crates'
+    own manifests, which the chooser doesn't read (it follows the lockfile).
+
 ### CodeQL language chooser (Python)
 
 - **Changed-path reader** (`parse_paths` and `rust_reason` in
@@ -2739,22 +2853,24 @@ for a copy restored from the workflow's cache as for a download.
     or `norust__<case>`).
   - Oracle: Rust is analyzed exactly when some NUL-separated name is not
     UTF-8, ends in `.rs`, `.capnp`, `.proto`, `.cc` or `.h`, is named `Cargo.toml`, `Cargo.lock`
-    or `rust-toolchain.toml`, sits under a `.cargo/` directory, or is the
+    or `rust-toolchain.toml`, sits under a `.cargo/` directory, is a `.js`
+    file under `packages/plugin-sdk/embed/`, or is the
     workflow or one of the three scripts that choose and reuse, checked with string operations
     rather than glob patterns.
 
-- **Rust result reuse** (`candidate_runs`, `rust_job_succeeded` and
-  `sarif_problem` in `scripts/codeql_reuse.py`). It reads GitHub API
+- **Rust result reuse** (`candidate_runs`, `earlier_commits`,
+  `rust_job_succeeded` and `sarif_problem` in `scripts/codeql_reuse.py`). It reads GitHub API
   responses and SARIF that `main`'s own runs kept, not pull request
   content, so it isn't an untrusted boundary. Its output decides what a
   pull request uploads, though, so it is fuzzed the same way.
   - Test and corpus: `scripts/tests/test_codeql_reuse.py`,
     `scripts/tests/codeql_reuse_corpus/` (files named `runs__<case>`,
-    `jobs__<case>` or `sarif__<case>`), replayed and mutated both as
+    `jobs__<case>`, `commits__<case>` or `sarif__<case>`), replayed and mutated both as
     bytes and as JSON values.
   - Oracle: explicit walks with exact type checks. A run qualifies only
     when its id is an integer and it is a completed run on `main` for the
-    base commit from a push, the schedule or a manual run. A run is
+    wanted commit from a push, the schedule or a manual run. Earlier commits
+    are read only from a listing that starts at the base. A run is
     reused only when it has exactly one successful `Analyze (rust)` job.
     A SARIF file is accepted only when it is version 2.1.0, every run is
     from CodeQL, and every run carries the id `/language:rust`.
@@ -2828,8 +2944,8 @@ for a copy restored from the workflow's cache as for a download.
     integer `id` and `run_number`, a string head branch and a timestamp
     `created_at`.
 
-- **Pull request lanes** (`active_runs`, `queue_holds_runners` and `lane_loads` in
-  `scripts/ci_lanes.py`). It reads GitHub API responses about this
+- **Pull request lanes** (`active_runs`, `queue_holds_runners`, `lane_loads` and
+  `slot_loads` in `scripts/ci_lanes.py`). It reads GitHub API responses about this
   repository's active CI runs and their jobs, so it isn't an untrusted
   boundary. Its output decides which lane each pull request job waits in
   and whether lanes are lent (see [Pull request lanes](ci.md#pull-request-lanes)),
@@ -2848,6 +2964,9 @@ for a copy restored from the workflow's cache as for a download.
     A job counts toward a lane only when its status is one of those and its
     name ends in `· lane` and a lane number below 54 with no leading
     zero, split off with `rpartition` and checked digit by digit.
+    It counts toward a CodeQL or ClusterFuzzLite slot on the same terms,
+    with a name that ends in `· slot`, the pool, a hyphen and a number
+    below the pool's size.
 
 - **Workspace-only manifest changes** (`workspace_manifest_scope` in
   `scripts/ci_plan/plan.py`). It reads the root `Cargo.lock` and
@@ -3587,6 +3706,63 @@ The tests and corpora live in `tools/catalog/` (see the
     hand, accept exactly the same documents (rising shards, first keys in
     their shard, no file both live and waiting to be deleted); what is
     accepted writes back to the same manifest and the same state text.
+- **Podcast feeds** (`readXml` in `xml.ts`, `parseFeed` in
+  `podcast-feed.ts`, and `showTags` and `episodeTags` in
+  `podcast-tags.ts`). They read the feeds of the listed shows, which
+  anyone can write, for the hourly checks and `scripts/seed-feeds.ts`.
+  - Test and corpus: `podcast-feed.fuzz.test.ts`, `corpus/podcast_feed/`.
+  - Oracle: feeds that a separate writer makes from known episodes and
+    Podcasting 2.0 tags, with links to a hub and to themselves, in random
+    order and with random escaping, read back
+    as those. For
+    any document every element that opens closes, episodes are unique,
+    dated ones come newest first, texts are well formed and within their
+    limits, lists hold no more than theirs and nothing twice, every address
+    kept is an open web address, and the wait planned
+    from it is between an hour and 30 days. Documents of 200,000 repeated
+    markers are read within the test's time limit.
+- **Podcast episode files and requests** (`parseShowEpisodes` and
+  `parseEpisodesRequest` in `show-episodes.ts`). They read a show's file
+  back from the bucket and the body of `POST /catalog/v1/podcasts/episodes`.
+  - Test and corpus: `show-episodes.fuzz.test.ts`,
+    `corpus/show_episodes/`, `corpus/episodes_request/`.
+  - Oracle: checks that take both apart by hand accept the same requests and
+    no file with a repeated or missing id; an accepted file writes back to
+    the same. After random rounds of changes a file holds what a plain map of
+    the episodes holds, newest first.
+- **Announcements of changed feeds** (`parseHead`, `parsePodpings`,
+  `parseChangeHead` and `parseSignals` in `podcast-signals.ts`, and
+  `parseChangedRequest` in `feed-parts.ts`). They read a Hive node's
+  replies, in which anyone can write a notice, the start of Podcast Index's
+  change files, the announcements a run keeps, and a library's request for
+  changed shows.
+  - Test and corpus: `podcast-signals.fuzz.test.ts`,
+    `corpus/podcast_signals/`.
+  - Oracle: a separate walk over the reply's operations finds the same
+    feeds; a change file read whole names the same feeds as its start, and
+    every start of a file gives either nothing or that answer; the file
+    before it is always on Podcast Index's own host; an accepted request
+    holds one number and nothing else.
+- **Podcast hubs** (`headerLinks`, `parseHubCall`, `readNotice` and
+  `parsePush` in `podcast-hubs.ts`). They read the `Link` header of a
+  feed's answer, which anyone can write, and the calls to
+  `/catalog/v1/podcasts/notices/`, which anyone can make.
+  - Test and corpus: `podcast-hubs.fuzz.test.ts`, `corpus/hub_link/`,
+    `corpus/hub_call/`; `feed-state.fuzz.test.ts` for what is remembered of
+    a hub.
+  - Oracle: a reader that goes through a header one character at a time finds
+    the same links in every well-formed one; the first value of each name,
+    decoded by hand, decides which calls are accepted, and a challenge that
+    is sent back holds no character that could be markup; no changed address
+    is taken for one the catalog made.
+- **Podcast feed state and feed lists** (`parseFeedState` and
+  `parseFeedList` in `feed-state.ts`). They read back what the last check
+  left and the addresses `scripts/import-podcasts.ts` published.
+  - Test and corpus: `feed-state.fuzz.test.ts`, `corpus/feed_state/`.
+  - Oracle: an independent validator accepts exactly the same state files;
+    what is accepted writes back to the same state and the same list. Over
+    random edits of a feed, `compareFeed` finds from its hashes what a
+    comparison of the whole lists finds.
 - **Wikipedia article replies** (`parseArticleReply`, `plotSection` and
   `parsePlotFact` in `wikipedia-plot.ts`). They read the action API
   replies `scripts/fetch-plots.ts` gets for each book's English
@@ -3630,6 +3806,51 @@ The tests and corpora live in `tools/catalog/` (see the
     `failed` with a generation of lowercase letters, digits and dashes,
     and a string error for `failed`, cut to 2,000 characters) accepts
     exactly the same replies with the same values.
+- **Catalog file requests** (`catalogFileKey` in `catalog-outbound.ts`).
+  The same job asks the Worker for the catalog's files over a host only its
+  Container can reach. What it asks for decides which bucket object it
+  gets.
+  - Test and corpus: `catalog-file.fuzz.test.ts`, `corpus/catalog_file/`.
+  - Oracle: an independent reading of the URL (the exact host, then
+    `manifest.json` or a folder, a generation and a file name of the index
+    or the records) gives exactly the same key, and none for any other
+    text or method.
+- **Podcast Index import inputs** (`exportDay`, `parsePodcastStart` and
+  `isPodcastOutput` in `podcast-job.ts`, `podcastFileKey` in
+  `catalog-outbound.ts`). They read the date Podcast Index's server gives its
+  export, the start the import's Container is posted and what that Container
+  asks the Worker for. The manifest it makes goes through
+  `parsePodcastManifest`, fuzzed above.
+  - Test and corpus: `podcast-job.fuzz.test.ts`, `corpus/export_date/`,
+    `corpus/podcast_start/`, `corpus/podcast_catalog_file/`.
+  - Oracle: a calendar counted by hand accepts exactly the same dates, their
+    weekday included, and the same starts; a reading of the URL by its parts
+    gives exactly the same key.
+- **Apple Podcasts numbers** (`parseAppleRequest` and `parseAppleNumbers` in
+  `apple-claim.ts`). They read the pairs of number and feed address that a
+  library posts, and the vested ones the weekly import gets from the Worker.
+  - Test and corpus: `apple-claim.fuzz.test.ts`, `corpus/apple_request/`,
+    `corpus/apple_numbers/`.
+  - Oracle: an independent reading refuses the same shows, each in its place,
+    and spells the feeds of the others the same; the import's text is taken
+    apart line by line and holds the same numbers. Every accepted pair
+    survives that text.
+- **Podcast search files** (`parseEpisodeSets` and `GoneKeys` in
+  `episode-sets.ts`, `parseEpisodeStart`, `parseMade` and `isEpisodeOutput` in
+  `episode-job.ts`, and `foundKey` in
+  `catalog-outbound.ts`). They read the manifest of the episodes' search
+  sets, the start the daily build's Container is posted and the sets it
+  reports, the keys a set takes
+  from older ones, and what that Container asks the Worker for. The search
+  files themselves are read by the code fuzzed above.
+  - Test and corpus: `episode-sets.fuzz.test.ts`, `corpus/episode_sets/`,
+    `corpus/episode_start/`, `corpus/episode_made/`,
+    `corpus/episode_catalog_file/`.
+  - Oracle: a check field by field accepts exactly the same manifests, whose
+    files add up to the sizes they state, and the same starts and results of
+    the sets a day may build; a reading of the URL by its parts
+    gives exactly the same key; and a list of gone keys holds exactly what a
+    plain set of them holds.
 - **Catalog file requests** (`catalogFileKey` in `catalog-outbound.ts`).
   The same job asks the Worker for the catalog's files over a host only its
   Container can reach. What it asks for decides which bucket object it
@@ -3967,6 +4188,11 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/reply/`.
   - Oracle: the reply's `code`, read on its own. Only a 404 that names an
     unknown channel or server ends a pairing.
+- **The application's record** (`parseApplication` in `scripts/setup.ts`).
+  The deploy reads it to check that the bot's secrets belong together.
+  - Corpus: `corpus/application/`.
+  - Oracle: an independent reading of the JSON. It is accepted exactly when
+    it holds an id of 17 to 20 digits and a public key of 64 hex digits.
 
 ### Search-words Worker
 
@@ -5232,16 +5458,12 @@ invalid bytes replaced, and the selector picks are seeded from its bytes).
 
 ## Still to add
 
-These are tracked in the fuzzing ADR's follow-ups:
-
-- a full RPC session against a scripted guest;
-- Audible CENC/DASH parsing;
-- package extraction;
-- naming paths;
-- the node frames' per-body checks beyond parsing (upload manifests,
-  storage keys) and the frames' HTTP side;
-- media chapter math;
-- backup import.
+- **A full RPC session against a scripted guest.** The messages are fuzzed
+  one by one, not in the order a hostile guest could send them.
+- **Fragmented (DASH) Audible downloads.** `audible_decrypt` can reach that
+  path but has no seed for it, and skips its track checks there.
+- **The bodies an Administrator sends about branches** (allotments,
+  invites and enrollment settings), which only `serde` reads today.
 
 ## Corpora, oracles and replay
 
@@ -5268,7 +5490,7 @@ pull-request workflow's path filter.
 
 | Workflow           | When                                                                             | What                                                                                                                            |
 | ------------------ | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `cflite-pr.yml`    | Pull requests touching `fuzz/`, the fuzzed crates, or the ClusterFuzzLite config | 10 minutes, AddressSanitizer, code-change mode through `.clusterfuzzlite/actions/run-fuzzers`; fails on a new crash             |
+| `cflite-pr.yml`    | Pull requests touching `fuzz/`, the fuzzed crates, or the ClusterFuzzLite config | Builds the targets the change [can reach](#build-time), then 10 minutes, AddressSanitizer, code-change mode through `.clusterfuzzlite/actions/run-fuzzers`; fails on a new crash |
 | `cflite-batch.yml` | Daily, and `workflow_dispatch`                                                   | 20 minutes of batch fuzzing in each of three [shards](#build-disk-use), then [crash triage](#fuzz-crash-triage), corpus pruning and a coverage report |
 
 The batch run's triage is private, and its corpus and coverage report are
@@ -5304,7 +5526,38 @@ instead of fuzzing with the stock lookup. Bump the image as described in
 
 The build config lives in `.clusterfuzzlite/` (`Dockerfile`, `build.sh`,
 `project.yaml`). `build.sh` packages every target `cargo fuzz list`
-reports, or one [shard](#build-disk-use) of them.
+reports, one [shard](#build-disk-use) of them, or the ones a pull request
+[can change](#build-time).
+
+### Build time
+
+A pull request's fuzzing took about two hours, and only 17 minutes of one
+such run were spent fuzzing. The rest was building all 180 targets and then
+checking them. Two things keep it short:
+
+1. **Only targets the change can reach are built.**
+   [`scripts/fuzz_affected.py`](../../scripts/fuzz_affected.py) keeps a
+   target when the pull request touches its manifest entry, its source, an
+   oracle it includes, its corpus or its dictionary; a crate it links, directly or through
+   others; a file such a crate embeds; or a dependency whose entry in
+   `fuzz/Cargo.lock` changed. The build's own files, the toolchain and
+   Cargo's configuration keep every target. A target left out would build to
+   the same program as on `main`. Over 103 pull requests the median kept 73
+   of 193. `scripts/fuzz_shard.py` then removes the other targets from the
+   build's copy of `fuzz/Cargo.toml`, with the dependencies only they use
+   (DataFusion serves five). ClusterFuzzLite picks among the kept ones by
+   coverage, as before. When none is left, the job ends without a build.
+2. **Each built target is started once instead of disassembled.**
+   ClusterFuzzLite's "bad build check" runs every target briefly and also
+   disassembles it to count sanitizer calls, which took 50 minutes. The
+   workflow turns it off, and `check_builds` in
+   `scripts/cflite_artifacts.py` starts every target for a few inputs
+   before fuzzing. It fails the job when a target doesn't start, fails,
+   hangs, or lacks AddressSanitizer, whose runtime must answer
+   `ASAN_OPTIONS=help=1`.
+
+A manual run of `cflite-pr.yml` builds every target, and so does the daily
+batch run.
 
 ### Build memory use
 
@@ -5339,8 +5592,8 @@ inside it:
    `scripts/fuzz_shard.py` narrows the build's own copy of `fuzz/Cargo.toml`
    to every third target by name. Corpora are kept per target, so the shards
    never write to the same one, and a target's corpus survives a change of
-   the number of shards. `cflite-pr.yml` builds every target in one job,
-   because its run picks targets by the files a pull request changes.
+   the number of shards. `cflite-pr.yml` isn't split: it builds only the
+   targets a pull request [can change](#build-time), in one job.
 4. The `coverage` job makes one report out of every target, so it is not
    split. Its binaries need no debug info: `llvm-cov` reads the coverage map
    inside them. The base image's wrapper built them with it, incrementally,

@@ -8,12 +8,18 @@
 //! pass looks again, over the whole library: libraries built before a rule
 //! existed are put right by it too.
 //!
-//! A name alone still joins nothing. Two people of one name are one when
+//! Two people of one name are one when
 //!
 //! - they are credited on one work;
 //! - one store sells books of one series that credit them (a series is
-//!   known by its name, unless a store's ids show several of that name); or
-//! - an author wrote with, or was read by, both of them.
+//!   known by its name, unless a store's ids show several of that name);
+//! - an author wrote with, or was read by, both of them; or
+//! - no store lists two people of that name, whatever each is credited as.
+//!   Where one does, those credited in a role in which it lists no two are
+//!   one (narrators and cast count as one role).
+//!
+//! The last needs no evidence but the name: most stores give people no ids,
+//! and without it an author has one row for every book of theirs.
 //!
 //! Two series of one name are one when one person wrote in both. Two books
 //! are one when they share an author, a series and the place in it, and
@@ -105,6 +111,20 @@ struct Candidate {
     /// People it worked with, as contributor ids: proof as well, unless a
     /// store tells the two rows apart.
     partners: BTreeSet<String>,
+    /// What it is credited as ([`role_of_name`]). Empty for a series, whose
+    /// name alone joins nothing.
+    roles: BTreeSet<String>,
+}
+
+/// The role in which rows of one name are taken for one person. A cast
+/// member and a narrator are both performers, whichever word a store uses;
+/// every other role is its own.
+fn role_of_name(role: &str) -> &str {
+    if role == CreditRole::Cast.as_str() {
+        CreditRole::Narrator.as_str()
+    } else {
+        role
+    }
 }
 
 /// Whether a store lists two rows as two: both have ids of one store and
@@ -148,6 +168,12 @@ impl Cluster {
             .flat_map(|row| &row.partners)
             .map(|id| now.get(id).unwrap_or(id).clone())
             .collect()
+    }
+
+    /// What its rows are credited as.
+    fn roles(&self) -> BTreeSet<String> {
+        let rows = self.rows.iter();
+        rows.flat_map(|row| row.roles.iter().cloned()).collect()
     }
 
     /// The row that stays: one a store names before one no store does, then
@@ -229,6 +255,52 @@ fn join_sharing(
     joined
 }
 
+/// Joins the clusters of one name, whatever they are credited as, unless a
+/// store lists two people of the name.
+///
+/// Where a store does, a row without ids could be either of them. Then only
+/// the rows of each role in which it lists no two are joined, and the others
+/// are left to the evidence they share.
+///
+/// # Returns
+///
+/// Whether any were joined.
+fn join_by_name(clusters: &mut Vec<Cluster>, merges: &mut Vec<Merge>) -> bool {
+    if !lists_two(clusters, |roles| !roles.is_empty()) {
+        let named = |cluster: &Cluster| {
+            let known = (!cluster.roles().is_empty()).then(|| "name".to_string());
+            known.into_iter().collect()
+        };
+        return join_sharing(clusters, named, true, merges);
+    }
+    let roles: BTreeSet<String> = clusters.iter().flat_map(Cluster::roles).collect();
+    let mut joined = false;
+    for role in roles {
+        if lists_two(clusters, |roles| roles.contains(&role)) {
+            continue;
+        }
+        let in_role = |cluster: &Cluster| {
+            let mut roles = cluster.roles();
+            roles.retain(|own| *own == role);
+            roles
+        };
+        joined |= join_sharing(clusters, in_role, true, merges);
+    }
+    joined
+}
+
+/// Whether a store lists two people among the `clusters` of one name whose
+/// roles `count` takes. An id names one row, so two clusters with ids of one
+/// store are two people to it.
+fn lists_two(clusters: &[Cluster], count: impl Fn(&BTreeSet<String>) -> bool) -> bool {
+    let mut stores = BTreeSet::new();
+    clusters
+        .iter()
+        .filter(|cluster| count(&cluster.roles()))
+        .flat_map(|cluster| cluster.store_ids.keys())
+        .any(|store| !stores.insert(store))
+}
+
 /// One row to merge into another.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Merge {
@@ -245,7 +317,8 @@ struct Merge {
 ///
 /// Rows joined by one name can be the proof for another (two rows of a
 /// narrator who read for one author held in two rows), so the names are
-/// gone over until nothing more is found.
+/// gone over until nothing more is found. What the names alone join
+/// ([`join_by_name`]) comes only then, so that evidence places a row first.
 ///
 /// # Returns
 ///
@@ -281,6 +354,11 @@ fn plan_merges(names: Vec<Vec<Candidate>>) -> Vec<Merge> {
         for clusters in &mut names {
             let partners = |cluster: &Cluster| cluster.partners(&now);
             joined |= join_sharing(clusters, partners, true, &mut merges);
+        }
+        if !joined {
+            for clusters in &mut names {
+                joined |= join_by_name(clusters, &mut merges);
+            }
         }
         if !joined {
             break;
@@ -531,13 +609,15 @@ impl LibraryStore {
                 .insert(row.value);
         }
         let mut works_of = self.credited_works(&ids).await?;
-        let vouched = self.vouched_works(works_of.values().flatten()).await?;
+        let vouched = self
+            .vouched_works(works_of.values().flat_map(BTreeMap::keys))
+            .await?;
         for works in works_of.values_mut() {
-            works.retain(|work| vouched.contains(work));
+            works.retain(|work, _| vouched.contains(work));
         }
         let works: Vec<String> = works_of
             .values()
-            .flatten()
+            .flat_map(BTreeMap::keys)
             .cloned()
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -548,10 +628,10 @@ impl LibraryStore {
         for person in people {
             let own = works_of.get(&person.id).cloned().unwrap_or_default();
             let mut proof: BTreeSet<String> = own
-                .iter()
+                .keys()
                 .flat_map(|work| shelves.get(work).into_iter().flatten().cloned())
                 .collect();
-            proof.extend(own.iter().map(|work| format!("work\0{work}")));
+            proof.extend(own.keys().map(|work| format!("work\0{work}")));
             // `Full Cast` names nobody, so there is nobody to keep apart.
             if is_full_cast_credit(&person.name) {
                 proof.insert("full cast".to_string());
@@ -559,9 +639,10 @@ impl LibraryStore {
             names.entry(person.name_key).or_default().push(Candidate {
                 store_ids: store_ids.remove(&person.id).unwrap_or_default(),
                 partners: own
-                    .iter()
+                    .keys()
                     .flat_map(|work| authors.get(work).into_iter().flatten().cloned())
                     .collect(),
+                roles: own.into_values().flatten().collect(),
                 proof,
                 created_at: person.created_at,
                 id: person.id,
@@ -627,6 +708,7 @@ impl LibraryStore {
                     .flatten()
                     .flat_map(|work| authors.get(work).into_iter().flatten().cloned())
                     .collect(),
+                roles: BTreeSet::new(),
                 created_at: row.created_at,
                 id: row.id,
             });
@@ -690,8 +772,12 @@ impl LibraryStore {
         .collect())
     }
 
-    /// The works each of `people` is credited on, at any level.
-    async fn credited_works(&self, people: &[String]) -> Result<HashMap<String, BTreeSet<String>>> {
+    /// The works each of `people` is credited on, at any level, and as what
+    /// ([`role_of_name`]).
+    async fn credited_works(
+        &self,
+        people: &[String],
+    ) -> Result<HashMap<String, BTreeMap<String, BTreeSet<String>>>> {
         let credited = find_chunked_paged(
             self,
             people,
@@ -752,7 +838,7 @@ impl LibraryStore {
             .into_iter()
             .map(|row| (row.id, row.owner))
             .collect();
-        let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();
+        let mut out: HashMap<String, BTreeMap<String, BTreeSet<String>>> = HashMap::new();
         for credit in credited {
             let work = if credit.target_kind == Level::Work.as_str() {
                 Some(&credit.target_id)
@@ -766,7 +852,9 @@ impl LibraryStore {
             if let Some(work) = work {
                 out.entry(credit.contributor_id)
                     .or_default()
-                    .insert(work.clone());
+                    .entry(work.clone())
+                    .or_default()
+                    .insert(role_of_name(&credit.role).to_string());
             }
         }
         Ok(out)
@@ -1273,7 +1361,52 @@ mod tests {
                 .collect(),
             proof: BTreeSet::new(),
             partners: partners.iter().cloned().collect(),
+            roles: BTreeSet::new(),
         }
+    }
+
+    /// All rows of a name are one person, until a store lists two; then only
+    /// evidence says whose a row without an id is, in that role.
+    #[test]
+    fn a_name_joins_unless_a_store_lists_two() {
+        let of = |id: &str, roles: &[&str], store_id| {
+            let mut row = row(id.into(), &[], store_id);
+            row.roles = roles.iter().map(|role| (*role).to_string()).collect();
+            row
+        };
+        let pairs = |rows: Vec<Candidate>| -> Vec<(String, String)> {
+            plan_merges(vec![rows])
+                .into_iter()
+                .map(|merge| {
+                    assert!(merge.unless_told_apart);
+                    (merge.loser, merge.survivor)
+                })
+                .collect()
+        };
+        let pair = |loser: &str, survivor: &str| (loser.to_string(), survivor.to_string());
+        // The one a store names stays, for the narrator of the name too.
+        assert_eq!(
+            pairs(vec![
+                of("a", &["author"], None),
+                of("b", &["author"], Some("1")),
+                of("c", &["author"], None),
+                of("d", &["narrator"], None),
+            ]),
+            [pair("a", "b"), pair("c", "b"), pair("d", "b")]
+        );
+        // Two authors to a store: their rows wait, the narrator's do not.
+        assert_eq!(
+            pairs(vec![
+                of("a", &["author"], Some("1")),
+                of("b", &["author"], Some("2")),
+                of("c", &["author"], None),
+                of("d", &["narrator"], None),
+                of("e", &["narrator"], None),
+            ]),
+            [pair("e", "d")]
+        );
+        // Rows on no book the library vouches for join nothing.
+        assert_eq!(pairs(vec![of("a", &[], None), of("b", &[], None)]), []);
     }
 
     /// Thousands of rows of one narrator, five for each author, some of

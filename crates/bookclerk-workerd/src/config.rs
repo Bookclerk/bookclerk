@@ -395,10 +395,11 @@ pub const WORKERD_SERVE_EXPERIMENTAL: &str = "--experimental";
 /// Injected as `@bookclerk/plugin-sdk/workerd`; `@bookclerk/plugin-sdk`
 /// re-exports it ([`sdk_js_modules`]).
 ///
-/// The minified build: V8 keeps the source of every module an isolate
-/// loads, so the readable one costs each plugin process megabytes.
-const SDK_WORKERD_JS: &str =
-    include_str!("../../../packages/plugin-sdk/embed/bookclerk_plugin.min.js");
+/// The minified build in release packages: V8 keeps the source of every
+/// module an isolate loads, so the readable one costs each plugin process
+/// megabytes. A build without a current minified one embeds the readable one
+/// (`build.rs`).
+const SDK_WORKERD_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/sdk-workerd.js"));
 /// Injected as `bookclerk_plugin_sdk/workerd.py`.
 const SDK_WORKERD_PY: &str =
     include_str!("../../../packages/plugin-sdk-python/src/bookclerk_plugin_sdk/workerd.py");
@@ -2003,11 +2004,9 @@ mode = "deny"
             read("sdk-alias.js"),
             "export * from \"@bookclerk/plugin-sdk/workerd\";\n"
         );
-        // `export *` leaves a default export out, so the SDK has none, and
-        // a character past Latin-1 would double what V8 keeps of the source.
+        // `export *` leaves a default export out, so the SDK has none.
         assert!(!SDK_WORKERD_JS.contains("as default"));
         assert!(!SDK_WORKERD_JS.contains("export default"));
-        assert!(SDK_WORKERD_JS.is_ascii());
     }
 
     #[test]

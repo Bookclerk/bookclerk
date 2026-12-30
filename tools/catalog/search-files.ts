@@ -82,7 +82,7 @@ const ROW_HEAD = 32;
 export const ROW_TEXT = 224;
 
 /** Most bytes of a title in a row; the authors get at least the rest. */
-const ROW_TITLE = 160;
+export const ROW_TITLE = 160;
 
 /** Bytes of a work id. */
 const ID_BYTES = 16;
@@ -312,6 +312,19 @@ export class SearchRows {
       out[row] = Number.isFinite(cosine) ? cosine : 0;
     }
     return out;
+  }
+
+  /**
+   * A row's id as the build was given it.
+   *
+   * @param row - Its place among these rows, from 0.
+   * @returns 32 hex digits; fewer when there is no such row.
+   */
+  key(row: number): string {
+    const at = row * this.size;
+    return [...this.bytes.subarray(at, at + ID_BYTES)]
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
   }
 
   /**

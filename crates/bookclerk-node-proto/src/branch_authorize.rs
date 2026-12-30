@@ -1,18 +1,21 @@
 //! The authorization request of a joining branch: the query
 //! `/oidc/authorize` forwards to the SPA page `/join/approve` for the
 //! built-in public client [`BRANCH_CLIENT_ID`], how it is parsed and why it
-//! may be malformed. The node API's branch enrollment
-//! (`bookclerkd::node_api::branch`) serves the flow; the OIDC provider
-//! ([`crate::oidc`]) only checks the request before forwarding it.
+//! may be malformed. The library's node API serves the flow; its OIDC
+//! provider only checks the request before forwarding it.
 
-use bookclerk_node_proto::{
-    is_branch_name, is_branch_redirect_uri, BRANCH_CLIENT_ID, BRANCH_SCOPE,
-};
 use serde::Deserialize;
+
+use crate::{
+    is_branch_name, is_branch_redirect_uri, is_s256_challenge, BRANCH_CLIENT_ID, BRANCH_SCOPE,
+};
+
+/// Longest `state` a branch may send, in bytes.
+const MAX_BRANCH_STATE_BYTES: usize = 512;
 
 /// The authorization request a consent is for (the query `/oidc/authorize`
 /// forwarded to `/join/approve`).
-#[derive(Debug, Clone, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 #[into_params(parameter_in = Query)]
 pub struct BranchAuthorizeParams {
     /// Must be [`BRANCH_CLIENT_ID`].
@@ -44,7 +47,7 @@ pub struct BranchAuthorizeParams {
     #[schema(example = "study-mini")]
     pub branch_name: Option<String>,
     /// `1` when the joining install offers to join as a shared branch
-    /// ([`bookclerk_node_proto::SHARED_BRANCH_OFFER_PARAM`]).
+    /// ([`crate::SHARED_BRANCH_OFFER_PARAM`]).
     #[serde(default)]
     #[schema(example = "1")]
     pub shared_branch_offer: Option<String>,
@@ -58,8 +61,18 @@ impl BranchAuthorizeParams {
     }
 }
 
-/// Parses an authorize query string; `None` when a parameter repeats or the
-/// shape is wrong.
+/// Parses an authorize query string (the raw query `/oidc/authorize`
+/// received), sans-IO so the fuzz target drives the same code.
+///
+/// # Arguments
+///
+/// * `raw` - The query string, without the `?`.
+///
+/// # Returns
+///
+/// The parameters, or `None` when a parameter repeats, a required one is
+/// missing, or the shape is wrong. Unknown parameters are ignored.
+#[must_use]
 pub fn parse_branch_query(raw: &str) -> Option<BranchAuthorizeParams> {
     let mut map = serde_json::Map::new();
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
@@ -76,15 +89,17 @@ pub fn parse_branch_query(raw: &str) -> Option<BranchAuthorizeParams> {
     serde_json::from_value(serde_json::Value::Object(map)).ok()
 }
 
-/// True for a base64url S256 challenge (43 characters).
-fn is_challenge(raw: &str) -> bool {
-    raw.len() == 43
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// Why a branch authorization request is malformed, or `None`.
+/// Why a branch authorization request is malformed, or `None` when the
+/// library may show its consent page.
+///
+/// # Arguments
+///
+/// * `params` - The parsed request ([`parse_branch_query`]).
+///
+/// # Returns
+///
+/// A short reason, or `None`.
+#[must_use]
 pub fn branch_request_problem(params: &BranchAuthorizeParams) -> Option<&'static str> {
     if params.client_id != BRANCH_CLIENT_ID {
         return Some("unknown client");
@@ -93,7 +108,7 @@ pub fn branch_request_problem(params: &BranchAuthorizeParams) -> Option<&'static
         return Some("response_type must be code");
     }
     if params.code_challenge_method.as_deref() != Some("S256")
-        || !is_challenge(&params.code_challenge)
+        || !is_s256_challenge(&params.code_challenge)
     {
         return Some("an S256 code challenge is required");
     }
@@ -106,11 +121,9 @@ pub fn branch_request_problem(params: &BranchAuthorizeParams) -> Option<&'static
     if !params.branch_name.as_deref().is_some_and(is_branch_name) {
         return Some("the branch needs a name of 1 to 64 characters");
     }
-    if params
-        .state
-        .as_deref()
-        .is_some_and(|state| state.len() > 512 || state.chars().any(char::is_control))
-    {
+    if params.state.as_deref().is_some_and(|state| {
+        state.len() > MAX_BRANCH_STATE_BYTES || state.chars().any(char::is_control)
+    }) {
         return Some("malformed state");
     }
     if params

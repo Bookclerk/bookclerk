@@ -1,0 +1,5 @@
+{
+  "bookclerk": "The Bookclerk server: keep the audiobooks you own from several stores in one library, with a web app to manage and play them. For Docker, Podman or Kubernetes on amd64 and arm64. How to install and update it: https://bookclerk.app/docs/server/install",
+  "bookclerk-dev": "The tools to build and test Bookclerk's source code (Rust, Node.js, Python), as used by its Dev Container. It does not run Bookclerk: for that, use the bookclerk image. Guide: https://bookclerk.app/docs/contributing/devcontainer",
+  "bookclerk-demo": "The image behind Bookclerk's hosted demo: the server with a sample library already in it. It is not meant for your own books: for those, use the bookclerk image. Try the demo: https://demo.bookclerk.app"
+}

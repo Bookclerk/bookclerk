@@ -50,12 +50,12 @@ pub fn ensure_ui_dist(root: &Path) -> Result<()> {
 /// `npm ci` writes `node_modules/.package-lock.json`. A lockfile newer than
 /// that snapshot means dependencies were added (or the tree is from an older
 /// image) and a directory check alone would skip install.
-fn npm_install_needed(ui: &Path) -> bool {
-    let installed = ui.join("node_modules").join(".package-lock.json");
+pub(crate) fn npm_install_needed(project: &Path) -> bool {
+    let installed = project.join("node_modules").join(".package-lock.json");
     let Ok(installed_mtime) = installed.metadata().and_then(|meta| meta.modified()) else {
         return true;
     };
-    file_is_newer(&ui.join("package-lock.json"), installed_mtime)
+    file_is_newer(&project.join("package-lock.json"), installed_mtime)
 }
 
 /// True when `ui/dist/index.html` is missing or older than watched SPA inputs,
@@ -111,17 +111,26 @@ fn file_is_newer(path: &Path, dist_mtime: SystemTime) -> bool {
         .is_ok_and(|mtime| mtime > dist_mtime)
 }
 
-/// Runs `npm` with `args` in `ui`, inheriting stdio.
-fn run_npm(ui: &Path, args: &[&str]) -> Result<()> {
+/// Runs `npm` with `args` in the folder `project`, inheriting stdio.
+///
+/// # Errors
+///
+/// Returns an error when `npm` is missing or exits non-zero.
+pub(crate) fn run_npm(project: &Path, args: &[&str]) -> Result<()> {
     let mut cmd = Command::new(npm_program());
     cmd.args(args)
-        .current_dir(ui)
+        .current_dir(project)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
-    let status = cmd
-        .status()
-        .with_context(|| format!("{} {} (in {})", npm_program(), args.join(" "), ui.display()))?;
+    let status = cmd.status().with_context(|| {
+        format!(
+            "{} {} (in {})",
+            npm_program(),
+            args.join(" "),
+            project.display()
+        )
+    })?;
     if !status.success() {
         bail!("{} {} exited with {status}", npm_program(), args.join(" "));
     }
