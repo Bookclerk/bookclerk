@@ -10,11 +10,12 @@ import {
   b2Bucket,
   bucketConfig,
   MAX_OBJECT_BYTES,
+  RETRY_WAITS_MS,
   SESSION_MS,
   type BucketConfig,
   type CatalogBucket,
 } from "./bucket.ts";
-import { BLOCK, bucketBlocks } from "./storage.ts";
+import { BLOCK, bucketBlocks, ReadTimes } from "./storage.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 
 /** Well-formed settings. */
@@ -271,8 +272,8 @@ describe("b2Bucket", () => {
     const b2 = new FakeB2();
     const bucket = b2Bucket(CONFIG, b2);
     await bucket.put("a", Uint8Array.of(1));
-    b2.override = (call) => (call === "upload" ? b2Error(503, "service_unavailable") : undefined);
-    await assert.rejects(bucket.put("b", Uint8Array.of(2)), /service_unavailable|503/);
+    b2.override = (call) => (call === "upload" ? b2Error(403, "access_denied") : undefined);
+    await assert.rejects(bucket.put("b", Uint8Array.of(2)), /access_denied|403/);
     assert.equal(b2.files.has("b"), false);
     b2.override = () => undefined;
     b2.calls.length = 0;
@@ -283,6 +284,51 @@ describe("b2Bucket", () => {
       call === "b2_delete_file_version" ? b2Error(403, "access_denied") : undefined;
     await assert.rejects(bucket.delete(["a"]));
     assert.equal(b2.files.has("a"), true);
+  });
+
+  it("makes a call again while B2 is busy or the connection fails, and gives up in the end", async () => {
+    const b2 = new FakeB2();
+    const waits: number[] = [];
+    const bucket = b2Bucket(CONFIG, b2, Date.now, async (ms) => {
+      waits.push(ms);
+    });
+    /** Fails the next calls of one name with each reply in turn. */
+    const failing = (name: string, replies: (() => Response)[]): void => {
+      b2.override = (call) => (call === name ? replies.shift()?.() : undefined);
+    };
+    const busy = (): Response => b2Error(503, "service_unavailable");
+    // Signing in, writing, listing and reading all count.
+    failing("b2_authorize_account", [busy]);
+    await bucket.put("a", Uint8Array.of(1));
+    failing("upload", [busy]);
+    await bucket.put("b", Uint8Array.of(2));
+    failing("b2_list_file_names", [() => b2Error(429, "too_many_requests")]);
+    assert.deepEqual(await bucket.list(""), { keys: ["a", "b"] });
+    failing("download", [
+      busy,
+      () => {
+        throw new TypeError("network connection lost");
+      },
+      () => b2Error(401, "expired_auth_token"),
+      () => b2Error(500, "internal_error"),
+    ]);
+    assert.deepEqual(await bucket.get("a"), Uint8Array.of(1));
+    assert.equal(waits.length, 6);
+    assert.equal(b2.signIns, 2);
+    // Each wait is between half and all of its length.
+    waits.length = 0;
+    b2.calls.length = 0;
+    b2.override = (call) => (call === "download" ? busy() : undefined);
+    await assert.rejects(bucket.get("a"), /B2 read of a failed: HTTP 503/);
+    assert.equal(b2.calls.length, RETRY_WAITS_MS.length + 1);
+    assert.equal(waits.length, RETRY_WAITS_MS.length);
+    for (const [i, most] of RETRY_WAITS_MS.entries())
+      assert.ok((waits[i] ?? 0) >= most / 2 && (waits[i] ?? 0) <= most);
+    // A refusal is an answer: it is not asked for again.
+    b2.calls.length = 0;
+    b2.override = (call) => (call === "download" ? b2Error(403, "access_denied") : undefined);
+    await assert.rejects(bucket.get("a"), /HTTP 403/);
+    assert.equal(b2.calls.length, 1);
   });
 
   it("signs in again when a write's token expires", async () => {
@@ -304,7 +350,9 @@ describe("b2Bucket", () => {
     const b2 = new FakeB2();
     b2.override = (call) =>
       call === "b2_list_file_names" ? new Response("<html>", { status: 500 }) : undefined;
-    await assert.rejects(b2Bucket(CONFIG, b2).list("p/"));
+    const bucket = b2Bucket(CONFIG, b2, Date.now, async () => undefined);
+    await assert.rejects(bucket.list("p/"));
+    assert.equal(b2.calls.length, RETRY_WAITS_MS.length + 2);
   });
 
   it("refuses a range reply that is not the range asked for", async () => {
@@ -393,5 +441,89 @@ describe("bucketBlocks", () => {
     assert.deepEqual(await read("index/g/000.parquet", 1, file.length), file.slice(BLOCK));
     assert.deepEqual(reads, [`index/g/000.parquet@${BLOCK}`]);
     await assert.rejects(read("index/g/001.parquet", 0, 5), /missing catalog file/);
+  });
+
+  it("shares one bucket read among reads of a block at once, and keeps it after the answer", async () => {
+    const file = new Uint8Array(BLOCK).fill(7);
+    const inner = memoryBucket(new Map([["index/g/000.parquet", file]]));
+    let reads = 0;
+    let fail = false;
+    const bucket: CatalogBucket = {
+      ...inner,
+      get: (key, range) => {
+        reads++;
+        return fail ? Promise.reject(new Error("bucket down")) : inner.get(key, range);
+      },
+    };
+    let stored: () => void = () => undefined;
+    const cache = {
+      match: async () => undefined,
+      put: () =>
+        new Promise<void>((resolve) => {
+          stored = resolve;
+        }),
+    } as unknown as Cache;
+    const deferred: Promise<unknown>[] = [];
+    const read = bucketBlocks(bucket, cache, (work) => deferred.push(work));
+    const all = await Promise.all([1, 2, 3].map(() => read("index/g/000.parquet", 0, BLOCK)));
+    for (const bytes of all) assert.deepEqual(bytes, file);
+    assert.equal(reads, 1);
+    // The answers above did not wait for the cache.
+    assert.equal(deferred.length, 1);
+    // A later read needs no second bucket read while the cache is written.
+    assert.deepEqual(await read("index/g/000.parquet", 0, BLOCK), file);
+    assert.equal(reads, 1);
+    stored();
+    await deferred[0];
+    // Nothing is held once a read is over, a failed one included.
+    fail = true;
+    await assert.rejects(read("index/g/000.parquet", 0, BLOCK), /bucket down/);
+    fail = false;
+    assert.deepEqual(await read("index/g/000.parquet", 0, BLOCK), file);
+  });
+
+  it("counts the reads of the cache and of the bucket", async () => {
+    const held = new Map<string, Response>();
+    const cache = {
+      match: async (url: string) => held.get(url)?.clone(),
+      put: async (url: string, response: Response) => void held.set(url, response),
+    } as unknown as Cache;
+    const times = new ReadTimes();
+    const file = new Uint8Array(BLOCK + 1);
+    const read = bucketBlocks(
+      memoryBucket(new Map([["index/g/000.parquet", file]])),
+      cache,
+      undefined,
+      times,
+    );
+    await read("index/g/000.parquet", 0, file.length);
+    await read("index/g/000.parquet", 1, file.length);
+    await read("index/g/000.parquet", 0, file.length);
+    assert.deepEqual([times.cache.count, times.bucket.count], [1, 2]);
+    times.cache.ms = 3;
+    times.bucket.ms = 0;
+    times.slowest = 0;
+    times.addBucketRead(40);
+    times.addBucketRead(30);
+    assert.equal(
+      times.header(50),
+      'total;dur=50, cache;dur=3;desc="1", bucket;dur=70;desc="4", slowest;dur=40',
+    );
+  });
+
+  it("answers although the cache refuses the block", async () => {
+    const file = Uint8Array.of(1, 2, 3);
+    const cache = {
+      match: async () => undefined,
+      put: () => Promise.reject(new Error("full")),
+    } as unknown as Cache;
+    const deferred: Promise<unknown>[] = [];
+    const read = bucketBlocks(
+      memoryBucket(new Map([["index/g/000.parquet", file]])),
+      cache,
+      (work) => deferred.push(work),
+    );
+    assert.deepEqual(await read("index/g/000.parquet", 0, 3), file);
+    await Promise.all(deferred);
   });
 });

@@ -95,15 +95,15 @@ pub use net::{
 };
 pub use pass_fd::{fd_proc_path, recv_passed_fd, PLUGIN_FD_CHANNEL, PLUGIN_FD_CHANNEL_ENV};
 pub use protocol::{
-    methods, Abridgement, AccountCredential, AuthenticateUserParams, Brand, CatalogCapabilities,
-    CatalogDetail, CatalogDetailParams, CatalogField, CatalogHit, CatalogHits, CatalogSort,
-    ChapterKind, ChapterMarker, CliArg, CliArgKind, CliArgSpec, CliCommandSpec, CliInvokeParams,
-    CliInvokeResult, CliSchema, ConfigOption, ConfigOptionValue, Credit, CreditLevel, CreditRole,
-    CreditSale, EntityListing, EntityProfile, EventPollResult, ExpandCandidatesParams,
-    Explicitness, ExpressionKind, ExternalUser, FeedAttribution, FeedDescriptor, FeedEntry,
-    FeedKind, FeedList, FeedPage, FetchBody, FetchOptions, FetchReader, FetchResume,
-    FetchTitleParams, FetchedFileRole, FetchedStream, FinishedState, HoldingAccess, Identifier,
-    IdentifierScheme, ListContributorParams, ListDealsParams, ListSeriesParams,
+    methods, Abridgement, AccountCredential, AccountPermissionGrant, AuthenticateUserParams, Brand,
+    CatalogCapabilities, CatalogDetail, CatalogDetailParams, CatalogField, CatalogHit, CatalogHits,
+    CatalogSort, ChapterKind, ChapterMarker, CliArg, CliArgKind, CliArgSpec, CliCommandSpec,
+    CliInvokeParams, CliInvokeResult, CliSchema, ConfigOption, ConfigOptionValue, Credit,
+    CreditLevel, CreditRole, CreditSale, EntityListing, EntityProfile, EventPollResult,
+    ExpandCandidatesParams, Explicitness, ExpressionKind, ExternalUser, FeedAttribution,
+    FeedDescriptor, FeedEntry, FeedKind, FeedList, FeedPage, FetchBody, FetchOptions, FetchReader,
+    FetchResume, FetchTitleParams, FetchedFileRole, FetchedStream, FinishedState, HoldingAccess,
+    Identifier, IdentifierScheme, ListContributorParams, ListDealsParams, ListSeriesParams,
     ListWantedTitlesParams, ListeningProgress, ListeningSession, ListeningSessionsParams,
     ListeningSessionsResult, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult,
     MediaKind, MediaSupport, OfferedAacProfile, OfferedCodec, OriginHeader, OutputLocalContextDto,
@@ -218,6 +218,7 @@ pub use bookclerk_plugin_abi::{
     MAX_FINGERPRINT_READ_BYTES, MAX_MATCH_BOOKS, MAX_MATCH_TEXT_BYTES, MAX_OFFER_BOOKS,
     MAX_STORE_BOOK_PAGE,
 };
+pub use bookclerk_plugin_abi::{AccountPermission, PermissionKey, ServiceName};
 pub use bookclerk_plugin_abi::{
     AiEmbedText, AiInput, AiModel, AiModelList, AiModels, AiModelsClient, AiOutput, AiRunOk,
     AiRunParams, AiRunner, AiRunnerClient, AiSpeechToTextInput, AiSpeechToTextOutput, AiSpeechWord,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PortalConnection, PortalPersonalSync } from "./api";
+import type { PortalConnection, PortalConnectionPermission, PortalPersonalSync } from "./api";
 import { withEditsSince, type ConnectionEdit } from "./connectionEdits";
 
 /**
@@ -38,6 +38,19 @@ describe("withEditsSince", () => {
     const out = withEditsSince(both, [syncOff], 2);
     expect(out[0]).toHaveProperty("personal_sync", off);
     expect(out[1]).toBe(both[1]);
+  });
+
+  it("keeps both answers when two permissions are answered at once", () => {
+    const asked = (permission: string) =>
+      ({ permission, answer: "asked" }) as PortalConnectionPermission;
+    const list = [{ ...connection("a"), permissions: [asked("one"), asked("two")] }];
+    const allow = (seq: number, permission: string): ConnectionEdit => ({
+      ...syncOff,
+      seq,
+      patch: { permission: { ...asked(permission), answer: "allowed" } },
+    });
+    const out = withEditsSince(list, [allow(1, "one"), allow(2, "two")], 0);
+    expect(out[0]?.permissions.map((one) => one.answer)).toEqual(["allowed", "allowed"]);
   });
 
   it("leaves changes the read already saw", () => {

@@ -1,0 +1,1 @@
+{"v":1,"id":"c9","type":"fail","job_id":"acq-2","fence":5,"error_kind":"account_permission_needed","message":"the owner has not allowed AudibleCdm","account_permission":{"account_id":"a"}}

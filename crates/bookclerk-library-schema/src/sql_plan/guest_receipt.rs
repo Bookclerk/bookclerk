@@ -464,7 +464,7 @@ mod replay_finalize {
     /// re-runs the read.
     #[tokio::test]
     async fn read_only_guest_batch_is_not_bounded_by_the_replay_payload() {
-        let db = bookclerk_plugin_database_sqlite::open_memory()
+        let db = bookclerk_plugin_database_sqlite::open_memory_unchecked()
             .await
             .expect("mem db");
         let caps = bookclerk_plugin_abi::DbCapabilities::advertised_sqlite();
@@ -595,7 +595,7 @@ mod replay_finalize {
     /// the read writes nothing.
     #[tokio::test]
     async fn a_read_under_a_committed_writes_id_is_a_conflict() {
-        let db = bookclerk_plugin_database_sqlite::open_memory()
+        let db = bookclerk_plugin_database_sqlite::open_memory_unchecked()
             .await
             .expect("mem db");
         let caps = bookclerk_plugin_abi::DbCapabilities::advertised_sqlite();
@@ -652,7 +652,7 @@ mod replay_finalize {
 
     #[tokio::test]
     async fn guest_receipt_finalize_enables_replay_after_commit() {
-        let db = bookclerk_plugin_database_sqlite::open_memory()
+        let db = bookclerk_plugin_database_sqlite::open_memory_unchecked()
             .await
             .expect("mem db");
         let guest_hash = "a".repeat(64);
@@ -757,7 +757,7 @@ mod replay_finalize {
     async fn nested_txn_wrap_finalizes_payload_before_outer_commit() {
         use sea_orm::{ConnectionTrait, Statement, TransactionTrait};
 
-        let db = bookclerk_plugin_database_sqlite::open_memory()
+        let db = bookclerk_plugin_database_sqlite::open_memory_unchecked()
             .await
             .expect("mem db");
         let guest_hash = "b".repeat(64);

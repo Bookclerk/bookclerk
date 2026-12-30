@@ -13,7 +13,8 @@ use bookclerk_plugin_database_sqlite::{open_library, open_memory};
 /// Opens SQLite at `path`, creating it with the host schema when missing, and wraps it as a [`LibraryStore`].
 ///
 /// Prefer this entry point from CLI / tests that need the high-level library
-/// API rather than a raw [`sea_orm::DatabaseConnection`]. Production guests use
+/// API rather than a raw [`sea_orm::DatabaseConnection`]. Plain statements are
+/// held to the SQL contract. Production guests use
 /// [`bookclerk_plugin_database_sqlite::open`].
 ///
 /// # Arguments

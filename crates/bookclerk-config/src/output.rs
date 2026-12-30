@@ -118,13 +118,6 @@ pub struct OutputConfig {
     /// [`crate::MAX_OUTPUT_LANGUAGES`]. Empty (the default) keeps every
     /// language.
     pub languages: Vec<crate::OutputLanguage>,
-    /// Prefer Widevine/CENC (also enables Adrm→Widevine fallback; the L3 CDM needs the account owner's permission).
-    pub widevine: bool,
-    /// Prefer xHE-AAC on the Widevine path when offered.
-    pub xhe_aac: bool,
-    /// Remote L3 CDM provider. `None` uses classic Libation AudibleCdm; empty/`off` disables.
-    /// Asked only for accounts whose owner allowed it.
-    pub widevine_cdm_provider: Option<String>,
     /// Named path-template preset (`audiobookshelf` default, or `classic`).
     pub naming_profile: NamingProfile,
     /// Optional folder-path template override; `None` uses the naming profile default.
@@ -181,8 +174,6 @@ pub struct OutputConfig {
     pub merge_opening_and_end_credits: bool,
     /// When true, strip an "Unabridged" suffix from titles used in naming.
     pub strip_unabridged: bool,
-    /// When true, trim Audible brand intro/outro audio from the remux window.
-    pub strip_audible_brand_audio: bool,
     /// When true, download Audible clips/bookmarks sidecars when the store offers them.
     pub download_clips_bookmarks: bool,
     /// Fetch speed cap in KB/s (`0` = unlimited).
@@ -209,9 +200,6 @@ impl Default for OutputConfig {
             format: OutputFormat::default(),
             copies: Vec::new(),
             languages: Vec::new(),
-            widevine: false,
-            xhe_aac: false,
-            widevine_cdm_provider: None,
             naming_profile: NamingProfile::default(),
             folder_template: None,
             file_template: None,
@@ -237,7 +225,6 @@ impl Default for OutputConfig {
             combine_nested_chapter_titles: false,
             merge_opening_and_end_credits: false,
             strip_unabridged: false,
-            strip_audible_brand_audio: false,
             download_clips_bookmarks: false,
             download_speed_limit_kbps: 0,
             lame: LameConfig::default(),

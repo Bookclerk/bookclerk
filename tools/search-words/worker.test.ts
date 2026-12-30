@@ -4,11 +4,12 @@ import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test"
 import { env as testEnv } from "cloudflare:workers";
 import { beforeEach, describe, it } from "vitest";
 
+import { MAX_BATCH_CHARS, MAX_BATCH_TEXTS } from "./batch.ts";
 import module from "./build/search_words.wasm";
 import { Engine, EngineError } from "./engine.ts";
 import { MAX_BLOCKS, SearchModel } from "./model-files.ts";
 import { MAX_WORDS, searchWords } from "./search-text.ts";
-import worker, { SearchWords, type Env } from "./worker.ts";
+import worker, { SearchWords, TextVectors, type Env } from "./worker.ts";
 
 /** What vitest.config.ts binds. */
 interface TestEnv extends Env {
@@ -137,6 +138,52 @@ describe("SearchWords", () => {
   });
 });
 
+describe("TextVectors", () => {
+  /** The batch entrypoint over the tiny model. */
+  const batch = (over: Partial<Env> = {}): TextVectors =>
+    new TextVectors(createExecutionContext(), {
+      MODELS: bindings.MODELS,
+      MODEL: "tiny",
+      MODEL_SHA256: bindings.TINY_SHA256,
+      ...over,
+    });
+
+  it("gives each text the vector the model's formula defines, in order", async () => {
+    const texts = bindings.EXPECTED.filter(([text]) => text !== "");
+    const reply = await batch().embed(texts.map(([text]) => text));
+    assert.ok(reply.ok);
+    assert.equal(reply.model, "tiny");
+    assert.equal(reply.vectors.length, texts.length);
+    reply.vectors.forEach((vector, i) => close(vector, texts[i]?.[1] ?? []));
+  });
+
+  it("adds a kind to its text", async () => {
+    const [[a = "", va = []] = [], [b = "", vb = []] = []] = bindings.EXPECTED;
+    const reply = await batch().embed([`${a}\u{1e}${b}`]);
+    assert.ok(reply.ok);
+    const sum = va.map((n, i) => n + (vb[i] ?? 0));
+    const length = Math.hypot(...sum);
+    close(
+      reply.vectors[0] ?? new Float32Array(),
+      sum.map((n) => n / length),
+    );
+  });
+
+  it("refuses a batch over the limits, and one with a blank text", async () => {
+    const invalid = { ok: false, reason: "invalid" };
+    const words = batch();
+    assert.deepEqual(await words.embed([]), invalid);
+    assert.deepEqual(await words.embed(["a", " "]), invalid);
+    assert.deepEqual(await words.embed(["a", "a".repeat(MAX_BATCH_CHARS)]), invalid);
+    assert.deepEqual(await words.embed(Array(MAX_BATCH_TEXTS + 1).fill("a")), invalid);
+  });
+
+  it("answers not_loaded while the bucket has no model", async () => {
+    const reply = await batch({ MODEL_SHA256: "2".repeat(64) }).embed(["a ring"]);
+    assert.deepEqual(reply, { ok: false, reason: "not_loaded" });
+  });
+});
+
 describe("SearchModel", () => {
   const place = () => ({ model: "tiny", sha256: bindings.TINY_SHA256 });
 
@@ -184,7 +231,7 @@ describe("SearchModel", () => {
 describe("Engine", () => {
   it("refuses calls without a model", () => {
     const engine = new Engine(module);
-    assert.throws(() => engine.plan("a ring"), EngineError);
+    assert.throws(() => engine.plan("a ring", "query"), EngineError);
     assert.throws(() => engine.graph(new Uint8Array(3)), EngineError);
     assert.throws(() => engine.manifest(new Uint8Array(3)), EngineError);
   });

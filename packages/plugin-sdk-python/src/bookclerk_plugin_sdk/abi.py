@@ -5612,26 +5612,11 @@ class FetchOptions(TypedDict):
     in-process. Packaging / naming knobs stay host-side.
 
     Attributes:
-        widevine: Prefer Widevine/CENC download when the store offers it.
-        xheAac: Prefer xHE-AAC on the Widevine path when offered.
-        widevineCdmPath: Retired: hosts never send it and guests ignore it. A guest
-            cannot read a path its jail does not hold; a plugin that takes a device file
-            of the operator's declares a `secret` setting. Omitted when absent (wire
-            zero value).
-        widevineCdmProvider: The outside service that may hand out a Widevine device
-            file for this account: `default` for the one the plugin knows, or the
-            service's URL. Sent only once the account's owner allowed that service.
-            Empty means they have not: send nothing to any service, and when the
-            download needs a file fail with `forbidden` and `details.reason =
-            "cdm_service_not_allowed"`; the host then asks the owner. `off` means the
-            operator turned it off. Omitted when absent (wire zero value).
         downloadCover: When true, download a cover image alongside audio.
         downloadPdf: When true, hand back the title's companion PDF as a `companionPdf`
             file when the store has one.
         coverSize: Cover image size request (`500`, `1215`, or `native`).
         chapterLayout: Preferred chapter API layout when fetching (`tree` or `flat`).
-        stripAudibleBrandAudio: When true, trim Audible brand intro/outro from the remux
-            window.
         downloadClipsBookmarks: When true, hand back the account's clips and bookmarks
             for the title as an `annotations` file when the store keeps them.
         retainAaxFile: Retired: hosts always send false and guests ignore it. A kept
@@ -5649,15 +5634,10 @@ class FetchOptions(TypedDict):
             `CatalogCapabilities.storeRecords`.
     """
 
-    widevine: bool
-    xheAac: bool
-    widevineCdmPath: NotRequired[str]
-    widevineCdmProvider: NotRequired[str]
     downloadCover: bool
     downloadPdf: bool
     coverSize: str
     chapterLayout: str
-    stripAudibleBrandAudio: bool
     downloadClipsBookmarks: bool
     retainAaxFile: bool
     downloadSpeedLimitKbps: int
@@ -5684,6 +5664,12 @@ class FetchTitleParams(TypedDict):
         resume: Bytes the host already holds from an earlier attempt at this title, per
             file key. Empty on a fresh start. The guest may begin those files' bodies at
             the given offsets (`FetchedStream.startOffset`).
+        accountPermissions: The outside services this account's owner allows, among the
+            permissions the plugin declares in `[[account_permissions]]`. A permission
+            that is not here is not allowed: send nothing to its service, and when the
+            download needs it fail with `forbidden`, `details.reason =
+            "account_permission_needed"`, `details.permission` (the declared key) and
+            `details.service`; the host then asks the owner.
     """
 
     pluginDataDir: str
@@ -5694,6 +5680,21 @@ class FetchTitleParams(TypedDict):
     fetch: FetchOptions
     refreshKeptElsewhere: bool
     resume: list[FetchResume]
+    accountPermissions: list[AccountPermissionGrant]
+
+
+class AccountPermissionGrant(TypedDict):
+    """One outside service an account's owner allows
+    (`FetchTitleParams.accountPermissions`).
+
+    Attributes:
+        permission: Key of the permission, from the plugin's `[[account_permissions]]`.
+        service: The service the owner was shown and allowed, spelled as the guest named
+            it in `details.service`. The answer covers no other service.
+    """
+
+    permission: str
+    service: str
 
 
 class FetchResume(TypedDict):
@@ -6610,8 +6611,8 @@ class QualityOffersParams(TypedDict):
             the like, which change what a download gets).
         titleIds: Store product ids, as the account's scan listed them; at most
             `maxListPage`.
-        fetch: The fetch options a download would carry (DRM path, xHE-AAC), so the
-            answer names what that download would get.
+        fetch: The fetch options a download would carry, so the answer names what that
+            download would get.
         refreshKeptElsewhere: As `AccountCredential.refreshKeptElsewhere`, for
             `credentials`.
     """
@@ -15554,6 +15555,7 @@ __all__ = [
     "ScanReply",
     "FetchOptions",
     "FetchTitleParams",
+    "AccountPermissionGrant",
     "FetchResume",
     "ChapterMarker",
     "SourceAccounts",

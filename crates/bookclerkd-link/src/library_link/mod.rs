@@ -155,7 +155,13 @@ impl<T: JobTransport + 'static> HostJobRunner for TransportRunner<T> {
         };
         self.transport.execute(command, exec).await.map_err(|err| {
             let kind = job_error_kind(cancel.load(std::sync::atomic::Ordering::SeqCst), &err);
-            HostJobError::new(kind, err.to_string())
+            let mut failed = HostJobError::new(kind, err.to_string());
+            if kind == bookclerk_node_proto::ACCOUNT_PERMISSION_NEEDED {
+                failed.account_permission = err
+                    .downcast_ref::<host_jobs::PermissionNeeded>()
+                    .map(|needed| needed.0.clone());
+            }
+            failed
         })
     }
 }
@@ -163,8 +169,8 @@ impl<T: JobTransport + 'static> HostJobRunner for TransportRunner<T> {
 /// The error kind a handed job reports for `err`: `cancelled` when the job
 /// was cancelled, [`bookclerk_node_proto::REFRESH_KEPT_ELSEWHERE`] when its
 /// guest refused a sign-in a branch keeps,
-/// [`bookclerk_node_proto::CDM_SERVICE_NOT_ALLOWED`] when it needed a
-/// Widevine device service the account's owner has not allowed,
+/// [`bookclerk_node_proto::ACCOUNT_PERMISSION_NEEDED`] when it needed an
+/// outside service the account's owner has not allowed,
 /// [`bookclerk_node_proto::STORE_SIGN_IN_REFUSED`] when the store turned down
 /// the account's saved sign-in, otherwise `handler`.
 fn job_error_kind(cancelled: bool, err: &anyhow::Error) -> &'static str {
@@ -175,8 +181,8 @@ fn job_error_kind(cancelled: bool, err: &anyhow::Error) -> &'static str {
         .is_some()
     {
         bookclerk_node_proto::REFRESH_KEPT_ELSEWHERE
-    } else if err.downcast_ref::<host_jobs::CdmServiceRefused>().is_some() {
-        bookclerk_node_proto::CDM_SERVICE_NOT_ALLOWED
+    } else if err.downcast_ref::<host_jobs::PermissionNeeded>().is_some() {
+        bookclerk_node_proto::ACCOUNT_PERMISSION_NEEDED
     } else {
         match JobFailure::of(err) {
             JobFailure::SignInRefused => bookclerk_node_proto::STORE_SIGN_IN_REFUSED,

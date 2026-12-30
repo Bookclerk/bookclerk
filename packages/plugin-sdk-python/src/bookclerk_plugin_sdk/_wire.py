@@ -3384,50 +3384,33 @@ _scan_reply_codec = _Codec(1, 1, _write_scan_reply, _read_scan_reply)
 
 
 def _write_fetch_options(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    s.set_bool(0, v["widevine"])
-    s.set_bool(1, v["xheAac"])
-    if v.get("widevineCdmPath") is not None:
-        s.set_text(0, v["widevineCdmPath"])
-    if v.get("widevineCdmProvider") is not None:
-        s.set_text(1, v["widevineCdmProvider"])
-    s.set_bool(2, v["downloadCover"])
-    s.set_bool(3, v["downloadPdf"])
-    s.set_text(2, v["coverSize"])
-    s.set_text(3, v["chapterLayout"])
-    s.set_bool(4, v["stripAudibleBrandAudio"])
-    s.set_bool(5, v["downloadClipsBookmarks"])
-    s.set_bool(6, v["retainAaxFile"])
+    s.set_bool(0, v["downloadCover"])
+    s.set_bool(1, v["downloadPdf"])
+    s.set_text(0, v["coverSize"])
+    s.set_text(1, v["chapterLayout"])
+    s.set_bool(2, v["downloadClipsBookmarks"])
+    s.set_bool(3, v["retainAaxFile"])
     s.set_u32(1, v["downloadSpeedLimitKbps"])
-    s.set_bool(7, v["saveMetadataJson"])
-    s.set_bool(8, v["recordsOnly"])
+    s.set_bool(4, v["saveMetadataJson"])
+    s.set_bool(5, v["recordsOnly"])
 
 
 def _read_fetch_options(s: _StructReader, caps: _CapTable) -> Any:
-    out: dict[str, Any] = {
-        "widevine": s.get_bool(0),
-        "xheAac": s.get_bool(1),
-        "downloadCover": s.get_bool(2),
-        "downloadPdf": s.get_bool(3),
-        "coverSize": s.get_text(2),
-        "chapterLayout": s.get_text(3),
-        "stripAudibleBrandAudio": s.get_bool(4),
-        "downloadClipsBookmarks": s.get_bool(5),
-        "retainAaxFile": s.get_bool(6),
+    return {
+        "downloadCover": s.get_bool(0),
+        "downloadPdf": s.get_bool(1),
+        "coverSize": s.get_text(0),
+        "chapterLayout": s.get_text(1),
+        "downloadClipsBookmarks": s.get_bool(2),
+        "retainAaxFile": s.get_bool(3),
         "downloadSpeedLimitKbps": s.get_u32(1),
-        "saveMetadataJson": s.get_bool(7),
-        "recordsOnly": s.get_bool(8),
+        "saveMetadataJson": s.get_bool(4),
+        "recordsOnly": s.get_bool(5),
     }
-    widevine_cdm_path = s.get_text(0)
-    if not (widevine_cdm_path == ""):
-        out["widevineCdmPath"] = widevine_cdm_path
-    widevine_cdm_provider = s.get_text(1)
-    if not (widevine_cdm_provider == ""):
-        out["widevineCdmProvider"] = widevine_cdm_provider
-    return out
 
 
-_fetch_options_codec = _Codec(1, 4, _write_fetch_options, _read_fetch_options)
-"""Wire codec for ``FetchOptions`` (1 data words, 4 pointers)."""
+_fetch_options_codec = _Codec(1, 2, _write_fetch_options, _read_fetch_options)
+"""Wire codec for ``FetchOptions`` (1 data words, 2 pointers)."""
 
 
 def _write_fetch_title_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -3439,11 +3422,14 @@ def _write_fetch_title_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("sourceConfig") is not None:
         _extensible_config_codec.write(s.init_struct(4, 1, 2), v["sourceConfig"], caps)
     if v.get("fetch") is not None:
-        _fetch_options_codec.write(s.init_struct(5, 1, 4), v["fetch"], caps)
+        _fetch_options_codec.write(s.init_struct(5, 1, 2), v["fetch"], caps)
     s.set_bool(0, v["refreshKeptElsewhere"])
     items = s.init_struct_list(6, len(v["resume"]), 1, 2)
     for item, elem in zip(items, v["resume"], strict=True):
         _fetch_resume_codec.write(item, elem, caps)
+    items = s.init_struct_list(7, len(v["accountPermissions"]), 0, 2)
+    for item, elem in zip(items, v["accountPermissions"], strict=True):
+        _account_permission_grant_codec.write(item, elem, caps)
 
 
 def _read_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
@@ -3452,9 +3438,10 @@ def _read_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
         "accountId": s.get_text(1),
         "titleId": s.get_text(2),
         "sourceConfig": _extensible_config_codec.read(s.get_struct(4, 1, 2), caps),
-        "fetch": _fetch_options_codec.read(s.get_struct(5, 1, 4), caps),
+        "fetch": _fetch_options_codec.read(s.get_struct(5, 1, 2), caps),
         "refreshKeptElsewhere": s.get_bool(0),
         "resume": [_fetch_resume_codec.read(item, caps) for item in s.get_struct_list(6, 1, 2)],
+        "accountPermissions": [_account_permission_grant_codec.read(item, caps) for item in s.get_struct_list(7, 0, 2)],
     }
     credentials = s.get_data(3)
     if not (len(credentials) == 0):
@@ -3462,8 +3449,24 @@ def _read_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
     return out
 
 
-_fetch_title_params_codec = _Codec(1, 7, _write_fetch_title_params, _read_fetch_title_params)
-"""Wire codec for ``FetchTitleParams`` (1 data words, 7 pointers)."""
+_fetch_title_params_codec = _Codec(1, 8, _write_fetch_title_params, _read_fetch_title_params)
+"""Wire codec for ``FetchTitleParams`` (1 data words, 8 pointers)."""
+
+
+def _write_account_permission_grant(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["permission"])
+    s.set_text(1, v["service"])
+
+
+def _read_account_permission_grant(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "permission": s.get_text(0),
+        "service": s.get_text(1),
+    }
+
+
+_account_permission_grant_codec = _Codec(0, 2, _write_account_permission_grant, _read_account_permission_grant)
+"""Wire codec for ``AccountPermissionGrant`` (0 data words, 2 pointers)."""
 
 
 def _write_fetch_resume(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -4564,7 +4567,7 @@ def _write_quality_offers_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> No
         _extensible_config_codec.write(s.init_struct(2, 1, 2), v["sourceConfig"], caps)
     s.set_text_list(3, v["titleIds"])
     if v.get("fetch") is not None:
-        _fetch_options_codec.write(s.init_struct(4, 1, 4), v["fetch"], caps)
+        _fetch_options_codec.write(s.init_struct(4, 1, 2), v["fetch"], caps)
     s.set_bool(0, v["refreshKeptElsewhere"])
 
 
@@ -4573,7 +4576,7 @@ def _read_quality_offers_params(s: _StructReader, caps: _CapTable) -> Any:
         "accountId": s.get_text(0),
         "sourceConfig": _extensible_config_codec.read(s.get_struct(2, 1, 2), caps),
         "titleIds": s.get_text_list(3),
-        "fetch": _fetch_options_codec.read(s.get_struct(4, 1, 4), caps),
+        "fetch": _fetch_options_codec.read(s.get_struct(4, 1, 2), caps),
         "refreshKeptElsewhere": s.get_bool(0),
     }
     credentials = s.get_data(1)
@@ -14765,12 +14768,12 @@ _content_source_scan_results_codec = _Codec(0, 1, _write_content_source_scan_res
 
 def _write_content_source_fetch_title_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _fetch_title_params_codec.write(s.init_struct(0, 1, 7), v["params"], caps)
+        _fetch_title_params_codec.write(s.init_struct(0, 1, 8), v["params"], caps)
 
 
 def _read_content_source_fetch_title_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _fetch_title_params_codec.read(s.get_struct(0, 1, 7), caps),
+        "params": _fetch_title_params_codec.read(s.get_struct(0, 1, 8), caps),
     }
 
 

@@ -180,7 +180,7 @@ pub fn open(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretRef {
-    /// Secret kind (`source_auth`, `widevine`, ...).
+    /// Secret kind (`source_auth`, ...).
     pub kind: String,
     /// Plugin key that owns the secret.
     pub provider: String,

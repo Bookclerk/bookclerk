@@ -764,9 +764,11 @@ in step with this one, as Markdown that the website and agents read.
   builds the tree and commits it there, with a `Source-Commit: <sha>`
   trailer naming the commit it was built from. A build identical to the
   docs `main` adds no commit.
-- **Bursts publish the newest commit only.** Runs on `main` share one
-  concurrency group that cancels the older run. A run whose commit is no
-  longer the tip of `main` when it reaches the publish step skips it.
+- **Bursts publish the newest commit only.** Runs on `main` take turns. A
+  run whose commit is no longer the tip of `main` when its turn comes ends
+  successfully without building, and one that `main` passes while it
+  builds skips the publish. No run is cancelled, because GitHub shows a
+  cancelled run as a failed commit.
 - **A published release tags the matching docs commit** (the one whose
   trailer names the release's commit) with the same tag name. When no
   `main` commit matches because a burst skipped it, the release's build is
@@ -782,8 +784,8 @@ The website renders its docs from this repository on request and keeps the
 rendered pages in a cache that is never cleared (see
 [Caching](../../tools/site/README.md#caching) in the site's README).
 
-1. `site-deploy.yml` runs after every successful `docs-publish` run, as
-   well as on its own triggers.
+1. `site-deploy.yml` runs after every `docs-publish` run that published,
+   as well as on its own triggers. Deploys take turns; none is cancelled.
 2. It asks the docs repository which commit `main` and each release tag
    stand at and bakes those commits into the Worker.
 3. The Worker reads and caches each docs version by its baked commit, so
@@ -956,6 +958,9 @@ shows it as "Last updated", in the reader's own time zone.
 
 ### Jobs and safety
 
+- **`current`** has no secrets and a read-only token. It compares the
+  pushed commit with the tip of `main` and lets the build start only for
+  the newest.
 - **`build`** has no secrets and a read-only token. It runs
   `scripts/docs-markdown.py` and uploads the tree as an artifact.
 - **`publish`** checks out only `scripts/docs-publish.py` from the default
@@ -1110,6 +1115,7 @@ repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`:
 | `link-deploy.yml` | `bookclerk-link` | `link.<DOMAIN>` |
 | `catalog-deploy.yml` | `bookclerk-catalog` | `api.<DOMAIN>` |
 | `discord-deploy.yml` | `bookclerk-discord` | `discord.<DOMAIN>` |
+| `search-words-deploy.yml` | `bookclerk-search-words` | None: other Workers bind it |
 
 `DOMAIN` is the organization variable (default `bookclerk.app` for the
 site). With `DOMAIN` unset, the diagnostics collector and the demo are
@@ -1130,6 +1136,11 @@ Its deploy also registers the bot's commands and address with Discord and
 adds the website to the bot's description, so the bot answers people as soon
 as the first run ends (see
 [`tools/discord/README.md`](../../tools/discord/README.md#deploy)).
+
+The search-words Worker's deploy compiles its Wasm module in a job without the
+Cloudflare token, then puts the embedding model in the R2 bucket
+`bookclerk-models` if it isn't there (see
+[`tools/search-words/README.md`](../../tools/search-words/README.md#the-model)).
 
 These jobs hold deploy credentials, so they restore no
 [cache](ci.md#who-may-write-the-cache) and never see the automation App's
@@ -1264,8 +1275,15 @@ Worker the workflows deploy:
   Cloudflare refused a token limited to named Workers with
   `workflows.api.error.authentication.not_entitled` (code 10105), although
   its API reference lists that role as enough.
+- **Account → D1 → Edit**: the first deploy creates its `INTAKE` database, and
+  every deploy applies its migrations.
 - **Account → Containers → Edit**, since every deploy pushes the import
   job's image and updates the container application.
+
+`bookclerk-search-words` also needs:
+
+- **Account → Workers R2 Storage → Edit**, since a deploy creates the model's
+  bucket and uploads a model that isn't in it.
 
 ### First deploy of a new Worker
 
@@ -1282,9 +1300,11 @@ Workers product. So the first deploy of a new Worker needs one of these:
 See
 [Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/).
 
-After that, the two base permissions are enough, plus the per-Worker
-permissions that every deploy uses: D1 for `bookclerk-diagnostics`,
-`bookclerk-demo` and `bookclerk-discord`, Containers for the demo and the
+After that, the two base permissions are enough (with Editor on all Workers
+for the catalog), plus the per-Worker permissions that every deploy uses: R2
+for `bookclerk-search-words`, D1 for `bookclerk-diagnostics`,
+`bookclerk-demo`, `bookclerk-discord` and `bookclerk-catalog`, Containers for
+the demo and the
 catalog, and Turnstile for the demo.
 
 > [!WARNING]

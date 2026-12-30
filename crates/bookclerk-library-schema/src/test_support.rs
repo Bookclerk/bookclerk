@@ -258,6 +258,69 @@ impl TypedAtomicExec for ProfileExec {
     }
 }
 
+/// Type-checks one plain SeaORM statement against the host schema, as the
+/// plugin host's proxy does before it sends the statement to a database
+/// plugin.
+///
+/// The in-process engines that tests open accept more SQL than
+/// `BookclerkSQL` v1 does. They arm this check
+/// ([`check_statements`](bookclerk_db_exec::begin_gate::BeginGateHandle::check_statements)),
+/// so a query the contract leaves out fails its test instead of failing in
+/// production.
+///
+/// # Errors
+///
+/// Returns [`sea_orm::DbErr::Custom`] naming what the contract refuses, or
+/// the bind that has no wire value.
+pub fn check_host_statement(
+    statement: &sea_orm::Statement,
+    path: bookclerk_db_exec::begin_gate::StatementPath,
+) -> std::result::Result<(), sea_orm::DbErr> {
+    use bookclerk_db_exec::begin_gate::StatementPath;
+    use bookclerk_plugin_abi::DbResultSelection;
+
+    let parameters = statement
+        .values
+        .iter()
+        .flat_map(|values| &values.0)
+        .map(bookclerk_db_exec::db_value_from_sea)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(sea_orm::DbErr::Custom)?;
+    let (kind, result_selection) = match path {
+        StatementPath::Query => (
+            crate::proxy_read_kind(&statement.sql),
+            DbResultSelection::Rows,
+        ),
+        StatementPath::Execute => (
+            crate::proxy_write_kind(&statement.sql),
+            DbResultSelection::AffectedRows,
+        ),
+    };
+    let request = bookclerk_plugin_abi::ExecuteRequest {
+        operation_id: String::from("check-host-statement"),
+        request_hash: String::new(),
+        statements: vec![bookclerk_plugin_abi::TypedDbStatement {
+            sql: crate::unquote_sea_identifiers(&statement.sql),
+            parameters,
+            kind,
+            max_rows: 0,
+            result_selection,
+            parameter_sets: Vec::new(),
+        }],
+        deadline_unix_ms: 0,
+    };
+    bookclerk_plugin_abi::typecheck_execute_request(
+        &request,
+        crate::migrations::host_sql_type_env_ref(),
+    )
+    .map_err(|err| {
+        sea_orm::DbErr::Custom(format!(
+            "the SQL contract refuses this host statement: {err} in: {}",
+            statement.sql
+        ))
+    })
+}
+
 /// Runs `read`, a test's own look at the tables, past the profile's
 /// result limits: the store's reads are held to them, but no plugin
 /// serves an assertion in production.

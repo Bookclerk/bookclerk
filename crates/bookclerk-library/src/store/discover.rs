@@ -1795,6 +1795,40 @@ impl LibraryStore {
         Ok(row.map(|m| parse_dt(&m.fetched_at)))
     }
 
+    /// Lists every subject whose candidate fetch has finished, whether or
+    /// not a feed was ranked from it yet.
+    ///
+    /// Keys that do not parse as a [`DiscoverSubject`] are skipped.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn list_discover_fetched_subjects(&self) -> Result<Vec<DiscoverSubject>> {
+        let mut out = Vec::new();
+        let mut after: i64 = 0;
+        let page = super::keyset::result_page(self).min(DISCOVER_READ_PAGE);
+        loop {
+            let rows = discover_fetches::Entity::find()
+                .filter(discover_fetches::Column::Id.gt(after))
+                .order_by_asc(discover_fetches::Column::Id)
+                .limit(page)
+                .all(&self.db)
+                .await
+                .map_err(LibraryError::Orm)?;
+            let Some(last) = rows.last() else { break };
+            after = last.id;
+            let full = u64::try_from(rows.len()).is_ok_and(|n| n >= page);
+            out.extend(
+                rows.iter()
+                    .filter_map(|row| DiscoverSubject::parse(&row.subject_key)),
+            );
+            if !full {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     /// Returns a cached storefront answer no older than `max_age`.
     ///
     /// # Arguments

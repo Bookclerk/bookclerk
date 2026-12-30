@@ -111,7 +111,7 @@ mod tests {
     }
 
     async fn sqlite_db() -> DatabaseConnection {
-        let db = bookclerk_plugin_database_sqlite::open_memory()
+        let db = bookclerk_plugin_database_sqlite::open_memory_unchecked()
             .await
             .expect("sqlite");
         crate::apply_host_schema(&db).await.expect("sqlite schema");

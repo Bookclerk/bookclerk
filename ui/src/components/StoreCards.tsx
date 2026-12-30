@@ -3,7 +3,7 @@ import { Link2, Share2, Unlink } from "lucide-react";
 import { ConnectionPace } from "@/components/ConnectionPace";
 import { ConnectionPersonalSync } from "@/components/ConnectionPersonalSync";
 import { ConnectionScan } from "@/components/ConnectionScan";
-import { ConnectionWidevineDevice } from "@/components/ConnectionWidevineDevice";
+import { ConnectionPermissions } from "@/components/ConnectionPermissions";
 import { LogoTile } from "@/components/LogoTile";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -80,12 +80,11 @@ export function StoreAccountCard({
             : accountCheckedLine(connection.scan)}
           {connection.source_enabled ? "" : " This store isn't turned on here."}
         </p>
-        <ConnectionWidevineDevice
+        <ConnectionPermissions
           connection={connection}
-          store={name}
           busy={busy}
           onSavingChange={onSaving}
-          onChanged={(widevine_device) => onChanged({ widevine_device })}
+          onChanged={(permission) => onChanged({ permission })}
         />
         {signedOut ? null : (
           <ConnectionScan

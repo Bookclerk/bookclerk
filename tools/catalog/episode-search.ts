@@ -146,7 +146,8 @@ export function rowNames(at: number | undefined, show: string): string[] {
 }
 
 /**
- * Finds episodes by words and meaning.
+ * Finds episodes by words and meaning. Of the best ones, those titled exactly
+ * as the search come first.
  *
  * @param text - The search.
  * @param limit - Most episodes wanted, held within 1 to MAX_FOUND.
@@ -185,6 +186,7 @@ export async function searchEpisodes(
         manifest: set.search,
         read: (file, offset, length) => readSetFile(set, readRange, file, offset, length),
         centers: () => own.centers,
+        titles: "read" as const,
         ...(newer.length > 0 ? { gone: () => isGone(newer) } : {}),
       })),
       EPISODE_READS,
@@ -241,6 +243,7 @@ async function weighShows(
         manifest: set.search,
         read: (file, offset, length) => readSetFile(set, readRange, file, offset, length),
         centers: () => kept.centers,
+        titles: "indexed",
       },
     ],
     BOOK_READS,
@@ -256,7 +259,8 @@ async function weighShows(
 }
 
 /**
- * Finds shows by words and meaning.
+ * Finds shows by words and meaning. Shows titled exactly as the search come
+ * first, since a show is mostly looked for by its name.
  *
  * @param text - The search.
  * @param limit - Most shows wanted, held within 1 to MAX_FOUND.

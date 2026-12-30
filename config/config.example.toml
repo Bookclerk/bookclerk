@@ -149,11 +149,6 @@ isolation = "required"
 format = "enriched_m4b"
 # split_mp3_max_mb = 200
 
-# Prefer Widevine/CENC; L3 CDM auto-provisions via AudibleCdm.
-widevine = false
-xhe_aac = false
-# widevine_cdm_provider = "off"
-
 # Naming profiles: audiobookshelf (default) | classic.
 # naming_profile = "audiobookshelf"
 # folder_template = "<first author>/<title>"

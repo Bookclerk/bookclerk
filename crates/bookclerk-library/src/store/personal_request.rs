@@ -591,8 +591,8 @@ pub fn parse_account_scan_request(body: &[u8]) -> Result<bool> {
     parse_switch(body, "scan")
 }
 
-/// Reads the body of the route that answers whether an outside service may
-/// be asked for a Widevine device file with a store account.
+/// Reads the body of the route that answers whether a store account's plugin
+/// may use an outside service.
 ///
 /// # Returns
 ///
@@ -602,8 +602,8 @@ pub fn parse_account_scan_request(body: &[u8]) -> Result<bool> {
 ///
 /// Returns [`LibraryError::Invalid`] for bytes that are not one JSON object
 /// whose only key is `enabled`, a boolean, written once.
-pub fn parse_widevine_device_request(body: &[u8]) -> Result<bool> {
-    parse_switch(body, "widevine-device")
+pub fn parse_account_permission_request(body: &[u8]) -> Result<bool> {
+    parse_switch(body, "permission")
 }
 
 /// Reads `{"enabled": <boolean>}`, naming the route `what` in a refusal.

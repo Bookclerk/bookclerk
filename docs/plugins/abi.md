@@ -1939,7 +1939,7 @@ holds. A storefront takes part by setting `catalog.qualityOffers` in
 
 1. The host sends up to `maxListPage` of the account's product ids in
    `titleIds`, with its credentials, the instance's `sourceConfig` and the
-   `fetch` options an acquire would use (DRM path, quality, xHE-AAC).
+   `fetch` options an acquire would use.
 2. Answer one `TitleQualityOffer` per id, in the same order. Set `found`
    and fill `offer` with the stream's `codec`, `aacProfile` (AAC only;
    `unknown` otherwise), and, when known, `bitrateKbps`, `sampleRateHz`
@@ -2034,21 +2034,43 @@ A single-keeper storefront (see
 2. **`refreshCredentials`.** Only the keeper calls it, on a schedule of its
    own as well as before its calls.
 
-#### Widevine device services
+#### Account permissions
 
-A storefront that needs a Widevine device file may get one from an outside
-service only when `fetch.widevineCdmProvider` names it on `fetchTitle`:
-`default` for the service the plugin knows, or a URL. The host sends it once
-the account's owner has allowed that service.
+A storefront that has to send something about an account to an outside
+service, one the store itself doesn't run, needs the account owner's
+permission first. The host runs the question, so no plugin has to:
 
-- **Empty.** The owner has not allowed one. Send nothing to any service, and
-  if the download needs a file, fail with `forbidden` and
-  `details.reason = "cdm_service_not_allowed"`
-  (`PluginError::cdm_service_not_allowed` in Rust). The host then asks the
-  owner on the Accounts page.
-- **`off`.** The operator turned the service off. Fail without that reason.
+1. Declare the permission in the manifest's
+   [`[[account_permissions]]`](manifest.md#account_permissions-outside-services),
+   in words the owner will understand.
+2. On `fetchTitle`, look for the permission and the service in
+   `accountPermissions`. Each entry pairs a declared key with the service
+   the owner allowed. Use the service only when both match what you are
+   about to do.
+3. When it is not there, send nothing and fail with `forbidden` and these
+   `details`:
 
-`qualityOffers` never names a service.
+   | Field | Value |
+   | --- | --- |
+   | `reason` | `account_permission_needed` |
+   | `permission` | The declared key |
+   | `service` | The service's name, such as `Cover Archive`, or its host and port |
+
+   The SDKs build the error: `PluginError::account_permission_needed` in
+   Rust (`AccountPermission::is_granted` does the check of step 2),
+   `PluginError.accountPermissionNeeded` in TypeScript and
+   `PluginError.account_permission_needed` in Python.
+4. The host asks the owner on the **Accounts** page. Once they allow it, the
+   next download carries the grant.
+
+The service name is shown to the owner and stored. It is at most 260
+characters of ASCII letters, digits, spaces and `.-_:[]`, so a URL, which
+may hold a key, never fits. An answer covers one service: name another one
+and the owner is asked again. An error that names an undeclared permission,
+or a service that breaks these rules, is an ordinary failure.
+
+`fetchTitle` is the only call that carries permissions, and a fetch with
+`recordsOnly` carries none.
 
 #### Catalog search capabilities
 
