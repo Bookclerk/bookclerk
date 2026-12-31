@@ -6,22 +6,25 @@ import { describe, it } from "vitest";
 
 import { importSecret, signToken } from "./access.ts";
 import { MCP_VERSION, META_CAPABILITIES, META_VERSION } from "./mcp-request.ts";
-import { EPISODE_SETS_KEY, episodeSetsBytes, setPiecePath } from "./episode-sets.ts";
 import { rowBytes, TermFile, writeSearchRow } from "./search-files.ts";
 import { termHash } from "./search-terms.ts";
 import { routingKey } from "./search-routing.ts";
+import { EPISODE_SETS_KEY, episodeSetsBytes, setPiecePath, writeGone } from "./episode-sets.ts";
+import { buildMoments } from "./moment-build.ts";
+import { MOMENTS_KEY, momentPath } from "./moment-search.ts";
 import { SEARCH_FILES, SEARCH_MANIFEST_KEY, searchFilePath } from "./search-files.ts";
 import { FIELD_MAP, DISPLAY, ENTRY } from "./field-search.ts";
 import { REF_BYTES } from "./book-evidence.ts";
 import { MAX_SEARCH } from "./search.ts";
 import { bucketRanges } from "./storage.ts";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
-import { REVISION, searchSet, vectorOf } from "./test-support/search-set.ts";
+import { DIMS, keyOf, REVISION, searchSet, vectorOf } from "./test-support/search-set.ts";
 import {
   EPISODE_SEARCH_PATH,
   FIELD_PATH,
   handle,
   MCP_PATH,
+  MOMENT_SEARCH_PATH,
   PODCAST_SEARCH_PATH,
   SEARCH_PATH,
   searchForWorker,
@@ -392,6 +395,120 @@ describe("bucketRanges", () => {
 });
 
 describe("the podcast search routes", () => {
+  it("searches released passages independently of episode words, and withdraws them immediately", async () => {
+    const revision = "4".repeat(32);
+    const words: SearchWordsService = {
+      vector: async () => ({ ok: true, model: "tiny", revision, vector: vectorOf({ 0: 1 }) }),
+    };
+    const number = (7n << 64n) + 1n;
+    const episode = keyOf(number);
+    const other = keyOf(number + 1n);
+    const own = searchSet([
+      { n: number, title: "Tide", near: { 1: 1 } },
+      { n: number + 1n, title: "Sky", near: { 1: 1 } },
+    ]);
+    const set = { name: "seed-00", about: 0, gone: 0, search: own.manifest };
+    const sets = [set];
+    const objects = new Map([[EPISODE_SETS_KEY, episodeSetsBytes({ sets, retired: [] })]]);
+    const file = own.files.get(searchFilePath(own.manifest.generation, "works"));
+    assert.ok(file);
+    objects.set(setPiecePath(set, "works", 0), file);
+    const deps = depsOver(objects);
+    const ask = (bindings = env(words)) =>
+      post(MOMENT_SEARCH_PATH, { text: "the printing press" }, bindings, deps);
+    assert.equal((await ask()).status, 503);
+    assert.equal(
+      (
+        await post(MOMENT_SEARCH_PATH, { text: "a" }, env(words), deps, {
+          authorization: "invalid",
+        })
+      ).status,
+      401,
+    );
+    assert.equal((await post(MOMENT_SEARCH_PATH, { text: "" }, env(words), deps)).status, 400);
+    const grant = { set: set.name, generation: set.search.generation, row: 0, positions: true };
+    const grants = new Map([
+      [episode, grant],
+      [other, { ...grant, row: 1, positions: false }],
+    ]);
+    const vector = (second: number) =>
+      Int8Array.from({ length: DIMS }, (_, i) => (i === 0 ? 100 : i === 1 ? second : 0));
+    const passages = [
+      { key: episode, vector: vector(60), startMs: 200 },
+      { key: episode, vector: vector(0), startMs: 25300 },
+      { key: other, vector: vector(75), startMs: 45 },
+    ];
+    const build = { generation: "trial", revision, sets, grants, passages, read: deps.readRange };
+    await assert.rejects(buildMoments({ ...build, passages: [] }), /unsupported/);
+    await assert.rejects(buildMoments({ ...build, grants: new Map() }), /no release/);
+    await assert.rejects(
+      buildMoments({ ...build, grants: new Map([["wrong", grant]]) }),
+      /invalid episode/,
+    );
+    await assert.rejects(
+      buildMoments({ ...build, grants: new Map([[episode, { ...grant, generation: "old" }]]) }),
+      /stale/,
+    );
+    await assert.rejects(
+      buildMoments({
+        ...build,
+        passages: [...passages, { key: episode, vector: new Int8Array(DIMS) }],
+      }),
+      /bad passage vector/,
+    );
+    await assert.rejects(
+      buildMoments({
+        ...build,
+        passages: [...passages, { key: episode, vector: vector(0), startMs: -1 }],
+      }),
+      /bad cue/,
+    );
+    await assert.rejects(
+      buildMoments({
+        ...build,
+        grants: new Map([
+          [episode, { ...grant, row: 1 }],
+          [other, grant],
+        ]),
+      }),
+      /different episode/,
+    );
+    const newer = { ...set, name: "2026-12", gone: 1 };
+    objects.set(setPiecePath(newer, "gone", 0), new Uint8Array(0));
+    await assert.rejects(buildMoments({ ...build, sets: [set, newer] }), /short episode/);
+    objects.set(setPiecePath(newer, "gone", 0), new Uint8Array(16));
+    await assert.rejects(
+      buildMoments({ ...build, sets: [set, { ...newer, gone: 2 }] }),
+      /unsorted episode/,
+    );
+    objects.set(setPiecePath(newer, "gone", 0), writeGone([episode.slice(0, 16)]));
+    await assert.rejects(buildMoments({ ...build, sets: [set, newer] }), /no longer live/);
+    const { manifest, centers, rows } = await buildMoments(build);
+    objects.set(momentPath(manifest, "centers"), centers);
+    objects.set(momentPath(manifest, "rows"), rows);
+    objects.set(MOMENTS_KEY, new TextEncoder().encode(JSON.stringify(manifest)));
+    const res = await ask();
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      meaning: true,
+      moments: [
+        { show: 7, id: episode.slice(16), score: 1, startMs: 25300 },
+        { show: 7, id: other.slice(16), score: 0.8 },
+      ],
+    });
+    assert.equal((await ask(env())).status, 503);
+    assert.equal((await ask(env(loss))).status, 503);
+    objects.delete(EPISODE_SETS_KEY);
+    assert.equal((await ask()).status, 503);
+    objects.set(EPISODE_SETS_KEY, episodeSetsBytes({ sets: [set, newer], retired: [] }));
+    assert.equal((await ask()).status, 503);
+    objects.set(EPISODE_SETS_KEY, episodeSetsBytes({ sets, retired: [] }));
+    objects.delete(MOMENTS_KEY);
+    assert.equal((await ask()).status, 503);
+    objects.set(MOMENTS_KEY, new Uint8Array([1]));
+    assert.equal((await ask()).status, 503);
+  });
+
   /**
    * A set of one show's episodes, published as the only set.
    *

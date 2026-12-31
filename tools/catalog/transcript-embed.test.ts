@@ -124,6 +124,29 @@ async function rows(bytes: Uint8Array | undefined): Promise<Record<string, unkno
 const good = (): Response => new Response(seed("transcript", "captions.vtt"));
 
 describe("transcripts of new episodes", () => {
+  it("records a missed closing build before deleting the waiting file", async () => {
+    const closed = Date.UTC(2027, 0, 1, 4, 40);
+    const marker = "podcasts/late-transcripts/2026-12/2027-01-01";
+    const early = await embedded(["https://a.example.com/1.vtt"]);
+    await embedTranscripts(WAITING, { ...tools(early, good), clock: () => closed - 1 });
+    assert.ok(!early.has(marker));
+    const objects = await embedded(["https://a.example.com/1.vtt"]);
+    const run = { ...tools(objects, good), clock: () => closed + 6 * 3_600_000 };
+    const bucket = {
+      ...run.bucket,
+      put: async (key: string, bytes: Uint8Array) => {
+        if (key === marker) throw new Error("marker unavailable");
+        await run.bucket.put(key, bytes);
+      },
+    };
+    await assert.rejects(embedTranscripts(WAITING, { ...run, bucket }), /marker unavailable/);
+    assert.ok(objects.has(WAITING));
+    assert.equal(await embedTranscripts(WAITING, run), 1);
+    assert.ok(objects.has(marker));
+    assert.ok(!objects.has(WAITING));
+    assert.ok(objects.has(`${FOUND}10000.jsonl.gz`));
+  });
+
   it("wait after their episodes were embedded, and are added to their rows", async () => {
     const objects = await embedded([undefined, "https://a.example.com/1.vtt"]);
     assert.deepEqual([...objects.keys()].sort(), [`${FOUND}0.jsonl.gz`, WAITING]);

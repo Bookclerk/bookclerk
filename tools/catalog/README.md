@@ -97,6 +97,8 @@ plugin. The design is in the
 | `episode-embed.ts` | Has a piece of such a file embedded and keeps its words and vectors as rows                      |
 | `episode-sets.ts` | The search sets of episodes and shows: their manifest, their files in pieces, and what a newer set takes from older ones |
 | `episode-search.ts` | Searches the episodes' sets at once, and the shows', and says what counts in each |
+| `moment-build.ts` | Checks publication grants against live episode rows and builds an optional passage index offline |
+| `moment-search.ts` | Checks the passage snapshot and finds the best matching cue per episode |
 | `show-about.ts` | What the episodes' sets say of each show for the shows' own: its hosts, whom it recommends and the middle of its episodes |
 | `search-languages.ts` | Guesses the language of a search and numbers the languages of rows |
 | `episode-set-build.ts` | Builds one of them from the rows |
@@ -355,6 +357,47 @@ had shows. A missing set of rows aborts the run and leaves the local manifest
 in place. Upload the new files first. Switch the manifest together with the
 Worker and resume the daily build. Keep the old manifest and files for rollback.
 Version 2 search and scheduled builds refuse version 1 files.
+
+### Searching within podcast episodes
+
+`POST /catalog/v1/podcasts/moments/search` uses the episode search token,
+rate limits and JSON input. A search for words spoken in an episode can
+find it even if its title and notes omit those words. The response has
+`meaning: true` and a `moments` array with `show`, `id`, `score` and, when
+available and authorized, `startMs`. Resolve the episode through the
+ordinary episode listing. A missing release, stale snapshot or missing
+query vector returns 503. Ordinary episode search works independently.
+
+The endpoint is off until an operator publishes an approved release.
+Neither transcript ingestion nor a contribution enables it. To prepare one
+locally with the TypeScript modules in this directory, follow these steps.
+
+1. Use `parseEpisodeSets` on the matching catalog manifest. Keep the
+   source files and the release review on the local workstation. Verify
+   permission to index each episode's transcript and separately to publish
+   playback positions. A transcript link by itself grants neither.
+2. For those episodes only, use `transcriptPassages` from `transcript.ts`,
+   embed each passage locally as a document and use `quantize` from
+   `vector-files.ts`. Discard text after embedding. Keep each 32-digit
+   episode key, its int8 vector and the optional `startMs`. Use one model
+   revision throughout.
+3. Call `buildMoments` with those `passages`, the model's `revision`, an
+   unused `generation`, the parsed `sets`, a local byte-range `read` function
+   and a separate `grants` map from approved episode key to `MomentGrant`.
+   The grant names the source set, its generation and its zero-based row,
+   and states whether the review covers positions. Any missing grant,
+   mismatched key or subsequent removal stops the build.
+4. Test the returned `rows` and `centers` with `searchMoments` offline.
+   Only after approval and staging, store those bytes privately at
+   `momentPath(manifest, "rows")` and `momentPath(manifest, "centers")`.
+   Activate by writing the returned manifest as JSON at `MOMENTS_KEY` last.
+   Never upload grants, source transcripts or local evaluation data.
+
+Withdraw a release by removing its manifest. Reuse a previous manifest
+only if its permissions and source generations are still current. Every
+episode generation change requires review and a fresh snapshot. The
+[design and evaluation](../../docs/adr/global-catalog.md#podcast-passage-search)
+give the storage limits and the measured retrieval tradeoffs.
 
 To measure a dump sample, download an editions dump (or its first tens of
 megabytes) from Open Library and run:

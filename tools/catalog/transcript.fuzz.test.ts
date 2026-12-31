@@ -9,7 +9,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { choose, mutate, rng, seed, seeds } from "./test-support/fuzz.ts";
-import { chooseTranscript, heardVector, passagesOf, readTranscript } from "./transcript.ts";
+import {
+  chooseTranscript,
+  heardVector,
+  MAX_START_MS,
+  passagesOf,
+  readTranscript,
+  transcriptPassages,
+} from "./transcript.ts";
 
 /** Fragments the mutator splices in. */
 const FRAGMENTS = [
@@ -73,10 +80,22 @@ function read(text: string): string | undefined {
  */
 function check(text: string): void {
   const said = read(text);
+  const timed = transcriptPassages(ENCODER.encode(text), "text/plain", "en");
+  assert.equal(timed === undefined, said === undefined);
   if (said === undefined) return;
   assert.ok(said.length >= 400 && said.length <= 500_000);
   assert.doesNotMatch(said, /[\p{Cc}\p{Cs}]|\s\s|^\s|\s$/u);
   const passages = passagesOf(said);
+  assert.deepEqual(
+    timed?.map(({ text }) => text),
+    passages,
+  );
+  let before = 0;
+  for (const { startMs } of timed ?? []) {
+    if (startMs === undefined) continue;
+    assert.ok(Number.isInteger(startMs) && startMs >= before && startMs <= MAX_START_MS);
+    before = startMs;
+  }
   let at = 0;
   for (const passage of passages) {
     assert.ok(passage.length <= 1000);
@@ -138,8 +157,47 @@ describe("transcripts", () => {
           .concat(Array.from({ length: 5 + Math.floor(rand() * 9) }, () => choose(rand, WORDS)))
           .join(" "),
       );
-      for (const [kind, format] of Object.entries(FORMATS))
-        assert.equal(read(format(lines)), lines.join(" "), kind);
+      const speech = lines.join(" ");
+      for (const [kind, format] of Object.entries(FORMATS)) {
+        const file = format(lines);
+        assert.equal(read(file), speech, kind);
+        let start = 0;
+        const timed = transcriptPassages(ENCODER.encode(file), null, "en");
+        for (const passage of timed ?? []) {
+          const offset = speech.indexOf(passage.text, start);
+          const line = lines.findIndex((_, i) => lines.slice(0, i + 1).join(" ").length > offset);
+          assert.equal(
+            passage.startMs,
+            kind === "vtt" || kind === "srt" ? line * 3000 : undefined,
+            kind,
+          );
+          start = offset + passage.text.length;
+        }
+      }
+    }
+  });
+
+  it("takes actual cue starts only, with no offset for absent, damaged or backward clocks", () => {
+    const body = read(seed("transcript", "plain.txt")) as string;
+    const parts = (file: string) => transcriptPassages(ENCODER.encode(file), null, "en");
+    for (const [cue, expected] of [
+      ["01:02.350 --> 01:08.000 align:start", 62350],
+      ["01:02:03,456 --> 01:02:09,999", 3723456],
+      ["00:99:03,456 --> 00:99:05,123", undefined],
+      ["00:00:03,456 --> 00:00:01,123", undefined],
+      ["55:00:00.123 --> 55:00:09.123", undefined],
+    ] as const) {
+      const parsed = parts(`${cue}\n${body}\n`);
+      assert.ok(parsed?.length);
+      assert.equal(parsed[0]?.startMs, expected);
+    }
+    const json = (starts: readonly unknown[]) =>
+      parts(JSON.stringify({ segments: starts.map((startTime) => ({ body, startTime })) }));
+    assert.equal(json([19.125])?.[0]?.startMs, 19125);
+    for (const starts of [[false], ["5"], [-1], [1e20], [15, 5]]) {
+      const parsed = json(starts);
+      assert.ok(parsed?.length);
+      assert.ok(parsed.every(({ startMs }) => startMs === undefined));
     }
   });
 

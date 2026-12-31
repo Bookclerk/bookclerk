@@ -24,6 +24,7 @@ import {
 import {
   episodeTick,
   isEpisodeOutput,
+  lateMonths,
   MADE_KEY,
   monthBuilt,
   monthsBuilt,
@@ -1127,6 +1128,44 @@ describe("the daily build", () => {
     assert.deepEqual(setsDue("2027-01-02", live("2027-01-01"), months, []), ["2027-01"]);
     assert.deepEqual(setsDue("2027-01-03", live("2027-01-02"), months, []), ["2027-01"]);
     assert.deepEqual(setsDue("2027-01-02", live("2026-12-31"), ["2026-12"], []), ["2026-12"]);
+  });
+
+  it("catches up a successful closing build and both shows' sets after a transcript retry", async () => {
+    const month = "2026-11";
+    const rows = found([row(7, 1, { title: "Sky" })]);
+    await publish(month, [rows], "2026-12-01");
+    const live = await publishedSets(bucket);
+    const marker = "podcasts/late-transcripts/2026-11/2026-12-01";
+    const later = "podcasts/late-transcripts/2026-11/2026-12-29";
+    const shows = ["podcasts/found/shows/1-ff-0-0.jsonl.gz"];
+    const { due } = lateMonths("2026-12-02", live, [marker]);
+    assert.deepEqual(due, [month]);
+    assert.deepEqual(setsDue("2026-12-02", live, [month, "2026-12"], shows, due), [
+      month,
+      "2026-12",
+      SHOWS_SET,
+      ALIKE_SET,
+    ]);
+    // A failed catch-up remains due past the ordinary three-day window.
+    objects.set(marker, Uint8Array.of(1));
+    objects.set(`podcasts/found/${month}/495000-01-0-0.jsonl.gz`, gzipSync(rows));
+    objects.set(
+      `podcasts/found/${month}/495000-01-0-10000.jsonl.gz`,
+      gzipSync(found([row(7, 1, { title: "Solar eclipse" })])),
+    );
+    const pending = lateMonths(DAY, live, [marker, later]);
+    assert.deepEqual(setsDue(DAY, live, [], [], pending.due), [month]);
+    assert.equal((await run("late", [month])).phase, "published");
+    assert.deepEqual(
+      (await find("eclipse")).episodes.map(({ show }) => show),
+      [7],
+    );
+    const rebuilt = await publishedSets(bucket);
+    assert.deepEqual(lateMonths(DAY, rebuilt, [marker, later]), { due: [], expired: [marker] });
+    assert.deepEqual(lateMonths("2026-12-30", rebuilt, [marker, later]), {
+      due: [month],
+      expired: [marker],
+    });
   });
 
   it("is of the month before on the first of a month", () => {

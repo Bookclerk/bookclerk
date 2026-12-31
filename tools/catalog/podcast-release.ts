@@ -41,7 +41,8 @@ export function pinPodcasts(deps: Deps, pin?: string): Deps {
   if (pin === undefined) return deps;
   const valid = /^[0-9a-f]{64}$/.test(pin);
   const root = "podcast-release/v2/" + (valid ? pin : "invalid") + "/";
-  const pathOf = (path: string) => (path.startsWith("podcasts/") ? root + path : path);
+  const pathOf = (path: string) =>
+    path.startsWith("podcasts/") && !path.startsWith("podcasts/moments/") ? root + path : path;
   const get = async (key: string) => {
     const start = Date.now();
     const bytes = await deps.bucket.get(root + key);
