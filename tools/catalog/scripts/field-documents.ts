@@ -197,8 +197,9 @@ export function recordDocument(record: RecordAnswer, names: PublicNames = {}) {
     if (data && "subjects" in data) doc.add("category", ...data.subjects);
     doc.add("author", podcast.author);
     doc.add("language", podcast.language);
-    doc.add("explicit", podcast.explicit);
-    doc.add("serial", podcast.serial);
+    // showEntries omits false flags from the wire record.
+    doc.add("explicit", podcast.explicit ?? false);
+    doc.add("serial", podcast.serial ?? false);
     doc.tags(names.tags);
     doc.add("medium", names.tags?.medium ?? "podcast");
     doc.add("publisher", names.tags?.publisher?.title);
