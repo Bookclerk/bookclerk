@@ -1823,8 +1823,12 @@ a sample of 1,293:
 - a transcript in another language than the show's that is not about the
   episode either, such as speech recognized as the wrong language.
 
-A transcript read after the last build of its episode's month is not added.
-That concerns the last hours of a month.
+If a transcript arrives after its source month's closing build began, the
+consumer marks the missed build day under `podcasts/late-transcripts/`
+before deleting the waiting file. Retries share a marker per source month
+and build day. A later daily build revisits the closed month and both shows'
+sets. Only a published generation strictly newer than the marker clears it,
+so a failed build or an arrival during copying remains due.
 
 All shows may publish about 211,000 transcripts a month with 7.8 million
 passages (estimated), which is most of what
@@ -1954,6 +1958,9 @@ before publishing version 2. The search over books is as it was.
 (`episode-import.ts`, `scripts/episode-job.ts`) that builds the running
 month's set again from its rows, and that of the month before on the first.
 Should that last build fail, the next two days' builds make it up.
+Otherwise up to one closed month with late transcripts joins a run, oldest
+missed build first. The object verifies the marker before accepting a month
+outside the calendar window from the Container.
 It rebuilds both show sets whenever a month's set is due or new files of
 shows arrive. The show files accumulate, so comparing their count with
 the count recorded by each build detects even late arrivals.

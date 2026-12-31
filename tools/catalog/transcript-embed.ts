@@ -20,6 +20,7 @@ import {
   type TextVectorsService,
 } from "./episode-embed.ts";
 import { fetchFeed } from "./feed-check.ts";
+import { EPISODE_MINUTE, LATE_TRANSCRIPTS } from "./episode-sets.ts";
 import { getText, listKeys } from "./feed-parts.ts";
 import { gzip } from "./show-episodes.ts";
 import {
@@ -298,6 +299,12 @@ export async function embedTranscripts(key: string, tools: TranscriptTools): Pro
       `${foundPrefix(file.set)}${file.from}-${piece}.jsonl.gz`,
       await gzip([JSON.stringify({ ...made, gone: [] }), ...rows, ""].join("\n")),
     );
+    // Publish the marker after the rows are durable and before acknowledging
+    // this file. Retries in the same build interval share a marker. A write
+    // racing a rebuild gets a later marker that the rebuild cannot clear.
+    const day = new Date(clock() - EPISODE_MINUTE * 60_000).toISOString().slice(0, 10);
+    if (file.set < day.slice(0, 7))
+      await bucket.put(`${LATE_TRANSCRIPTS}${file.set}/${day}`, Uint8Array.of(1));
   }
   const wait = AGAIN_AFTER[file.attempt];
   if (silent.length > 0 && wait !== undefined) {
