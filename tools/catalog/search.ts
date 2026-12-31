@@ -83,7 +83,7 @@ export interface Weighing {
 }
 
 /** How books are weighed: half by words and half by meaning. */
-const BOOK_WEIGHING: Weighing = { terms: searchTerms, wordShare: () => 0.5 };
+export const BOOK_WEIGHING: Weighing = { terms: searchTerms, wordShare: () => 0.5 };
 
 /** Most different pairs of a search that are looked up, the first ones. */
 const MAX_PAIRS = 16;
@@ -261,7 +261,7 @@ const TITLED_READ = 64;
 const TITLES_READ = 256;
 
 /** The posting lists of a search's words in one set. */
-type WordLists = readonly {
+export type WordLists = readonly {
   /** The list. */
   readonly list: Uint8Array;
   /** What a full weight in it adds. */
@@ -313,6 +313,18 @@ export async function readTerm(
   return postingRows(await set.read("postings", entry.offset, entry.length));
 }
 
+/** One global or single-set term directory and its bounded list reader. */
+export interface WordDirectory {
+  /** Number of works sharing this dictionary. */
+  readonly works: number;
+  /** Title conventions of this dictionary. */
+  readonly titles: ReadSet["titles"];
+  /** Read all requested term pages together. */
+  readonly lookup: (terms: readonly string[]) => Promise<TermEntry[]>;
+  /** Fetch one selected posting. */
+  readonly posting: (entry: TermEntry) => Promise<Uint8Array>;
+}
+
 /**
  * Reads the posting lists of a search's words. A word counts the same in
  * every set: by how many works of all sets hold it. One that no work holds
@@ -322,15 +334,17 @@ export async function readTerm(
  * @param sets - The sets.
  * @param most - Most bytes read.
  * @param how - How the search is cut into terms.
+ * @param includeTitles - Charge title postings to the shared byte budget on the routed path.
  * @returns Each set's lists, that of a title that is the search among them
  *   (TITLE_SHARE); undefined when neither it nor a word of the search tells
  *   works apart.
  */
-async function wordLists(
+export async function wordLists(
   text: string,
-  sets: readonly ReadSet[],
+  sets: readonly WordDirectory[],
   most: number,
   how: Weighing,
+  includeTitles = false,
 ): Promise<WordLists[] | undefined> {
   const words = [...new Set(how.terms(text))].slice(0, MAX_LOOKUPS);
   const pairs = [...new Set(how.pairs?.(text))].slice(0, MAX_PAIRS);
@@ -340,11 +354,11 @@ async function wordLists(
     sets.map((set) => {
       const title = set.titles === "indexed" ? titleTerm(text) : undefined;
       const extra = set.titles === "ranked" ? askedTitleTerms(text) : title ? [title] : [];
-      return lookUp(set, [...terms, ...extra]);
+      return set.lookup([...terms, ...extra]);
     }),
   );
   const titled = found.map((entries) => entries.slice(terms.length));
-  const works = sets.reduce((sum, { manifest }) => sum + manifest.works, 0);
+  const works = sets.reduce((sum, set) => sum + set.works, 0);
   const counted = terms
     .map((_, i) => {
       const entries = found.map((entries) => entries[i] as TermEntry);
@@ -357,7 +371,14 @@ async function wordLists(
     })
     .filter((term) => term.works === 0 || term.length > 0)
     .sort((a, b) => a.works - b.works);
+  // Charge title postings to the same budget before ordinary words.
   let bytes = 0;
+  if (includeTitles)
+    for (const entries of titled)
+      for (const [i, entry] of entries.entries()) {
+        if (entry.length > most - bytes) entries[i] = { ...entry, length: 0 };
+        else bytes += entry.length;
+      }
   const rarest = counted.filter(({ pair }) => !pair).slice(0, MAX_TERMS);
   const kept = counted
     .filter((term) => term.pair || rarest.includes(term))
@@ -369,7 +390,7 @@ async function wordLists(
     kept.reduce((sum, term) => sum + (term.pair === pair ? term.worth : 0), 0);
   const [total, paired] = [totalOf(false), totalOf(true)];
   return Promise.all(
-    sets.map(({ read, titles }, set) =>
+    sets.map(({ posting, titles }, set) =>
       Promise.all(
         [
           ...(titled[set] ?? []).map((entry) => ({
@@ -385,7 +406,7 @@ async function wordLists(
         ].flatMap(({ entry, ...rest }) =>
           entry === undefined || entry.length === 0
             ? []
-            : [read("postings", entry.offset, entry.length).then((list) => ({ list, ...rest }))],
+            : [posting(entry).then((list) => ({ list, ...rest }))],
         ),
       ),
     ),
@@ -424,7 +445,7 @@ function nearClusters(
       if (own === undefined) return [];
       const near = closenessTo(query, own.centers, own.centerUnits);
       const filled = Array.from(near, (_, cluster) => cluster).filter(
-        (cluster) => own.starts[cluster] !== own.starts[cluster + 1],
+        (cluster) => own.starts[cluster] !== (own.ends?.[cluster] ?? own.starts[cluster + 1]),
       );
       return filled
         .sort((a, b) => (near[b] as number) - (near[a] as number))
@@ -432,7 +453,9 @@ function nearClusters(
         .map((cluster) => ({
           set,
           first: own.starts[cluster] as number,
-          count: (own.starts[cluster + 1] as number) - (own.starts[cluster] as number),
+          count:
+            ((own.ends?.[cluster] ?? own.starts[cluster + 1]) as number) -
+            (own.starts[cluster] as number),
           near: near[cluster] as number,
         }));
     })
@@ -493,10 +516,11 @@ export interface Candidate {
  *
  * @param values - The values.
  * @param most - How many to keep.
+ * @param touched - Nonzero ordinals encountered while accumulating sparse postings.
  * @returns Numbers of the highest values above 0, best first; of equals,
  *   the lower number.
  */
-function best(values: Float32Array, most: number): number[] {
+function best(values: Float32Array, most: number, touched?: number[]): number[] {
   // A heap would do; a rising floor does too, and stays short.
   let kept: number[] = [];
   let floor = 0;
@@ -506,7 +530,10 @@ function best(values: Float32Array, most: number): number[] {
       .slice(0, most);
     if (kept.length === most) floor = values[kept[most - 1] as number] as number;
   };
-  for (let i = 0; i < values.length; i++) {
+  const sparse =
+    touched && touched.length < values.length / 8 ? touched.sort((a, b) => a - b) : undefined;
+  for (let j = 0; j < (sparse?.length ?? values.length); j++) {
+    const i = sparse?.[j] ?? j;
     if ((values[i] as number) <= floor) continue;
     kept.push(i);
     if (kept.length >= 4 * most) settle();
@@ -550,13 +577,48 @@ export async function weighSets(
   reads: SearchReads,
   how: Weighing = BOOK_WEIGHING,
 ): Promise<{ candidates: Candidate[]; meaning: boolean }> {
+  const directories: WordDirectory[] = sets.map((set) => ({
+    works: set.manifest.works,
+    titles: set.titles,
+    lookup: (terms) => lookUp(set, terms),
+    posting: ({ offset, length }) => set.read("postings", offset, length),
+  }));
+  return weighRows(
+    text,
+    wanted,
+    vector,
+    sets,
+    reads,
+    how,
+    wordLists(text.slice(0, MAX_SEARCH), directories, reads.postingBytes, how),
+  );
+}
+
+/** A bounded physical shard. Global term and centroid routing can supply a subset of its rows. */
+export type RowSet = Omit<ReadSet, "manifest"> & {
+  /** A physical shard's width, vector space and row count. */
+  readonly manifest: Pick<SearchManifest, "dims" | "revision" | "works">;
+  /** Apply global tombstones, sparse posting scans and lexical fallback for missing vectors. */
+  readonly routed?: boolean;
+};
+
+/** Apply a single global retrieval and ranking budget to all physical row files. */
+export async function weighRows(
+  text: string,
+  wanted: number,
+  vector: Promise<SearchVector | undefined>,
+  sets: readonly RowSet[],
+  reads: SearchReads,
+  how: Weighing,
+  postings: Promise<WordLists[] | undefined>,
+): Promise<{ candidates: Candidate[]; meaning: boolean }> {
   const read = async ({
     set,
     first,
     count,
     clusterRows = count,
   }: RowRange): Promise<SearchRows> => {
-    const { manifest, read, alignClusters } = sets[set] as ReadSet;
+    const { manifest, read, alignClusters } = sets[set] as RowSet;
     const size = rowBytes(manifest.dims);
     // Only the final cluster can be partial. Cache a stable range across
     // queries while keeping both the scoring and extra transfer bounded.
@@ -598,7 +660,7 @@ export async function weighSets(
   };
   const asked = text.slice(0, MAX_SEARCH);
   const [lists, meaning, gone] = await Promise.all([
-    wordLists(asked, sets, reads.postingBytes, how),
+    postings,
     byMeaning(),
     Promise.all(sets.map(({ gone }) => gone?.())),
   ]);
@@ -609,11 +671,13 @@ export async function weighSets(
   const weigh = (set: number, rows: SearchRows, shareOf: (row: number) => number): void => {
     const cosines = meaning?.compared[set] === true ? rows.closeness(meaning.query) : undefined;
     for (let at = 0; at < rows.count; at++) {
+      if (sets[set]?.routed && gone[set]?.(rows.key(at))) continue;
       const cosine = cosines?.[at] ?? 0;
       const near = meaning === undefined ? 0 : meaning.scale(cosine);
       const { level, words } = partShare(shareOf(rows.first + at));
       const fit = Math.min(1, words);
-      const score = wordShare * fit + (1 - wordShare) * near;
+      const score =
+        sets[set]?.routed && !rows.hasVector(at) ? fit : wordShare * fit + (1 - wordShare) * near;
       const candidate = { set, rows, at, score, fit, cosine };
       if (level > 0) titled.push({ ...candidate, level });
       else if (score > 0) candidates.push(candidate);
@@ -625,8 +689,10 @@ export async function weighSets(
     : sets.some(({ titles }) => titles === "ranked")
       ? FEW_TITLED
       : 0;
-  const listed = most + (gone.some((own) => own !== undefined) ? MAX_REPLACED : 0) + titledRead;
-  const byWords: { set: number; row: number; share: number }[] = [];
+  // Global term and centroid pages reserve some of the request budget for routed reads.
+  const replacements = sets[0]?.routed ? 256 : MAX_REPLACED;
+  const listed = most + (gone.some((own) => own !== undefined) ? replacements : 0) + titledRead;
+  let byWords: { set: number; row: number; share: number }[] = [];
   let totals = new Float32Array(0);
   sets.forEach(({ manifest: { works } }, set) => {
     const own = lists?.[set] ?? [];
@@ -636,15 +702,20 @@ export async function weighSets(
       return;
     }
     if (totals.length < works) totals = new Float32Array(works);
-    const shares = totals.subarray(0, works).fill(0);
-    for (const { list, share, least } of own) addPostings(list, share, shares, least);
+    const touched = sets[set]?.routed ? ([] as number[]) : undefined;
+    const shares = totals.subarray(0, works);
+    if (!touched) shares.fill(0);
+    for (const { list, share, least } of own) addPostings(list, share, shares, least, touched);
     for (const { rows } of near) {
       weigh(set, rows, (row) => shares[row] ?? 0);
       // Weighed, so not to be read again for their words.
       shares.fill(0, rows.first, rows.first + rows.count);
     }
-    for (const row of best(shares, listed))
+    for (const row of best(shares, listed, touched))
       byWords.push({ set, row, share: shares[row] as number });
+    if (touched) for (const row of touched) shares[row] = 0;
+    if (byWords.length > 4 * listed)
+      byWords = byWords.sort((a, b) => b.share - a.share).slice(0, listed);
   });
   const alone = byWords.sort((a, b) => b.share - a.share).slice(0, listed);
   // All of one title are read, and as many others as without them: which of
@@ -775,13 +846,26 @@ export async function searchBooks(
     ],
     BOOK_READS,
   );
+  return foundBooks(candidates, wanted, meaning);
+}
+
+/** Collapse duplicate works and copies after reranking across the entire query. */
+export function foundBooks(
+  candidates: readonly Candidate[],
+  wanted: number,
+  meaning: boolean,
+): Found {
+  const ids = new Set<string>();
   const books = new Map<bigint, FoundBook>();
   for (const { rows, at, score } of candidates) {
     if (books.size === wanted) break;
     const work = rows.work(at);
     if (work === undefined || work.title === "") continue;
     const { copyKey, ...book } = work;
-    if (!books.has(copyKey)) books.set(copyKey, { ...book, score: roundScore(score) });
+    if (!books.has(copyKey) && !ids.has(book.id)) {
+      ids.add(book.id);
+      books.set(copyKey, { ...book, score: roundScore(score) });
+    }
   }
   return { books: [...books.values()], meaning };
 }

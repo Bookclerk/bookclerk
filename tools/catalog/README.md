@@ -110,6 +110,9 @@ plugin. The design is in the
 | `scripts/export-texts.ts`     | Writes each work's embedding text from the joined record files, and with `--search` the works a search covers                                                                                                                                                                                                               |
 | `scripts/pack-vectors.ts`     | Packs an embedding job's vectors into files and prints the manifest entry                                                                                                                                                                                                                                                   |
 | `scripts/build-search.ts`     | Builds the search files from the exported works and the embedding job's vectors                                                                                                                                                                                                                                             |
+| `scripts/build-routed.ts` | Builds, updates, verifies and stages immutable search shards with their global directories |
+| `scripts/routed-replay.ts` | Replays fixed public queries against a verified staged search selection |
+| `routed-search.ts` | Routes lexical and semantic candidates across shards with one query budget |
 | `scripts/filter-wikidata.ts`  | Filters a Wikidata dump to books and the people, series, genres, awards, languages and works they link to, and the people LibriVox numbers                                                                                                                                                                                  |
 | `wikidata-job-protocol.ts`    | What the Wikidata import object and job say to each other, and the object's steps                                                                                                                                                                                                                                           |
 | `catalog-outbound.ts`         | What the Worker answers a Container's job that reads the catalog's own files                                                                                                                                                                                                                                                |
@@ -498,6 +501,88 @@ before copying and checking the manifest. The first candidate is
    `title_build=verify-search` for the live replay. Restore the previous
    digest or set `off` and redeploy to return to `search/manifest.json`.
    Selection never rewrites the source vectors or the previous generation.
+
+### Building and selecting sharded book search
+
+Run these offline from `tools/catalog`. The input is a read-only, private
+snapshot of the published bucket, including its record layers and
+`vectors/manifest.json`. For the first base, use the original record
+snapshot that produced the seed. Seed vectors lack individual text
+hashes. Retain that snapshot and the previous release until rollback
+is no longer needed. Keep the output directory separate from the input.
+
+```sh
+node --max-old-space-size=6400 scripts/build-routed.ts base "$out" "$seed" bookclerk-a8m-1 "$queue"
+node scripts/build-routed.ts verify "$out" "$pin"
+node scripts/routed-replay.ts "$out" "$pin" "$reference"
+```
+
+The build prints a pin with a SHA-256 and the manifest length. Verify
+the entire referenced graph before using that pin. For replay,
+`$reference` holds the unchanged generation d `search/manifest.json`,
+`queries.json` and `queries.f32`. It reports old first results retained,
+candidate range counts, bytes, response sizes, process CPU time and
+elapsed p50, p95 and p99 for the 56 public queries. These are local
+reader timings. Repeat the staged API benchmark through a remote
+Cloudflare preview to include inference, cache and B2 latency.
+
+The initial build joins public person names and direct edition links,
+then partitions works by stable id before clustering and indexing.
+Reserve space for the serving files, scratch and checkpoints. Size the
+job against one partition and the source manifests first. The full
+seed alone has 42,132,697 vectors and 384 signed bytes per vector.
+Each invocation uses a new, private embedding queue file. An interrupted
+run can use the same output location and a fresh queue path. Completed
+shards are reused only for identical source projections, vectors and
+model settings. Preserve the `search/scratch/shards/v1/` checkpoints
+and `search/scratch/dependencies/v1/` links for future builds.
+
+Batch validated, published changes. Write all changed public ids, one
+per line, to `$changes`, including removals, newly linked records and
+works with refreshed embeddings. Supply the snapshot of the selected
+pin as `$old` and the new complete snapshot as `$next`.
+
+```sh
+node scripts/build-routed.ts delta "$out" "$next" bookclerk-a8m-1 "$queue" "$old" "$pin" "$changes"
+node --max-old-space-size=6400 scripts/build-routed.ts compact "$out" "$next" bookclerk-a8m-1 "$queue" "$old" "$pin"
+```
+
+Use one of these commands per batch. Delta reads only the relevant
+dependency partitions, record and vector ranges. It projects both
+owners of moved editions and suppresses old rows for replacements
+and deletions. If the command reports `unchanged`, keep the last pin
+and its source snapshot. Compact after two overlays, for more than
+16,384 affected works, or sooner when replacement reads grow. Compaction
+walks the complete current snapshot, reuses unchanged shards and
+rebuilds the global directories. A changed vector seed requires a
+fresh matched base.
+
+The queue contains JSON lines with the 32-hex-digit work `id` and
+canonical format-4 `text` for missing or stale embeddings. Keep it
+private. Use the compatible embedding job only for those texts.
+A newer vector must carry the text hash used by `embed-changes.ts`.
+Until it does, each affected work remains searchable by words. No
+build command invokes inference or starts a scheduled job.
+
+Use the existing catalog B2 credentials only in a trusted build job.
+Passing `--b2` in place of `"$out"` for a build or verification uses
+private B2 objects, including the builder's scratch. To stage just the
+serving graph from a verified local build, run the following in the
+authorized staging job.
+
+```sh
+node scripts/build-routed.ts stage "$out" "$pin"
+node scripts/build-routed.ts verify --b2 "$pin"
+```
+
+Staging checks every immutable payload under `search/routed/v1/`
+and writes the manifest last. It leaves dependencies and queues
+on the builder. Select the verified `SEARCH_ROUTING` pin in the
+isolated preview first. After validation, deploy that single pin
+through the normal GitHub Actions release. It takes precedence over
+`BOOK_SEARCH`. Invalid pins fail closed. To roll back, redeploy the
+prior pin or remove the routed override to use the existing book
+selection. Retain the prior objects during this window.
 
 ## Public metadata filters
 

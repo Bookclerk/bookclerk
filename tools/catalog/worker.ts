@@ -10,6 +10,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 
 import { readTitles, titleRoot, TitleMapCache } from "./title-index.ts";
 import type { FieldRelease } from "./field-updates.ts";
+import { routedSearch } from "./routed-search.ts";
 import { FieldMaps, parseFields, searchFields, type Collection } from "./field-search.ts";
 import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
 import {
@@ -312,6 +313,8 @@ export interface Env extends BucketEnv {
   readonly LIMIT_STEWARD: RateLimiter;
   /** Makes a search's vector; without it a search compares words only. */
   readonly SEARCH_WORDS?: SearchWordsService;
+  /** Verified routing manifest pin. Absent keeps the existing single-generation path. */
+  readonly SEARCH_ROUTING?: string;
   /** Opt into bounded whole-cluster cache fills for book search. */
   readonly ALIGN_BOOK_CLUSTERS?: string;
   /** The Wikidata import's object, bound where the import is deployed. */
@@ -978,10 +981,35 @@ async function searchVector(
 async function searchLive(
   text: string,
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH">,
+  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH" | "SEARCH_ROUTING">,
   deps: Deps,
 ): Promise<Found | undefined> {
-  const live = await liveSearchManifest(deps.bucket, deps.now(), env.BOOK_SEARCH, deps.times);
+  const live = env.SEARCH_ROUTING
+    ? undefined
+    : await liveSearchManifest(deps.bucket, deps.now(), env.BOOK_SEARCH, deps.times);
+  if (!live?.manifest && !env.SEARCH_ROUTING) return undefined;
+  const started = Date.now();
+  const vector = searchVector(text, env.SEARCH_WORDS).finally(() => {
+    if (deps.times) deps.times.embedding = Date.now() - started;
+  });
+  if (env.SEARCH_ROUTING) {
+    try {
+      return await routedSearch(
+        text,
+        limit,
+        vector,
+        env.SEARCH_ROUTING,
+        deps.readRange,
+        undefined,
+        env.ALIGN_BOOK_CLUSTERS === "on",
+      );
+    } catch {
+      // A damaged or missing pin must never revive a superseded selection.
+      return undefined;
+    } finally {
+      if (deps.times) deps.times.retrieval = Date.now() - started;
+    }
+  }
   if (!live?.manifest) return undefined;
   const { manifest, root, centers } = live;
   const set = {
@@ -991,10 +1019,6 @@ async function searchLive(
     centers,
     alignClusters: env.ALIGN_BOOK_CLUSTERS === "on",
   };
-  const started = Date.now();
-  const vector = searchVector(text, env.SEARCH_WORDS).finally(() => {
-    if (deps.times) deps.times.embedding = Date.now() - started;
-  });
   const found = await searchBooks(text, limit, vector, set);
   if (deps.times) deps.times.retrieval = Date.now() - started;
   return found;
@@ -2156,7 +2180,7 @@ export async function withBookFiles<T>(
 export async function searchForWorker(
   text: string,
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH">,
+  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH" | "SEARCH_ROUTING">,
   deps: Deps,
 ): Promise<BookReply<Found>> {
   const wanted = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), MAX_FOUND) : undefined;

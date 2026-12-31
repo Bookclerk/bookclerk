@@ -7,6 +7,9 @@ import { describe, it } from "vitest";
 import { importSecret, signToken } from "./access.ts";
 import { MCP_VERSION, META_CAPABILITIES, META_VERSION } from "./mcp-request.ts";
 import { EPISODE_SETS_KEY, episodeSetsBytes, setPiecePath } from "./episode-sets.ts";
+import { rowBytes, TermFile, writeSearchRow } from "./search-files.ts";
+import { termHash } from "./search-terms.ts";
+import { routingKey } from "./search-routing.ts";
 import { SEARCH_FILES, SEARCH_MANIFEST_KEY, searchFilePath } from "./search-files.ts";
 import { FIELD_MAP, DISPLAY, ENTRY } from "./field-search.ts";
 import { MAX_SEARCH } from "./search.ts";
@@ -508,4 +511,70 @@ it("pins the manifest, files and centers together for REST and Discord and never
       503,
     );
   }
+});
+
+it("serves one routed selection for REST and the Discord binding and never revives removed books", async () => {
+  const objects = new Map(files);
+  const bytes = (text: string) => new TextEncoder().encode(text);
+  const block = async (value: Uint8Array) => {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(value)));
+    const id = Array.from(digest, (n) => n.toString(16).padStart(2, "0")).join("");
+    objects.set(routingKey(id), value);
+    return { id, bytes: value.length };
+  };
+  const row = new Uint8Array(rowBytes(16));
+  writeSearchRow(
+    { title: "Atlas", authors: ["Ana"], id: new Uint8Array(16), vector: new Int8Array(16) },
+    row,
+  );
+  const terms = new TermFile();
+  terms.add(termHash("=atlas"), { works: 1, offset: 0, length: 8 });
+  const pages = terms.bytes();
+  const term = new Uint8Array(pages.length + 8);
+  term.set(pages);
+  term.set([0, 0, 2, 0, 0, 0, 0, 255], pages.length);
+  const base = {
+    rows: [await block(row)],
+    terms: [{ ...(await block(term)), pages: pages.length }],
+    replaces: [],
+    router: {
+      root: await block(new Uint8Array(48)),
+      leaves: await block(new Uint8Array(26)),
+      works: 1,
+      clusters: 1,
+      sample: 1,
+    },
+  };
+  const pin = async (layers: unknown[]) => {
+    const data = await block(
+      bytes(
+        JSON.stringify({ version: 1, model: "tiny", revision: "1".repeat(32), dims: 16, layers }),
+      ),
+    );
+    return { ...env(), SEARCH_ROUTING: data.id + "." + data.bytes };
+  };
+  const deps = depsOver(objects);
+  const selected = await pin([base]);
+  const rest = await post(SEARCH_PATH, { text: "Atlas" }, selected, deps);
+  assert.equal(rest.status, 200);
+  assert.equal(rest.headers.get("cache-control"), "no-store");
+  const discord = await searchForWorker("Atlas", 10, selected, deps);
+  assert.ok(discord.ok);
+  assert.equal(discord.value.books[0]?.title, "Atlas");
+  assert.deepEqual(await rest.json(), discord.value);
+  const deleted = await pin([
+    base,
+    { rows: [], terms: [], router: null, replaces: ["0".repeat(32)] },
+  ]);
+  assert.deepEqual(await searchForWorker("Atlas", 10, deleted, deps), {
+    ok: true,
+    value: { books: [], meaning: false },
+  });
+  assert.deepEqual(await searchForWorker("Atlas", 10, selected, deps), discord);
+  const bad = { ...selected, SEARCH_ROUTING: "../../manifest.json" };
+  assert.equal((await post(SEARCH_PATH, { text: "grief" }, bad, deps)).status, 503);
+  assert.deepEqual(await searchForWorker("grief", 10, bad, deps), {
+    ok: false,
+    reason: "not_loaded",
+  });
 });
