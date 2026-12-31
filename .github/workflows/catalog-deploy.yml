@@ -25,7 +25,7 @@
 #                          may start by itself, separated by commas
 #                          (tools/catalog/import-switch.ts). Unset, none does.
 #                          Run this workflow after changing it.
-#   CATALOG_TITLE_INDEX    optional: published titles/v2/<snapshot digest> directory
+#   CATALOG_TITLE_INDEX    override the staged snapshot or set off for rollback
 #   CATALOG_CLEANUP        optional: `delete` lets the daily cleanup delete
 #                          files unused for 30 days (tools/catalog/cleanup.ts).
 #                          Unset or `report`, it only logs them. Run this
@@ -126,7 +126,7 @@ jobs:
         run: node scripts/edge-titles.ts
 
   title-probe:
-    if: github.event_name == 'workflow_dispatch' && (inputs.title_probe || inputs.title_build == 'plan' || inputs.title_build == 'build')
+    if: github.event_name == 'workflow_dispatch' && (inputs.title_build == 'plan' || inputs.title_build == 'build' || (inputs.title_probe && inputs.title_build == 'off'))
     runs-on: ubuntu-latest
     timeout-minutes: 330
     defaults:
@@ -154,7 +154,13 @@ jobs:
         env:
           B2_KEY_ID: ${{ secrets.CATALOG_B2_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.CATALOG_B2_APPLICATION_KEY }}
-        run: node scripts/title-probe.ts ${{ inputs.title_build != 'off' && '--published' || '' }}
+          MODE: ${{ inputs.title_build }}
+        run: |
+          if [[ "$MODE" == off ]]; then
+            node scripts/title-probe.ts
+          else
+            node scripts/title-probe.ts --published
+          fi
 
   deploy:
     if: github.ref == 'refs/heads/main' && !inputs.title_probe && (github.event_name == 'push' || inputs.title_build == 'off')
@@ -178,7 +184,7 @@ jobs:
           DOMAIN: ${{ vars.DOMAIN }}
           IMPORTS: ${{ vars.CATALOG_SCHEDULED_IMPORTS }}
           CLEANUP: ${{ vars.CATALOG_CLEANUP }}
-          TITLE_INDEX: ${{ vars.CATALOG_TITLE_INDEX }}
+          TITLE_INDEX: ${{ vars.CATALOG_TITLE_INDEX || 'titles/v2/7d00301aa9b6ca606f68dfd906d0bc20368beab51f05420701f281a63621339a' }}
         run: |
           set -euo pipefail
           missing=""
@@ -202,6 +208,7 @@ jobs:
             echo "::error::CATALOG_SCHEDULED_IMPORTS is not a list of source names separated by commas"
             exit 1
           fi
+          if [[ "$TITLE_INDEX" == off ]]; then TITLE_INDEX=""; fi
           if [[ -n "$TITLE_INDEX" && ! "$TITLE_INDEX" =~ ^titles/v2/[0-9a-f]{64}$ ]]; then
             echo "::error::CATALOG_TITLE_INDEX must be a title snapshot directory"
             exit 1

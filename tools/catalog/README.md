@@ -410,11 +410,12 @@ deployment on main.
    Verify the copy and upload `<root>/shards.bin` last. Never mirror with
    deletion or overwrite published objects. Retain every object referenced
    by an active map or rollback snapshot. There is no scheduled pruning.
-5. Set the Actions variable `CATALOG_TITLE_INDEX` to the reported
+5. The deploy workflow defaults to the snapshot validated in Cloudflare staging.
+   To override it, set the Actions variable `CATALOG_TITLE_INDEX` to the reported
    `titles/v2/<digest>` and deploy the catalog from main. The Worker
    matches it against Open Library, Wikidata and LibriVox. Rebuild and
    select a new root when those revisions change. The ordinary manifest
-   cache can take five minutes to refresh. Clear the variable and redeploy
+   cache can take five minutes to refresh. Set the variable to `off` and redeploy
    to disable the optimization.
 
 A 128 KiB snapshot map holds 4,096 SHA-256 input digests. The Worker
