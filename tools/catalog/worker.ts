@@ -56,6 +56,7 @@ import {
   parseSearchRequest,
   type SearchRequest,
 } from "./search-request.ts";
+import { pinPodcasts, type PodcastPair } from "./podcast-release.ts";
 import { MalformedSets, publishedSets } from "./episode-job.ts";
 import {
   searchEpisodes,
@@ -307,6 +308,8 @@ export interface SearchWordsService {
 export interface Env extends BucketEnv {
   /** An immutable book set pinned by manifest SHA-256. Unset uses the legacy path. */
   readonly BOOK_SEARCH?: string;
+  /** Digest pin for the matching podcast catalog and episode sets. */
+  readonly PODCAST_RELEASE?: string;
   /** Selected public metadata releases, one per collection. */
   readonly FIELD_GENERATIONS?: Partial<Record<Collection, string | FieldRelease>>;
   /** Selected private title index. */
@@ -382,6 +385,8 @@ export function wikidataGeneration(time: number): string {
 
 /** What a request handler needs besides the bindings; tests replace it. */
 export interface Deps {
+  /** Both podcast manifests verified together for this request. */
+  readonly podcastPair?: () => Promise<PodcastPair | undefined>;
   /** Timings for one HTTP response. Never retained across requests. */
   readonly times?: ReadTimes;
   /** The catalog bucket, for manifests. */
@@ -685,14 +690,13 @@ let podcastCache: { manifest: PodcastManifest | undefined; at: number } | undefi
 /**
  * The live podcast manifest, read again after MANIFEST_TTL seconds.
  *
- * @param bucket - The catalog bucket.
+ * @param deps - The request readers and optional paired release.
  * @param now - Current time in seconds.
  * @returns The manifest, or undefined when there is none or it is malformed.
  */
-async function livePodcastManifest(
-  bucket: CatalogBucket,
-  now: number,
-): Promise<PodcastManifest | undefined> {
+async function livePodcastManifest(deps: Deps, now: number): Promise<PodcastManifest | undefined> {
+  if (deps.podcastPair) return (await deps.podcastPair())?.catalog;
+  const { bucket } = deps;
   if (podcastCache !== undefined && now - podcastCache.at < MANIFEST_TTL)
     return podcastCache.manifest;
   let manifest: PodcastManifest | undefined;
@@ -787,7 +791,7 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
     prefix === undefined ? undefined : liveFactManifest(deps.bucket, now).catch(() => null),
     prefix === undefined ? undefined : liveLibrivoxManifest(deps.bucket, now).catch(() => null),
     prefix === undefined ? liveClaimManifest(deps.bucket, now) : undefined,
-    prefix === undefined ? livePodcastManifest(deps.bucket, now) : undefined,
+    prefix === undefined ? livePodcastManifest(deps, now) : undefined,
   ]);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
   if (prefix !== undefined && wikidata !== null && librivox !== null) {
@@ -807,10 +811,7 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
   const [contributed, podcasts] =
     prefix === undefined
       ? [claims, shows]
-      : await Promise.all([
-          liveClaimManifest(deps.bucket, now),
-          livePodcastManifest(deps.bucket, now),
-        ]);
+      : await Promise.all([liveClaimManifest(deps.bucket, now), livePodcastManifest(deps, now)]);
   const results = await lookupIdentifiers(
     parsed.request.prefixes,
     manifest,
@@ -846,7 +847,7 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
     liveFactManifest(deps.bucket, now),
     liveLibrivoxManifest(deps.bucket, now),
     liveClaimManifest(deps.bucket, now),
-    livePodcastManifest(deps.bucket, now),
+    livePodcastManifest(deps, now),
   ]);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
   const sources = {
@@ -1066,14 +1067,13 @@ let setsCache: { sets: EpisodeSets | undefined; at: number } | undefined;
 /**
  * The live sets of episodes, read again after MANIFEST_TTL seconds.
  *
- * @param bucket - The catalog bucket.
+ * @param deps - The request readers and optional paired release.
  * @param now - Current time in seconds.
  * @returns The manifest, or undefined when there is none or it is malformed.
  */
-async function liveEpisodeSets(
-  bucket: CatalogBucket,
-  now: number,
-): Promise<EpisodeSets | undefined> {
+async function liveEpisodeSets(deps: Deps, now: number): Promise<EpisodeSets | undefined> {
+  if (deps.podcastPair) return (await deps.podcastPair())?.search;
+  const { bucket } = deps;
   if (setsCache !== undefined && now - setsCache.at < MANIFEST_TTL) return setsCache.sets;
   const sets = await publishedSets(bucket).catch((error: unknown) => {
     // A malformed manifest is no search; a bucket that failed is an error.
@@ -1098,6 +1098,7 @@ function podcastSearch(
     vector: Promise<SearchVector | undefined>,
     sets: readonly EpisodeSet[],
     readRange: RangeReader,
+    pair?: PodcastPair,
   ) => Promise<FoundEpisodes | FoundPodcasts> | undefined,
 ): (request: Request, env: Env, deps: Deps) => Promise<Response> {
   return async (request, env, deps) => {
@@ -1105,25 +1106,35 @@ function podcastSearch(
     if (body instanceof Response) return body;
     const parsed = parseSearchRequest(body);
     if (!parsed.ok) return json({ error: parsed.reason }, 400);
-    const live = await liveEpisodeSets(deps.bucket, deps.now());
-    const vector = searchVector(parsed.request.text, env.SEARCH_WORDS);
-    const found = await find(parsed.request, vector, live?.sets ?? [], deps.readRange);
+    const live = await liveEpisodeSets(deps, deps.now());
+    const started = Date.now();
+    const vector = searchVector(parsed.request.text, env.SEARCH_WORDS).finally(() => {
+      if (deps.times) deps.times.embedding = Date.now() - started;
+    });
+    const found = await find(
+      parsed.request,
+      vector,
+      live?.sets ?? [],
+      deps.readRange,
+      await deps.podcastPair?.(),
+    );
+    if (deps.times) deps.times.retrieval = Date.now() - started;
     return found === undefined ? reply("search not loaded\n", 503) : json({ ...found }, 200);
   };
 }
 
 /** Answers a search over podcast episodes. */
-const episodeSearch = podcastSearch(({ text, limit }, vector, sets, readRange) => {
+const episodeSearch = podcastSearch(({ text, limit }, vector, sets, readRange, pair) => {
   const episodes = sets.filter(({ name }) => ofEpisodes(name));
   if (episodes.length === 0) return undefined;
-  return searchEpisodes(text, limit, vector, episodes, readRange, episodeCache);
+  return searchEpisodes(text, limit, vector, episodes, readRange, pair?.episodes ?? episodeCache);
 });
 
 /** Answers a search over podcasts. */
-const showSearch = podcastSearch(({ text, limit }, vector, sets, readRange) => {
+const showSearch = podcastSearch(({ text, limit }, vector, sets, readRange, pair) => {
   const set = sets.find(({ name }) => name === SHOWS_SET);
   if (set === undefined) return undefined;
-  return searchPodcasts(text, limit, vector, set, readRange, showCache);
+  return searchPodcasts(text, limit, vector, set, readRange, pair?.shows ?? showCache);
 });
 
 /**
@@ -1144,14 +1155,21 @@ async function similarShows(request: Request, env: Env, deps: Deps): Promise<Res
       { error: 'expected {"show": <number>} or {"key": <index key>}, "limit"?: 1 to 50' },
       400,
     );
-  const { bucket, readBlock, readRange } = deps;
+  const { readBlock, readRange } = deps;
   const [podcasts, live] = await Promise.all([
-    livePodcastManifest(bucket, deps.now()),
-    liveEpisodeSets(bucket, deps.now()),
+    livePodcastManifest(deps, deps.now()),
+    liveEpisodeSets(deps, deps.now()),
   ]);
   const set = live?.sets.find(({ name }) => name === ALIKE_SET);
   if (podcasts === undefined || set === undefined) return reply("search not loaded\n", 503);
-  const files = { podcasts, set, cache: alikeCache, readBlock, readRange, footers };
+  const files = {
+    podcasts,
+    set,
+    cache: (await deps.podcastPair?.())?.alike ?? alikeCache,
+    readBlock,
+    readRange,
+    footers,
+  };
   const found = await similarPodcasts(asked, files);
   if (found === "unknown") return reply("not a listed podcast\n", 404);
   if (found === "not_ready") return reply("try again later\n", 503, { "retry-after": "60" });
@@ -1270,7 +1288,7 @@ async function names(request: Request, env: Env, deps: Deps): Promise<Response> 
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const [manifest, podcasts] = await Promise.all([
     liveManifest(deps.bucket, now),
-    livePodcastManifest(deps.bucket, now),
+    livePodcastManifest(deps, now),
   ]);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
   const found = await lookupNames(
@@ -1320,7 +1338,7 @@ async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
           liveFactManifest(deps.bucket, now),
           liveLibrivoxManifest(deps.bucket, now),
           liveClaimManifest(deps.bucket, now),
-          livePodcastManifest(deps.bucket, now),
+          livePodcastManifest(deps, now),
           liveFingerprintManifest(deps.bucket, now),
         ],
       );
@@ -1903,7 +1921,11 @@ export async function handle(
   const post = POST_ROUTES.get(url.pathname);
   if (post !== undefined) {
     if (request.method !== "POST") return reply("method not allowed\n", 405, { allow: "POST" });
-    return post(request, env, typeof deps === "function" ? deps() : deps);
+    return post(
+      request,
+      env,
+      pinPodcasts(typeof deps === "function" ? deps() : deps, env.PODCAST_RELEASE),
+    );
   }
   if (url.pathname.startsWith(NOTICE_PATH)) return hubNotice(request, url, env);
   if (request.method !== "GET" && request.method !== "HEAD")

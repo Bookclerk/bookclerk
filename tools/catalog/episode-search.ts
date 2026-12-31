@@ -93,61 +93,56 @@ export interface FoundPodcasts {
   readonly meaning: boolean;
 }
 
-/** What an isolate keeps of a set. */
+/** Completed data only. Pending reads belong to their originating request. */
+interface CachedSet {
+  /** A matching model revision has requested centers. */
+  centers?: Centers;
+  /** IDs shadowed by this generation. */
+  gone?: GoneKeys;
+}
+
+/** Lazy reads scoped to one request. */
 interface Kept {
-  /** Its centers; undefined when the file is damaged. */
-  readonly centers: Promise<Centers | undefined>;
-  /** What it takes from older sets. */
-  readonly gone: Promise<GoneKeys>;
+  /** Cluster centers needed only by semantic queries. */
+  centers: () => Promise<Centers | undefined>;
+  /** Keys needed only when searching older sets. */
+  gone: () => Promise<GoneKeys>;
 }
 
 /** The centers and gone keys of the live sets, read once by an isolate. */
 export class SetCache {
   /** By name and generation. */
-  private kept = new Map<string, Kept>();
+  private kept = new Map<string, CachedSet>();
 
-  /**
-   * What is kept of some sets; that of others is let go. Each of the shows'
-   * sets and the episodes' have a cache of their own.
-   *
-   * @param sets - The live sets.
-   * @param readRange - Reads object ranges.
-   * @returns One for each, in order.
-   */
+  /** Keep only the current sets. All closures and pending reads stay request-local. */
   get(sets: readonly EpisodeSet[], readRange: RangeReader): Kept[] {
-    const next = new Map<string, Kept>();
+    const next = new Map<string, CachedSet>();
     const out = sets.map((set) => {
       const key = `${set.name}/${set.search.generation}`;
-      const held = this.kept.get(key) ?? this.read(key, set, readRange);
+      const held: CachedSet = this.kept.get(key) ?? {};
       next.set(key, held);
-      return held;
+      const whole = (file: "centers" | "gone") =>
+        readSetFile(set, readRange, file, 0, setFileSize(set, file));
+      let pending: Promise<GoneKeys> | undefined;
+      return {
+        centers: async () => {
+          if (held.centers) return held.centers;
+          const parsed = readCenters(await whole("centers"), set.search);
+          if (parsed) held.centers = parsed;
+          return parsed;
+        },
+        gone: () =>
+          (pending ??= held.gone
+            ? Promise.resolve(held.gone)
+            : whole("gone").then((bytes) => {
+                const gone = new GoneKeys(bytes);
+                held.gone = gone;
+                return gone;
+              })),
+      };
     });
     this.kept = next;
     return out;
-  }
-
-  /**
-   * Reads what is kept of a set.
-   *
-   * @param key - Its name here.
-   * @param set - The set.
-   * @param readRange - Reads object ranges.
-   * @returns The reads under way.
-   */
-  private read(key: string, set: EpisodeSet, readRange: RangeReader): Kept {
-    const whole = (file: "centers" | "gone"): Promise<Uint8Array> =>
-      readSetFile(set, readRange, file, 0, setFileSize(set, file));
-    const kept: Kept = {
-      centers: whole("centers").then((bytes) => readCenters(bytes, set.search)),
-      gone: whole("gone").then((bytes) => new GoneKeys(bytes)),
-    };
-    // A failed read is tried again by the next search.
-    const forget = (): void => {
-      if (this.kept.get(key) === kept) this.kept.delete(key);
-    };
-    kept.centers.catch(forget);
-    kept.gone.catch(forget);
-    return kept;
   }
 }
 
@@ -195,7 +190,7 @@ export async function searchEpisodes(
     return [{ set, own: kept[place] as Kept, newer }];
   });
   const isGone = async (newer: readonly Kept[]): Promise<(key: string) => boolean> => {
-    const lists = await Promise.all(newer.map((own) => own.gone));
+    const lists = await Promise.all(newer.map((own) => own.gone()));
     return (key) => lists.some((list) => list.has(key));
   };
   const [{ candidates, meaning }, gone] = await Promise.all([
@@ -206,7 +201,7 @@ export async function searchEpisodes(
       held.map(({ set, own, newer }) => ({
         manifest: set.search,
         read: (file, offset, length) => readSetFile(set, readRange, file, offset, length),
-        centers: () => own.centers,
+        centers: own.centers,
         titles: "read" as const,
         ...(newer.length > 0 ? { gone: () => isGone(newer) } : {}),
       })),
@@ -266,7 +261,7 @@ async function weighShows(
       {
         manifest: set.search,
         read: (file, offset, length) => readSetFile(set, readRange, file, offset, length),
-        centers: () => kept.centers,
+        centers: kept.centers,
         titles: "indexed",
       },
     ],

@@ -4,7 +4,7 @@ import { it } from "vitest";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 import { stageAllowed } from "./title-stage.ts";
 
-it("allows only the four preview routes with a matching live credential", () => {
+it("allows only the read-only preview routes with a matching live credential", () => {
   const now = 1800000000000;
   const corpus = seeds("title_stage");
   const paths = [
@@ -12,6 +12,8 @@ it("allows only the four preview routes with a matching live credential", () => 
     "/catalog/v1/lookup",
     "/catalog/v1/records",
     "/catalog/v1/search",
+    "/catalog/v1/podcasts/search",
+    "/catalog/v1/podcasts/episodes/search",
   ];
   const key = "a".repeat(64);
   for (const path of paths) {

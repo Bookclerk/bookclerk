@@ -678,3 +678,29 @@ cluster if that adds at most 512 KiB for the request. It passes only the
 original prefix to scoring. Larger overreads stay clipped. This does not
 change the candidate budget, the ranking or any stored file. The episode
 and podcast readers keep their existing read policy.
+
+### Paired podcast release
+
+The optional `PODCAST_RELEASE` selects a read-only snapshot. Its value is
+the SHA-256 of the lowercase SHA-256 hex of `podcasts/manifest.json`,
+one ASCII colon and the lowercase SHA-256 hex of
+`podcasts/search/manifest.json`, with no newline. Keep the files under
+`podcast-release/v2/<pin>/` with their bucket-relative paths intact.
+The Worker checks both digests together, even when a route needs just one.
+It scopes cached ranges to that prefix and keeps pending reads request-local.
+
+Before publishing, verify every content-named catalog file, feed list and
+state file against the show manifest. Require the original state used to
+produce the sets. Enumerate each search set with `setPieces`, checking size,
+model, revision and dimensions. Verify the transfer against the local
+inventory before writing either manifest. Omit scratch files, change feeds,
+contributed audio and transcripts. The recovered seed pairs
+`state-5a0a774ffa7208d7.txt` with four episode sets (9,563,310 episodes in
+16 feed partitions), shows and alike (216,700 shows apiece). Episode coverage
+is partial. The seed does not grant rights to publish transcript content.
+
+Run `catalog-deploy` with `stage-podcasts` on the review branch, compare
+the 24 fixed local searches, repeats and concurrent reads, then set
+`CATALOG_PODCAST_RELEASE` to the validated pin. After deploying main run
+`verify-podcasts`. Revert to the preceding pin or `off` and redeploy for
+rollback. Scheduled imports are independent and remain opt-in.

@@ -4,6 +4,8 @@ import worker, {
   LOOKUP_PATH,
   RECORDS_PATH,
   SEARCH_PATH,
+  PODCAST_SEARCH_PATH,
+  EPISODE_SEARCH_PATH,
   type Env,
 } from "./worker.ts";
 
@@ -26,7 +28,14 @@ export function stageAllowed(
 ): boolean {
   if (
     method !== "POST" ||
-    ![SESSION_PATH, LOOKUP_PATH, RECORDS_PATH, SEARCH_PATH].includes(path) ||
+    ![
+      SESSION_PATH,
+      LOOKUP_PATH,
+      RECORDS_PATH,
+      SEARCH_PATH,
+      PODCAST_SEARCH_PATH,
+      EPISODE_SEARCH_PATH,
+    ].includes(path) ||
     !/^[1-9][0-9]{12}$/.test(until) ||
     !(now < Number(until)) ||
     !value ||

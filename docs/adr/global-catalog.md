@@ -2827,3 +2827,13 @@ Search reads cluster centers only for compatible query vectors. Requests
 share parsed centers and deletion sets within an isolate. Pending I/O stays
 with its originating request. Adjacent word hits use one range and are
 scored in the original order.
+
+### Pinning podcast search to its source
+
+A recovered search set and its show catalog have one deployment pin.
+Even a search needing only the episode files first verifies both manifests.
+The show state named by the catalog is checked against the build inputs
+during staging. A different state would make unchanged shows look changed.
+The pin is confined to interactive reads and leaves the live import
+namespace alone. The [operator guide](../../tools/catalog/README.md#paired-podcast-release)
+covers verification, release and rollback.
