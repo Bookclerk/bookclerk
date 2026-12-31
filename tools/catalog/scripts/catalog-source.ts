@@ -57,7 +57,7 @@ const MAX_FILE = 64 * 1024 * 1024;
  * @param bytes - The whole file.
  * @returns Its rows.
  */
-async function rowsOf(bytes: Uint8Array): Promise<Record<string, unknown>[]> {
+export async function rowsOf(bytes: Uint8Array): Promise<Record<string, unknown>[]> {
   const buffer = new Uint8Array(bytes).buffer;
   const file = {
     byteLength: buffer.byteLength,

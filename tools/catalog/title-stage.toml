@@ -1,0 +1,23 @@
+# Ephemeral staging only. The run supplies an expiry and secret bindings.
+name = "bookclerk-catalog"
+main = "title-stage.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+[placement]
+region = "aws:us-east-1"
+
+[limits]
+subrequests = 200_000
+
+[observability]
+enabled = false
+
+[vars]
+B2_BUCKET = "bookclerk-catalog"
+
+[[ratelimits]]
+name = "LIMIT_BASIC"
+namespace_id = "1101"
+simple = { limit = 30, period = 60 }

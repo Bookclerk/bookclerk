@@ -383,19 +383,39 @@ export function bucketBlocks(
  *
  * @param bucket - The catalog bucket.
  * @param cache - The cache to keep ranges in (`caches.default`).
+ * @param defer - Keep cache writes off the response path when available.
+ * @param times - Per-request counters shared with block reads.
  * @returns The reader.
  */
-export function bucketRanges(bucket: CatalogBucket, cache: Cache): RangeReader {
+export function bucketRanges(
+  bucket: CatalogBucket,
+  cache: Cache,
+  defer?: Defer,
+  times = new ReadTimes(),
+): RangeReader {
   return async (path, offset, length) => {
     const url = `https://catalog-ranges.invalid/${path}?offset=${offset}&length=${length}`;
+    const start = Date.now();
     const hit = await cache.match(url);
-    if (hit !== undefined) return new Uint8Array(await hit.arrayBuffer());
-    const bytes = await bucket.get(path, { offset, length });
+    const held = hit === undefined ? undefined : new Uint8Array(await hit.arrayBuffer());
+    const missed = Date.now();
+    times.cache.ms += missed - start;
+    if (held !== undefined) {
+      times.cache.count++;
+      return held;
+    }
+    // B2 can answer a range covering an entire object with HTTP 200.
+    // The title map is always read whole. Keep strict 206 checks for slices.
+    const wholeMap = offset === 0 && path.startsWith("titles/v2/") && path.endsWith("/shards.bin");
+    const bytes = await bucket.get(path, wholeMap ? undefined : { offset, length });
+    times.addBucketRead(Date.now() - missed);
     if (bytes?.length !== length) throw new Error(`missing catalog file ${path}`);
-    await cache.put(
+    const kept = cache.put(
       url,
       new Response(bytes, { headers: { "cache-control": "public, max-age=31536000, immutable" } }),
     );
+    if (defer) defer(kept.catch(() => undefined));
+    else await kept;
     return bytes;
   };
 }

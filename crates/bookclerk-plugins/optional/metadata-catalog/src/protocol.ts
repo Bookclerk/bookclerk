@@ -906,3 +906,16 @@ export function parseRecords(body: unknown, prefixes: ReadonlySet<string>): Reco
     ),
   };
 }
+
+/** Read a complete optional title expansion, falling back to ordinary rows as a unit. */
+export function parseTitleRecords(body: unknown): Map<string, CatalogRecord> | undefined {
+  const entries = object(body)?.titles;
+  if (!Array.isArray(entries)) return undefined;
+  const records = new Map<string, CatalogRecord>();
+  for (const entry of entries as unknown[]) {
+    const record = parseRecord(entry);
+    if (!record || record.letter === "E" || records.has(record.id)) return undefined;
+    records.set(record.id, record);
+  }
+  return records;
+}

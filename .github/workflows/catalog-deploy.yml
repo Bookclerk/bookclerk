@@ -25,6 +25,7 @@
 #                          may start by itself, separated by commas
 #                          (tools/catalog/import-switch.ts). Unset, none does.
 #                          Run this workflow after changing it.
+#   CATALOG_TITLE_INDEX    override the staged snapshot or set off for rollback
 #   CATALOG_CLEANUP        optional: `delete` lets the daily cleanup delete
 #                          files unused for 30 days (tools/catalog/cleanup.ts).
 #                          Unset or `report`, it only logs them. Run this
@@ -45,6 +46,21 @@ on:
     paths:
       - "tools/catalog/**"
   workflow_dispatch:
+    inputs:
+      title_build:
+        description: "Plan or build the B2 index, stage a temporary Worker, or verify production"
+        type: choice
+        options:
+          - "off"
+          - plan
+          - build
+          - stage
+          - verify
+        default: "off"
+      title_probe:
+        description: "Benchmark two B2 searches (use plan to test the published snapshot)"
+        type: boolean
+        default: false
 
 # Least privilege for GITHUB_TOKEN:
 #   contents → checkout
@@ -52,7 +68,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: catalog-deploy
+  group: ${{ (inputs.title_build == 'plan' || inputs.title_build == 'build') && 'catalog-titles' || (inputs.title_build == 'stage' || inputs.title_build == 'verify') && 'catalog-title-validation' || inputs.title_probe && 'catalog-title-rehearsal' || 'catalog-deploy' }}
   cancel-in-progress: false
 
 # No job here may restore or save a cache
@@ -60,7 +76,94 @@ concurrency:
 cache-mode: none
 
 jobs:
+  edge-titles:
+    if: github.event_name == 'workflow_dispatch' && (inputs.title_build == 'stage' || inputs.title_build == 'verify')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: tools/catalog
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .tool-versions
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts && npm run typecheck
+      - name: Compare authenticated responses through Cloudflare remote staging
+        if: inputs.title_build == 'stage'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          B2_KEY_ID: ${{ secrets.CATALOG_B2_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.CATALOG_B2_APPLICATION_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export STAGE_KEY="$(openssl rand -hex 32)"
+          export TOKEN_SECRET="$(openssl rand -hex 32)"
+          echo "::add-mask::$STAGE_KEY"
+          echo "::add-mask::$TOKEN_SECRET"
+          log="$(mktemp)"
+          cleanup() {
+            if [[ -n "${pid:-}" ]]; then kill "$pid" 2>/dev/null || true; fi
+            grep -Eo 'code: [0-9]+|No access to the specified resource|Authentication error|Starting remote preview|Ready on|not supported in remote mode' "$log" || true
+            rm -f "$log" .dev.vars
+          }
+          trap cleanup EXIT
+          jq -nr '["STAGE_KEY","TOKEN_SECRET","B2_KEY_ID","B2_APPLICATION_KEY"][] as $k | $k + "=" + (env[$k]|@json)' > .dev.vars
+          unset B2_KEY_ID B2_APPLICATION_KEY TOKEN_SECRET
+          node_modules/.bin/wrangler dev --remote -c title-stage.toml --ip 127.0.0.1 --port 8787 \
+            --var "STAGE_UNTIL:$(( ($(date +%s) + 900) * 1000 ))" \
+            --var TITLE_INDEX:titles/v2/7d00301aa9b6ca606f68dfd906d0bc20368beab51f05420701f281a63621339a > "$log" 2>&1 &
+          pid=$!
+          unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
+          STAGE_ORIGIN=http://127.0.0.1:8787 node scripts/edge-titles.ts
+      - name: Verify production
+        if: inputs.title_build == 'verify'
+        run: node scripts/edge-titles.ts
+
+  title-probe:
+    if: github.event_name == 'workflow_dispatch' && (inputs.title_build == 'plan' || inputs.title_build == 'build' || (inputs.title_probe && inputs.title_build == 'off'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    defaults:
+      run:
+        working-directory: tools/catalog
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .tool-versions
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - name: Size or build the immutable title snapshot
+        if: inputs.title_build == 'plan' || inputs.title_build == 'build'
+        env:
+          B2_KEY_ID: ${{ secrets.CATALOG_B2_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.CATALOG_B2_APPLICATION_KEY }}
+          MODE: ${{ inputs.title_build }}
+        run: node scripts/cloud-titles.ts "$MODE"
+      - name: Verify title pages against the catalog
+        if: inputs.title_probe
+        env:
+          B2_KEY_ID: ${{ secrets.CATALOG_B2_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.CATALOG_B2_APPLICATION_KEY }}
+          MODE: ${{ inputs.title_build }}
+        run: |
+          if [[ "$MODE" == off ]]; then
+            node scripts/title-probe.ts
+          else
+            node scripts/title-probe.ts --published
+          fi
+
   deploy:
+    if: github.ref == 'refs/heads/main' && !inputs.title_probe && (github.event_name == 'push' || inputs.title_build == 'off')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -81,6 +184,7 @@ jobs:
           DOMAIN: ${{ vars.DOMAIN }}
           IMPORTS: ${{ vars.CATALOG_SCHEDULED_IMPORTS }}
           CLEANUP: ${{ vars.CATALOG_CLEANUP }}
+          TITLE_INDEX: ${{ vars.CATALOG_TITLE_INDEX || 'titles/v2/7d00301aa9b6ca606f68dfd906d0bc20368beab51f05420701f281a63621339a' }}
         run: |
           set -euo pipefail
           missing=""
@@ -104,6 +208,11 @@ jobs:
             echo "::error::CATALOG_SCHEDULED_IMPORTS is not a list of source names separated by commas"
             exit 1
           fi
+          if [[ "$TITLE_INDEX" == off ]]; then TITLE_INDEX=""; fi
+          if [[ -n "$TITLE_INDEX" && ! "$TITLE_INDEX" =~ ^titles/v2/[0-9a-f]{64}$ ]]; then
+            echo "::error::CATALOG_TITLE_INDEX must be a title snapshot directory"
+            exit 1
+          fi
           case "$CLEANUP" in
             "" | report | delete) ;;
             *)
@@ -114,6 +223,7 @@ jobs:
           {
             echo "ready=true"
             echo "host=api.${DOMAIN}"
+            echo "titles=${TITLE_INDEX}"
             echo "imports=${IMPORTS}"
             echo "cleanup=${CLEANUP:-report}"
           } >> "$GITHUB_OUTPUT"
@@ -155,7 +265,7 @@ jobs:
           workingDirectory: tools/catalog
           # No wranglerVersion: the action then uses the wrangler that `npm
           # ci` installed from package-lock.json, the one the tests ran.
-          command: deploy --var CLEANUP:${{ steps.settings.outputs.cleanup }} --var CATALOG_HOST:${{ steps.settings.outputs.host }}${{ steps.settings.outputs.imports && format(' --var SCHEDULED_IMPORTS:{0}', steps.settings.outputs.imports) || '' }}
+          command: deploy${{ steps.settings.outputs.titles && format(' --var TITLE_INDEX:{0}', steps.settings.outputs.titles) || '' }} --var CLEANUP:${{ steps.settings.outputs.cleanup }} --var CATALOG_HOST:${{ steps.settings.outputs.host }}${{ steps.settings.outputs.imports && format(' --var SCHEDULED_IMPORTS:{0}', steps.settings.outputs.imports) || '' }}
           secrets: |
             B2_KEY_ID
             B2_APPLICATION_KEY

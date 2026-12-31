@@ -3654,6 +3654,20 @@ The tests and corpora live in `tools/catalog/` (see the
     `corpus/lookup_request/`.
   - Oracle: an independent validator accepts exactly the same bodies and
     yields the same distinct prefixes in order.
+- **Title index** (`titleRange` and `parseTitlePage` in `title-index.ts`).
+  Test and corpus are `title-index.fuzz.test.ts` and `corpus/title_page/`.
+  The independent checks bound offsets and lengths, check the requested
+  prefix and scheme, and decode every accepted work and person id.
+- **Title staging authorization** (`stageAllowed` in `title-stage.ts`).
+  Test and corpus are `title-stage.fuzz.test.ts` and `corpus/title_stage/`.
+  The oracle compares exact credentials, decimal deadlines and a separate
+  list of allowed methods and paths, including at expiry.
+- **Title join checkpoint** (`restoreJoin` in `scripts/title-scratch.ts`).
+  Test and corpus are `title-pack.test.ts` and `corpus/title_checkpoint/`.
+  Mutations receive a fresh checksum. Check namespace confinement, partition
+  bounds, path components and rejection under a different snapshot.
+  The packing test builds a two-part checkpoint, flips each byte of a
+  completed partition marker and rejects missing final objects before reuse.
 - **Vector bodies** (`parseVectorRequest` in `vector-request.ts`). It
   reads the body of a vector request: one model's name and the first 20
   bits of work ids.
@@ -4985,6 +4999,9 @@ only throw the guest's own `ProviderFailure` or `IntakeFailure`.
   `crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts`).
   Corpus `fuzz/session_answer/`. Oracle: the token and life the answer
   names, a token that fits a header and a life of at most a day.
+- **Title expansions** (`parseTitleRecords`). Corpus `fuzz/title_answer/`.
+  A separate check verifies unique, correctly typed ids and compares the
+  returned fields to the records in the input.
 - **Lookup answers** (`parseRows`). Corpus `fuzz/lookup_answer/`. Oracle:
   exactly the rows an independent filter finds well formed under the asked
   prefix, sorted by key.
