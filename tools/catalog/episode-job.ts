@@ -8,7 +8,7 @@
 // them is not published.
 
 import type { CatalogBucket } from "./bucket.ts";
-import { monthOf } from "./episode-embed.ts";
+import { isFoundFile, monthOf } from "./episode-embed.ts";
 import {
   ALIKE_SET,
   EPISODE_SETS_KEY,
@@ -82,7 +82,7 @@ export function monthsBuilt(day: string): string[] {
  * @param shows - Keys of all rows of shows.
  * @returns The month's while it has episodes and today's is not live yet,
  *   the month before's when it was not built after its end, and the shows' two
- *   when any was embedded since their set was built.
+ *   when the episodes or the files of show rows change.
  */
 export function setsDue(
   day: string,
@@ -93,17 +93,20 @@ export function setsDue(
   const builtOn = (set: string): string | undefined =>
     live?.sets.find(({ name }) => name === set)?.search.generation;
   const month = monthBuilt(day);
-  // A seeded set may have another generation than a day; any rows are newer.
-  const since = (daysOf(builtOn(SHOWS_SET) ?? "") ?? 0) * 24;
-  const hourOf = (key: string): number => Number(/\/(\d+)-[^/]*$/.exec(key)?.[1] ?? NaN);
-  return [
-    ...months.filter((own) =>
-      own === month ? builtOn(own) !== day : (builtOn(own) ?? "") < `${month}-01`,
-    ),
-    ...(builtOn(SHOWS_SET) !== day && shows.some((key) => hourOf(key) >= since)
-      ? [SHOWS_SET, ALIKE_SET]
-      : []),
-  ];
+  const due = months.filter((own) =>
+    own === month ? builtOn(own) !== day : (builtOn(own) ?? "") < `${month}-01`,
+  );
+  // Files accumulate. A late retry can add an older export than the last build.
+  const count = shows.filter(isFoundFile).length;
+  if (count > 0) {
+    const episodesChanged = due.length > 0;
+    for (const name of [SHOWS_SET, ALIKE_SET]) {
+      const set = live?.sets.find((row) => row.name === name);
+      if (set?.search.generation !== day && (episodesChanged || set?.showFiles !== count))
+        due.push(name);
+    }
+  }
+  return due;
 }
 
 /** A start the object posts to the job. */

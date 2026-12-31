@@ -2,7 +2,10 @@
 // (docs/adr/global-catalog.md#podcast-search).
 //
 // Usage: node --max-old-space-size=7000 scripts/build-episodes.ts \
-//          <sets> <generation> <catalog folder> <out folder> [--publish]
+//          <sets> <generation> <catalog folder> <out folder> [--publish [--upgrade]]
+//
+// To replace a version 1 manifest, use all as <sets>, a fresh generation and
+// --publish --upgrade. Rebuild every live set before replacing the manifest.
 //
 // <sets> is one or more, with commas between: a month, `YYYY-MM`, `seed-NN`,
 // `shows` or `alike`, both made from the rows of the shows. A set's rows are
@@ -25,6 +28,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -41,6 +45,7 @@ import {
   episodeSetsBytes,
   ofEpisodes,
   parseEpisodeSets,
+  rebuildNames,
   SET_PIECE,
   SHOWS_SET,
   withSets,
@@ -52,13 +57,18 @@ import { aboutPieces } from "./episode-steps.ts";
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
-  options: { publish: { type: "boolean", default: false } },
+  options: {
+    publish: { type: "boolean", default: false },
+    upgrade: { type: "boolean", default: false },
+  },
 });
 const [names, generation, folder, out] = positionals;
 if (names === undefined || generation === undefined || folder === undefined || out === undefined)
   throw new Error(
-    "usage: build-episodes.ts <sets> <generation> <catalog folder> <out> [--publish]",
+    "usage: build-episodes.ts <sets> <generation> <catalog folder> <out> [--publish [--upgrade]]",
   );
+if (options.upgrade && (!options.publish || names !== "all"))
+  throw new Error("use all and --publish with --upgrade");
 
 /**
  * A set's rows.
@@ -124,9 +134,16 @@ const made: EpisodeSet[] = [];
 /** The folder whose manifest says which sets are live. */
 const liveFolder = options.publish ? out : folder;
 const manifestPath = join(liveFolder, EPISODE_SETS_KEY);
-const live = existsSync(manifestPath)
-  ? parseEpisodeSets(JSON.parse(readFileSync(manifestPath, "utf8")))
-  : { sets: [], retired: [] };
+const manifest: unknown = existsSync(manifestPath)
+  ? JSON.parse(readFileSync(manifestPath, "utf8"))
+  : undefined;
+const requested = options.upgrade ? rebuildNames(manifest, generation) : names.split(",");
+if (requested === undefined)
+  throw new Error("upgrade needs a version 1 manifest and a fresh generation");
+const live =
+  !options.upgrade && manifest !== undefined
+    ? parseEpisodeSets(manifest)
+    : { sets: [], retired: [] };
 if (live === undefined) throw new Error(`${manifestPath} is malformed`);
 
 /**
@@ -148,22 +165,31 @@ async function* aboutsOf(revision: string): AsyncGenerator<string> {
 }
 
 // The shows' sets last: they read what the others say.
-const ordered = names.split(",").sort((a, b) => Number(!ofEpisodes(a)) - Number(!ofEpisodes(b)));
+const ordered = requested.sort((a, b) => Number(!ofEpisodes(a)) - Number(!ofEpisodes(b)));
 for (const name of ordered) {
   const writer = new PieceWriter(join(out, `podcasts/search/${name}/${generation}`));
-  const set = await buildEpisodeSet(
-    name,
-    generation,
-    () => rowsOf(name),
-    (file, bytes) => writer.write(file, bytes),
-    aboutsOf,
-  );
-  writer.close();
+  let set: EpisodeSet | undefined;
+  try {
+    set = await buildEpisodeSet(
+      name,
+      generation,
+      () => rowsOf(name),
+      (file, bytes) => writer.write(file, bytes),
+      aboutsOf,
+    );
+  } finally {
+    writer.close();
+  }
   console.log(JSON.stringify({ set: name, rows: set?.search.works ?? 0 }));
   if (set !== undefined) made.push(set);
+  else if (options.upgrade) throw new Error(`missing rows for ${name}`);
 }
 if (options.publish) {
-  writeFileSync(manifestPath, episodeSetsBytes(withSets(live, made).sets));
+  const bytes = episodeSetsBytes(withSets(live, made).sets);
+  if (parseEpisodeSets(JSON.parse(new TextDecoder().decode(bytes))) === undefined)
+    throw new Error("the Worker would refuse this manifest");
+  writeFileSync(`${manifestPath}.tmp`, bytes);
+  renameSync(`${manifestPath}.tmp`, manifestPath);
 } else {
   const path = join(out, MADE_KEY);
   writeFileSync(path, JSON.stringify(made.map(versioned)));

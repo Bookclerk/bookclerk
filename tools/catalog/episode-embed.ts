@@ -12,6 +12,7 @@ import type { ChangedShow, PublishedEpisode } from "./feed-check.ts";
 import { SHOWS_SET } from "./episode-sets.ts";
 import { getText, listKeys } from "./feed-parts.ts";
 import { cut } from "./feed-values.ts";
+import { daysOf } from "./podcast-job.ts";
 import { factsOf, type ShowFacts } from "./show-about.ts";
 import { gzip } from "./show-episodes.ts";
 import { FILE_TRANSCRIPTS, leaveTranscripts } from "./transcript-embed.ts";
@@ -390,7 +391,21 @@ export async function embedPiece(
 
 /** What the weekly list left of shows that are new or changed (podcast-job.ts). */
 const SHOW_CHANGES =
-  /^podcasts\/show-changes\/\d{4}-\d{2}-\d{2}\/(?:texts-\d{3}\.jsonl|removed\.txt)$/;
+  /^podcasts\/show-changes\/(\d{4}-\d{2}-\d{2})\/(?:texts-(\d{3})\.jsonl|removed\.txt)$/;
+
+/**
+ * Orders each file by its source export, even after a later export finishes.
+ *
+ * @param key - The file the weekly list left.
+ * @returns The hour, part and round in foundOrder. Removals come first.
+ */
+function showSource(key: string): string | undefined {
+  const match = SHOW_CHANGES.exec(key);
+  const day = daysOf(match?.[1] ?? "");
+  if (day === undefined || day < 0) return undefined;
+  const number = match?.[2];
+  return `${day * 24}-${number === undefined ? "fe-0" : `ff-${Number(number)}`}`;
+}
 
 /** Most characters of a show's text that are embedded: a batch of them must fit one call. */
 export const SHOW_TEXT = 6000;
@@ -457,7 +472,7 @@ export function showRow(
  */
 export async function waitingShows(bucket: CatalogBucket): Promise<string[]> {
   return (await listKeys(bucket, "podcasts/show-changes/"))
-    .filter((key) => SHOW_CHANGES.test(key))
+    .filter((key) => showSource(key) !== undefined)
     .sort();
 }
 
@@ -468,21 +483,19 @@ export async function waitingShows(bucket: CatalogBucket): Promise<string[]> {
  *
  * @param bucket - The catalog bucket.
  * @param key - The file.
- * @param number - The file's number among this run's, from 0 to 9.
  * @param piece - The piece, from 0.
- * @param now - The hour of the run, hours since the Unix epoch.
  * @param service - The model.
  * @returns How many shows were embedded, and whether more pieces follow.
- * @throws Error when the model gives no vectors; the file then stays.
+ * @throws Error for an invalid file or when the model gives no vectors.
  */
 export async function embedShows(
   bucket: CatalogBucket,
   key: string,
-  number: number,
   piece: number,
-  now: number,
   service: TextVectorsService,
 ): Promise<{ embedded: number; more: boolean }> {
+  const source = showSource(key);
+  if (source === undefined) throw new Error("no show changes at this key");
   const lines = ((await getText(bucket, key)) ?? "").split("\n").filter((line) => line !== "");
   const removed = key.endsWith(".txt");
   const from = piece * PIECE_EPISODES;
@@ -498,7 +511,7 @@ export async function embedShows(
   const rows = own.map((show, i) => showRow(show, vectors[i] ?? ""));
   if (rows.length > 0 || gone.length > 0)
     await bucket.put(
-      `${foundPrefix(SHOWS_SET)}${now}-ff-${number}-${piece}.jsonl.gz`,
+      `${foundPrefix(SHOWS_SET)}${source}-${piece}.jsonl.gz`,
       await gzip([JSON.stringify({ ...made, gone }), ...rows, ""].join("\n")),
     );
   const more = !removed && from + PIECE_EPISODES < lines.length;

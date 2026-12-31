@@ -323,6 +323,24 @@ Copy `<out>/podcasts/search/` to the bucket, its `manifest.json` last: it puts
 the sets live. The order for a first run is `podcasts/search/`, then
 `podcasts/episodes/`, then `podcasts/feeds/`.
 
+### Upgrading podcast search from version 1
+
+Before switching a populated catalog to version 2, copy the live version 1
+manifest to `<out>/podcasts/search/manifest.json` and assemble **all** of its
+original `podcasts/found/` rows under `<folder>`, including the seed rows
+from the workstation. Pause the daily build while taking the snapshot and
+switching versions. Choose a generation unused by any live or retired set.
+
+```bash
+node --max-old-space-size=24000 scripts/build-episodes.ts all <generation> <folder> <out> --publish --upgrade
+```
+
+This rebuilds the episodes in order and then both show sets if the catalog
+had shows. A missing set of rows aborts the run and leaves the local manifest
+in place. Upload the new files first. Switch the manifest together with the
+Worker and resume the daily build. Keep the old manifest and files for rollback.
+Version 2 search and scheduled builds refuse version 1 files.
+
 To measure a dump sample, download an editions dump (or its first tens of
 megabytes) from Open Library and run:
 

@@ -15,6 +15,7 @@ import {
   episodeSetsBytes,
   GoneKeys,
   parseEpisodeSets,
+  rebuildNames,
   setPieces,
   writeGone,
 } from "./episode-sets.ts";
@@ -75,15 +76,30 @@ function isEmptySearch(value: unknown): boolean {
  * files have a fuzz test of their own (search-manifest.fuzz.test.ts).
  *
  * @param value - The value.
+ * @param legacy - Whether to check the version 1 fields.
  * @returns True when it is.
  */
-function isSet(value: unknown): boolean {
+function isSet(value: unknown, legacy = false): boolean {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const { name, gone, about, search } = value as Record<string, unknown>;
+  const { name, gone, about: size, search, showFiles } = value as Record<string, unknown>;
+  const about = legacy ? 0 : size;
   if (typeof name !== "string" || typeof gone !== "number" || typeof about !== "number")
     return false;
   const seeded = name.startsWith("seed-") && digits(name.slice(5), 2);
   const ofShows = name === "shows" || name === "alike";
+  if (legacy && name === "alike") return false;
+  if (
+    !legacy &&
+    showFiles !== undefined &&
+    !(
+      ofShows &&
+      typeof showFiles === "number" &&
+      showFiles >= 1 &&
+      showFiles <= 2 ** 53 - 1 &&
+      showFiles % 1 === 0
+    )
+  )
+    return false;
   if (!ofShows && !seeded && !isMonth(name, true)) return false;
   if (!(about >= 0 && about <= (ofShows ? 0 : 2 ** 30) && about % 1 === 0)) return false;
   if (!(gone >= 0 && gone <= 1e6 && gone % 1 === 0)) return false;
@@ -109,18 +125,28 @@ function checkSets(text: string, label: string): void {
   >;
   const { version, sets, retired } = from;
   let fine =
-    version === 2 &&
+    (version === 2 || version === 1) &&
     Array.isArray(sets) &&
     Array.isArray(retired) &&
     sets.length <= 40 &&
     retired.length <= 100 &&
-    [...(sets as unknown[]), ...(retired as unknown[])].every(isSet);
+    [...(sets as unknown[]), ...(retired as unknown[])].every((set) => isSet(set, version === 1));
+  let expected: string[] | undefined;
   if (fine) {
     const names = (sets as { name: string }[]).map(({ name }) => name);
     fine = names.every((name, i) => names.indexOf(name) === i);
+    if (fine && version === 1) {
+      const all = [...(sets as unknown[]), ...(retired as unknown[])] as {
+        search: { generation: string };
+      }[];
+      if (names.includes("shows")) names.push("alike");
+      if (names.length <= 40 && all.every(({ search }) => search.generation !== "upgraded"))
+        expected = names;
+    }
   }
+  assert.deepEqual(rebuildNames(value, "upgraded"), expected, label);
   const got = parseEpisodeSets(value);
-  assert.equal(got !== undefined, fine, label);
+  assert.equal(got !== undefined, fine && version === 2, label);
   if (got === undefined) return;
   const again = JSON.parse(new TextDecoder().decode(episodeSetsBytes(got))) as unknown;
   assert.deepEqual(parseEpisodeSets(again), got, label);
@@ -203,7 +229,7 @@ function checkMade(text: string, label: string): void {
   let fine = false;
   try {
     const value = JSON.parse(text) as unknown;
-    if (Array.isArray(value) && value.every(isSet)) {
+    if (Array.isArray(value) && value.every((set) => isSet(set))) {
       const sets = value as { name: string; search: { generation: string } }[];
       const days = new Set(sets.map(({ search }) => search.generation));
       const names = sets.map(({ name }) => name);
@@ -261,10 +287,20 @@ describe("episode sets fuzz", () => {
       assert.ok(parseEpisodeSets(JSON.parse(text)) !== undefined, name);
       checkSets(text, name);
     }
+    const legacy = seeds("episode_sets_v1");
+    for (const [name, text] of legacy) {
+      const value: unknown = JSON.parse(text);
+      assert.equal(parseEpisodeSets(value), undefined, name);
+      assert.ok(rebuildNames(value, "upgraded"), name);
+      checkSets(text, name);
+    }
+    const manifests = [...corpus, ...legacy];
     const fragments = [
       '"name":',
       '"gone":',
       '"about":',
+      '"showFiles":',
+      "upgraded",
       "0",
       "1000001",
       "-1",
@@ -281,7 +317,7 @@ describe("episode sets fuzz", () => {
     ];
     for (let s = 1; s <= 10_000; s++) {
       const rand = rng(s);
-      const [name, text] = choose(rand, corpus);
+      const [name, text] = choose(rand, manifests);
       checkSets(mutate(rand, text, fragments), `${name} seed ${s}`);
     }
   });

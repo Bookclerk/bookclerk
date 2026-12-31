@@ -1831,16 +1831,16 @@ ten of the first run, then one for each month.
 **The shows** have a set of their own, `shows`: there are more than a hundred
 episodes for each, which would crowd them out. The weekly run leaves the texts
 of new and changed shows and the numbers of those taken off. The hourly run
-embeds them into rows under `podcasts/found/shows/`, and the set is built from
-all of those rows. A second set, `alike`, has the same shows with other
+embeds them into rows under `podcasts/found/shows/`. The export day, source
+file number and piece determine their order, so retrying an older export
+cannot supersede a newer change. A second set, `alike`, has the same shows with other
 vectors, for [similar podcasts](#similar-podcasts).
 
 The weekly list does not know who hosts a show, which shows it recommends or
 what its episodes are about. The build of each episodes' set reads all of that
 anyway, so it writes a line a show into a file of the set's own, `about`
 (`show-about.ts`). The shows' sets are built from those few files too. What a
-feed says of its show therefore counts once the shows' sets are built again,
-which is about once a week.
+feed says of its show therefore counts in the same build as its episodes.
 
 A show is mostly looked for by its name, so unlike a book a show
 whose title is the search comes first, with a score of 1. Case, accents and
@@ -1902,13 +1902,18 @@ language.
 The language and the recommendations are two bytes of a row that were unused.
 The pairs make the files about a fifth larger. The sets' manifest has a version
 of its own, which changes when their words or rows do, so a Worker never
-searches sets built for another one. The search over books is as it was.
+searches sets built for another one. The
+[offline upgrade](../../tools/catalog/README.md#upgrading-podcast-search-from-version-1)
+reads the old inventory and rebuilds every live set from its source rows
+before publishing version 2. The search over books is as it was.
 
 **The running month.** Every day at 04:40 UTC an object starts a Container
 (`episode-import.ts`, `scripts/episode-job.ts`) that builds the running
 month's set again from its rows, and that of the month before on the first.
 Should that last build fail, the next two days' builds make it up.
-It builds the shows' two sets too when any show was embedded since.
+It rebuilds both show sets whenever a month's set is due or new files of
+shows arrive. The show files accumulate, so comparing their count with
+the count recorded by each build detects even late arrivals.
 The Container holds no bucket credentials: it can read those sets' rows and
 what the live sets say of the shows through the Worker, and the object copies only the files that the set's own
 counts call for, each of exactly the size they say. The set it replaces stays

@@ -10,7 +10,7 @@ import {
   type EmbedSender,
   type EmbedTools,
 } from "./embed-queue.ts";
-import { PIECE_EPISODES, type TextVectorsService } from "./episode-embed.ts";
+import { foundOrder, PIECE_EPISODES, type TextVectorsService } from "./episode-embed.ts";
 import { changesKeys } from "./feed-parts.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 import worker, { type Env } from "./worker.ts";
@@ -85,22 +85,22 @@ async function deliver(body: EmbedMessage, tools: EmbedTools | undefined): Promi
 }
 
 describe("the queue of files to embed", () => {
-  it("names every file that waits, shows by their number", async () => {
+  it("names every file that waits, shows first", async () => {
     const objects = new Map([[SHOWS, new Uint8Array(1)]]);
     for (let round = 0; round < 3; round++)
       for (let part = 0; part < 50; part++)
         objects.set(changesKeys(HOUR, part, round).changes, new Uint8Array(1));
     const { queue, sent, batches } = memoryQueue();
-    assert.equal(await queueChanges(memoryBucket(objects), queue, HOUR), 151);
+    assert.equal(await queueChanges(memoryBucket(objects), queue), 151);
     assert.deepEqual(batches, [100, 51]);
-    assert.deepEqual(sent[0], { file: SHOWS, piece: 0, shows: { hour: HOUR, number: 0 } });
+    assert.deepEqual(sent[0], { file: SHOWS, piece: 0, shows: true });
     assert.deepEqual(sent[1], { file: changesKeys(HOUR, 0, 0).changes, piece: 0 });
     assert.deepEqual(new Set(sent.map(({ file }) => file)), new Set(objects.keys()));
   });
 
   it("sends nothing when nothing waits", async () => {
     const { queue, batches } = memoryQueue();
-    assert.equal(await queueChanges(memoryBucket(new Map()), queue, HOUR), 0);
+    assert.equal(await queueChanges(memoryBucket(new Map()), queue), 0);
     assert.deepEqual(batches, []);
   });
 
@@ -125,10 +125,14 @@ describe("the queue of files to embed", () => {
     assert.deepEqual([sent.length, [...objects.keys()].sort()], [1, rows]);
   });
 
-  it("embeds shows under the hour that named them, however late", async () => {
+  it("keeps weekly export order when an old file is requeued after a newer one finishes", async () => {
     const line = JSON.stringify({ id: "0".repeat(32), show: 7, title: "Show", text: "Show" });
-    const objects = new Map([[SHOWS, new TextEncoder().encode(`${line}\n`)]]);
-    const { queue } = memoryQueue();
+    const older = "podcasts/show-changes/2026-12-19/texts-099.jsonl";
+    const objects = new Map([
+      [SHOWS, new TextEncoder().encode(`${line}\n`)],
+      [older, new TextEncoder().encode(`${line.replaceAll("Show", "Earlier")}\n`)],
+    ]);
+    const { queue, sent } = memoryQueue();
     const tools = {
       bucket: memoryBucket(objects),
       queue,
@@ -136,9 +140,17 @@ describe("the queue of files to embed", () => {
       transcripts: true,
       clock: () => (HOUR + 5) * 3_600_000,
     };
-    const message = { file: SHOWS, piece: 0, shows: { hour: HOUR, number: 3 } };
-    assert.deepEqual(await deliver(message, tools), ["ack"]);
-    assert.deepEqual([...objects.keys()], [`podcasts/found/shows/${HOUR}-ff-3-0.jsonl.gz`]);
+    assert.equal(await queueChanges(tools.bucket, queue), 2);
+    const [old, fresh] = sent;
+    assert.ok(old && fresh);
+    assert.deepEqual(await deliver(fresh, tools), ["ack"]);
+    assert.equal(await queueChanges(tools.bucket, queue), 1);
+    assert.deepEqual(sent[2], old);
+    assert.deepEqual(await deliver(old, tools), ["ack"]);
+    assert.deepEqual(foundOrder([...objects.keys()]), [
+      `podcasts/found/shows/${Date.UTC(2026, 11, 19) / 3_600_000}-ff-99-0.jsonl.gz`,
+      `podcasts/found/shows/${Date.UTC(2026, 11, 26) / 3_600_000}-ff-0-0.jsonl.gz`,
+    ]);
   });
 
   it("tries a piece again when the model fails, and keeps its file", async () => {

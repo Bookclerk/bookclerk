@@ -174,7 +174,7 @@ export async function runHour(
   const queued =
     embedding === undefined
       ? 0
-      : await step.do("changes to embed", STEP_CONFIG, () => queueChanges(bucket, embedding, hour));
+      : await step.do("changes to embed", STEP_CONFIG, () => queueChanges(bucket, embedding));
   const heard =
     transcripts === undefined
       ? 0

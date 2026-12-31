@@ -73,6 +73,8 @@ export interface EpisodeSet {
   readonly gone: number;
   /** Bytes of what it says of the shows; 0 for the shows' own sets. */
   readonly about: number;
+  /** Number of immutable show files read by a shows' set, when known. */
+  readonly showFiles?: number;
 }
 
 /** What the manifest says. */
@@ -243,17 +245,25 @@ export async function readSetFile(
  */
 export function parseEpisodeSet(value: unknown): EpisodeSet | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const { name, gone, about, search } = value as Record<string, unknown>;
+  const { name, gone, about, search, showFiles } = value as Record<string, unknown>;
   if (typeof name !== "string" || !isSetName(name)) return undefined;
   if (typeof gone !== "number" || !Number.isInteger(gone) || gone < 0 || gone > MAX_GONE)
     return undefined;
   if (typeof about !== "number" || !Number.isInteger(about) || about < 0 || about > MAX_ABOUT)
     return undefined;
   if (about > 0 && !ofEpisodes(name)) return undefined;
+  if (
+    showFiles !== undefined &&
+    (ofEpisodes(name) ||
+      typeof showFiles !== "number" ||
+      !Number.isSafeInteger(showFiles) ||
+      showFiles < 1)
+  )
+    return undefined;
   const counts = parseSearchManifest(search) ?? parseEmptySearch(search);
   return counts === undefined || !GENERATION_PATTERN.test(counts.generation)
     ? undefined
-    : { name, gone, about, search: counts };
+    : { name, gone, about, search: counts, ...(showFiles === undefined ? {} : { showFiles }) };
 }
 
 /**
@@ -274,6 +284,41 @@ export function parseEpisodeSets(value: unknown): EpisodeSets | undefined {
   if (!live.every(whole) || !old.every(whole)) return undefined;
   if (new Set(live.map(({ name }) => name)).size !== live.length) return undefined;
   return { sets: live, retired: old };
+}
+
+/**
+ * Reads a version 1 manifest solely to plan an offline rebuild from rows.
+ * No old set or file reference can reach a version 2 search this way.
+ *
+ * @param value - Untrusted legacy manifest.
+ * @param generation - New folder, distinct even from retired generations.
+ * @returns Live names in order plus the shows' second set, or undefined
+ *   for a bad manifest, an unsafe generation or too many sets to publish.
+ */
+export function rebuildNames(value: unknown, generation: string): string[] | undefined {
+  if (!GENERATION_PATTERN.test(generation) || typeof value !== "object" || value === null)
+    return undefined;
+  const { version, sets, retired } = value as Record<string, unknown>;
+  if (version !== 1 || !Array.isArray(sets) || !Array.isArray(retired)) return undefined;
+  if (sets.length > MAX_SETS || retired.length > MAX_RETIRED_SETS) return undefined;
+  const legacy = (set: unknown): unknown => {
+    if (typeof set !== "object" || set === null || Array.isArray(set)) return undefined;
+    const { name, gone, search } = set as Record<string, unknown>;
+    return name === ALIKE_SET ? undefined : { name, gone, search, about: 0 };
+  };
+  const parsed = parseEpisodeSets({
+    version: SETS_VERSION,
+    sets: sets.map(legacy),
+    retired: retired.map(legacy),
+  });
+  if (
+    parsed === undefined ||
+    [...parsed.sets, ...parsed.retired].some(({ search }) => search.generation === generation)
+  )
+    return undefined;
+  const names = parsed.sets.map(({ name }) => name);
+  if (names.includes(SHOWS_SET)) names.push(ALIKE_SET);
+  return names.length <= MAX_SETS ? names : undefined;
 }
 
 /**

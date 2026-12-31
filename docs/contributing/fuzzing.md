@@ -3949,10 +3949,11 @@ The tests and corpora live in `tools/catalog/` (see the
   sets' manifest and what a set says of its shows (`about`). The search
   files themselves are read by the code fuzzed above.
   - Test and corpus: `episode-sets.fuzz.test.ts`, `corpus/episode_sets/`,
-    `corpus/episode_start/`, `corpus/episode_made/`,
+    `corpus/episode_sets_v1/`, `corpus/episode_start/`, `corpus/episode_made/`,
     `corpus/episode_catalog_file/`.
   - Oracle: a check field by field accepts exactly the same manifests, whose
-    files add up to the sizes they state, and the same starts and results of
+    files add up to the sizes they state, the same names to rebuild from a
+    version 1 inventory, and the same starts and results of
     the sets a day may build; a reading of the URL by its parts
     gives exactly the same key; and a list of gone keys holds exactly what a
     plain set of them holds.

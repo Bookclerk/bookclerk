@@ -1074,7 +1074,14 @@ describe("the daily build", () => {
     const rows = [...objects.keys()].filter((key) => key.startsWith("podcasts/found/shows/"));
     const newest = at(`shows/${Date.UTC(2026, 11, 30) / 3_600_000}-ff-0-0`);
     assert.deepEqual(setsDue(DAY, live, ["2026-12"], [...rows, newest]), []);
-    assert.deepEqual(setsDue("2026-12-31", live, ["2026-12"], rows), ["2026-12"]);
+    // An episode-only build changes the shows' vectors and facts.
+    assert.deepEqual(setsDue("2026-12-31", live, ["2026-12"], rows), due);
+    assert.deepEqual(setsDue("2026-12-31", live, [], rows), []);
+    // Even a late retry from an old export can change a show's rows.
+    assert.deepEqual(setsDue("2026-12-31", live, [], [...rows, at("shows/2-ff-1-0")]), [
+      SHOWS_SET,
+      ALIKE_SET,
+    ]);
     assert.deepEqual(setsDue("2026-12-31", live, [], [...rows, newest]), [SHOWS_SET, ALIKE_SET]);
     assert.deepEqual(setsDue(DAY, undefined, [], rows), [SHOWS_SET, ALIKE_SET]);
   });
@@ -1219,6 +1226,41 @@ describe("the seed's tools", () => {
     assert.deepEqual(
       live?.sets.map(({ name, search }) => [name, search.works]),
       [[SHOWS_SET, 1]],
+    );
+    // The legacy manifest is only an inventory. Rebuild from rows and switch
+    // versions only once every set, including alike, is ready.
+    const path = join(out, EPISODE_SETS_KEY);
+    const old = JSON.parse(readFileSync(path, "utf8")) as {
+      sets: { name: string; search: unknown; gone: number }[];
+    };
+    const legacy = old.sets.map(({ name, search, gone }) => ({ name, search, gone }));
+    const upgrade = (generation: string): Promise<void> =>
+      runScript(512, "build-episodes.ts", [
+        "all",
+        generation,
+        folder,
+        out,
+        "--publish",
+        "--upgrade",
+      ]);
+    const missing = JSON.stringify({
+      version: 1,
+      sets: [...legacy, { ...legacy[0], name: "seed-99" }],
+      retired: [],
+    });
+    writeFileSync(path, missing);
+    await assert.rejects(upgrade("g2"));
+    assert.equal(readFileSync(path, "utf8"), missing);
+    writeFileSync(path, JSON.stringify({ version: 1, sets: legacy, retired: [] }));
+    await assert.rejects(upgrade("2026-12-29"));
+    await upgrade("g2");
+    const next = parseEpisodeSets(JSON.parse(readFileSync(path, "utf8")));
+    assert.deepEqual(
+      next?.sets.map(({ name, search }) => [name, search.generation, search.works]),
+      [
+        [SHOWS_SET, "g2", 1],
+        [ALIKE_SET, "g2", 1],
+      ],
     );
   });
 });

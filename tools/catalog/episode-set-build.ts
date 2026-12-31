@@ -81,6 +81,8 @@ interface FoundHead {
 
 /** Which rows a set takes. */
 interface Plan {
+  /** How many input files the builder actually read. */
+  readonly inputs: number;
   /** Each episode's last row: its file's number times FILE_LINES, and its line. */
   readonly last: ReadonlyMap<string, number>;
   /** Every key that is gone from older sets. */
@@ -138,7 +140,7 @@ async function planRows(files: AsyncIterable<string>): Promise<Plan | undefined>
   }
   return last.size === 0 && gone.size === 0 && !told
     ? undefined
-    : { last, gone, about, told, made };
+    : { last, gone, about, told, made, inputs: number };
 }
 
 /** What a set holds of one episode or show. */
@@ -311,6 +313,7 @@ export async function buildEpisodeSet(
   const plan = await planRows(files());
   if (plan === undefined) return undefined;
   const { last, made } = plan;
+  const inputs = ofEpisodes(name) ? {} : { showFiles: plan.inputs };
   if (last.size > MAX_SEARCH_WORKS)
     throw new Error(`${last.size} episodes are more than a set may hold`);
   // The seed's sets are parts of one list and the shows are one set, so
@@ -330,7 +333,7 @@ export async function buildEpisodeSet(
   };
   if (last.size === 0) {
     writeRest();
-    return { name, search: emptySearch(generation), gone: gone.length / 8, about };
+    return { name, search: emptySearch(generation), gone: gone.length / 8, about, ...inputs };
   }
   if (made === undefined) throw new Error("no file says which model made the vectors");
 
@@ -371,5 +374,5 @@ export async function buildEpisodeSet(
   for (; piece.done !== true; piece = pieces.next()) write(piece.value.file, piece.value.bytes);
   writeRest();
   const { version: _version, ...search }: SearchManifest & { version: 1 } = piece.value;
-  return { name, search, gone: gone.length / 8, about };
+  return { name, search, gone: gone.length / 8, about, ...inputs };
 }

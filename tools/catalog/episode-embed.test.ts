@@ -299,6 +299,7 @@ describe("changes waiting to be embedded", () => {
 
 describe("shows the weekly list left", () => {
   const folder = "podcasts/show-changes/2026-12-26";
+  const exported = Date.UTC(2026, 11, 26) / 3_600_000;
   const text = (show: number, more = ""): string =>
     `${JSON.stringify({ id: "0".repeat(32), show, title: `Show ${show}`, author: "Ann Host", words: "About.", text: `Show ${show}\u001fAbout.${more}` })}\n`;
 
@@ -309,23 +310,25 @@ describe("shows the weekly list left", () => {
       [`${folder}/texts-000.jsonl`, new TextEncoder().encode(texts.join(""))],
       [`${folder}/removed.txt`, new TextEncoder().encode(`${"0".repeat(32)} 900\n`)],
       ["podcasts/show-changes/x.txt", new Uint8Array(1)],
+      ["podcasts/show-changes/2026-02-29/texts-000.jsonl", new Uint8Array(1)],
     ]);
     const bucket = memoryBucket(objects);
     const files = await waitingShows(bucket);
     assert.deepEqual(files, [`${folder}/removed.txt`, `${folder}/texts-000.jsonl`]);
     const { service, batches } = fakeModel();
     const embed = (file: number, piece: number): Promise<{ embedded: number; more: boolean }> =>
-      embedShows(bucket, files[file] ?? "", file, piece, HOUR, service);
+      embedShows(bucket, files[file] ?? "", piece, service);
+    await assert.rejects(embed(2, 0), /no show changes/);
     assert.deepEqual(await embed(0, 0), { embedded: 0, more: false });
     assert.deepEqual(await embed(1, 0), { embedded: PIECE_EPISODES, more: true });
     assert.deepEqual(await embed(1, 1), { embedded: 1, more: false });
     assert.equal(batches[0]?.[0]?.length, SHOW_TEXT);
     assert.equal(batches[0]?.[1], "Show 2\u001fAbout.");
     assert.deepEqual(await waitingShows(bucket), []);
-    assert.deepEqual(kept(objects, `podcasts/found/shows/${HOUR}-ff-0-0.jsonl.gz`), [
+    assert.deepEqual(kept(objects, `podcasts/found/shows/${exported}-fe-0-0.jsonl.gz`), [
       { gone: [showKey(900)] },
     ]);
-    const [head, row] = kept(objects, `podcasts/found/shows/${HOUR}-ff-1-1.jsonl.gz`) as [
+    const [head, row] = kept(objects, `podcasts/found/shows/${exported}-ff-0-1.jsonl.gz`) as [
       unknown,
       Record<string, unknown>,
     ];

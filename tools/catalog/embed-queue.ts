@@ -41,13 +41,8 @@ export interface EmbedMessage {
   readonly file: string;
   /** The piece, from 0. */
   readonly piece: number;
-  /** For a file of shows: what its rows are named by, so that a repeat writes the same files. */
-  readonly shows?: {
-    /** The hour that named the file, hours since the Unix epoch. */
-    readonly hour: number;
-    /** The file's number among that hour's, from 0. */
-    readonly number: number;
-  };
+  /** Present for a weekly file of shows. Its own key determines its order. */
+  readonly shows?: true;
 }
 
 /** The queue of transcripts, as wrangler.toml names it. Few of its consumers run at once. */
@@ -64,19 +59,12 @@ export type EmbedSender = Pick<Queue<EmbedMessage>, "send" | "sendBatch">;
  *
  * @param bucket - The catalog bucket.
  * @param queue - The queue.
- * @param hour - The run's hour, hours since the Unix epoch.
  * @returns How many files were named.
  */
-export async function queueChanges(
-  bucket: CatalogBucket,
-  queue: EmbedSender,
-  hour: number,
-): Promise<number> {
+export async function queueChanges(bucket: CatalogBucket, queue: EmbedSender): Promise<number> {
   const [shows, episodes] = await Promise.all([waitingShows(bucket), waitingChanges(bucket)]);
   const messages: EmbedMessage[] = [
-    ...shows
-      .slice(0, SHOW_FILES)
-      .map((file, number) => ({ file, piece: 0, shows: { hour, number } })),
+    ...shows.slice(0, SHOW_FILES).map((file): EmbedMessage => ({ file, piece: 0, shows: true })),
     ...episodes.map((file) => ({ file, piece: 0 })),
   ];
   for (let at = 0; at < messages.length; at += SEND_BATCH)
@@ -174,7 +162,7 @@ export async function consumeChanges(
               vectors,
               transcripts,
             )
-          : await embedShows(bucket, file, shows.number, piece, shows.hour, vectors);
+          : await embedShows(bucket, file, piece, vectors);
       if (more) await queue.send({ ...message.body, piece: piece + 1 });
       message.ack();
     } catch (error) {
