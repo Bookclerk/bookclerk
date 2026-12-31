@@ -12,11 +12,12 @@ import {
 import { setTimeout as delay } from "node:timers/promises";
 import { dirname, join } from "node:path";
 import { b2Bucket, bucketConfig, type CatalogBucket } from "../bucket.ts";
-import { createGunzip, gunzipSync } from "node:zlib";
+import { gunzipSync } from "node:zlib";
 import { snapshotRecords } from "./title-pack.ts";
 import { episodesKey, parseShowEpisodes, MAX_SHOW_TEXT } from "../show-episodes.ts";
-import { bucketOf, formatId, parseId } from "../ids.ts";
+import { formatId } from "../ids.ts";
 import { reverseLinks } from "./field-links.ts";
+import { joinedPart } from "./field-input.ts";
 import { joinedBooks } from "./search-source.ts";
 import { personName } from "../work-texts.ts";
 import { COLLECTIONS, type Collection } from "../field-search.ts";
@@ -112,30 +113,12 @@ function feed(folder: string, show: number) {
  * @yields Only the requested works, after validating each file's ordering.
  */
 async function* joinedExport(folder: string, keep: (id: string) => boolean) {
-  let previous = "";
   for (let i = 0; i < 1024; i++) {
     const file = join(folder, i.toString(16).padStart(3, "0") + ".jsonl.gz");
     // Producers rename complete files atomically. A stalled producer cannot wait indefinitely.
     if (process.env["FIELD_WAIT"] === "1")
       for (let retry = 0; retry < 360 && !existsSync(file); retry++) await delay(5_000);
-    const input = createReadStream(file);
-    const unzip = createGunzip();
-    input.on("error", (e) => unzip.destroy(e));
-    for await (const line of linesOf(input.pipe(unzip))) {
-      // The normal export puts the work key first. Skip decoding unrelated edition records.
-      const first = /^\{"work":\{"id":"(W[0-7][0-9A-HJKMNP-TV-Z]{25})"/.exec(line)?.[1];
-      if (first && !keep(first)) continue;
-      const { work, editions, names } = JSON.parse(line) as {
-        work: RecordAnswer;
-        editions: RecordAnswer[];
-        names: Record<string, string>;
-      };
-      const id = parseId(work.id);
-      if (id?.kind !== "work" || bucketOf(id.bytes) >>> 2 !== i || work.id <= previous)
-        throw new Error("unordered work export");
-      previous = work.id;
-      if (keep(work.id)) yield { work, editions, names: new Map(Object.entries(names)) };
-    }
+    yield* joinedPart(file, i, keep);
     if ((i + 1) % 8 === 0) console.error("Completed field input partitions", i + 1);
   }
 }

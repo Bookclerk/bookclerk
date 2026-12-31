@@ -602,6 +602,39 @@ Each collection uses a 768 KiB plus four byte directory map cached in the
 isolate. A query reads term directories, up to four rounds of blocks and
 grouped display rows. Contiguous postings need no extra block read.
 
+### Checkpoint a large work projection
+
+The single-writer command suits smaller collections and subsets. For
+a complete work projection over the shared public join, use
+`scripts/build-field-batches.ts`. The inputs are the same 1,024 gzip
+files as `FIELD_JOINED=1`. Use a fresh output folder with private
+scratch storage. Each step below can restart with the same inputs and
+generation. The last argument reserves free disk space in GiB.
+
+```sh
+mkdir -p trial-output
+node scripts/build-field-batches.ts prepare trial-3 ./joined ./trial-output 0 1 20
+node scripts/build-field-batches.ts reduce trial-3 ./joined ./trial-output 0 1 20
+node scripts/build-field-batches.ts seal trial-3 ./joined ./trial-output 0 1 20
+```
+
+To run four producers, replace `0 1` with `0 4`, `1 4`, `2 4` and
+`3 4` in separate processes on the same volume. Wait for all producers
+before reducing. The reducers can split their 128 groups in the same
+way. Run one seal step at the end. A producer expects at most 65,535
+works per partition. It stores one digest per distinct term and compact
+16-bit row lists. Each reduction combines the lists in catalog order
+and writes the same posting format as the single-writer build.
+
+Checkpoints under `fields/scratch/batches/<generation>/` pin input
+digests, row counts and the fingerprints of the posting lists, display
+labels and evidence files. Retries skip completed partitions. A changed
+source needs a fresh generation. The seal step rechecks output
+fingerprints and joins the labels before writing `sizes.bin`. Stage only
+`fields/v1/work/<generation>/` in the private bucket. Exclude the input
+exports and scratch directory. Retain the latter until verification in
+case a build needs to be resumed.
+
 ### Apply incremental metadata changes
 
 Once a base exists, append an update name and, after the first batch, the

@@ -1,5 +1,19 @@
 /** Exercise the offline B2 builder and the Worker reader over the same bytes. */
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  FieldBatches,
+  GROUPS,
+  checkpoint,
+  groupStamp,
+  unpackRun,
+  splitRun,
+} from "./scripts/field-batches.ts";
+import { FieldMaps } from "./field-search.ts";
+import { unifiedSearch } from "./unified-search.ts";
+import { seeds, rng } from "./test-support/fuzz.ts";
 import { it } from "vitest";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import { FieldDocument, recordDocument, episodeDocument } from "./scripts/field-documents.ts";
@@ -340,4 +354,102 @@ it("indexes omitted show flags as false and accepts localized capitalization", a
       [id],
     );
   }
+});
+
+it("resumes slots and reductions out of order, verifies all files then serves the ordinary format", async () => {
+  const path = mkdtempSync(join(tmpdir(), "field-join-"));
+  try {
+    const build = new FieldBatches(path, "batch", 2);
+    const doc = (n: number) => {
+      const key = Buffer.alloc(16);
+      key[0] = n;
+      const item = new FieldDocument("work", formatId({ kind: "work", bytes: key }), "Title " + n);
+      item.add("title", item.title);
+      item.add("identifier", item.id);
+      item.add("author", "Ann");
+      return item;
+    };
+    const source = Buffer.alloc(32, 7);
+    const stats = await build.prepare(1, source, [doc(3)]);
+    assert.deepEqual(await build.prepare(1, source, []), stats);
+    await assert.rejects(build.prepare(1, Buffer.alloc(32), []), /mismatch/);
+    await assert.rejects(build.reduce([1]), /incomplete/);
+    const prior = await build.prepare(0, source, [doc(1), doc(2)]);
+    await build.reduce([0, 3, 7]);
+    assert.throws(() => build.seal(), /incomplete/);
+    assert.equal(existsSync(join(build.root, "sizes.bin")), false);
+    await build.reduce(Array.from({ length: GROUPS }, (_, i) => GROUPS - 1 - i));
+    assert.deepEqual(build.seal(), { rows: 3, terms: prior.terms + stats.terms });
+    const read = async (key: string, offset: number, length: number) =>
+      readFileSync(join(path, key)).subarray(offset, offset + length);
+    const result = await searchFields(query("work", { author: "Ann" }), "batch", read);
+    assert.deepEqual(
+      result?.results.map((book) => book.title),
+      ["Title 1", "Title 2", "Title 3"],
+    );
+    const ranked = await unifiedSearch('title:"Title 3" author:Ann', 10, [], {
+      fields: "batch",
+      read,
+      maps: new FieldMaps(),
+      retrieve: undefined,
+      vector: async () => undefined,
+    });
+    assert.deepEqual(
+      ranked?.books.map((book) => book.title),
+      ["Title 3"],
+    );
+    const header = readFileSync(join(build.scratch, "0/done.bin"));
+    const stamp = readFileSync(join(build.scratch, "group-0.bin"));
+    assert.equal(checkpoint(header, 0)?.rows, 2);
+    assert.equal(groupStamp(stamp, 0)?.map.length, 6144);
+    for (let i = 0; i < 500; i++) {
+      const bad = Buffer.from(header);
+      bad.writeUInt32BE((i * 7919) >>> 0, (i % 5) * 4);
+      const restored = checkpoint(bad, 0);
+      if (restored) {
+        assert.equal(restored.slot, 0);
+        assert.ok(restored.rows > 0 && restored.rows < 65536);
+        assert.equal(restored.files, 1);
+        assert.equal(restored.runs.length, GROUPS);
+        assert.ok(restored.terms >= restored.rows);
+      }
+      const other = Buffer.from(stamp);
+      const at = (i * 17) % other.length;
+      other[at] = other[at]! ^ 0x80;
+      assert.equal(groupStamp(other, 0), undefined);
+    }
+    writeFileSync(join(build.root, "evidence-0.bin"), "damaged");
+    assert.throws(() => build.seal(), /digest/);
+  } finally {
+    rmSync(path, { recursive: true, force: true });
+  }
+});
+
+it("replays compact posting lists against an independent ordinal oracle", () => {
+  for (const [name, text] of seeds("field_batch"))
+    for (let i = 0; i < 500; i++) {
+      const bytes = Buffer.from(text.trim(), "hex");
+      const random = rng(i);
+      if (i) bytes[Math.floor(random() * bytes.length)] = Math.floor(random() * 256);
+      const count = bytes.readUInt16BE(16);
+      const ids = Array.from({ length: (bytes.length - 18) / 2 }, (_, j) =>
+        bytes.readUInt16BE(18 + 2 * j),
+      );
+      const valid =
+        bytes.readUInt16BE(0) < 16 &&
+        count === ids.length &&
+        ids.every((n, j) => n < 4 && (j === 0 || n > ids[j - 1]!));
+      const data = Buffer.concat([Buffer.alloc(128), bytes]);
+      data.writeUInt32BE(bytes.length, 0);
+      const part = [...splitRun(data)][0]!;
+      if (!i) assert.equal(valid, name === "one.hex" || name === "two.hex");
+      if (valid)
+        assert.deepEqual(
+          [...unpackRun(part, 0, 7, 4)].map(([, id]) => id),
+          ids.map((n) => n + 7),
+        );
+      else assert.throws(() => [...unpackRun(part, 0, 7, 4)]);
+      data.writeUInt32BE(bytes.length + 1, 0);
+      assert.throws(() => [...splitRun(data)]);
+    }
 });

@@ -3662,6 +3662,11 @@ The tests and corpora live in `tools/catalog/` (see the
   deletions, lookup keys and truncated records in the same test file.
   `corpus/field_bitmap/` covers bitmap word boundaries. The oracle checks
   set membership, ordering, corrupt bit counts, padding and short reads.
+- **Work projection checkpoints** (`scripts/field-batches.ts`). The
+  mutation tests in `field-pack.test.ts` exercise a completed checkpoint
+  and its hash-bound reduction receipts. Compact posting lists from
+  `corpus/field_batch/` are compared with an independent check on order,
+  shard, row bounds and list lengths. A damaged file cannot seal a release.
 - **Title index** (`titleRange` and `parseTitlePage` in `title-index.ts`).
   Test and corpus are `title-index.fuzz.test.ts` and `corpus/title_page/`.
   The independent checks bound offsets and lengths, check the requested
