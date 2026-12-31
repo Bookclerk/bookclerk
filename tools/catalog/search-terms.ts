@@ -174,6 +174,11 @@ const UNSPACED =
  * @returns The terms.
  */
 export function podcastTerms(text: string): string[] {
+  return scriptTerms(text, searchTerms);
+}
+
+/** Tokenize unspaced runs separately without changing how neighboring words are indexed. */
+export function scriptTerms(text: string, spacedTerms: (part: string) => string[]): string[] {
   const out: string[] = [];
   const spaced = text.normalize("NFKC").replace(UNSPACED, (run) => {
     const letters = [...run];
@@ -181,7 +186,7 @@ export function podcastTerms(text: string): string[] {
     for (let i = 0; i + 1 < letters.length; i++) out.push(`${letters[i]}${letters[i + 1]}`);
     return " ";
   });
-  out.push(...searchTerms(spaced));
+  out.push(...spacedTerms(spaced));
   return out;
 }
 
