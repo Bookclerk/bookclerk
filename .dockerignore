@@ -11,3 +11,7 @@ ui/dist
 packages/**/dist
 examples/**/dist
 .env
+
+# Local service credentials must never enter the root build context.
+.env.*
+**/.env.*
