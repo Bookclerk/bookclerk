@@ -3666,7 +3666,7 @@ The tests and corpora live in `tools/catalog/` (see the
   Test and corpus are `title-index.fuzz.test.ts` and `corpus/title_page/`.
   The independent checks bound offsets and lengths, check the requested
   prefix and scheme, and decode every accepted work and person id.
-- **Title staging authorization** (`stageAllowed` in `title-stage.ts`).
+- **Title and book search staging authorization** (`stageAllowed` in `title-stage.ts`).
   Test and corpus are `title-stage.fuzz.test.ts` and `corpus/title_stage/`.
   The oracle compares exact credentials, decimal deadlines and a separate
   list of allowed methods and paths, including at expiry.

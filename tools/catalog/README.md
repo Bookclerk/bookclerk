@@ -457,7 +457,7 @@ run `node scripts/title-probe.ts --memory`.
 Dispatch catalog-deploy with title_build set to stage and title_probe
 unchecked. Wrangler starts a Cloudflare remote preview for up to 15
 minutes of access, with independent session signing and a random gateway
-secret. Only the session, lookup and record routes are reachable. No
+secret. Only the session, lookup, record and book search routes are reachable. No
 intake, scheduled tasks, imports or production routes are bound. Only use title-stage.toml with wrangler dev --remote.
 Never deploy it as the public Worker. The job stops the preview proxy. The gateway refuses traffic after its deadline.
 
@@ -466,6 +466,38 @@ without the titles header. It checks complete results, requires a single
 indexed lookup, and measures HTTP time including response bodies but
 excluding sign-in and client pacing. First reads can hit existing caches.
 Use verify after rollout to repeat this check against production alone.
+
+### Book search verification
+
+Keep the four files and the manifest under a private, immutable
+`book-search/v1/<sha256>/search/` prefix. The digest is that of the exact
+manifest bytes. Copy the binaries into the generation folder with their
+original names. Compare each remote SHA-256 and size against the build
+before copying and checking the manifest. The first candidate is
+`ol-2026-11-30-d` with 1,994,721 works and 1,918,528,768 bytes of indexes.
+
+| File | SHA-256 |
+| --- | --- |
+| centers.bin | `723efeab9ae73c0a7747d4e7557c7b61a2c74553722327cf053589ea088bb42b` |
+| postings.bin | `64e4a9fb010df66ec4e9224426d43a75e278235f6b214ee9225e7b8ed7318f0d` |
+| terms.bin | `3acf3ebf9a8f986e66e1db6f9054fbd0e7177496f85317dbec576d5c92253aeb` |
+| works.bin | `7fa6e66a9dfbe56f82d97ccfe2c7ccdce57b22d928f4058cefb3844c720804ab` |
+| manifest.json | `ed28e7b53f64d9917392cd5baacb8c994dffad59f143f38119fd2a6306087983` |
+
+1. Dispatch `catalog-deploy` with `title_build=stage-search`. This runs
+   the temporary preview with the pinned digest and the SearchWords service.
+   `scripts/edge-search.ts` uses a real signed session, 44 fixed title queries
+   and 12 topic queries. `scripts/book-replay.json` contains the top ten
+   public IDs from running `searchBooks` locally with the saved query vectors.
+2. Inspect failures, use of meaning, leading IDs and overlap with that
+   reference. The first pass may hit warm caches. Repeats and three-way
+   requests are reported separately. Timings include transfer and exclude
+   sign-in and pacing. The embedding time overlaps the lexical reads.
+3. Only after validation, select that SHA-256 with the repository variable
+   `CATALOG_BOOK_SEARCH`, run a normal main deploy and choose
+   `title_build=verify-search` for the live replay. Restore the previous
+   digest or set `off` and redeploy to return to `search/manifest.json`.
+   Selection never rewrites the source vectors or the previous generation.
 
 ## Public metadata filters
 

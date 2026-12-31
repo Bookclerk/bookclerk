@@ -20,4 +20,9 @@ B2_BUCKET = "bookclerk-catalog"
 [[ratelimits]]
 name = "LIMIT_BASIC"
 namespace_id = "1101"
-simple = { limit = 30, period = 60 }
+simple = { limit = 180, period = 60 }
+
+[[services]]
+binding = "SEARCH_WORDS"
+service = "bookclerk-search-words"
+entrypoint = "SearchWords"

@@ -271,6 +271,12 @@ export class ReadTimes {
   readonly cache = { count: 0, ms: 0 };
   /** Reads of the bucket, and their milliseconds. */
   readonly bucket = { count: 0, ms: 0 };
+  /** Bytes returned by B2, excluding HTTP headers. */
+  bytes = 0;
+  /** Wall time awaiting the model in milliseconds. Overlaps lexical reads. */
+  embedding?: number;
+  /** Wall time for hybrid retrieval including model and ranking, in milliseconds. */
+  retrieval?: number;
   /** The slowest bucket read, in milliseconds. */
   slowest = 0;
 
@@ -279,7 +285,8 @@ export class ReadTimes {
    *
    * @param ms - How long it took.
    */
-  addBucketRead(ms: number): void {
+  addBucketRead(ms: number, bytes = 0): void {
+    this.bytes += bytes;
     this.bucket.count++;
     this.bucket.ms += ms;
     this.slowest = Math.max(this.slowest, ms);
@@ -298,6 +305,13 @@ export class ReadTimes {
       `cache;dur=${cache.ms};desc="${cache.count}"`,
       `bucket;dur=${bucket.ms};desc="${bucket.count}"`,
       `slowest;dur=${slowest}`,
+      ...(this.retrieval === undefined
+        ? []
+        : [
+            `b2bytes;desc="${this.bytes}"`,
+            `embedding;dur=${this.embedding ?? 0}`,
+            `retrieval;dur=${this.retrieval}`,
+          ]),
     ].join(", ");
   }
 }
@@ -346,7 +360,7 @@ export function bucketBlocks(
         offset,
         length: Math.min(count * BLOCK, size - offset),
       });
-      times.addBucketRead(Date.now() - missed);
+      times.addBucketRead(Date.now() - missed, bytes?.byteLength);
       if (bytes === undefined) throw new Error(`missing catalog file ${path}`);
       const kept = cache.put(
         url,
@@ -410,7 +424,7 @@ export function bucketRanges(
       offset === 0 &&
       (objectSize === length || (path.startsWith("titles/v2/") && path.endsWith("/shards.bin")));
     const bytes = await bucket.get(path, whole ? undefined : { offset, length });
-    times.addBucketRead(Date.now() - missed);
+    times.addBucketRead(Date.now() - missed, bytes?.byteLength);
     if (bytes?.length !== length) throw new Error(`missing catalog file ${path}`);
     const kept = cache.put(
       url,

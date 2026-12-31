@@ -4,10 +4,15 @@ import { it } from "vitest";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 import { stageAllowed } from "./title-stage.ts";
 
-it("allows only the three preview routes with a matching live credential", () => {
+it("allows only the four preview routes with a matching live credential", () => {
   const now = 1800000000000;
   const corpus = seeds("title_stage");
-  const paths = ["/catalog/v1/session", "/catalog/v1/lookup", "/catalog/v1/records"];
+  const paths = [
+    "/catalog/v1/session",
+    "/catalog/v1/lookup",
+    "/catalog/v1/records",
+    "/catalog/v1/search",
+  ];
   const key = "a".repeat(64);
   for (const path of paths) {
     assert.ok(stageAllowed("POST", path, key, key, String(now + 1), now));
@@ -55,6 +60,6 @@ it("allows only the three preview routes with a matching live credential", () =>
       until.length === 13 &&
       deadline > now;
     assert.equal(allowed, expected);
-    if (i < corpus.length) assert.equal(allowed, name === "valid.json");
+    if (i < corpus.length) assert.equal(allowed, name === "valid.json" || name === "search.json");
   }
 });
