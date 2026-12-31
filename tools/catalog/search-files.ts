@@ -233,7 +233,7 @@ function cut(text: string, most: number): Uint8Array {
  * @param author - The first author's name, or "".
  * @returns The key, 64 bits.
  */
-function copyKey(title: string, author: string): bigint {
+export function copyKey(title: string, author: string): bigint {
   // normalizeName cuts past MAX_NAME, so a longer name is compared as it is.
   const folded = [title, author].map((name) =>
     name.length > MAX_NAME ? name : (normalizeName(name) ?? name),

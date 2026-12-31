@@ -93,6 +93,18 @@ pub(crate) struct Fields {
     pub(crate) narrators: Field,
     /// Series names.
     pub(crate) series: Field,
+    /// Publisher and imprint names.
+    pub(crate) publishers: Field,
+    /// Genre and category labels.
+    pub(crate) genres: Field,
+    /// Subject headings.
+    pub(crate) subjects: Field,
+    /// Language codes.
+    pub(crate) languages: Field,
+    /// Edition formats.
+    pub(crate) media: Field,
+    /// Series ordinals.
+    pub(crate) positions: Field,
     /// Identifiers, one term each.
     pub(crate) identifiers: Field,
     /// Each title as one term ([`Folder::name_key`]).
@@ -113,11 +125,23 @@ impl Fields {
                 (self.series, 0.95),
                 (self.narrators, 0.85),
                 (self.other_titles, 0.8),
+                (self.publishers, 0.7),
+                (self.genres, 0.7),
+                (self.subjects, 0.7),
+                (self.languages, 0.7),
+                (self.media, 0.7),
+                (self.positions, 0.7),
             ],
             Some(SearchField::Title) => vec![(self.title, 1.0), (self.other_titles, 0.8)],
             Some(SearchField::Author) => vec![(self.authors, 1.0)],
             Some(SearchField::Narrator) => vec![(self.narrators, 1.0)],
             Some(SearchField::Series) => vec![(self.series, 1.0)],
+            Some(SearchField::Publisher) => vec![(self.publishers, 1.0)],
+            Some(SearchField::Genre) => vec![(self.genres, 1.0)],
+            Some(SearchField::Subject) => vec![(self.subjects, 1.0)],
+            Some(SearchField::Language) => vec![(self.languages, 1.0)],
+            Some(SearchField::Media) => vec![(self.media, 1.0)],
+            Some(SearchField::Position) => vec![(self.positions, 1.0)],
             Some(SearchField::Identifier) => Vec::new(),
         }
     }
@@ -408,6 +432,10 @@ impl<'a> Matcher<'a> {
         let mut extras: Vec<BoxQuery> = Vec::new();
         if side.words.is_empty() {
             return extras;
+        }
+        // A whole product id wins even when another work happens to use it as a title.
+        if let [word] = side.words.as_slice() {
+            extras.push(scored(exact(self.fields.identifiers, word), 0.2));
         }
         let key = self.folder.name_key(&side.words.join(" "));
         extras.push(scored(

@@ -67,7 +67,7 @@ async function read(snapshot: Source, file: Pick<NameFile, "path" | "size">) {
 async function* entries(
   snapshot: Source,
   files: readonly NameFile[],
-  only?: RecordAnswer["type"],
+  only?: RecordAnswer["type"] | "books",
 ): AsyncGenerator<NameEntry> {
   let last = "";
   for (const file of files) {
@@ -87,7 +87,9 @@ async function* entries(
       // Editions and series have their own ids. A work fact derived from an
       // edition is keyed as a work and does pass this filter, as do removals.
       const type = RECORD_KIND_OF[kind];
-      if (
+      if (only === "books") {
+        if (type !== "work" && type !== "edition" && kind !== RECORD_KINDS.removed) continue;
+      } else if (
         only ? type !== only && kind !== RECORD_KINDS.removed : type !== "work" && type !== "person"
       )
         continue;
@@ -242,7 +244,10 @@ async function existing(bucket: Exclude<Source, string>) {
 /** Reuse the catalog overlay for a read-only offline field export.
  * @yields Public records of the requested kind, with only vested contributions.
  */
-export async function* snapshotRecords(snapshot: string, kind: RecordAnswer["type"] | "show") {
+export async function* snapshotRecords(
+  snapshot: string,
+  kind: RecordAnswer["type"] | "show" | "books",
+) {
   if (kind === "show") {
     const shows = await manifest(snapshot, PODCAST_MANIFEST_KEY, parsePodcastManifest);
     if (!shows) throw new Error("missing podcast manifest");
@@ -258,7 +263,12 @@ export async function* snapshotRecords(snapshot: string, kind: RecordAnswer["typ
   const layers = [base.changes, base, facts, audio, claims].map((layer) =>
     entries(snapshot, layer?.records ?? [], kind),
   );
-  for await (const answer of merged(layers)) if (answer.type === kind) yield answer;
+  for await (const answer of merged(layers))
+    if (
+      answer.type === kind ||
+      (kind === "books" && (answer.type === "work" || answer.type === "edition"))
+    )
+      yield answer;
 }
 
 /** Project sorted records once for either join.

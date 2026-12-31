@@ -708,15 +708,52 @@ own Workers.
 
 ### Search
 
-A theme such as "a lighthouse keeper's grief" names no title, so neither the
-identifiers nor the names find it. The search compares it with the works that
-have a description, about 2 million of the 42 million: the rest say too
-little to tell whether they fit. Three callers reach the same code
-(`search.ts`): `POST /catalog/v1/search` with `{"text", "limit"}` and a
-token, the MCP tool `search_books`, and our own Workers through
-`CatalogBooks`. A library keeps searching its own books itself.
+The authenticated `POST /catalog/v1/search` route, MCP's `search_books`
+and `CatalogBooks.search` share one planner (`unified-search.ts`). The
+REST body holds `text`, an optional `limit` from 1 to 50, and optional
+public metadata `fields`. Keep the private prefix lookup separate. A
+library keeps searching its own texts, audio and transcripts locally.
 
-**The score** is half words and half meaning:
+```json
+{
+  "text": "political intrigue on another planet",
+  "fields": { "language": "English", "media": "audio", "genre": "science fiction" },
+  "limit": 20
+}
+```
+
+**Interpretation** follows [library search](../internals/library-search.md).
+A reader can ask for `author:herbert`, `narrator:"Michael Kramer"`,
+`series:"Wheel of Time" position:1`, `"small gods"`, `tolkien OR herbert`
+or `fantasy -abridged`. The catalog also accepts public fields such as
+`translator:`, `award:`, `plot:` and `year:`. Only free text is sent
+to the embedding model. Alternatives, identifiers and field-only queries
+need no vector. A pasted description over 32 words is read as text.
+
+Tantivy, the library store and Tokio sit behind the library matcher. The
+catalog Worker bundles TypeScript without a separate Wasm compilation.
+Both implementations replay the same queries and expected books from
+`tools/catalog/corpus/book_query/shared.tsv`. This checks their common
+behavior while each uses its own index and retrieval budget.
+
+**Hard constraints** apply after candidate retrieval, including to
+meaning-only matches. A public work projection provides the title,
+aliases and confirmed edition facts for verification. Phrases stay inside
+one value. Required edition facts must hold on the same edition, together
+with any work-wide facts. Exclusions check all editions. An exceptionally
+large work keeps a bounded prefix of complete editions and cannot prove a
+negative condition. A missing or corrupt required projection fails closed.
+For exhaustive, cursor-based lookups across individual record types use
+the [field endpoint](../../tools/catalog/README.md#public-metadata-filters).
+
+**Ranking** prioritizes exact identifiers and whole titles. Author, series,
+narrator and alternate-title matches add decreasing weight. Names can match
+by a stem, prefix or a likely typing error. A strong name match gets 60%
+of the score and the hybrid ranking supplies the rest. On descriptive
+queries the hybrid score leads and names contribute a smaller bonus.
+A work can also be found by metadata alone when its vector is missing.
+
+**The hybrid score** combines words and meaning.
 
 - Words: what the search's words count for in the work's title, authors,
   series, genres and description together (BM25), as a share of the most any
@@ -762,9 +799,9 @@ pinned release fails closed.
 - A set names its model's revision. When the search's vector comes from
   another revision, fails, or takes over 1.5 seconds, the words alone decide
   and the answer says `"meaning": false`.
-- Words are cut to English stems whatever the language. Other languages are
-  still found by whole words and by meaning; text without spaces between
-  words, such as Chinese, only by meaning.
+- Words are cut to English stems whatever the language. The public work
+  projection also indexes overlapping pairs in unspaced text, including
+  Chinese and Japanese.
 
 **Measured** on 22,402 Open Library works with 40 themes and
 bookclerk-a8m-1, leaving the subjects out of the text and counting a result

@@ -10,6 +10,8 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 
 import { readTitles, titleRoot, TitleMapCache } from "./title-index.ts";
 import type { FieldRelease } from "./field-updates.ts";
+import { parseBookRequest } from "./book-query.ts";
+import { unifiedSearch } from "./unified-search.ts";
 import { FieldMaps, parseFields, searchFields, type Collection } from "./field-search.ts";
 import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
 import {
@@ -994,26 +996,42 @@ async function searchVector(
 async function searchLive(
   text: string,
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH">,
+  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH" | "FIELD_GENERATIONS">,
   deps: Deps,
+  filters: readonly string[] = [],
 ): Promise<Found | undefined> {
-  const live = await liveSearchManifest(deps.bucket, deps.now(), env.BOOK_SEARCH, deps.times);
-  if (!live?.manifest) return undefined;
-  const { manifest, root, centers } = live;
-  const set = {
-    manifest,
-    readRange: (path: string, offset: number, length: number, size?: number) =>
-      deps.readRange(root + path, offset, length, size),
-    centers,
-    alignClusters: env.ALIGN_BOOK_CLUSTERS === "on",
-  };
   const started = Date.now();
-  const vector = searchVector(text, env.SEARCH_WORDS).finally(() => {
-    if (deps.times) deps.times.embedding = Date.now() - started;
-  });
-  const found = await searchBooks(text, limit, vector, set);
-  if (deps.times) deps.times.retrieval = Date.now() - started;
-  return found;
+  try {
+    const live = await liveSearchManifest(deps.bucket, deps.now(), env.BOOK_SEARCH, deps.times);
+    const manifest = live?.manifest;
+    return await unifiedSearch(text, limit, filters, {
+      fields: env.FIELD_GENERATIONS?.work,
+      read: deps.readRange,
+      maps: fieldMaps,
+      vector: (words) => {
+        const then = Date.now();
+        return searchVector(words, env.SEARCH_WORDS).finally(() => {
+          if (deps.times) deps.times.embedding = Date.now() - then;
+        });
+      },
+      retrieve:
+        manifest && live
+          ? (words, wanted, vector) =>
+              searchBooks(words, wanted, vector, {
+                manifest,
+                readRange: (path, offset, length, size) =>
+                  deps.readRange(live.root + path, offset, length, size),
+                centers: live.centers,
+                alignClusters: env.ALIGN_BOOK_CLUSTERS === "on",
+              })
+          : undefined,
+    });
+  } catch {
+    // Missing or damaged evidence must never silently remove a filter.
+    return undefined;
+  } finally {
+    if (deps.times) deps.times.retrieval = Date.now() - started;
+  }
 }
 
 /**
@@ -1027,9 +1045,15 @@ async function searchLive(
 async function search(request: Request, env: Env, deps: Deps): Promise<Response> {
   const body = await authorizedBody(request, env, deps.now(), MAX_SEARCH_BODY);
   if (body instanceof Response) return body;
-  const parsed = parseSearchRequest(body);
+  const parsed = parseBookRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
-  const found = await searchLive(parsed.request.text, parsed.request.limit, env, deps);
+  const found = await searchLive(
+    parsed.request.text,
+    parsed.request.limit,
+    env,
+    deps,
+    parsed.filters,
+  );
   return found === undefined ? reply("search not loaded\n", 503) : json({ ...found }, 200);
 }
 
@@ -2215,7 +2239,7 @@ export async function withBookFiles<T>(
 export async function searchForWorker(
   text: string,
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH">,
+  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH" | "FIELD_GENERATIONS">,
   deps: Deps,
 ): Promise<BookReply<Found>> {
   const wanted = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), MAX_FOUND) : undefined;

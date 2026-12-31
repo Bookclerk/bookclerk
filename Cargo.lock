@@ -2711,6 +2711,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bookclerk-db-testkit-store",
+ "bookclerk-language",
  "bookclerk-library",
  "serde",
  "tantivy",

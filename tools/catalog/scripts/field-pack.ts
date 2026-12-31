@@ -13,6 +13,7 @@ import {
   type Collection,
 } from "../field-search.ts";
 import { MAX_CHANGED, MAX_UPDATE, parseUpdate, updateKey } from "../field-updates.ts";
+import { EVIDENCE_PART, MAX_EVIDENCE, REF_BYTES } from "../book-evidence.ts";
 import { FieldDocument } from "./field-documents.ts";
 import { Scratch } from "./title-scratch.ts";
 
@@ -83,19 +84,46 @@ class PostingBuffers {
 }
 
 /** Keep complete UTF-8 code points, including when the label contains JSON escapes. */
-function label(doc: FieldDocument) {
+function label(doc: FieldDocument, ref?: Buffer) {
   const chars = Array.from(doc.title.slice(0, DISPLAY));
   for (;;) {
     const bytes = Buffer.from(JSON.stringify([doc.id, chars.join("")]));
-    if (bytes.length <= DISPLAY) {
+    if (bytes.length <= DISPLAY - (ref ? REF_BYTES + 1 : 0)) {
       const row = Buffer.alloc(DISPLAY);
       bytes.copy(row);
+      ref?.copy(row, DISPLAY - REF_BYTES);
       if (!displayRow(row, doc.collection)) throw new Error("invalid field result");
       return row;
     }
     if (!chars.length) throw new Error("oversized field id");
     chars.pop();
   }
+}
+
+/** Preserve edition boundaries. Extremely prolific works keep the largest complete prefix that fits. */
+function evidence(doc: FieldDocument) {
+  let high = Math.min(4096, doc.parts.length);
+  const encode = (count: number) =>
+    Buffer.from(JSON.stringify([doc.id, count < doc.parts.length, doc.parts.slice(0, count)]));
+  let data = encode(high);
+  if (data.length <= MAX_EVIDENCE) return data;
+  let low = 0;
+  while (low + 1 < high) {
+    const mid = (low + high) >>> 1;
+    data = encode(mid);
+    if (data.length <= MAX_EVIDENCE) low = mid;
+    else high = mid;
+  }
+  if (!low) throw new Error("oversized work metadata");
+  return encode(low);
+}
+
+/** Reserve a NUL-terminated display label and a private fixed-width trailer. */
+function reference(kind: 1 | 2, bytes: Buffer): Buffer {
+  const ref = Buffer.alloc(REF_BYTES);
+  ref[0] = kind;
+  ref.writeUInt32BE(bytes.length, 1);
+  return ref;
 }
 
 /** Write a single shard. Very frequent terms get several ordered blocks. */
@@ -204,6 +232,8 @@ export async function buildFields(
   if ((await bucket.list(root)).keys.length) throw new Error("field generation already in use");
   const scratch = new Scratch(bucket, "fields/scratch/v1/");
   const postings = new PostingBuffers(scratch);
+  const released = new Set<string>();
+  const completed: string[] = [];
   const sizes = Buffer.alloc(FIELD_MAP);
   let count = 0,
     bytes = 0,
@@ -213,11 +243,30 @@ export async function buildFields(
     bytes += data.length;
   };
   const labels = Buffer.allocUnsafe(ROWS * DISPLAY);
+  const values = collection === "work" ? Buffer.allocUnsafe(EVIDENCE_PART) : undefined;
+  // Byte zero keeps a one-row object a proper range read on B2.
+  if (values) values[0] = 0;
+  let part = 0,
+    used = 1;
+  const flush = async () => {
+    if (values && used > 1) await write("evidence-" + part++ + ".bin", values.subarray(0, used));
+    used = 1;
+  };
   try {
     for await (const doc of documents) {
       if (doc.collection !== collection || count >= 0xffffffff)
         throw new Error("wrong field collection or capacity");
-      label(doc).copy(labels, (count % ROWS) * DISPLAY);
+      let ref: Buffer | undefined;
+      if (values) {
+        const data = evidence(doc);
+        if (used + data.length > values.length) await flush();
+        ref = reference(1, data);
+        ref.writeUInt32BE(part, 5);
+        ref.writeUInt32BE(used, 9);
+        data.copy(values, used);
+        used += data.length;
+      }
+      label(doc, ref).copy(labels, (count % ROWS) * DISPLAY);
       for (const term of doc.keys) {
         const spill = postings.add(term, count);
         if (spill) await spill;
@@ -231,12 +280,22 @@ export async function buildFields(
         "rows-" + Math.floor(count / ROWS) + ".bin",
         labels.subarray(0, (count % ROWS) * DISPLAY),
       );
+    await flush();
     await postings.finish();
     const content = Buffer.allocUnsafe(MAX_PART);
-    for (const part of postings.files.keys())
+    for (const [part, files] of postings.files) {
       await pack(part, postings.rows(part), sizes, content, write);
+      // A completed shard no longer needs its runs. Keep peak scratch bounded as output grows.
+      completed.push(...files);
+      if (completed.length >= 256) {
+        await bucket.delete(completed);
+        for (const key of completed) released.add(key);
+        completed.length = 0;
+      }
+    }
   } finally {
-    if (scratch.keys.length) await bucket.delete(scratch.keys);
+    const pending = scratch.keys.filter((key) => !released.has(key));
+    if (pending.length) await bucket.delete(pending);
   }
   sizes.writeUInt32BE(count, FIELD_MAP - 4);
   await write("sizes.bin", sizes);
@@ -280,7 +339,18 @@ export async function updateFields(
     const keys = Array.from(doc.keys, (term) =>
       hash("sha256", term, "buffer").subarray(0, 16),
     ).sort(Buffer.compare);
-    rows.set(doc.id, Buffer.concat([label(doc), count, ...keys]));
+    let ref: Buffer | undefined;
+    if (collection === "work" && typeof change !== "string") {
+      const data = evidence(doc);
+      ref = reference(2, data);
+      const digest = hash("sha256", data, "buffer");
+      digest.copy(ref, 5);
+      const key = fieldRoot(collection, base) + "corrections/" + digest.toString("hex") + ".bin";
+      const existing = await bucket.get(key);
+      if (!existing) await bucket.put(key, data);
+      else if (!data.equals(existing)) throw new Error("damaged work metadata");
+    }
+    rows.set(doc.id, Buffer.concat([label(doc, ref), count, ...keys]));
     changed++;
   }
   if (!changed) throw new Error("no changes");

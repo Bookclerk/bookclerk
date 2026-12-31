@@ -9,6 +9,7 @@ import { MCP_VERSION, META_CAPABILITIES, META_VERSION } from "./mcp-request.ts";
 import { EPISODE_SETS_KEY, episodeSetsBytes, setPiecePath } from "./episode-sets.ts";
 import { SEARCH_FILES, SEARCH_MANIFEST_KEY, searchFilePath } from "./search-files.ts";
 import { FIELD_MAP, DISPLAY, ENTRY } from "./field-search.ts";
+import { REF_BYTES } from "./book-evidence.ts";
 import { MAX_SEARCH } from "./search.ts";
 import { bucketRanges } from "./storage.ts";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
@@ -150,6 +151,88 @@ describe("POST /catalog/v1/search", () => {
     const answer = (await response.json()) as Answer;
     assert.equal(answer.meaning, true);
     assert.deepEqual(titles(answer).slice(0, 2), ["Tide", "After"]);
+  });
+
+  it("rejects invalid fields, and never drops a condition when metadata is unavailable", async () => {
+    for (const fields of [{ token: "x" }, {}, null, [], { language: 2 }]) {
+      const result = await post(SEARCH_PATH, { text: "grief", fields }, env(loss), depsOver(files));
+      assert.deepEqual([result.status, await result.json()], [400, { error: "invalid_filters" }]);
+    }
+    const unavailable = await post(
+      SEARCH_PATH,
+      { text: "grief", fields: { language: "English" } },
+      env(loss),
+      depsOver(files),
+    );
+    assert.equal(unavailable.status, 503);
+    const excluded = await post(
+      SEARCH_PATH,
+      { text: "grief -author:Ito" },
+      env(loss),
+      depsOver(files),
+    );
+    assert.equal(excluded.status, 503);
+    const named = await post(SEARCH_PATH, { text: "author:Ito" }, env(loss), depsOver(files));
+    assert.deepEqual(titles((await named.json()) as Answer), ["Tide"]);
+  });
+
+  it("checks the same work metadata for semantic and lexical results without exposing evidence", async () => {
+    const objects = new Map(files);
+    const root = "fields/v1/work/ranked/";
+    const id = "W00000000000000000000000001";
+    const encode = (value: string) => new TextEncoder().encode(value);
+    const sizes = new Uint8Array(FIELD_MAP);
+    const view = new DataView(sizes.buffer);
+    view.setUint32(FIELD_MAP - 4, 1);
+    const key = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", encode("identifier\0" + id.toLowerCase())),
+    );
+    const index = new DataView(key.buffer).getUint16(0);
+    view.setUint32(index * 12 + 4, ENTRY);
+    view.setUint32(index * 12 + 8, ENTRY);
+    objects.set(root + "sizes.bin", sizes);
+    const entry = new Uint8Array(ENTRY);
+    entry.set(key.subarray(0, 16));
+    new DataView(entry.buffer).setUint32(32, 4);
+    objects.set(root + (index >>> 4).toString(16).padStart(3, "0") + ".idx", entry);
+    const evidence = encode(
+      " " +
+        JSON.stringify([
+          id,
+          false,
+          [
+            { title: ["Tide"], author: ["Ann Ito"] },
+            { media: ["audio"], language: ["eng"] },
+          ],
+        ]),
+    );
+    objects.set(root + "evidence-0.bin", evidence);
+    const row = new Uint8Array(DISPLAY);
+    row.set(encode(JSON.stringify([id, "Tide"])));
+    const ref = new DataView(row.buffer, DISPLAY - REF_BYTES);
+    ref.setUint8(0, 1);
+    ref.setUint32(1, evidence.length - 1);
+    ref.setUint32(9, 1);
+    objects.set(root + "rows-0.bin", row);
+    const bindings = { ...env(loss), FIELD_GENERATIONS: { work: "ranked" } };
+    const request = (media: string) =>
+      post(
+        SEARCH_PATH,
+        { text: "grief", fields: { language: "English", media } },
+        bindings,
+        depsOver(objects),
+      );
+    const audio = await request("audio");
+    assert.equal(audio.status, 200);
+    assert.equal(audio.headers.get("cache-control"), "no-store");
+    const answer = (await audio.json()) as Answer;
+    assert.deepEqual(titles(answer), ["Tide"]);
+    assert.equal(answer.meaning, true);
+    assert.deepEqual(Object.keys(answer.books[0]!).sort(), ["authors", "id", "score", "title"]);
+    const print = await request("print");
+    assert.deepEqual(titles((await print.json()) as Answer), []);
+    objects.delete(root + "evidence-0.bin");
+    assert.equal((await request("audio")).status, 503);
   });
 
   it("keeps the same response with whole cluster cache fills enabled", async () => {

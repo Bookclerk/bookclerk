@@ -1,0 +1,268 @@
+/** One bounded retrieval plan for the public API, the MCP tool and CatalogBooks. */
+import { bookQuery, nameKeys, positional, type Arm } from "./book-query.ts";
+import { evidenceRef, parseEvidence, type Evidence } from "./book-evidence.ts";
+import {
+  COMMON,
+  named,
+  strengths,
+  qualify,
+  scoreBook,
+  visible,
+  textShare,
+} from "./book-ranking.ts";
+import { fieldRoot, FieldMaps, fieldTerms, searchFields } from "./field-search.ts";
+import { copyKey } from "./search-files.ts";
+import { changedRows, type FieldRelease } from "./field-updates.ts";
+import {
+  MAX_FOUND,
+  roundScore,
+  type Found,
+  type FoundBook,
+  type RangeReader,
+  type SearchVector,
+} from "./search.ts";
+
+/** A search can run against either a single immutable set or a routed generation. */
+export interface BookSources {
+  /** Work projection selected for this release. */
+  fields: string | FieldRelease | undefined;
+  /** Only private immutable bytes are cached. */
+  maps: FieldMaps;
+  /** Read exactly one file slice. */
+  read: RangeReader;
+  /** Compute only the free text of one arm. */
+  vector: (text: string) => Promise<SearchVector | undefined>;
+  /** Existing hybrid retrieval, absent while the search generation is being built. */
+  retrieve:
+    | ((text: string, limit: number, vector: Promise<SearchVector | undefined>) => Promise<Found>)
+    | undefined;
+}
+
+/** Per-search cap on private metadata transfer and operations, independent of OR count. */
+function budget(reader: RangeReader): RangeReader {
+  let left = 8 * 1024 * 1024,
+    requests = 320;
+  const loaded = new Map<string, Promise<Uint8Array>>();
+  const waiting: (() => void)[] = [];
+  let active = 0;
+  return async (path, offset, length, size) => {
+    const key = path + "@" + offset + "+" + length;
+    const data = loaded.get(key);
+    if (data) return data;
+    if (--requests < 0 || (left -= length) < 0) throw new Error("metadata search budget");
+    const fetch = async () => {
+      if (active >= 6) await new Promise<void>((resolve) => waiting.push(resolve));
+      else active++;
+      try {
+        return await reader(path, offset, length, size);
+      } finally {
+        const next = waiting.shift();
+        if (next) next();
+        else active--;
+      }
+    };
+    const result = fetch();
+    loaded.set(key, result);
+    return result;
+  };
+}
+
+/** Narrow an intersection with the most informative terms available on one side. */
+function anchors(arm: Arm, filters: readonly string[]) {
+  const free = arm.words.filter((w) => !COMMON.has(w));
+  const names = free.length ? free : arm.words;
+  const terms = arm.required.flatMap(({ field, words }) =>
+    words.map((word) => (!field || field === "title" ? nameKeys(word)[0]! : field + "\0" + word)),
+  );
+  return [...new Set([...terms, ...names.map((w) => nameKeys(w)[0]!), ...filters])].slice(0, 12);
+}
+
+/** A ranked candidate can originate in either index or in both. */
+interface Match {
+  /** Its projected display data and original hybrid score. */
+  book: FoundBook;
+  /** Word strengths for one side of the query that passed every predicate. */
+  profile: ReturnType<typeof strengths>;
+  /** Whether the lexical/semantic engine independently found this work. */
+  retrieved: boolean;
+}
+
+/** Never retrieve text or evaluate names for a predicate that cannot be proven. */
+export async function unifiedSearch(
+  text: string,
+  limit: number,
+  filters: readonly string[],
+  sources: BookSources,
+): Promise<Found | undefined> {
+  const { fields, maps, retrieve } = sources;
+  if (!fields && !retrieve) return undefined;
+  const query = bookQuery(text);
+  if (!query.arms.length) {
+    // A run longer than a dictionary word can still describe what was meant.
+    if (!filters.length && query.meaning && retrieve)
+      return retrieve(text, limit, sources.vector(query.meaning));
+    return { books: [], meaning: false };
+  }
+  const hard = !!filters.length || query.arms.some((a) => a.excluded.length || a.required.length);
+  if (
+    !fields &&
+    (filters.length ||
+      query.arms.some(
+        (a) =>
+          a.excluded.length ||
+          a.required.some((t) => t.field && t.field !== "author" && t.field !== "title"),
+      ))
+  )
+    return undefined;
+  const simple = !hard && !query.or && !query.code;
+  const lexical =
+    query.lexical ||
+    query.arms
+      .flatMap((a) => a.required.flatMap((t) => (positional(t.field) ? t.words : [])))
+      .join(" ");
+  const read = budget(sources.read);
+  const [hybrid, changes] = await Promise.all([
+    retrieve && lexical && (!query.code || !fields)
+      ? retrieve(
+          lexical,
+          simple ? limit : MAX_FOUND,
+          query.meaning ? sources.vector(query.meaning) : Promise.resolve(undefined),
+        )
+      : undefined,
+    fields && typeof fields !== "string" ? changedRows("work", fields, read) : undefined,
+  ]);
+  const existing = new Map(
+    hybrid?.books.filter((book) => !changes?.has(book.id)).map((book) => [book.id, book]),
+  );
+  const meaning = hybrid?.meaning ?? false;
+  // Preserve the ranked title index's edition popularity and authoritative ordering.
+  if (
+    simple &&
+    hybrid &&
+    (!fields || (!changes && (hybrid.books[0]?.score === 1 || query.arms[0]!.words.length > 8)))
+  )
+    return hybrid;
+  const refs = new Map<string, NonNullable<ReturnType<typeof evidenceRef>>>();
+  const lookup = async (terms: string[], take: number) => {
+    if (!fields || !terms.length) return [];
+    const page = await searchFields(
+      { collection: "work", terms, names: [], limit: take, cursor: undefined },
+      fields,
+      read,
+      maps,
+      (id, row) => {
+        const ref = evidenceRef(row);
+        if (!ref) throw new Error("missing work evidence");
+        refs.set(id, ref);
+      },
+    );
+    return page?.results.map((r) => r.id) ?? [];
+  };
+  const root = fields ? fieldRoot("work", typeof fields === "string" ? fields : fields.base) : "";
+  const work = async (id: string): Promise<Evidence | undefined> => {
+    const ref = refs.get(id);
+    if (!ref) return undefined;
+    const bytes = await read(
+      root + ref.path,
+      ref.offset,
+      ref.length,
+      ref.offset ? undefined : ref.length,
+    );
+    const checked = parseEvidence(id, bytes);
+    if (!checked || bytes.length !== ref.length) throw new Error("invalid work evidence");
+    return checked;
+  };
+  const perArm = Math.max(
+    4,
+    Math.floor(Math.min(MAX_FOUND, Math.max(16, limit * 2)) / query.arms.length),
+  );
+  const exact = query.code ? fieldTerms(query.code.field, query.code.value) : undefined;
+  const pages = await Promise.all(
+    query.arms.map((arm) => lookup(exact ?? anchors(arm, filters), perArm)),
+  );
+  const ids = new Set(pages.flat());
+  // Resolve high-ranked semantic candidates by id, even far beyond the first page of a broad filter.
+  if (fields && hard)
+    await Promise.all(
+      [...existing.keys()]
+        .filter((id) => !ids.has(id))
+        .map((id) => lookup(fieldTerms("identifier", id), 1)),
+    );
+  if (fields && pages.some((rows) => !rows.length) && !exact) {
+    const other = query.arms.flatMap((arm, index) => {
+      if (pages[index]?.length) return [];
+      const words = [
+        ...arm.words,
+        ...arm.required.flatMap((t) => (positional(t.field) ? t.words : [])),
+      ].filter((w) => !COMMON.has(w));
+      return words
+        .sort((a, b) => b.length - a.length)
+        .slice(0, 2)
+        .flatMap((word) => [
+          ...nameKeys(word),
+          ...(!arm.required.length ? ["description\0" + word, "plot\0" + word] : []),
+        ]);
+    });
+    const lists = await Promise.all(
+      [...new Set(other)].slice(0, 8).map((term) => lookup([term, ...filters].slice(0, 12), 8)),
+    );
+    for (const id of lists.flat()) ids.add(id);
+  }
+  for (const id of existing.keys()) ids.add(id);
+  const matches: Match[] = [];
+  const known = new Set<string>();
+  const ordered = Array.from(ids);
+  const docs = await Promise.all(ordered.map(work));
+  for (const [i, id] of ordered.entries()) {
+    const prior = existing.get(id);
+    // A legacy display row is sufficient to prove a positive title or author match only.
+    const evidence =
+      docs[i] ??
+      (prior && (!hard || !fields)
+        ? { parts: [{ title: [prior.title], author: [...prior.authors] }], truncated: true }
+        : undefined);
+    if (!evidence) continue;
+    const book = prior ?? { ...visible(id, evidence), score: 0 };
+    if (!book.title) continue;
+
+    for (const side of query.arms) {
+      const places = qualify(evidence, side, exact ? [...exact, ...filters] : filters);
+      if (!places) continue;
+      const share = query.or ? 0 : textShare(evidence, side.words, known);
+      const profile = strengths(places, side, known);
+      matches.push({
+        book: share && !prior ? { ...book, score: share } : book,
+        profile,
+        retrieved: !!prior || share > 0,
+      });
+    }
+  }
+  const ranked = matches.map((match) => ({ ...match, name: named(match.profile, known) }));
+  const byName = ranked.some((m) => m.name.every);
+  const unique = new Map<string, FoundBook>();
+  for (const { book, name, retrieved } of ranked) {
+    if (query.or && (!name.score || (byName && !name.every))) continue;
+    if (!retrieved && !name.score && !exact) continue;
+    const score = exact ? 1 : scoreBook(book, name, byName, meaning);
+    if (!score) continue;
+    if (score > (unique.get(book.id)?.score ?? 0)) unique.set(book.id, { ...book, score });
+  }
+  const priorOrder = new Map([...existing.keys()].map((id, i) => [id, i]));
+  const books = Array.from(unique.values()).sort(
+    (a, b) =>
+      b.score - a.score ||
+      (priorOrder.get(a.id) ?? MAX_FOUND) - (priorOrder.get(b.id) ?? MAX_FOUND) ||
+      a.id.localeCompare(b.id),
+  );
+  const copies = new Set<bigint>();
+  const distinct = books.filter((book) => {
+    const key = copyKey(book.title, book.authors[0] ?? "");
+    if (copies.has(key)) return false;
+    copies.add(key);
+    return true;
+  });
+  return {
+    books: distinct.slice(0, limit).map((book) => ({ ...book, score: roundScore(book.score) })),
+    meaning,
+  };
+}

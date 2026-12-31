@@ -19,6 +19,9 @@ punctuation it carries. A few forms mean more
 | Form | Meaning |
 | --- | --- |
 | `author:herbert` | Look among the authors only. Also `narrator:`, `series:`, `title:`, `asin:` and `isbn:`. |
+| `genre:"science fiction"` | Look in categories. Also `subject:` for subject headings and `publisher:` for publishers. |
+| `language:English media:audio` | Require a language and format on the work. `en`, `eng` and `en-US` are accepted too. |
+| `series:"Wheel of Time" position:1` | Require a series name and an ordinal. |
 | `"small gods"` | These words side by side. |
 | `author:"JK Rowling"` | Both. |
 | `-abridged`, `NOT abridged` | Leave out books that hold the word. |
@@ -47,8 +50,18 @@ for meet:
   found by `spiderman`.
 - Each word is also indexed by its English stem, so `dragons` finds
   `dragon`.
+- Chinese, Japanese, Thai, Lao, Khmer and Burmese runs are indexed in
+  overlapping character pairs. For example, `東京旅行` includes `京旅`.
 
-A product id or ISBN is one term, with or without hyphens.
+A product id or ISBN is one term, with or without hyphens. A whole
+identifier takes priority over an incidental title match.
+
+The metadata belongs to the work as a whole. Publisher, genre, language
+and format come from counted listings, trusted editions and enrichment.
+An untrusted listing cannot add a search alias. The public
+[catalog search](../adr/global-catalog.md#search) accepts the same forms.
+Its structured edition filters also check that the requested facts can
+coexist on one published edition.
 
 ## Names
 
@@ -71,6 +84,7 @@ it. A book earns that share times how it holds the word and where:
 | Series | 0.95 |
 | Narrators | 0.85 |
 | Subtitles, other editions' titles and episode titles | 0.8 |
+| Publishers, genres, subjects, languages, formats and positions | 0.7 |
 
 A title that is the whole query, a leading article aside, earns the last 0.1.
 A title that holds the words side by side earns 0.03, and shorter titles go

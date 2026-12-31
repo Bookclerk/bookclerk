@@ -551,6 +551,36 @@ agreement with local ranking, including the local misses, and do not
 establish relevance on their own. The small samples make p99 the slowest
 observation. The timings include the preview proxy.
 
+## Ranked book search
+
+Send an authenticated `POST /catalog/v1/search` request to rank works
+by text and meaning with optional public filters. For example,
+
+```json
+{
+  "text": "political intrigue on another planet",
+  "fields": { "language": "English", "media": "audio", "genre": "science fiction" },
+  "limit": 20
+}
+```
+
+The answer holds `books` with id, title, authors and score, and `meaning`
+reports whether a compatible vector contributed. Use 1 to 50 for the
+limit. Explicit search, `search_books` and `CatalogBooks.search` understand
+`author:herbert`, `series:"Wheel of Time"`, `"small gods"`,
+`tolkien OR herbert` and `fantasy -abridged`. REST also accepts the same
+`fields` object described below. Conditions apply to all ranked hits,
+including semantic ones. Edition facts are kept together. A print
+edition in English and an audio edition in French cannot prove English
+audio is available.
+
+The Worker reads the work release from `FIELD_GENERATIONS.work`.
+An unconfigured generation supports free text and positive conditions
+provable from the title and author display row. Requests requiring
+other facts return 503. Malformed filters return 400. Per query the
+planner caps extra metadata reads at 320 requests and 8 MiB with six
+reads in flight. It never caches response bodies, search text or filters.
+
 ## Public metadata filters
 
 Authenticated clients can explicitly POST JSON to `/catalog/v1/fields` with
@@ -602,11 +632,47 @@ lines contain show, episode (PublishedEpisode) and optional showTitle.
 Alternatively supply a local snapshot directory containing the matching
 manifests, records and, for episodes, feed files. Confirmed edition links
 supply alternate titles and series. Tentative work matches are ignored.
+For people and series, the builder reads reverse links from public works
+and editions. It indexes explicit author, translator and narrator credits
+and linked series positions. JSONL exports may supply these as `names.roles`
+or `names.positions` after grouping by stable ID.
 Missing feed files yield no episodes. Check source coverage before release.
+If feed files are in another tree, set `FIELD_FEEDS` to its root containing
+`podcasts/episodes/`. The show list still comes exclusively from the
+snapshot argument. Verify that its state and feed IDs match before staging.
+
+For ranked search, build a **work** generation from the public records
+snapshot. The builder joins confirmed editions and person names. A JSONL
+replacement can carry `record`, `editions` and a `people` object mapping
+public person IDs to display names. Supply all linked records when replacing
+a work. Use `FIELD_WORKS` for a subset matched to a particular search
+release. It names the corresponding search export with 32-digit hex
+`id` keys. Missing selected works fail the build.
+
+```sh
+FIELD_WORKS=./search.escaped.jsonl node scripts/build-fields.ts work trial-2 ./snapshot ./trial-output
+```
+
+When a shared join is already available, `FIELD_JOINED=1` treats the input
+directory as 1,024 sorted gzip parts from `000.jsonl.gz` to `3ff.jsonl.gz`,
+partitioned by the high ten work ID bits. Each line holds `work`, `editions`
+and a `names` object keyed by person ID. With `FIELD_WAIT=1` the reader
+waits up to 30 minutes per part for an atomic rename by the producer.
+
+Keep `evidence-*.bin` and `corrections/` private alongside the posting
+files. The first value holds work facts, the rest separate edition facts.
+A row holds at most 4,096 values and 256 KiB. Truncation preserves complete
+values only. Each immutable replacement points at a content-addressed
+projection. Select this generation in the same deployment as the matching
+book search. Stage and verify file sizes, ID coverage, fixture rankings,
+filtered results and deletion markers before selection. Roll both settings
+back together. Older work releases without evidence can still serve the
+field endpoint but cannot validate ranked filters.
 
 The explicit --b2 output uses B2_KEY_ID and B2_APPLICATION_KEY for the
 private catalog. Run a single writer per fresh generation. Scratch goes
-under fields/scratch/v1 with a random run ID. Only owned scratch keys are
+under `fields/scratch/v1` and the work join uses `search/scratch/editions`
+with a random run ID. Only owned scratch keys are
 cleaned up. The writer stages fields/v1/<collection>/<generation>/ and
 writes sizes.bin last. A failed run may leave partial objects. Retry
 with a new generation. A full build processes one collection at a time.

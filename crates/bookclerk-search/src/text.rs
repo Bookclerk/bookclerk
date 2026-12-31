@@ -25,6 +25,42 @@ const NAME_GAP: usize = 8;
 /// Characters written inside a word that are not part of it.
 const APOSTROPHES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{2BC}', '`'];
 
+/// Scripts whose ordinary spelling need not put a space between words.
+fn unspaced(c: char) -> bool {
+    matches!(c, '\u{0e00}'..='\u{0eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')
+}
+
+/// Split an unspaced run into overlapping pairs so an interior word is searchable.
+/// Single characters remain searchable on their own.
+fn split_runs(text: String) -> String {
+    if !text.contains(unspaced) {
+        return text;
+    }
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !unspaced(c) {
+            out.push(c);
+            continue;
+        }
+        out.push(' ');
+        let mut last = c;
+        let mut paired = false;
+        while let Some(next) = chars.next_if(|ch| unspaced(*ch)) {
+            out.push(last);
+            out.push(next);
+            out.push(' ');
+            last = next;
+            paired = true;
+        }
+        if !paired {
+            out.push(c);
+            out.push(' ');
+        }
+    }
+    out
+}
+
 /// One word of a name and the other ways it may be typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Piece {
@@ -84,7 +120,7 @@ impl Folder {
 
     /// The words of one name, in order.
     pub(crate) fn pieces(&mut self, name: &str) -> Vec<Piece> {
-        let folded = self.fold(name);
+        let folded = split_runs(self.fold(name));
         let mut pieces: Vec<Piece> = Vec::new();
         // How many letters the run of initials that ends the list holds.
         let mut initials = 0_usize;
@@ -104,8 +140,10 @@ impl Folder {
                     continue;
                 }
                 let mut letters = word.chars();
-                let single =
-                    letters.next().is_some_and(char::is_alphabetic) && letters.next().is_none();
+                let single = letters
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() && !unspaced(c))
+                    && letters.next().is_none();
                 if single && initials > 0 {
                     if let Some(last) = pieces.last_mut() {
                         if last.word.chars().count() < MAX_WORD_CHARS {
