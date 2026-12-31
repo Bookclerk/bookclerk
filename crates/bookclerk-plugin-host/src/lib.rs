@@ -73,6 +73,7 @@ mod discover;
 mod enrollment;
 mod error;
 mod event_publisher;
+pub mod gpu;
 mod host;
 mod host_control_plane;
 mod host_grants;
@@ -146,16 +147,17 @@ pub use consent::{
     consent_summary, cores_to_percent, cron_grant, database_binding_name, effective_cpu_cores,
     effective_cpu_rate_percent, effective_disk_budget_bytes, effective_disk_mib,
     effective_extra_processes, effective_grant, effective_memory_mib, format_cpu_cores,
-    grant_covers, grant_has_binding, grant_revision, grant_within_ceiling, granted_buckets,
-    granted_database_bindings, granted_host_env, granted_host_files, granted_jobs_from_manifest,
-    granted_media_hosts, granted_queue_consumers, granted_webhook_responders, granted_webhooks,
-    host_cpu_cores_max, host_cpu_rate_max, host_env_grant, host_file_grant,
-    host_overlay_config_digest, inject_workerd_grant_env, is_platform_envelope,
-    jail_process_overhead, kv_grant, media_host_grant, missing_required_scopes, network_compatible,
-    node_logical_cpus, notify_type_grant, overlay_host_implied_network, pending_structural,
-    percent_to_cores, queue_consumer_grant, queue_producer_grant, reapprove_grant, reasked_scopes,
-    reconcile_host_overlay_authority, refuse_scopes, require_binding, require_grant, scope_granted,
-    spawn_config_for_grant, spawn_grant, validate_approved_grant, validate_described_capabilities,
+    gpu_allowed, grant_covers, grant_has_binding, grant_has_gpu, grant_revision,
+    grant_within_ceiling, granted_buckets, granted_database_bindings, granted_host_env,
+    granted_host_files, granted_jobs_from_manifest, granted_media_hosts, granted_queue_consumers,
+    granted_webhook_responders, granted_webhooks, host_cpu_cores_max, host_cpu_rate_max,
+    host_env_grant, host_file_grant, host_overlay_config_digest, inject_workerd_grant_env,
+    is_platform_envelope, jail_process_overhead, kv_grant, media_host_grant,
+    missing_required_scopes, network_compatible, node_logical_cpus, notify_type_grant,
+    overlay_host_implied_network, pending_structural, percent_to_cores, queue_consumer_grant,
+    queue_producer_grant, reapprove_grant, reasked_scopes, reconcile_host_overlay_authority,
+    refuse_scopes, require_binding, require_grant, scope_granted, spawn_config_for_grant,
+    spawn_grant, validate_approved_grant, validate_described_capabilities,
     validate_described_config_options, validate_described_media, validated_bucket_targets,
     validated_host_file_targets, webhook_grant, webhook_respond_grant,
     windows_session_active_processes, BucketTarget, EventAccess, PendingStructural, PluginGrant,
@@ -185,7 +187,7 @@ pub use discover::{
     occupancy_matches_alias, occupancy_names_alias, occupancy_spec, plugin_matches_occupancy,
     plugin_search_dirs, resolve_plugin_ref, resolve_plugin_slot, settings_table,
     settings_table_for, stamp_occupancy_plugin_key, upgrade_unique_alias_occupancy,
-    DiscoveredPlugin, DiscoveredTheme, LinkStateDir, PluginNaming, StateScope,
+    DiscoveredPlugin, DiscoveredTheme, LinkStateDir, PackageOrigin, PluginNaming, StateScope,
 };
 pub use enrollment::{
     enroll_local_plugins, enroll_one, has_covering_grant, is_bootstrap_only, EnrolledPlugin,

@@ -1,0 +1,16 @@
+api_version = 3
+id = "gpu_example"
+name = "Graphics card example"
+version = "0.1.0"
+runtime = "workerd"
+entrypoints = ["remoteLibrary"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+
+[capabilities.network]
+mode = "deny"
+
+[capabilities.gpu]
+reason = "Runs the model."

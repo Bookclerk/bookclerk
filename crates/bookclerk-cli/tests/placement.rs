@@ -149,6 +149,20 @@ fn deploy_places_an_instance_and_manual_hands_it_back() {
         &[],
     ));
     assert!(cleared["runtime"].get("cache_budget_bytes").is_none());
+    assert_eq!(cleared["runtime"]["gpu"], true, "on unless turned off");
+    let no_gpu = json(&run_bookclerk(
+        files,
+        &["--format", "json", "nodes", "set", "--gpu", "off"],
+        &[],
+    ));
+    assert_eq!(no_gpu["runtime"]["gpu"], false);
+    let text = run_bookclerk(files, &["nodes", "set", "--gpu", "on"], &[]);
+    assert!(
+        String::from_utf8_lossy(&text.stdout).contains("graphics card on"),
+        "{text:?}"
+    );
+    let unknown = run_bookclerk(files, &["nodes", "set", "--gpu", "maybe"], &[]);
+    assert!(!unknown.status.success(), "the switch is on or off");
     let unviewed = json(&run_bookclerk(
         files,
         &["--format", "json", "config", "get", "cache.unviewed_days"],

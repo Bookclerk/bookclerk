@@ -472,6 +472,14 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{cleared}");
         assert!(cleared["runtime"].get("cache_budget_bytes").is_none());
+        // The graphics card switch is on until someone turns it off, and a
+        // body that leaves it out keeps it.
+        assert_eq!(cleared["runtime"]["gpu"], true);
+        let (status, off) = send(&owner, "PUT", &runtime, json!({ "gpu": false })).await;
+        assert_eq!(status, StatusCode::OK, "{off}");
+        assert_eq!(off["runtime"]["gpu"], false);
+        let (_, kept) = send(&owner, "PUT", &runtime, json!({ "label": "study" })).await;
+        assert_eq!(kept["runtime"]["gpu"], false);
         // ...but not another node's, and an unknown node reads the same.
         for node in [theirs.as_str(), "no-such-node"] {
             let (status, refused) = send(

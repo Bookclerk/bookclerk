@@ -158,6 +158,9 @@ pub struct NodeHeartbeat {
     /// from the library's own nodes and from a branch that reports none,
     /// whose budget is then the library's alone.
     pub budget_share: Option<BudgetShare>,
+    /// The graphics cards the host found for plugin jails, by name; `None`
+    /// from a node with none it could give a plugin, and from a branch.
+    pub gpu_model: Option<String>,
 }
 
 /// A node's latest heartbeat with budget, accounting, and availability.
@@ -231,6 +234,16 @@ pub struct NodeStatus {
     /// branch with one is a remote branch of this library.
     #[schema(example = "https://branch.example")]
     pub public_origin: Option<String>,
+    /// The graphics cards the node found for plugin jails, by name; `null`
+    /// when it has none it could give a plugin, and always for a branch
+    /// of another library, which reports no card to the library it joined
+    /// even when it has one.
+    #[schema(example = "NVIDIA GeForce RTX 4060")]
+    pub gpu_model: Option<String>,
+    /// True when the node has such a card and its `gpu` switch is on, so a
+    /// plugin that is allowed a card gets it there.
+    #[schema(example = true)]
+    pub gpu_offered: bool,
 }
 
 impl NodeStatus {
@@ -369,6 +382,7 @@ impl NodeSampler {
             cache: None,
             public_origin: None,
             budget_share: None,
+            gpu_model: None,
         }
     }
 }
@@ -476,6 +490,8 @@ pub async fn record_node_heartbeat(
         cache_budget_bytes: heartbeat.cache.map(|cache| cache.budget_bytes),
         cache_swept_ms: heartbeat.cache.and_then(|cache| cache.swept_ms),
         public_origin: heartbeat.public_origin.clone(),
+        gpu_model: heartbeat.gpu_model.clone(),
+        gpu_offered: runtime.gpu && heartbeat.gpu_model.is_some(),
     };
     upsert_node_status(store, &status).await?;
     Ok(status)
@@ -499,7 +515,7 @@ pub async fn record_node_heartbeat(
 /// (it was removed, or never registered), or the write error.
 pub(crate) async fn upsert_node_status(store: &LibraryStore, status: &NodeStatus) -> Result<()> {
     use super::batch::{exec, int, int_opt, request, text, text_opt};
-    let columns: [(&str, bookclerk_plugin_abi::DbValue); 23] = [
+    let columns: [(&str, bookclerk_plugin_abi::DbValue); 25] = [
         ("node_id", text(&status.node_id)),
         ("incarnation", text(&status.incarnation)),
         ("started_at", text(&status.started_at)),
@@ -529,6 +545,8 @@ pub(crate) async fn upsert_node_status(store: &LibraryStore, status: &NodeStatus
         ("cache_budget_bytes", int_opt(status.cache_budget_bytes)),
         ("cache_swept_ms", int_opt(status.cache_swept_ms)),
         ("public_origin", text_opt(status.public_origin.as_deref())),
+        ("gpu_model", text_opt(status.gpu_model.as_deref())),
+        ("gpu_offered", int(i64::from(status.gpu_offered))),
     ];
     let names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
     let placeholders = vec!["?"; names.len()].join(", ");
@@ -599,6 +617,8 @@ fn status_from_model(row: node_status::Model) -> NodeStatus {
         cache_budget_bytes: row.cache_budget_bytes,
         cache_swept_ms: row.cache_swept_ms,
         public_origin: row.public_origin,
+        gpu_model: row.gpu_model,
+        gpu_offered: row.gpu_offered != 0,
     }
 }
 
@@ -781,6 +801,8 @@ mod tests {
             cache_budget_bytes: None,
             cache_swept_ms: None,
             public_origin: None,
+            gpu_model: None,
+            gpu_offered: false,
         };
         // Measured use (2.5 cores) is above the reservations (1.6).
         assert_eq!(status.cpu_headroom_millicores(), 700);

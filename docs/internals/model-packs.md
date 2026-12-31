@@ -399,7 +399,9 @@ platform plugin, or the optional `transcriber` when it is the verified
 first-party package and names Bookclerk's registry (see
 [Speech model packs](speech-model-packs.md#how-a-node-gets-a-model)). The
 host downloads with its own network, so a `models.json` in any other
-package is ignored and logged.
+package is ignored and logged. A version installed from an archive file is
+such a package too: it takes the key of the plugin it updates
+(`PackageOrigin::LocalArchive`), so the key does not show who made it.
 
 ### The download
 

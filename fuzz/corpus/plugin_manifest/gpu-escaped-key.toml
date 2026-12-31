@@ -1,0 +1,13 @@
+api_version = 3
+id = "listener"
+name = "Escaped key example"
+version = "0.1.0"
+runtime = "native"
+command = "./listener"
+entrypoints = ["remoteLibrary"]
+
+[capabilities.network]
+mode = "deny"
+
+[capabilities."\u0067pu"]
+reason = "Runs the speech model on the card."

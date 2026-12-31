@@ -404,7 +404,11 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   `-` or `_` and not reserved. A `[link_codes]` table names a queue the
   plugin consumes, comes with `patrons:write`, takes at least one kind of
   code, and its words are bounded single lines
-  (`fuzz/oracles/link_codes.rs`). The consent scopes parse back from their names and cover every
+  (`fuzz/oracles/link_codes.rs`). Only a native plugin asks for a graphics
+  card, a manifest whose text never names the table asks for none, the
+  reason shown for approval is one line of 1 to 300 characters, and the
+  canonical form keeps the table and its reason
+  (`fuzz/oracles/plugin_gpu.rs`). The consent scopes parse back from their names and cover every
   event the manifest subscribes to and sends, once per publisher it names,
   with a reason for each required one. That oracle is
   `fuzz/oracles/plugin_scopes.rs`, replayed from

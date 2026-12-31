@@ -1105,6 +1105,17 @@ def is_valid_host_file_path(path: str) -> bool:
     return not inside(_protected_in(kind))
 
 
+# The characters the host trims from the ends of a reason: Unicode's
+# White_Space set, as Rust's `str::trim` uses it. `str.strip()` with no
+# argument also drops U+001C to U+001F, which the host keeps and then refuses
+# as control characters.
+_HOST_WHITESPACE = (
+    "\t\n\x0b\x0c\r \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
+
+
 def _validate_consent_reason(field: str, reason: Any) -> None:
     """Validate a consent ``reason``: one line of 1 to 300 characters.
 
@@ -1116,7 +1127,7 @@ def _validate_consent_reason(field: str, reason: Any) -> None:
         ValueError: When the reason is missing, empty, too long or has a
             control character.
     """
-    text = reason.strip() if isinstance(reason, str) else ""
+    text = reason.strip(_HOST_WHITESPACE) if isinstance(reason, str) else ""
     if (
         not text
         or len(text) > MAX_OWN_USER_AGENT_REASON_CHARS
@@ -1206,6 +1217,37 @@ def _validate_host_grants(m: dict[str, Any]) -> None:
         _is_own_user_agent_host,
         "a hostname or `*.` wildcard (`*` is not allowed)",
     )
+    _validate_gpu(m, caps)
+
+
+def _validate_gpu(m: dict[str, Any], caps: dict[str, Any]) -> None:
+    """Validate ``[capabilities.gpu]`` the way the host does.
+
+    Only a native plugin may ask for a graphics card, and it says why in one
+    line.
+
+    Args:
+        m: Parsed manifest.
+        caps: Its ``[capabilities]`` table.
+
+    Raises:
+        ValueError: When the table is present on a workerd plugin, holds a
+            key other than ``reason``, or its reason is malformed.
+    """
+    gpu = caps.get("gpu")
+    if gpu is None:
+        return
+    field = "plugin.toml: capabilities.gpu"
+    if (m.get("runtime") or "native") != "native":
+        raise ValueError(
+            f'{field} needs runtime = "native"; a workerd plugin cannot use a graphics card'
+        )
+    if not isinstance(gpu, dict):
+        raise ValueError(f"{field} must be a table")
+    unknown = sorted(set(gpu) - {"reason"})
+    if unknown:
+        raise ValueError(f"{field}: unknown field `{unknown[0]}` (expected reason)")
+    _validate_consent_reason(field, gpu.get("reason"))
 
 
 _MEDIA_WORK_KINDS = ("unspecified", "book", "podcast")

@@ -304,14 +304,20 @@
         "properties": { "runtime": { "const": "workerd" } },
         "required": ["runtime"]
       },
-      "then": { "required": ["workerd"], "properties": { "work_fs": false } }
+      "then": {
+        "required": ["workerd"],
+        "properties": { "work_fs": false, "capabilities": { "properties": { "gpu": false } } }
+      }
     },
     {
       "if": {
         "properties": { "runtime": { "const": "data" } },
         "required": ["runtime"]
       },
-      "then": { "required": ["theme"] },
+      "then": {
+        "required": ["theme"],
+        "properties": { "capabilities": { "properties": { "gpu": false } } }
+      },
       "else": { "not": { "required": ["theme"] } }
     },
     {
@@ -526,7 +532,22 @@
       "required": ["network"],
       "properties": {
         "network": { "$ref": "#/$defs/NetworkCapabilities" },
-        "media_hosts": { "$ref": "#/$defs/MediaHosts" }
+        "media_hosts": { "$ref": "#/$defs/MediaHosts" },
+        "gpu": { "$ref": "#/$defs/Gpu" }
+      }
+    },
+    "Gpu": {
+      "type": "object",
+      "description": "Asks for the graphics card of the node the plugin runs on, for its own computing. Only a native plugin may ask. Shown on the consent form; the operator may refuse, and a node may have no card, so the plugin must work without it.",
+      "additionalProperties": false,
+      "required": ["reason"],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "description": "One line for the operator on what the card is used for: 1 to 300 characters without control characters, not counting white space around it.",
+          "minLength": 1,
+          "pattern": "^[\\s\\x85]*[^\\s\\x00-\\x1f\\x7f-\\x9f]([^\\x00-\\x1f\\x7f-\\x9f]{0,298}[^\\s\\x00-\\x1f\\x7f-\\x9f])?[\\s\\x85]*$"
+        }
       }
     },
     "MediaHosts": {

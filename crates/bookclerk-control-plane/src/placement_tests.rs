@@ -91,6 +91,8 @@ pub(super) async fn heartbeat_with(
         cache_budget_bytes: None,
         cache_swept_ms: None,
         public_origin: None,
+        gpu_model: None,
+        gpu_offered: false,
     };
     edit(&mut status);
     super::node_status::upsert_node_status(store, &status)
@@ -716,6 +718,19 @@ async fn deliveries_route_to_the_live_node_with_the_most_room() {
     let vps = &route_ranks(&store, "vps", &ids).await.unwrap()[instance.id.as_str()];
     assert_eq!(vps.rank, 0);
     assert_eq!(vps.nodes, vec!["vps"]);
+}
+
+/// A document written before the switch existed lets plugins have the card.
+#[test]
+fn a_node_document_without_the_graphics_card_switch_has_it_on() {
+    let mut value = serde_json::to_value(NodeRuntimeSettingsV1::new()).expect("json");
+    value
+        .as_object_mut()
+        .expect("an object")
+        .remove("gpu")
+        .expect("the switch is written");
+    let old: NodeRuntimeSettingsV1 = serde_json::from_value(value).expect("an older document");
+    assert!(old.gpu);
 }
 
 #[tokio::test]

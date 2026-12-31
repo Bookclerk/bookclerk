@@ -178,6 +178,7 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
                     cpu_millicores: cpu.max(0),
                     memory_bytes: budget_memory_bytes.map(|v| v.max(0)),
                 }),
+                gpu_model: None,
             };
             boxed(|| record_node_heartbeat(library, &host.node_id, &heartbeat))
                 .await

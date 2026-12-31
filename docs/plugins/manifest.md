@@ -199,6 +199,9 @@ supports_suspend = true
   the plugin's network grant, that serve the covers, pictures and samples
   its replies name. See
   [Covers and samples on other hosts](capabilities.md#covers-and-samples-on-other-hosts).
+- `[capabilities.gpu]` (`reason`) asks for the node's graphics card. Only
+  a `runtime = "native"` plugin may ask. See
+  [A graphics card](capabilities.md#a-graphics-card).
 
 ### `credentials` (storefronts)
 

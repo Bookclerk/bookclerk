@@ -24,7 +24,7 @@ import {
 import { JoinWizard } from "@/components/JoinWizard";
 import { clerkErrorMessage, startClerkSignIn } from "@/lib/clerk";
 import { seedScopes } from "@/lib/consentScopes";
-import { bindingLabel, hostValueReasons } from "@/lib/hostGrants";
+import { bindingText, hostValueReasons } from "@/lib/hostGrants";
 import {
   fetchBranchSharing,
   fetchJoinStatus,
@@ -498,22 +498,24 @@ function ConsentRow({
             {bindings.length === 0 ? (
               <p className="text-xs text-ink/70">No bindings requested.</p>
             ) : (
-              bindings.map((binding) => (
-                <label key={binding} className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={deniedBindings.has(binding)}
-                    onChange={(e) =>
-                      setDeniedBindings((set) => toggle(set, binding, e.target.checked))
-                    }
-                  />
-                  <span className="text-ink/70">Deny</span>
-                  <span className="font-mono text-[12px]">
-                    {bindingLabel(binding, requested.pluginId, requested.metricsBlobs).detail ??
-                      binding}
-                  </span>
-                </label>
-              ))
+              bindings.map((binding) => {
+                const shown = bindingText(binding, requested.pluginId, requested.metricsBlobs);
+                return (
+                  <label key={binding} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={deniedBindings.has(binding)}
+                      onChange={(e) =>
+                        setDeniedBindings((set) => toggle(set, binding, e.target.checked))
+                      }
+                    />
+                    <span className="text-ink/70">Deny</span>
+                    <span className={shown.mono ? "font-mono text-[12px]" : undefined}>
+                      {shown.text}
+                    </span>
+                  </label>
+                );
+              })
             )}
             {hostValueReasons(bindings, requested).map((line) => (
               <p key={line} className="text-xs text-ink/70">

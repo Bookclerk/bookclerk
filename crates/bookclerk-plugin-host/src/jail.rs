@@ -178,7 +178,7 @@ pub(crate) const PLUGIN_STATE_BUDGET_BYTES: u64 =
 ///
 /// The host empties it rather than refuse to start a guest whose `data` is
 /// over its disk budget.
-const DISPOSABLE_CACHE_DIR: &str = ".cache";
+pub(crate) const DISPOSABLE_CACHE_DIR: &str = ".cache";
 
 /// How much of a plugin's state folder the host measures before a spawn. A
 /// tree past it counts as over any budget.
@@ -1194,6 +1194,12 @@ fn build_spec_with_grant(
             None => bookclerk_sandbox::CpuRate::Unspecified,
         }
     };
+    // Only the native guest computes, and only it has no network at all.
+    let gpu = (role == JailRole::Guest)
+        .then(|| crate::gpu::access_for(plugin, grant))
+        .flatten();
+    let mut reads = reads;
+    reads.extend(crate::gpu::jail_reads(gpu.as_ref()));
     Spec {
         label: format!("plugin:{}{label_suffix}", plugin.plugin_key().fs_id()),
         reads,
@@ -1210,6 +1216,7 @@ fn build_spec_with_grant(
         inherit_handles: Vec::new(),
         cgroup_dir,
         unix_socket_dirs,
+        gpu,
         // The plugin that holds the output root watches it; no other one does.
         file_events: role != JailRole::Gateway
             && local_storage_write_root(plugin, local_output_root).is_some(),
@@ -2139,6 +2146,9 @@ entrypoints = ["{entrypoint}"]
             None,
             None,
         );
+        // A plugin that asks for no graphics card gets no device file.
+        assert_eq!(gateway.gpu, None);
+        assert_eq!(guest.gpu, None);
         for exe in [
             &plan.launcher,
             plan.workerd_bin.as_ref().expect("workerd bin"),

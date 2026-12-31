@@ -3011,6 +3011,8 @@ export interface PluginGrant {
   hostFilesReason?: string;
   /** The plugin's `[capabilities.media_hosts]` reason, from `plugin.toml`. */
   mediaHostsReason?: string;
+  /** The plugin's `[capabilities.gpu]` reason, from `plugin.toml`. */
+  gpuReason?: string;
   /** Blob names each `metrics:<BINDING>` dataset sends as metric attributes. */
   metricsBlobs?: Record<string, string[]>;
   /**
@@ -3718,6 +3720,11 @@ export interface NodeRuntimeView {
   memory_budget_percent: number;
   /** False drains the node: nothing new is placed there. */
   schedulable: boolean;
+  /**
+   * False keeps the node's graphics card out of every plugin's jail.
+   * Absent from an older host means on.
+   */
+  gpu?: boolean;
 }
 
 /** A node's latest heartbeat (every 15 s while its daemon runs). */
@@ -3747,6 +3754,10 @@ export interface NodeStatusView {
    * reported it; null for a local branch and for a shared node.
    */
   public_origin?: string | null;
+  /** Names of the graphics cards the node found for plugins; null with none. */
+  gpu_model?: string | null;
+  /** True when the node has such a card and its switch is on. */
+  gpu_offered?: boolean;
 }
 
 /** How a node relates to the library. */
@@ -4074,6 +4085,8 @@ export interface RemoteGrantView {
   hostFilesReason?: string | null;
   /** The plugin's `[capabilities.media_hosts]` reason. */
   mediaHostsReason?: string | null;
+  /** The plugin's `[capabilities.gpu]` reason. */
+  gpuReason?: string | null;
   /** Blob names each `metrics:<BINDING>` dataset sends as metric attributes. */
   metricsBlobs?: Record<string, string[]> | null;
   /** Host bindings (`config`, `secrets`, `kv`, …). */

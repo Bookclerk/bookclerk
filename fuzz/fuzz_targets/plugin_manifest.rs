@@ -11,7 +11,9 @@
 //! its default names a host and a nonzero port; only an observability
 //! store takes `data_points`, and a store never takes `tail`; a `[source_ids]`
 //! label has a label's form and is not reserved; link codes go to the plugin's
-//! own queue with bounded one-line words (`fuzz/oracles/link_codes.rs`); and
+//! own queue with bounded one-line words (`fuzz/oracles/link_codes.rs`); only
+//! a native plugin asks for a graphics card, with a one-line reason that the
+//! canonical form keeps (`fuzz/oracles/plugin_gpu.rs`); and
 //! the consent scopes cover everything the manifest subscribes to and sends
 //! (`fuzz/oracles/plugin_scopes.rs`).
 
@@ -26,6 +28,8 @@ use libfuzzer_sys::fuzz_target;
 
 #[path = "../oracles/link_codes.rs"]
 mod link_codes;
+#[path = "../oracles/plugin_gpu.rs"]
+mod plugin_gpu;
 #[path = "../oracles/plugin_scopes.rs"]
 mod plugin_scopes;
 
@@ -48,6 +52,7 @@ fuzz_target!(|data: &[u8]| {
     let _ = manifest.primary_family();
     plugin_scopes::check(&manifest);
     link_codes::check(&manifest);
+    plugin_gpu::check(text, &manifest);
     if let Some(table) = &manifest.observability {
         assert!(
             !table.sends(ObservabilitySignalKind::DataPoints) || table.store,

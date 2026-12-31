@@ -55,6 +55,11 @@ pub struct Model {
     /// normalized); empty for a branch that reports none and for a shared
     /// node.
     pub public_origin: Option<String>,
+    /// Names of the graphics cards the node found for plugin jails; empty
+    /// when it has none.
+    pub gpu_model: Option<String>,
+    /// 1 when the node has a card and its `gpu` switch is on.
+    pub gpu_offered: i64,
 }
 
 /// Declared SeaORM relations (none).

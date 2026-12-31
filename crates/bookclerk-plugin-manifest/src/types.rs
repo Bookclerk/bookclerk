@@ -1740,6 +1740,11 @@ pub struct CapabilitiesManifest {
     /// name (`[capabilities.media_hosts]`), once the operator approves them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_hosts: Option<MediaHostsCapability>,
+    /// A graphics card for the plugin's own computing
+    /// (`[capabilities.gpu]`), where the node has one and the grant allows
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<GpuCapability>,
 }
 
 /// Most hosts one [`MediaHostsCapability`] may list.
@@ -1838,6 +1843,23 @@ pub struct HostFilesCapability {
     /// One sentence for the operator on what the plugin reads them for.
     /// Non-empty, at most [`MAX_OWN_USER_AGENT_REASON_CHARS`] characters, no
     /// control characters.
+    pub reason: String,
+}
+
+/// `[capabilities.gpu]`: the plugin may compute on the node's graphics
+/// card.
+///
+/// Only a `runtime = "native"` plugin may ask. The capability is always
+/// optional: a node may have no card, its operator may have turned graphics
+/// cards off, or the grant may be refused, and the plugin must then work on
+/// the processor. The plugin never names a device; the host finds the
+/// card's device files itself and adds them to the jail.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GpuCapability {
+    /// One sentence for the operator on what the plugin computes on the
+    /// card. Non-empty, at most [`MAX_OWN_USER_AGENT_REASON_CHARS`]
+    /// characters, no control characters.
     pub reason: String,
 }
 
@@ -3308,6 +3330,7 @@ impl PluginManifest {
         if *network != NetworkCapabilities::default()
             || self.capabilities.host_env.is_some()
             || self.capabilities.host_files.is_some()
+            || self.capabilities.gpu.is_some()
         {
             return Err(Error::message(
                 "plugin.toml: `[capabilities]` may only say network.mode = \"deny\" when runtime = \"data\"",
@@ -4454,6 +4477,9 @@ impl PluginManifest {
         if let Some(media) = &self.capabilities.media_hosts {
             validate_media_hosts(media)?;
         }
+        if let Some(gpu) = &self.capabilities.gpu {
+            validate_gpu(self.runtime, gpu)?;
+        }
         if self.entrypoints.is_empty()
             && !self.consumes_events()
             && !self.consumes_queues()
@@ -5003,6 +5029,23 @@ fn validate_host_files(files: &HostFilesCapability) -> Result<()> {
     validate_consent_reason(FIELD, &files.reason)
 }
 
+/// Checks `[capabilities.gpu]`.
+///
+/// # Errors
+///
+/// Returns an error when the plugin is not a native one, whose isolate has
+/// no way to reach a graphics card, or the reason is invalid.
+fn validate_gpu(runtime: PluginRuntimeKind, gpu: &GpuCapability) -> Result<()> {
+    const FIELD: &str = "plugin.toml: capabilities.gpu";
+    match runtime {
+        PluginRuntimeKind::Native => validate_consent_reason(FIELD, &gpu.reason),
+        // A package of files alone is refused before this, by the theme rules.
+        PluginRuntimeKind::Workerd | PluginRuntimeKind::Data => Err(Error::message(format!(
+            "{FIELD} needs runtime = \"native\"; a workerd plugin cannot use a graphics card"
+        ))),
+    }
+}
+
 /// Checks `[capabilities.media_hosts]`.
 ///
 /// # Errors
@@ -5320,6 +5363,50 @@ mode = "deny"
 {tables}
 "#
         )
+    }
+
+    #[test]
+    fn a_native_plugin_may_ask_for_a_graphics_card() {
+        let asked = PluginManifest::parse(&with_host_tables(
+            "[capabilities.gpu]\nreason = \"Runs the speech model.\"",
+        ))
+        .unwrap();
+        assert_eq!(
+            asked.capabilities.gpu.map(|gpu| gpu.reason),
+            Some("Runs the speech model.".to_string())
+        );
+        let plain = PluginManifest::parse(&with_host_tables("")).unwrap();
+        assert!(plain.capabilities.gpu.is_none());
+
+        let isolate = with_host_tables("[capabilities.gpu]\nreason = \"r\"")
+            .replace(
+                "runtime = \"native\"\ncommand = \"./echo\"",
+                "runtime = \"workerd\"",
+            )
+            .replace(
+                "[capabilities.network]",
+                "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\
+                 [capabilities.network]",
+            );
+        let err = PluginManifest::parse(&isolate).unwrap_err().to_string();
+        assert!(err.contains("needs runtime = \"native\""), "{err}");
+
+        for (table, want) in [
+            (
+                "[capabilities.gpu]\nreason = \" \"",
+                "reason must be one line",
+            ),
+            ("[capabilities.gpu]", "missing field `reason`"),
+            (
+                "[capabilities.gpu]\nreason = \"r\"\ndevice = \"/dev/sda\"",
+                "unknown field `device`",
+            ),
+        ] {
+            let err = PluginManifest::parse(&with_host_tables(table))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(want), "{table}: {err}");
+        }
     }
 
     #[test]

@@ -22,6 +22,16 @@ use serde_json::json;
 
 use crate::format_out::{emit, OutputFormat};
 
+/// `bookclerk nodes set --gpu`: whether plugins on a node may be given its
+/// graphics card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum GpuSwitch {
+    /// Offer the card to a plugin that asks for one and is allowed it.
+    On,
+    /// Keep the card out of every plugin's jail.
+    Off,
+}
+
 #[derive(Debug, Subcommand)]
 /// `bookclerk nodes` verbs.
 pub enum NodesCommand {
@@ -54,6 +64,10 @@ pub enum NodesCommand {
         /// Drop this node's cache budget override and follow the library's.
         #[arg(long)]
         library_cache_budget: bool,
+        /// Whether plugins on this node may be given its graphics card:
+        /// `off` keeps the card out of every plugin's jail.
+        #[arg(long, value_enum, value_name = "SWITCH")]
+        gpu: Option<GpuSwitch>,
     },
     /// Add or remove placement labels on a node (`nas`, `zone=eu`).
     Label {
@@ -332,6 +346,7 @@ pub async fn run(
             label,
             cache_budget,
             library_cache_budget,
+            gpu,
         } => {
             let node_id = node.unwrap_or_else(|| this_node.clone());
             load_node(store, &node_id).await?;
@@ -361,6 +376,9 @@ pub async fn run(
                     if library_cache_budget {
                         runtime.cache_budget_bytes = None;
                     }
+                    if let Some(switch) = gpu {
+                        runtime.gpu = switch == GpuSwitch::On;
+                    }
                 },
             )
             .await?;
@@ -375,9 +393,10 @@ pub async fn run(
                     |bytes| format!("{bytes} bytes"),
                 );
                 println!(
-                    "node {node_id}: cpu budget {}%, memory budget {}%, cache budget {cache}, {} (revision {}); applies at its next heartbeat",
+                    "node {node_id}: cpu budget {}%, memory budget {}%, cache budget {cache}, graphics card {}, {} (revision {}); applies at its next heartbeat",
                     document.body.cpu_budget_percent,
                     document.body.memory_budget_percent,
+                    if document.body.gpu { "on" } else { "off" },
                     if document.body.schedulable {
                         "schedulable"
                     } else {
@@ -653,7 +672,26 @@ fn heartbeat_lines(status: Option<&NodeStatus>, now_ms: i64) -> Vec<String> {
     };
     let mut lines = vec![status_line(status)];
     lines.extend(cache_line(status, now_ms));
+    lines.extend(gpu_line(status));
     lines
+}
+
+/// The graphics card line of a node, or `None` for a node that found no
+/// card it could give a plugin.
+///
+/// # Arguments
+///
+/// * `status` - The node's latest heartbeat.
+fn gpu_line(status: &NodeStatus) -> Option<String> {
+    let model = status.gpu_model.as_deref()?;
+    Some(format!(
+        "graphics card {model}, {}",
+        if status.gpu_offered {
+            "offered to plugins"
+        } else {
+            "kept from plugins"
+        }
+    ))
 }
 
 /// The image caches' line of a node: what they hold of their budget and
@@ -691,8 +729,8 @@ mod tests {
     use bookclerk_library::{LibraryStore, UserRole};
 
     use super::{
-        cache_line, heartbeat_lines, invite_origin, invite_spki_pin, parse_ttl, relationship_text,
-        resolve_user, NodeKind,
+        cache_line, gpu_line, heartbeat_lines, invite_origin, invite_spki_pin, parse_ttl,
+        relationship_text, resolve_user, NodeKind,
     };
 
     #[test]
@@ -720,6 +758,8 @@ mod tests {
             cache_budget_bytes: None,
             cache_swept_ms: None,
             public_origin: None,
+            gpu_model: None,
+            gpu_offered: false,
         };
         assert_eq!(cache_line(&status, 0), None, "a branch keeps no cache");
         status.cache_bytes = Some(300 << 20);
@@ -742,6 +782,21 @@ mod tests {
         status.cache_bytes = None;
         assert_eq!(heartbeat_lines(Some(&status), 0).len(), 1);
         assert_eq!(heartbeat_lines(None, 0), ["no daemon heartbeat yet"]);
+
+        // A node that found a graphics card says whether plugins get it.
+        assert_eq!(gpu_line(&status), None);
+        status.gpu_model = Some("NVIDIA GeForce RTX 4060".into());
+        assert_eq!(
+            gpu_line(&status).as_deref(),
+            Some("graphics card NVIDIA GeForce RTX 4060, kept from plugins")
+        );
+        status.gpu_offered = true;
+        assert_eq!(
+            heartbeat_lines(Some(&status), 0).last().map(String::as_str),
+            Some("graphics card NVIDIA GeForce RTX 4060, offered to plugins")
+        );
+        status.gpu_model = None;
+        status.gpu_offered = false;
 
         // A branch is local until its heartbeat reports an address.
         assert_eq!(

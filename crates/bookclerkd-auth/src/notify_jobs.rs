@@ -1190,6 +1190,7 @@ mod tests {
                 cache: None,
                 public_origin: None,
                 budget_share: None,
+                gpu_model: None,
             },
         )
         .await

@@ -315,6 +315,8 @@ export type Manifest = {
     host_files?: { paths: string[]; reason: string };
     /** Hosts beyond the network grant that serve the covers, pictures and samples the plugin's replies name. */
     media_hosts?: { hosts: string[]; reason: string };
+    /** Asks for the node's graphics card; only a native plugin may. */
+    gpu?: { reason: string };
   };
   /** Optional CLI schema block (`[[cli.commands]]`) mirrored into describe metadata. */
   cli?: unknown;
@@ -2873,6 +2875,28 @@ function validateOwnUserAgent(m: Manifest): void {
 }
 
 /**
+ * The characters the host trims from the ends of a reason: Unicode's
+ * White_Space set, as Rust's `str::trim` uses it. `String.prototype.trim`
+ * keeps U+0085, which the host drops.
+ */
+const HOST_SPACE = /[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+
+/**
+ * Trims `text` as the host does, one character at a time from each end, so
+ * a long run of spaces inside the text costs nothing.
+ *
+ * @param text - The text to trim.
+ * @returns The text without the white space at its ends.
+ */
+function hostTrim(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && HOST_SPACE.test(text.charAt(start))) start += 1;
+  while (end > start && HOST_SPACE.test(text.charAt(end - 1))) end -= 1;
+  return text.slice(start, end);
+}
+
+/**
  * Validates a consent `reason` the way the host does: one line of 1 to
  * {@link MAX_OWN_USER_AGENT_REASON_CHARS} characters.
  *
@@ -2881,7 +2905,7 @@ function validateOwnUserAgent(m: Manifest): void {
  * @throws {Error} When the reason is missing, empty, too long or has a control character.
  */
 function validateConsentReason(field: string, raw: unknown): void {
-  const reason = typeof raw === "string" ? raw.trim() : "";
+  const reason = typeof raw === "string" ? hostTrim(raw) : "";
   // eslint-disable-next-line no-control-regex
   const hasControl = /[\u0000-\u001f\u007f-\u009f]/.test(reason);
   if (!reason || [...reason].length > MAX_OWN_USER_AGENT_REASON_CHARS || hasControl) {
@@ -3198,6 +3222,35 @@ function validateHostGrants(m: Manifest): void {
     isOwnUserAgentHost,
     "a hostname or `*.` wildcard (`*` is not allowed)",
   );
+  validateGpu(m);
+}
+
+/**
+ * Validates `[capabilities.gpu]` the way the host does: only a native
+ * plugin may ask for a graphics card, and it says why in one line.
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} When the table is present on a workerd plugin, holds a
+ *   key other than `reason`, or its reason is malformed.
+ */
+function validateGpu(m: Manifest): void {
+  const gpu = m.capabilities?.gpu as Record<string, unknown> | undefined;
+  if (gpu === undefined) return;
+  const field = "plugin.toml: capabilities.gpu";
+  if ((m.runtime ?? "native") !== "native") {
+    throw new Error(
+      `${field} needs runtime = "native"; a workerd plugin cannot use a graphics card`,
+    );
+  }
+  if (typeof gpu !== "object" || gpu === null || Array.isArray(gpu)) {
+    throw new Error(`${field} must be a table`);
+  }
+  for (const key of Object.keys(gpu).sort()) {
+    if (key !== "reason") {
+      throw new Error(`${field}: unknown field \`${key}\` (expected reason)`);
+    }
+  }
+  validateConsentReason(field, gpu.reason);
 }
 
 /**

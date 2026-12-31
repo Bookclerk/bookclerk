@@ -3186,6 +3186,18 @@ pub struct PutNodeRuntime {
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<u64>, nullable, example = 536_870_912_u64)]
     cache_budget_bytes: Option<Option<u64>>,
+    /// False keeps the node's graphics card out of every plugin's jail.
+    /// A change made on the node itself holds for plugins started after
+    /// its next heartbeat. A change written through another node waits
+    /// for the node's cached copy of the document (kept up to 60 seconds)
+    /// to expire, then holds from the following heartbeat; a plugin
+    /// started in between can still get the card. A plugin that is
+    /// already running keeps the card until it restarts. The switch
+    /// does not reach a branch of another library: set it on the
+    /// branch's own install.
+    #[serde(default)]
+    #[schema(example = true)]
+    gpu: Option<bool>,
 }
 
 /// Deserializes a field that was present, so `Option<Option<T>>` tells an
@@ -3254,6 +3266,9 @@ pub async fn put_node_runtime(
             }
             if let Some(budget) = body.cache_budget_bytes {
                 runtime.cache_budget_bytes = budget;
+            }
+            if let Some(gpu) = body.gpu {
+                runtime.gpu = gpu;
             }
         })
         .await

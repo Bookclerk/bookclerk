@@ -480,6 +480,50 @@ reason = "Open Library serves its covers from this host."
 - The check covers the address the plugin names. The media downloader may
   still follow that host's own redirects to another public host.
 
+### A graphics card
+
+A native plugin that runs a model can ask to compute on the graphics card
+of the node it runs on.
+
+```toml
+[capabilities.gpu]
+reason = "Transcribes a book many times faster than the processor."
+```
+
+- `reason` is one line of at most 300 characters, shown on the consent
+  form. The consent token is `gpu`, shown as "Compute on this computer's
+  graphics card, which opens its driver to the plugin".
+- Only a `runtime = "native"` plugin may ask; a `workerd` plugin with the
+  table fails `plugin check`.
+- The grant is optional by nature. A plugin gets no card on a node that has
+  none and on a node whose operator [turned cards off](../server/plugins.md#graphics-cards).
+  A plugin other than a verified first-party model plugin also gets none
+  until the operator approves the token; a verified first-party model
+  plugin needs no approval, and the node's switch holds for it all the
+  same. A version installed from an archive file is not that package,
+  whatever plugin it updates, and waits for approval. The plugin must work on the processor
+  in each of those cases, and it finds out by trying: nothing in its
+  environment promises a card.
+- The plugin names no device. The host finds the card and opens only its
+  driver's device files to the jail. Today that is NVIDIA's driver on
+  Linux; other nodes give no card.
+- With a card the guest's environment carries `XDG_CACHE_HOME` and
+  `CUDA_CACHE_PATH` (`.cache` in its own data folder, for compiled
+  shaders and kernels, which the host empties when the plugin is over its
+  disk grant), `VK_LOADER_LAYERS_DISABLE=~implicit~` and, when
+  the driver's Vulkan file is installed, `VK_DRIVER_FILES` naming it; the
+  jail may read that one file wherever the driver put it. A
+  plugin that uses Vulkan must still accept only a hardware adapter.
+- CUDA needs one socket that only a guest with no socket folder of its own
+  is given. A plugin that also has such a folder gets the devices without
+  that socket, and can use Vulkan.
+
+> [!WARNING]
+> A plugin with this grant can call into the graphics driver, which is far
+> more kernel code than a jailed plugin reaches otherwise. Approve it only
+> for a plugin you would trust with that. What the jail opens is in
+> [The guest jail](../internals/guest-jail.md#a-graphics-card-on-linux).
+
 ### Buckets
 
 A [`[[buckets]]`](abi.md#buckets) row asks for object storage without
@@ -816,7 +860,9 @@ verified Bookclerk platform artifacts**. The manifest id being `sqlite` or
 The host saves a covering grant on first spawn when their manifest stays
 within the installer envelope:
 
-- only the `config` and `work_fs` bindings;
+- only the `config` and `work_fs` bindings, and
+  [the graphics card](#a-graphics-card), which Bookclerk's own model
+  plugins get without a question;
 - no network, except for `media_download`, which may ask for
   [any public website](#network-rules) and nothing more: no TCP target,
   no address range and no `User-Agent` of its own.

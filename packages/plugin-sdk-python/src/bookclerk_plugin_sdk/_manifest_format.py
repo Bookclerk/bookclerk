@@ -835,6 +835,7 @@ def _capabilities(m: Table) -> Table:
     host_env = _table_at(_table_at(m, "capabilities") or {}, "host_env")
     host_files = _table_at(_table_at(m, "capabilities") or {}, "host_files")
     media_hosts = _table_at(_table_at(m, "capabilities") or {}, "media_hosts")
+    gpu = _table_at(_table_at(m, "capabilities") or {}, "gpu")
 
     def tcp(t: Table) -> Table:
         """Project one ``[[capabilities.network.tcp]]`` row; ``ports`` keeps its integers."""
@@ -885,6 +886,7 @@ def _capabilities(m: Table) -> Table:
                         "reason": _str(media_hosts, "reason"),
                     },
                 ),
+                ("gpu", _SKIP if gpu is None else {"reason": _str(gpu, "reason")}),
             ]
         ),
     }

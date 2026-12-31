@@ -2175,6 +2175,7 @@ Options:
 - `--label <LABEL>`: Operator label for the node
 - `--cache-budget <BYTES>`: Disk space, in bytes, this node's image caches may use, overriding the library's `cache.budget_bytes` (16 MiB to 1 TiB)
 - `--library-cache-budget`: Drop this node's cache budget override and follow the library's
+- `--gpu <SWITCH>`: Whether plugins on this node may be given its graphics card: `off` keeps the card out of every plugin's jail (one of `on`, `off`)
 
 ### `bookclerk nodes label`
 

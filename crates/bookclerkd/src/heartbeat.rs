@@ -83,7 +83,8 @@ async fn beat(
     housekeeping: bool,
 ) -> (NodeSampler, anyhow::Result<NodeStatus>) {
     let (sampler, mut heartbeat) = match bookclerk_config::task::spawn_blocking(move || {
-        let heartbeat = sampler.sample();
+        let mut heartbeat = sampler.sample();
+        heartbeat.gpu_model = bookclerk_plugin_host::gpu::find().map(|gpu| gpu.model_names());
         (sampler, heartbeat)
     })
     .await
@@ -111,6 +112,7 @@ async fn beat(
             state.covers.limits()
         }
     };
+    apply_gpu_switch(&library, &node_id).await;
     let due = state.covers.maintain(limits).await;
     heartbeat.cache = Some(state.covers.usage());
     // The caches are kept within their limits above whether or not this
@@ -225,6 +227,42 @@ pub(crate) async fn cache_limits(
     Ok(crate::covers::Limits::from_settings(&settings, &node))
 }
 
+/// Tells the plugin host whether this node's operator lets plugins have the
+/// graphics card (`gpu` in the node's runtime document), so a change holds
+/// for guests started after this beat.
+///
+/// The document is read through the node's cache, so a change written
+/// through another node is seen only once the cached copy (kept up to 60
+/// seconds) has expired; a guest started before then can still get the card.
+///
+/// A node that never wrote the document has the default, on. When the
+/// document cannot be read the last known answer stays.
+async fn apply_gpu_switch(library: &LibraryStore, node_id: &str) {
+    let loaded = load_node_runtime_cached(library, node_id).await;
+    if let Some(allowed) = gpu_switch(loaded.map(|doc| doc.body)) {
+        bookclerk_plugin_host::gpu::set_node_allows(allowed);
+    }
+}
+
+/// Reads the graphics card switch out of a look at the node's runtime
+/// document.
+///
+/// # Returns
+///
+/// The switch, the default (on) for a node that never wrote the document,
+/// or `None` when the document could not be read and the last known answer
+/// should stay.
+fn gpu_switch(loaded: Result<NodeRuntimeSettingsV1, LibraryError>) -> Option<bool> {
+    match loaded {
+        Ok(node) => Some(node.gpu),
+        Err(LibraryError::NotFound(_)) => Some(NodeRuntimeSettingsV1::new().gpu),
+        Err(err) => {
+            warn!(error = %err, "node runtime settings unavailable; keeping the GPU switch as it was");
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use bookclerk_control_plane::{
@@ -261,6 +299,22 @@ mod tests {
         record_removable_heartbeat(&store, &node_id, &heartbeat)
             .await
             .expect("a registered node's beat is kept");
+        // The beat hands the node's graphics card switch to the plugin
+        // host: on by default, also for a node with no document yet.
+        apply_gpu_switch(&store, &node_id).await;
+        assert!(bookclerk_plugin_host::gpu::node_allows());
+        apply_gpu_switch(&store, "a-node-with-no-document").await;
+        assert!(bookclerk_plugin_host::gpu::node_allows());
+        let mut off = NodeRuntimeSettingsV1::new();
+        off.gpu = false;
+        assert_eq!(gpu_switch(Ok(off)), Some(false));
+        assert_eq!(
+            gpu_switch(Err(LibraryError::Other(anyhow::anyhow!(
+                "the database is away"
+            )))),
+            None,
+            "an unreadable document changes nothing"
+        );
         bookclerk_library::entities::nodes::Entity::delete_many()
             .filter(bookclerk_library::entities::nodes::Column::NodeId.eq(node_id.clone()))
             .exec(store.db())

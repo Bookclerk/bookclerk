@@ -956,6 +956,39 @@ function bindingMessage(manifest) {
   }
   console.log("ok own_user_agent validation");
 }
+// [capabilities.gpu]: a native plugin only, a one-line reason, no other key.
+{
+  const card = (runtime, table) => ({
+    ...bindingBase,
+    runtime,
+    workerd: { compatibility_date: "2026-08-01", main_module: "index.js" },
+    capabilities: { network: { mode: "deny" }, gpu: table },
+  });
+  const cases = [
+    [card("native", { reason: "Runs the model on the card." }), ""],
+    [card("workerd", { reason: "r" }), 'needs runtime = "native"'],
+    [card("native", "yes"), "must be a table"],
+    [card("native", {}), "one line"],
+    [card("native", { reason: " " }), "one line"],
+    [card("native", { reason: "a\nb" }), "one line"],
+    [card("native", { reason: "x".repeat(301) }), "one line"],
+    // A long run of spaces inside a reason is read once, not once a space.
+    [card("native", { reason: `a${" ".repeat(200_000)}b` }), "one line"],
+    // The host trims U+0085 with the rest of Unicode's white space, and
+    // keeps U+001C, which it then refuses as a control character.
+    [card("native", { reason: "\u0085r\u3000" }), ""],
+    [card("native", { reason: "\u001cr" }), "one line"],
+    [card("native", { reason: "r", devices: ["/dev/sda"] }), "unknown field `devices`"],
+  ];
+  for (const [manifest, needle] of cases) {
+    const message = bindingMessage(manifest);
+    if (needle ? !message.includes(needle) : message !== "") {
+      console.error("FAIL capabilities.gpu", JSON.stringify(manifest), message);
+      process.exit(1);
+    }
+  }
+  console.log("ok capabilities.gpu validation");
+}
 // [acquire]: the host refuses fields it does not know, so the tools do too.
 {
   const storefront = (acquire) => ({

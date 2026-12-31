@@ -85,6 +85,7 @@ fn base_spec(label: &str, reads: Vec<PathBuf>, writes: Vec<PathBuf>) -> Spec {
         cgroup_dir: None,
         unix_socket_dirs: None,
         file_events: false,
+        gpu: None,
     }
 }
 

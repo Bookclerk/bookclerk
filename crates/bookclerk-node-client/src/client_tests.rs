@@ -103,6 +103,7 @@ impl HeartbeatSource for FixedSampler {
             cache: None,
             public_origin: None,
             budget_share: None,
+            gpu_model: None,
         }
     }
 }

@@ -840,6 +840,25 @@
       "error": "plugin.toml: capabilities.media_hosts.reason must be one line of 1 to 300 characters"
     },
     {
+      "name": "graphics card on a native plugin",
+      "top": "runtime = \"native\"\ncommand = \"bin/x\"\nentrypoints = [\"cli\"]\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[capabilities.gpu]\nreason = \"Runs its model on the card.\"\n",
+      "error": null
+    },
+    {
+      "name": "graphics card blank reason",
+      "top": "runtime = \"native\"\ncommand = \"bin/x\"\nentrypoints = [\"cli\"]\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[capabilities.gpu]\nreason = \" \"\n",
+      "error": "plugin.toml: capabilities.gpu.reason must be one line of 1 to 300 characters"
+    },
+    {
+      "name": "graphics card on a workerd plugin",
+      "tables": "[capabilities.gpu]\nreason = \"Runs its model on the card.\"\n",
+      "error": "plugin.toml: capabilities.gpu needs runtime = \"native\"; a workerd plugin cannot use a graphics card"
+    },
+    {
       "name": "metadata files plugin with dialects",
       "top": "runtime = \"workerd\"\nentrypoints = [\"metadataFiles\"]\n",
       "tables": "[[metadata_files.dialects]]\nid = \"abs_metadata_json\"\nname = \"Audiobookshelf metadata.json\"\nfile_names = [\"metadata.json\"]\nfields = [\"title\", \"credits\"]\ncredit_roles = [\"author\", \"narrator\"]\nwrites = true\n\n[[metadata_files.dialects]]\nid = \"opf\"\nname = \"OPF\"\nfields = [\"title\", \"publishedAt\"]\nsuffixes = [\".opf\"]\n",
@@ -2471,6 +2490,13 @@
       "top": "runtime = \"data\"\n",
       "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
       "tables": "[theme]\nfile = \"theme.json\"\n[capabilities.host_files]\npaths = [\"~/.x\"]\nreason = \"r\"\n",
+      "error": "plugin.toml: `[capabilities]` may only say network.mode = \"deny\" when runtime = \"data\""
+    },
+    {
+      "name": "theme with a graphics card",
+      "top": "runtime = \"data\"\n",
+      "base_tables": "[capabilities.network]\nmode = \"deny\"\n",
+      "tables": "[theme]\nfile = \"theme.json\"\n[capabilities.gpu]\nreason = \"r\"\n",
       "error": "plugin.toml: `[capabilities]` may only say network.mode = \"deny\" when runtime = \"data\""
     }
   ]

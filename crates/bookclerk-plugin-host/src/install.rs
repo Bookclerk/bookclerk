@@ -704,6 +704,17 @@ pub fn open_installed_plugin(root: &Path, version: &PluginVersion) -> Result<Dis
         &artifact.archive_sha256,
         grant,
     )
+    .map(|plugin| plugin.with_origin(version_origin(version)))
+}
+
+/// Where `version`'s package came from: a release with no coordinate was
+/// installed from an archive file ([`install_plugin_key`]).
+fn version_origin(version: &PluginVersion) -> crate::PackageOrigin {
+    if version.coordinate.is_empty() {
+        crate::PackageOrigin::LocalArchive
+    } else {
+        crate::PackageOrigin::Registry
+    }
 }
 
 /// Whether `version` has a guest to run, and so capabilities to approve and
@@ -1121,4 +1132,41 @@ pub async fn install_version(
         active,
         instance,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A version row resolved from `coordinate`.
+    fn version(coordinate: &str) -> PluginVersion {
+        PluginVersion {
+            plugin_key: "cargo:example".into(),
+            version: "1.0.0".into(),
+            manifest_id: "example".into(),
+            manifest_toml: String::new(),
+            settings: bookclerk_plugin_abi::SettingsSchema::default(),
+            artifacts: Vec::new(),
+            publisher_verified: false,
+            grant_json: String::new(),
+            coordinate: coordinate.into(),
+            installed_at: String::new(),
+            installed_by: String::new(),
+        }
+    }
+
+    #[test]
+    fn only_a_version_with_a_coordinate_came_from_a_registry() {
+        assert_eq!(
+            version_origin(&version("cargo:example@1.0.0")),
+            crate::PackageOrigin::Registry
+        );
+        assert_eq!(
+            version_origin(&version("")),
+            crate::PackageOrigin::LocalArchive
+        );
+        assert!(crate::PackageOrigin::Registry.earns_its_key());
+        assert!(crate::PackageOrigin::HostTree.earns_its_key());
+        assert!(!crate::PackageOrigin::LocalArchive.earns_its_key());
+    }
 }

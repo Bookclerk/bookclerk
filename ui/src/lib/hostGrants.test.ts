@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bindingLabel, hostEnvVariable, hostValueReasons } from "./hostGrants";
+import { bindingLabel, bindingText, hostEnvVariable, hostValueReasons } from "./hostGrants";
 
 describe("host value grants", () => {
   it("names the prefixed variable the host reads", () => {
@@ -74,5 +74,29 @@ describe("host value grants", () => {
       "Files: no reason given",
       "Covers and samples: Its covers.",
     ]);
+  });
+
+  it("gives a compact list the detail, the wording or the token", () => {
+    expect(bindingText("host_file:~/.aws", "s3")).toEqual({ text: "~/.aws", mono: true });
+    expect(bindingText("secrets", "s3")).toEqual({ text: "secrets", mono: true });
+    expect(bindingText("gpu", "transcriber")).toEqual({
+      text: "Compute on this computer's graphics card, which opens its driver to the plugin",
+      mono: false,
+    });
+    expect(bindingText("metrics:DOWNLOADS", "libro", { DOWNLOADS: ["store"] })).toEqual({
+      text: "DOWNLOADS",
+      mono: true,
+    });
+  });
+
+  it("names the graphics card and its reason", () => {
+    expect(bindingLabel("gpu", "transcriber")).toEqual({
+      label: "Compute on this computer's graphics card, which opens its driver to the plugin",
+    });
+    expect(hostValueReasons(["gpu"], { gpuReason: " Faster transcripts. " })).toEqual([
+      "Graphics card: Faster transcripts.",
+    ]);
+    expect(hostValueReasons(["gpu"], {})).toEqual(["Graphics card: no reason given"]);
+    expect(hostValueReasons(["gpus"], { gpuReason: "x" })).toEqual([]);
   });
 });

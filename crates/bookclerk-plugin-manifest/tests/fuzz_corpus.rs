@@ -167,6 +167,65 @@ fn fuzz_corpus_plugin_manifest_asks_for_every_scope() {
     assert!(scopes > 0, "no plugin_manifest seed asks for a scope");
 }
 
+/// The graphics card oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/plugin_gpu.rs"]
+mod plugin_gpu_oracle;
+
+#[test]
+// Test code: an unreadable corpus file is a failed test.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_plugin_manifest_keeps_the_graphics_card_rules() {
+    let mut asking = 0;
+    for path in corpus_files("plugin_manifest") {
+        let text = std::fs::read_to_string(&path).expect("read");
+        if let Ok(manifest) = parse(&text) {
+            asking += usize::from(plugin_gpu_oracle::check(&text, &manifest));
+        }
+    }
+    assert!(
+        asking > 0,
+        "no plugin_manifest seed asks for a graphics card"
+    );
+}
+
+/// The graphics card seeds are accepted or refused for the reason they are
+/// named after.
+#[test]
+// Test code: an unreadable corpus file is a failed test.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_plugin_manifest_judges_each_graphics_card_seed() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/plugin_manifest");
+    for (name, verdict) in [
+        ("native", Ok(())),
+        // `"\u0067pu"` is the key `gpu`: the text never says the word.
+        ("escaped-key", Ok(())),
+        ("workerd", Err("needs runtime = \"native\"")),
+        (
+            "blank-reason",
+            Err("capabilities.gpu.reason must be one line"),
+        ),
+        ("two-lines", Err("capabilities.gpu.reason must be one line")),
+        (
+            "long-reason",
+            Err("capabilities.gpu.reason must be one line"),
+        ),
+        ("no-reason", Err("missing field `reason`")),
+        ("names-a-device", Err("unknown field `device`")),
+    ] {
+        let seed = dir.join(format!("gpu-{name}.toml"));
+        let text = std::fs::read_to_string(seed).expect("seed");
+        match (parse(&text), verdict) {
+            (Ok(manifest), Ok(())) => {
+                assert!(plugin_gpu_oracle::check(&text, &manifest), "{name}");
+            }
+            (Err(refused), Err(why)) => {
+                assert!(refused.to_string().contains(why), "{name}: {refused}");
+            }
+            (parsed, _) => panic!("{name}: {parsed:?}"),
+        }
+    }
+}
+
 /// The link code oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/link_codes.rs"]
 mod link_codes_oracle;
