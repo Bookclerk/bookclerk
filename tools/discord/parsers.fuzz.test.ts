@@ -304,7 +304,16 @@ describe("interaction", () => {
       return { command: { name, library: optionOracle(data, "library")?.substring(0, 100) } };
     const query = optionOracle(data, "query");
     if (name !== "search" || query === undefined) return undefined;
-    return { command: { name, query: query.substring(0, 100) } };
+    const options = at(data, "options");
+    if (!Array.isArray(options)) return undefined;
+    const scopes = options.filter((o) => at(o, "name") === "scope");
+    const scope = at(scopes[0], "value");
+    if (
+      scopes.length > 0 &&
+      (scopes.length !== 1 || typeof scope !== "string" || !["global", "library"].includes(scope))
+    )
+      return undefined;
+    return { command: { name, query: query.substring(0, 100), scope } };
   }
 
   /**
@@ -378,6 +387,8 @@ describe("interaction", () => {
       '"app_permissions":"8",',
       '"app_permissions":"3072",',
       '"name":"search",',
+      '{"name":"scope","value":"global"},',
+      '{"name":"scope","value":"library"},',
       "cancel",
       "pair:",
       "0",

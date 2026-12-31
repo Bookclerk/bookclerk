@@ -47,7 +47,7 @@ learn it, and posting it in a server must be the patron's own choice.
    Discord ids linked which libraries and which channel a server is paired
    with, in D1. The library's own list of links is the authority: it checks
    the person and their role for every question, and its "not linked"
-   deletes the Worker's row. Recommendations, search and achievements are
+   deletes the Worker's row. Personal recommendations, library searches and achievements are
    worked out on the library.
 5. **Linking starts in Bookclerk, with a code.** The library makes a code
    of 8 Crockford base-32 characters and registers its hash. It works once,
@@ -130,9 +130,9 @@ learn it, and posting it in a server must be the patron's own choice.
     180 days.
 18. **The bot limits what it asks the catalog.** It calls the catalog's
     Worker over a private binding, past the public sign-in and its limits.
-    The bot counts instead: 120 suggestions and 6 themes a minute per
+    The bot counts instead: 120 suggestions and 6 global searches or themes a minute per
     person, 300 questions a minute per server, and 50,000 a day in all.
-    Suggestions and themes may use 40,000 of them, and a search by theme
+    Suggestions, global searches and themes may use 40,000 of them, and a ranked search
     counts as five, so a chosen book can still be nominated. Past a limit nothing is suggested, and
     nominating by title and author still works.
 19. **Linking is the choice to help a club choose.** A linked member's taste
@@ -148,6 +148,13 @@ learn it, and posting it in a server must be the patron's own choice.
     further choice. A library answers one question after the other, so it gets
     one of these at a time and leaves the price out when the stores need more
     than 5 seconds.
+21. **Anyone can search the catalog privately.** The bot defers `/search`
+    before checking links. A linked person searches the library selected in
+    decision 6. Only an explicit `scope:global` or a successful check that
+    finds no link sends text to the catalog. A pending link with no confirmed
+    alternative, a failed check or a library that cannot answer never sends
+    a search there. `scope:library` requires a confirmed link. Catalog results
+    follow catalog order, with no club or personal preferences applied.
 
 ### How a book goes with a patron
 

@@ -16,6 +16,7 @@ import {
   START_MS,
 } from "./clubs.ts";
 import type { Env } from "./env.ts";
+import { Routing } from "./routing.ts";
 import { rank } from "./recommend.ts";
 import {
   bookLabel,
@@ -32,16 +33,20 @@ import {
 import {
   emptyRouting,
   fakeDiscord,
+  FakeLibrary,
   ID,
   interact,
+  link,
+  pair,
   SHUT,
+  sign,
   testEnv,
   type,
   type Answered,
   type DiscordCall,
   type From,
 } from "./test-support/bot.ts";
-import { purge } from "./worker.ts";
+import { handle, purge } from "./worker.ts";
 
 /** Someone who manages the server. */
 const MANAGER: From = { permissions: "32", user: "200000000000000009" };
@@ -112,9 +117,16 @@ const CATALOG: CatalogBooks = {
   },
   find: async (text) => {
     asked.push(`find ${text}`);
-    if (text === DUNE || text === "9780441172719")
+    if (
+      text === DUNE ||
+      text === "9780441172719" ||
+      text === "0-441-17271-7" ||
+      text === "B002V0QK4C"
+    )
       return { ok: true, value: [{ id: DUNE, title: "Dune", authors: ["Frank Herbert"] }] };
-    return text.startsWith("W") ? { ok: true, value: [] } : { ok: false, reason: "invalid" };
+    return text.startsWith("W") || /^[a-z0-9]{10}$/i.test(text)
+      ? { ok: true, value: [] }
+      : { ok: false, reason: "invalid" };
   },
   search: async (text, limit) => {
     asked.push(`search ${text} ${String(limit)}`);
@@ -137,6 +149,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 /**
@@ -327,6 +340,12 @@ describe("suggestions", () => {
     assert.deepEqual(await typing("dune", withCatalog({ LIMIT_SUGGEST: SHUT })), []);
     assert.deepEqual(await typing("dune", withCatalog({ LIMIT_CLUB: SHUT })), []);
     assert.deepEqual(await typing("dune", withCatalog(), {}), []);
+    const broken = {
+      limit: async () => {
+        throw new Error("failed");
+      },
+    };
+    assert.deepEqual(await typing("dune", withCatalog({ LIMIT_SUGGEST: broken })), []);
     assert.deepEqual(asked, []);
   });
 
@@ -349,6 +368,141 @@ describe("suggestions", () => {
   it("does not wait for a slow catalog", async () => {
     const slow: CatalogBooks = { ...CATALOG, suggest: () => new Promise(() => undefined) };
     assert.deepEqual(await typing("dune", withCatalog({ CATALOG: slow })), []);
+  });
+});
+
+describe("searching the global catalog", () => {
+  /** Sends a search and checks that the private note is edited exactly once. */
+  async function search(query: string, env: Env = withCatalog(), scope?: string): Promise<string> {
+    const options = scope === undefined ? { query } : { query, scope };
+    const first = await type("search", options, MEMBER, env);
+    assert.deepEqual(first, { type: 5, data: { flags: 64 } });
+    assert.equal(discord.length, 1);
+    const edit = discord.shift();
+    assert.equal(
+      edit?.line,
+      `PATCH /webhooks/${ID.application}/interaction-token/messages/@original`,
+    );
+    assert.deepEqual(edit.body["allowed_mentions"], { parse: [] });
+    assert.deepEqual(edit.body["components"], []);
+    return edit.body.content;
+  }
+
+  it("acknowledges a signed search while checking the links and fails closed on timeout", async () => {
+    vi.spyOn(Routing.prototype, "destination").mockReturnValueOnce(new Promise(() => undefined));
+    const body = JSON.stringify({
+      type: 2,
+      application_id: ID.application,
+      token: "interaction-token",
+      user: { id: ID.user, username: "reader" },
+      data: { name: "search", options: [{ type: 3, name: "query", value: "my private wish" }] },
+    });
+    const left: Promise<unknown>[] = [];
+    const first = await handle(
+      new Request("https://discord.bookclerk.example/v1/interactions", {
+        method: "POST",
+        body,
+        headers: await sign(body),
+      }),
+      withCatalog(),
+      { waitUntil: (work) => void left.push(work) },
+    );
+    assert.deepEqual(await first.json(), { type: 5, data: { flags: 64 } });
+    assert.equal(discord.length, 0);
+    await Promise.all(left);
+    assert.equal(discord[0]?.body.content, TEXT.searchUnavailable);
+    assert.deepEqual(asked, []);
+  });
+
+  it("searches names and themes for unlinked people, even in a paired server", async () => {
+    const routing = new Routing(bindings.ROUTING);
+    const library = await FakeLibrary.register();
+    await pair(routing, ID.guild, library.id, ID.channel);
+    for (const query of [
+      "Dune",
+      "Frank Herbert",
+      "The Wheel of Time",
+      "a lonely lighthouse keeper",
+    ]) {
+      assert.match(
+        await search(query),
+        /^Found in \*\*Global catalog\*\*\n- \*\*Lamp\*\* by A\\\. Writer/,
+      );
+      assert.deepEqual(asked.splice(0), [`search ${query} 10`]);
+    }
+    assert.equal(await search("private", withCatalog(), "library"), TEXT.noLink);
+    assert.deepEqual(asked, []);
+  });
+
+  it("never falls back from a waiting, offline or refusing library and honors an explicit global request", async () => {
+    const routing = new Routing(bindings.ROUTING);
+    const library = await FakeLibrary.register();
+    await routing.reserveLink(ID.user, library.id);
+    assert.equal(await search("waiting"), TEXT.linkPending);
+    await link(routing, ID.user, library.id);
+    assert.equal(await search("private"), TEXT.offline);
+    await library.connect();
+    assert.match(await search("Dune", withCatalog(), "global"), /Global catalog/);
+    await type("search", { query: "secret" }, MEMBER, withCatalog());
+    const ask = await library.answer({ kind: "refused", reason: "not_linked" });
+    assert.deepEqual(ask.question, { kind: "search", query: "secret" });
+    await vi.waitFor(() => assert.equal(discord[0]?.body.content, TEXT.noLink));
+    assert.deepEqual(asked, ["search Dune 10"]);
+  });
+
+  it("uses exact ids and does not turn a missing ISBN or ASIN into an unrelated recommendation", async () => {
+    for (const query of ["9780441172719", "0-441-17271-7", "B002V0QK4C", DUNE]) {
+      assert.match(await search(query), /Dune.*Frank Herbert/);
+      assert.deepEqual(asked.splice(0), [`find ${query}`]);
+    }
+    assert.match(await search("B000000000"), /Nothing in/);
+    assert.match(await search("Lighthouse"), /Lamp/);
+    assert.deepEqual(asked, ["find B000000000", "find Lighthouse", "search Lighthouse 10"]);
+  });
+
+  it("offers title matches when no ranked index is selected, without weakening filters", async () => {
+    const missing = withCatalog({
+      CATALOG: { ...CATALOG, search: async () => ({ ok: false, reason: "not_loaded" }) },
+    });
+    assert.match(await search("Dune", missing), /titles only.*\n.*Dune/);
+    assert.equal(await search("author:Herbert", missing), TEXT.searchUnavailable);
+    assert.deepEqual(asked, ["suggest Dune 10"]);
+  });
+
+  it("replaces the note when search fails and shares the existing catalog budgets", async () => {
+    const broken = withCatalog({
+      CATALOG: {
+        ...CATALOG,
+        search: async () => {
+          throw new Error("private details");
+        },
+      },
+    });
+    assert.equal(await search("Dune", broken), TEXT.searchUnavailable);
+    assert.equal(await search("Dune", testEnv()), TEXT.searchUnavailable);
+    assert.equal(await search("Dune", withCatalog({ LIMIT_THEMES: SHUT })), TEXT.searchLimited);
+    assert.equal(await search("Dune", withCatalog({ LIMIT_CLUB: SHUT })), TEXT.searchLimited);
+    await bindings.ROUTING.prepare("UPDATE catalog_calls SET calls = ?")
+      .bind(DAILY_BROWSING - 1)
+      .run();
+    assert.equal(await search("Dune"), TEXT.searchLimited);
+    assert.deepEqual(asked, []);
+    assert.match(await search(DUNE), /Dune/);
+    assert.equal(await search(DUNE), TEXT.searchLimited);
+  });
+
+  it("rejects invalid and duplicate scopes instead of guessing where to send a query", async () => {
+    const query = { name: "query", type: 3, value: "secret" };
+    const scope = (value: unknown) => ({ name: "scope", type: 3, value });
+    for (const options of [
+      [query, scope(null)],
+      [query, scope("all")],
+      [query, scope("global"), scope("library")],
+    ]) {
+      const first = await interact(2, { name: "search", options }, MEMBER, withCatalog());
+      assert.equal(first.data?.content, TEXT.unknown);
+    }
+    assert.deepEqual(asked, []);
   });
 });
 

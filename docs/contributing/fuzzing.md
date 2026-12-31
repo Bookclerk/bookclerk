@@ -4282,7 +4282,8 @@ The tests and corpora live in `tools/discord/` (see the
     exactly when the timestamp is 1 to 12 digits within five minutes of now
     and the signature is the one that signing gives.
 - **Interaction** (`parseInteraction` in `interactions.ts`). It reads a
-  body Discord signed.
+  body Discord signed, including the optional library or global search
+  scope. Duplicate or unknown scopes are rejected.
   - Corpus: `corpus/interaction/`.
   - Oracle: an independent reading that says who did what and where, with
     the permission bits taken by division. The result matches it exactly.

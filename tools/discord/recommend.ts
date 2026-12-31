@@ -2,7 +2,7 @@
 // without a library. In a server, what the club nominated and picked moves
 // books that resemble it up, and so do its linked members' tastes (tastes.ts).
 
-import { RESPONSE, type Context, type FirstAnswer } from "./answers.ts";
+import { inTime, RESPONSE, type Context, type FirstAnswer } from "./answers.ts";
 import {
   bookDetails,
   MAX_BOOKS,
@@ -24,6 +24,9 @@ import {
 
 /** Most books in one answer, as many as a row of buttons holds. */
 export const RECOMMENDED = 5;
+
+/** Time for catalog, club and taste reads together, in milliseconds. */
+const RECOMMEND_MS = 19_000;
 
 /** How far resembling the club's books can lift a score from 0 to 1. */
 const CLUB_WEIGHT = 0.2;
@@ -140,7 +143,9 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
 export function recommendTheme(context: Context, origin: Origin, theme: string): FirstAnswer {
   const work = async (): Promise<void> => {
     // Whatever goes wrong, the note must not stay.
-    const shown = await answer(context, origin, theme).catch(() => message(CLUB_TEXT.noTheme));
+    const shown = await inTime(answer(context, origin, theme), RECOMMEND_MS).catch(() =>
+      message(CLUB_TEXT.noTheme),
+    );
     await editAnswer(origin.application, origin.token, shown);
   };
   context.later(work());

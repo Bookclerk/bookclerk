@@ -76,6 +76,24 @@ whether the library has it (`held`), and may have the match in `percent`, a
 `price` (`amount` in minor units, `currency`, `url`) and the address of a
 `sample`. Both questions wait in memory only.
 
+## Book search
+
+`/search` works anywhere the bot is installed. Without a linked library it
+searches the global catalog. Try `Dune`, `Frank Herbert`, `The Wheel of Time`
+or a theme. Pasted ISBNs, ASINs and catalog work or edition ids go through
+the catalog's identifier lookup. When no ranked index is selected the bot
+can still offer title prefix matches, labeled as such.
+
+With a linked library the default is that library, using the paired one
+if linked or the person's default otherwise. Choose `scope:global` to search
+the catalog once or `scope:library` to require a library. The bot never
+forwards a failed library search to the catalog. A link still waiting for
+confirmation blocks automatic catalog selection.
+
+The bot defers the reply before reading links. Only the person asking sees
+it. Global searches share the limits of `/recommend` with a theme and send
+only the text and result limit to `CatalogBooks`.
+
 ## Book clubs
 
 These commands work in any server the bot was added to. Nobody has to link a

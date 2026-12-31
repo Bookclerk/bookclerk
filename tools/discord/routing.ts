@@ -294,6 +294,30 @@ export class Routing {
   }
 
   /**
+   * Picks a confirmed link in one read. A paired server wins only among
+   * this person's links, then the order is the same as `/libraries`.
+   *
+   * @param user - Discord user id.
+   * @param guild - Server id, absent outside a server.
+   * @returns The library, "pending" if the only links are still being
+   *   confirmed, or undefined when we know this person has no links.
+   */
+  async destination(user: string, guild?: string): Promise<LibraryRow | "pending" | undefined> {
+    const row = await this.#db
+      .prepare(
+        `SELECT l.id, l.name, k.waits_until FROM links k JOIN libraries l ON l.id = k.library_id
+         WHERE k.user_id = ?1 AND (k.waits_until = 0 OR k.waits_until > ?2)
+         ORDER BY k.waits_until = 0 DESC,
+           k.library_id = (SELECT library_id FROM pairings WHERE guild_id = ?3) DESC,
+           k.chosen_at DESC, k.linked_at, l.id LIMIT 1`,
+      )
+      .bind(user, this.#now(), guild ?? null)
+      .first<LibraryRow & { waits_until: number }>();
+    if (row === null) return undefined;
+    return row.waits_until === 0 ? { id: row.id, name: row.name } : "pending";
+  }
+
+  /**
    * Holds a place for a link until the library agrees, for
    * {@link RESERVE_MS}. A link that is there already stays as it is.
    *

@@ -49,6 +49,27 @@ export interface Context {
 }
 
 /**
+ * Bounds work that has to finish in time to answer Discord. Reject on
+ * timeout so a failed link lookup can never be read as "no library".
+ *
+ * @param work - One read or a group of reads.
+ * @param ms - How long to wait, in milliseconds.
+ * @returns The result if it arrives in time.
+ * @throws When the work fails or takes too long.
+ */
+export async function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("No answer in time")), ms);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * A message as the first answer.
  *
  * @param data - The message.
