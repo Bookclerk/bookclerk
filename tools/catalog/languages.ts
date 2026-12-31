@@ -146,6 +146,16 @@ export function languageCode(name: string): string | undefined {
   return CODES.get(name);
 }
 
+/** Known names indexed independently of input capitalization for explicit field searches. */
+const FOLDED_CODES = new Map(
+  [...CODES].map(([name, code]) => [name.normalize("NFKC").toLowerCase(), code]),
+);
+
+/** Match a possibly mixed-case English name without guessing word boundaries. */
+export function fieldLanguage(name: string): string | undefined {
+  return FOLDED_CODES.get(name.normalize("NFKC").trim().toLowerCase());
+}
+
 /** English names of languages by their tag. */
 const NAMES = new Intl.DisplayNames("en", { type: "language", fallback: "none" });
 

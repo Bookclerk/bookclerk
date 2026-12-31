@@ -306,3 +306,38 @@ it("finds Latin words with the same spelling across script boundaries", async ()
     );
   }
 });
+
+it("indexes omitted show flags as false and accepts localized capitalization", async () => {
+  const files = new Map<string, Uint8Array>();
+  const shows = [1, 2].map((i) =>
+    recordDocument({
+      type: "work",
+      id: "work" + i,
+      data: {
+        title: "Show " + i,
+        authors: [],
+        subjects: [],
+        podcast: {
+          feed: "https://feed.example/" + i,
+          podcastIndex: i,
+          language: i === 1 ? "nor" : "fre",
+          ...(i === 2 ? { explicit: true, serial: true } : {}),
+        },
+      },
+    }),
+  );
+  await buildFields(memoryBucket(files), "show", "flags", shows);
+  for (const [id, language, flag] of [
+    ["1", "Norwegian BOKMÅL", false],
+    ["2", "French of France", true],
+  ] as const) {
+    const parsed = parseFields(
+      JSON.stringify({ collection: "show", fields: { language, explicit: flag, serial: flag } }),
+    );
+    assert.ok(parsed);
+    assert.deepEqual(
+      (await searchFields(parsed, "flags", memoryRanges(files)))?.results.map((row) => row.id),
+      [id],
+    );
+  }
+});
