@@ -281,3 +281,28 @@ it("intersects adjacent unspaced character pairs with independently normalized w
   assert.deepEqual(page?.results, [{ id: "1", title: "東京旅行 with Alice" }]);
   assert.equal(query("show", { title: "旅" }).terms[0], "title\0旅");
 });
+
+it("finds Latin words with the same spelling across script boundaries", async () => {
+  const files = new Map<string, Uint8Array>();
+  const docs = ["東京 Running", "Running", "東京 Run"].map((title, i) => {
+    const doc = new FieldDocument("show", String(i + 1), title);
+    doc.add("title", title);
+    return doc;
+  });
+  await buildFields(memoryBucket(files), "show", "mixed-script", docs);
+  for (const [text, expected] of [
+    ["Running", ["1", "2"]],
+    ["東京 running", ["1"]],
+    ["Run", ["3"]],
+  ] as const) {
+    const page = await searchFields(
+      query("show", { title: text }),
+      "mixed-script",
+      memoryRanges(files),
+    );
+    assert.deepEqual(
+      page?.results.map((row) => row.id),
+      expected,
+    );
+  }
+});

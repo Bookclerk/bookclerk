@@ -4,7 +4,7 @@ import { changedHits, changedRows, itemKey, type FieldRelease } from "./field-up
 import { DISPLAY, COLLECTIONS, fieldRoot, displayRow, type Collection } from "./field-format.ts";
 export { DISPLAY, COLLECTIONS, fieldRoot, displayRow, type Collection } from "./field-format.ts";
 import { languageCode, languageOfTag } from "./languages.ts";
-import { foldedWords, podcastTerms } from "./search-terms.ts";
+import { foldedWords, scriptTerms } from "./search-terms.ts";
 import type { RangeReader } from "./search.ts";
 
 /** Public metadata only. Addresses, credentials, intake records and raw transcripts have no fields. */
@@ -119,11 +119,7 @@ export function fieldTerms(field: PublicField, value: string): string[] {
   }
   const words = exact.has(field)
     ? [field === "identifier" ? text.replace(/[\s-]+/g, "") : text]
-    : /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.test(
-          text,
-        )
-      ? podcastTerms(text)
-      : foldedWords(text);
+    : scriptTerms(text, foldedWords);
   return words.filter(Boolean).map((word) => field + "\0" + word);
 }
 /** Validate the only inputs used to plan a search. */
