@@ -472,7 +472,10 @@ export function writeCenters(centers: Centers): Uint8Array {
  * @returns What it holds, or undefined when its size is wrong, a scale is
  *   no number, or the clusters do not cover the works in order.
  */
-export function readCenters(bytes: Uint8Array, manifest: SearchManifest): Centers | undefined {
+export function readCenters(
+  bytes: Uint8Array,
+  manifest: Pick<SearchManifest, "clusters" | "sample" | "dims" | "works">,
+): Centers | undefined {
   const { clusters, sample, dims, works } = manifest;
   if (bytes.length !== centersBytes(manifest)) return undefined;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);

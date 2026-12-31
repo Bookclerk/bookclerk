@@ -1839,6 +1839,61 @@ transcripts they read for their patrons; embedding a transcript only once
 someone asks for the episode would come too late for the search that should
 have found it.
 
+#### Podcast passage search
+
+An episode vector averages several subjects together. A query about a
+short exchange may miss the episode entirely. The optional passage search
+ranks the passages directly and returns the highest scoring positive match
+per episode. It can find an episode without first finding its title or notes.
+
+`POST /catalog/v1/podcasts/moments/search` takes the authenticated
+`text` and optional `limit` of episode search. It answers `meaning: true`
+and `moments` with the public show number, episode id and cosine score.
+The optional `startMs` is the start of the WebVTT or SubRip cue or podcast
+JSON segment containing the passage's first word. Missing, malformed or
+backward times are omitted. Text is never returned. The endpoint returns
+503 without an approved snapshot and compatible query vector.
+
+The [offline builder](../../tools/catalog/README.md#searching-within-podcast-episodes)
+requires an independent release for every episode. Playback positions
+require separate approval. A feed link, an existing episode embedding and a
+library's contribution settings do not confer those permissions. The builder
+checks each source row and all newer removals. Each request checks the
+release manifest and exact episode generations afresh, so withdrawing the
+manifest or changing the episode sets disables the snapshot. The daily
+build leaves this feature off.
+
+One immutable snapshot holds up to four million passages in at most 8,192
+groups. Each row holds the 16-byte episode key, four bytes for an optional
+cue start and one signed byte per model dimension. At 384 dimensions, the
+reader takes at most 8,273,920 bytes of rows per search, plus the centers.
+It probes the nearest 40 nonempty groups, stops at 20,480 rows and reads
+four ranges at a time. It retains only the requested number of results.
+
+**Local evaluation.** We retained the original split of 124 development and
+147 held-out searches. Each names one known passage in different words.
+Adding 4,905 distinct episodes with 166,325 passages to the original 1,265
+episodes gave 212,262 passages from 6,170 episodes. We also tested with
+2,306,541 title-and-notes vectors as additional competitors. They stand
+in for episodes without transcripts. Counts below are out of 147. A
+matching passage means the labeled one or either adjacent passage.
+
+| Search | Episode first | Episode in first ten | First ten and matching passage |
+| --- | ---: | ---: | ---: |
+| Expanded passages, full scan | 83 | 113 | 86 |
+| Expanded passages, bounded search | 81 | 111 | 83 |
+| Expanded passages and additional competitors, full scan | 80 | 109 | 82 |
+| Expanded passages and additional competitors, bounded search | 67 | 97 | 67 |
+
+The expanded passage index had 420 groups. The larger trial had 4,970.
+The new sample supplied real starts for 149,001 passages in 4,305 episodes.
+For five earlier episodes the current reader produced different passages,
+so we omitted their times. New vectors used the original model's floating
+point graph on a local GPU. Its mean cosine against the native quantized
+runner on 128 prior passages was 0.9955. These are retrieval measurements
+on a partial sample. They do not measure network latency or establish
+accuracy over the full catalog. No trial data was released.
+
 #### Podcast search
 
 `POST /catalog/v1/podcasts/episodes/search` with `{"text", "limit"}` answers

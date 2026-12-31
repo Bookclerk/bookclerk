@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "generation": "release-1",
+  "revision": "0123456789abcdef0123456789abcdef",
+  "dims": 16,
+  "works": 120,
+  "clusters": 2,
+  "sample": 0,
+  "sources": ["seed-00/first", "2026-12/month"]
+}

@@ -55,6 +55,7 @@ import {
   type SearchRequest,
 } from "./search-request.ts";
 import { MalformedSets, publishedSets } from "./episode-job.ts";
+import { MOMENTS_KEY, parseMomentManifest, searchMoments } from "./moment-search.ts";
 import {
   searchEpisodes,
   searchPodcasts,
@@ -198,6 +199,9 @@ export const EPISODES_PATH = `${BASE_PATH}/v1/podcasts/episodes`;
 
 /** Path of the search over podcast episodes. */
 export const EPISODE_SEARCH_PATH = `${BASE_PATH}/v1/podcasts/episodes/search`;
+
+/** Path of the opt-in search over released podcast passages. */
+export const MOMENT_SEARCH_PATH = `${BASE_PATH}/v1/podcasts/moments/search`;
 
 /** Path of the podcasts most like one. */
 export const SIMILAR_PODCASTS_PATH = `${BASE_PATH}/v1/podcasts/similar`;
@@ -1061,6 +1065,38 @@ const episodeSearch = podcastSearch(({ text, limit }, vector, sets, readRange) =
   return searchEpisodes(text, limit, vector, episodes, readRange, episodeCache);
 });
 
+/**
+ * Searches only explicitly released passages. Check both manifests afresh
+ * so a withdrawal takes effect without waiting for an isolate's cache.
+ *
+ * @param request - Same authenticated request as for episodes.
+ * @param env - Bindings.
+ * @param deps - Bucket, range reader and clock.
+ * @returns Public episode keys and authorized cue starts, or 503 when unavailable.
+ */
+async function momentSearch(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const body = await authorizedBody(request, env, deps.now(), MAX_SEARCH_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseSearchRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const unavailable = (): Response => reply("search not loaded\n", 503);
+  const bytes = await deps.bucket.get(MOMENTS_KEY);
+  if (bytes === undefined || bytes.length > 16 * 1024) return unavailable();
+  try {
+    const sets = await publishedSets(deps.bucket);
+    if (sets === undefined) return unavailable();
+    const manifest = parseMomentManifest(JSON.parse(new TextDecoder().decode(bytes)), sets.sets);
+    if (manifest === undefined) return unavailable();
+    const { text, limit } = parsed.request;
+    const vector = await searchVector(text, env.SEARCH_WORDS);
+    const moments = await searchMoments(manifest, vector, limit, deps.readRange);
+    return moments === undefined ? unavailable() : json({ moments, meaning: true }, 200);
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof MalformedSets) return unavailable();
+    throw error;
+  }
+}
+
 /** Answers a search over podcasts. */
 const showSearch = podcastSearch(({ text, limit }, vector, sets, readRange) => {
   const set = sets.find(({ name }) => name === SHOWS_SET);
@@ -1703,6 +1739,7 @@ const POST_ROUTES: ReadonlyMap<
   [EPISODES_PATH, podcastEpisodes],
   [SIMILAR_PODCASTS_PATH, similarShows],
   [EPISODE_SEARCH_PATH, episodeSearch],
+  [MOMENT_SEARCH_PATH, momentSearch],
   [PODCAST_SEARCH_PATH, showSearch],
   [RECORDS_PATH, records],
   [VECTORS_PATH, vectors],

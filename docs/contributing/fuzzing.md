@@ -3948,7 +3948,7 @@ The tests and corpora live in `tools/catalog/` (see the
     and spells the feeds of the others the same; the import's text is taken
     apart line by line and holds the same numbers. Every accepted pair
     survives that text.
-- **Episodes' transcripts** (`readTranscript`, `passagesOf` in
+- **Episodes' transcripts** (`readTranscript`, `passagesOf`, `transcriptPassages` in
   `transcript.ts`). A feed names their address and type, and anyone can write
   both. They are WebVTT, SubRip, JSON, HTML or plain text, told apart by their
   content.
@@ -3956,7 +3956,18 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: known speech, written in each format apart from the reader, comes
     back word for word. For any file, what is read has no control characters
     and keeps its limits, and the passages follow each other and leave
-    nothing out.
+    nothing out. Generated cues predict the exact start of the first line
+    of each passage. Any offsets recovered from mutations stay in range
+    and in order.
+- **Podcast passage releases** (`parseMomentManifest`, `readMoment` in
+  `moment-search.ts`). A release names the episode sets and the files
+  recording approved vectors and optional cue starts.
+  - Test and corpus: `moment-search.fuzz.test.ts`,
+    `corpus/moment_manifest/` and `corpus/moment_row/`.
+  - Oracle: independent character and count checks recognize the same
+    manifest and live generations. Integer arithmetic over single bytes
+    recovers the same key, position and cosine or rejects the same row.
+    Large synthetic groups exercise the byte and request bounds.
 - **The embedding Container's answers** (`embedAnswer` in `embed-answer.ts`).
   They are the vectors of texts from feeds anyone can write.
   - Test and corpus: `embed-answer.fuzz.test.ts`, `corpus/embed_answer/`.
