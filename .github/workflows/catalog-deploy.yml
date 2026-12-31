@@ -48,12 +48,14 @@ on:
   workflow_dispatch:
     inputs:
       title_build:
-        description: "Size or publish the private B2 title index without deploying"
+        description: "Plan or build the B2 index, stage a temporary Worker, or verify production"
         type: choice
         options:
           - "off"
           - plan
           - build
+          - stage
+          - verify
         default: "off"
       title_probe:
         description: "Benchmark two B2 searches (use plan to test the published snapshot)"
@@ -74,6 +76,58 @@ concurrency:
 cache-mode: none
 
 jobs:
+  edge-titles:
+    if: github.event_name == 'workflow_dispatch' && (inputs.title_build == 'stage' || inputs.title_build == 'verify')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: tools/catalog
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .tool-versions
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts && npm run typecheck
+      - name: Deploy a temporary read-only title Worker
+        id: stage
+        if: inputs.title_build == 'stage'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          B2_KEY_ID: ${{ secrets.CATALOG_B2_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.CATALOG_B2_APPLICATION_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          name="bk-title-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          file="$(mktemp --suffix=.json)"
+          trap 'rm -f "$file"' EXIT
+          export STAGE_KEY="$(openssl rand -hex 32)"
+          export TOKEN_SECRET="$(openssl rand -hex 32)"
+          echo "::add-mask::$STAGE_KEY"
+          echo "::add-mask::$TOKEN_SECRET"
+          jq -n '{B2_KEY_ID:env.B2_KEY_ID,B2_APPLICATION_KEY:env.B2_APPLICATION_KEY,TOKEN_SECRET:env.TOKEN_SECRET,STAGE_KEY:env.STAGE_KEY}' > "$file"
+          echo "STAGE_KEY=$STAGE_KEY" >> "$GITHUB_ENV"
+          unset B2_KEY_ID B2_APPLICATION_KEY TOKEN_SECRET STAGE_KEY
+          node_modules/.bin/wrangler deploy -c title-stage.toml --name "$name" --secrets-file "$file" \
+            --var "STAGE_UNTIL:$(( ($(date +%s) + 900) * 1000 ))" \
+            --var TITLE_INDEX:titles/v2/7d00301aa9b6ca606f68dfd906d0bc20368beab51f05420701f281a63621339a | tee "$RUNNER_TEMP/stage.log"
+          origin="$(grep -Eo "https://${name}\\.[a-z0-9-]+\\.workers\\.dev" "$RUNNER_TEMP/stage.log" | head -1)"
+          test -n "$origin"
+          echo "STAGE_ORIGIN=$origin" >> "$GITHUB_ENV"
+      - name: Compare authenticated Cloudflare responses
+        run: node scripts/edge-titles.ts
+      - name: Remove this run's temporary Worker
+        if: always() && steps.stage.outcome != 'skipped' && inputs.title_build == 'stage'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node_modules/.bin/wrangler delete -c title-stage.toml --name "bk-title-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --force
+
   title-probe:
     if: github.event_name == 'workflow_dispatch' && (inputs.title_probe || inputs.title_build == 'plan' || inputs.title_build == 'build')
     runs-on: ubuntu-latest

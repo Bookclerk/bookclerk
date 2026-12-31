@@ -2605,3 +2605,7 @@ abridged, from LibriVox or from what stores say.
   rights, the contributor terms, descriptions, reviews and
   the reuse of Open Library and Podcast Index data) go to legal review
   with the contributor agreement.
+
+The title rollout uses the [temporary Cloudflare benchmark](../../tools/catalog/README.md#cloudflare-title-verification).
+It exercises the production lookup code with isolated sign-in credentials
+before selecting a snapshot for the public hostname.

@@ -450,3 +450,19 @@ end-to-end latency after deployment, compare signed-in plugin searches
 with and without the header, checking that the indexed reply has
 `titles`. To rehearse with live legacy queries and in-memory objects,
 run `node scripts/title-probe.ts --memory`.
+
+### Cloudflare title verification
+
+Dispatch catalog-deploy with title_build set to stage and title_probe
+unchecked. This creates a run-specific workers.dev Worker for up to 15
+minutes of access, with independent session signing and a random gateway
+secret. Only the session, lookup and record routes are reachable. No
+intake, scheduled tasks, imports or production routes are bound. The last
+step removes the temporary Worker. If the runner dies, delete that run's
+bk-title worker manually. The gateway refuses traffic after its deadline.
+
+The job compares the public plugin answers for fixed examples with and
+without the titles header. It checks complete results, requires a single
+indexed lookup, and measures HTTP time including response bodies but
+excluding sign-in and client pacing. First reads can hit existing caches.
+Use verify after rollout to repeat this check against production alone.
