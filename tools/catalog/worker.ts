@@ -8,6 +8,7 @@
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 
+import { readTitles, titleRoot, TitleMapCache } from "./title-index.ts";
 import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
 import {
   DEFAULT_SUGGESTIONS,
@@ -123,7 +124,7 @@ import {
 import type { TranscriptMessage } from "./transcript-embed.ts";
 import { textEmbedder, type TextEmbedder } from "./text-embedder.ts";
 import type { PodcastNotices } from "./podcast-notices.ts";
-import { importEnabled } from "./import-switch.ts";
+import { importEnabled, type ImportSource } from "./import-switch.ts";
 import { startEmbedding, type EmbedParams } from "./embed-workflow.ts";
 import type { TextVectorsService } from "./episode-embed.ts";
 import { startOpenLibrary, type ImportStarter } from "./ol-schedule.ts";
@@ -157,6 +158,7 @@ import { lookupPrints, matchClip } from "./fingerprint-match.ts";
 import { MAX_MCP_BODY, parseMcpRequest } from "./mcp-request.ts";
 import { answerMcp } from "./mcp-server.ts";
 import type { EpisodeSearch } from "./episode-import.ts";
+import type { LibrivoxImport } from "./librivox-import.ts";
 import type { PodcastImport } from "./podcast-import.ts";
 import type { WikidataImport } from "./wikidata-import.ts";
 import {
@@ -269,6 +271,13 @@ export const OPEN_LIBRARY_CRON = "41 5 * * *";
 /** wrangler.toml's cron that looks for files nothing uses any more (cleanup.ts). */
 export const CLEANUP_CRON = "23 3 * * *";
 
+/**
+ * The cron that joins Wikidata to newer catalog files and imports LibriVox,
+ * when either is due; after OPEN_LIBRARY_CRON, and long before the full
+ * Wikidata pass of the next day could start.
+ */
+export const JOIN_CRON = "11 7 * * *";
+
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
 
@@ -291,6 +300,8 @@ export interface SearchWordsService {
 
 /** The Worker's bindings. */
 export interface Env extends BucketEnv {
+  /** Published title directory. Only the matching snapshot can use it. */
+  readonly TITLE_INDEX?: string;
   /** The token signing secret, at least 32 characters. */
   readonly TOKEN_SECRET: string;
   /** Rate limit for basic tokens. */
@@ -303,6 +314,8 @@ export interface Env extends BucketEnv {
   readonly SEARCH_WORDS?: SearchWordsService;
   /** The Wikidata import's object, bound where the import is deployed. */
   readonly WIKIDATA_IMPORT?: DurableObjectNamespace<WikidataImport>;
+  /** The LibriVox import's object; likewise. */
+  readonly LIBRIVOX_IMPORT?: DurableObjectNamespace<LibrivoxImport>;
   /** The Podcast Index import's object, bound where the import is deployed. */
   readonly PODCAST_IMPORT?: DurableObjectNamespace<PodcastImport>;
   /** The daily build of the episode search, bound where Containers are deployed. */
@@ -716,6 +729,9 @@ async function readManifest(bucket: CatalogBucket): Promise<Manifest | undefined
   return parseManifest(parsed);
 }
 
+/** The directory of the most recently used title snapshot in this isolate. */
+const titleMaps = new TitleMapCache();
+
 /**
  * Answers a batched lookup.
  *
@@ -730,12 +746,42 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
   if (body instanceof Response) return body;
   const parsed = parseLookupRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
-  const [manifest, contributed, podcasts] = await Promise.all([
+  const prefix =
+    parsed.request.prefixes.length === 1 &&
+    request.headers.get("x-catalog-view") === "titles" &&
+    env.TITLE_INDEX
+      ? parsed.request.prefixes[0]
+      : undefined;
+  // An absent source is a valid snapshot input. A failed read (null) must bypass the view.
+  const [manifest, wikidata, librivox, claims, shows] = await Promise.all([
     liveManifest(deps.bucket, now),
-    liveClaimManifest(deps.bucket, now),
-    livePodcastManifest(deps.bucket, now),
+    prefix === undefined ? undefined : liveFactManifest(deps.bucket, now).catch(() => null),
+    prefix === undefined ? undefined : liveLibrivoxManifest(deps.bucket, now).catch(() => null),
+    prefix === undefined ? liveClaimManifest(deps.bucket, now) : undefined,
+    prefix === undefined ? livePodcastManifest(deps.bucket, now) : undefined,
   ]);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
+  if (prefix !== undefined && wikidata !== null && librivox !== null) {
+    const generation = manifestVersion(manifest);
+    const root = await titleRoot(generation, wikidata?.generation, librivox?.generation);
+    if (env.TITLE_INDEX === root) {
+      const page = await readTitles(
+        root,
+        formatPrefix(prefix),
+        generation,
+        deps.readRange,
+        titleMaps,
+      );
+      if (page !== undefined) return json(page, 200);
+    }
+  }
+  const [contributed, podcasts] =
+    prefix === undefined
+      ? [claims, shows]
+      : await Promise.all([
+          liveClaimManifest(deps.bucket, now),
+          livePodcastManifest(deps.bucket, now),
+        ]);
   const results = await lookupIdentifiers(
     parsed.request.prefixes,
     manifest,
@@ -1736,7 +1782,7 @@ function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, times?
   return {
     bucket,
     readBlock: bucketBlocks(bucket, caches.default, (work) => ctx.waitUntil(work), times),
-    readRange: bucketRanges(bucket, caches.default),
+    readRange: bucketRanges(bucket, caches.default, (work) => ctx.waitUntil(work), times),
     now: () => Math.floor(Date.now() / 1000),
   };
 }
@@ -1973,6 +2019,10 @@ export default {
       await scheduleOpenLibrary(env, undefined, fetch, embedded);
       return;
     }
+    if (controller.cron === JOIN_CRON) {
+      await scheduleJoins(env, controller.scheduledTime);
+      return;
+    }
     if (env.WIKIDATA_IMPORT === undefined) return;
     if (!importEnabled(env.SCHEDULED_IMPORTS, "wikidata")) {
       console.log(JSON.stringify({ import: "wikidata", started: false }));
@@ -2015,6 +2065,35 @@ export default {
     );
   },
 } satisfies ExportedHandler<Env, EmbedMessage | TranscriptMessage>;
+
+/**
+ * Starts the runs that join Wikidata and LibriVox to the live catalog, those
+ * that are due and turned on. One that cannot be looked at does not hold up
+ * the other.
+ *
+ * @param env - The Worker's bindings.
+ * @param now - The time, milliseconds since the epoch.
+ * @throws Error when either could not be looked at, once both were tried.
+ */
+export async function scheduleJoins(
+  env: Pick<Env, "SCHEDULED_IMPORTS" | "WIKIDATA_IMPORT" | "LIBRIVOX_IMPORT">,
+  now: number,
+): Promise<void> {
+  const looks: [ImportSource, () => Promise<string | undefined>][] = [
+    ["wikidata", async () => env.WIKIDATA_IMPORT?.getByName("wikidata").rejoin(now)],
+    ["librivox", async () => env.LIBRIVOX_IMPORT?.getByName("librivox").check(now)],
+  ];
+  const errors: unknown[] = [];
+  for (const [source, look] of looks) {
+    try {
+      const outcome = importEnabled(env.SCHEDULED_IMPORTS, source) ? await look() : "off";
+      console.log(JSON.stringify({ import: source, join: outcome }));
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length > 0) throw errors[0];
+}
 
 /**
  * Runs a book read over the live files.
@@ -2121,6 +2200,7 @@ export { PodcastFeeds } from "./feed-runs.ts";
 export { OpenLibraryImport } from "./import-workflow.ts";
 export { TextEmbedding } from "./embed-workflow.ts";
 export { CatalogClaims } from "./claims.ts";
+export { LibrivoxImport } from "./librivox-import.ts";
 export { PodcastImport } from "./podcast-import.ts";
 export { PodcastNotices } from "./podcast-notices.ts";
 export { TextEmbedder } from "./text-embedder.ts";

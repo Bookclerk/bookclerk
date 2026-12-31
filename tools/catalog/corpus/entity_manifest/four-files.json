@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "generation": "wd-2026-09-02",
+  "files": [
+    { "path": "entities/wd-2026-09-02/books-000.jsonl.gz", "size": 9000 },
+    { "path": "entities/wd-2026-09-02/linked-000.jsonl.gz", "size": 8000 },
+    { "path": "entities/wd-2026-09-02/plots-000.jsonl.gz", "size": 700 },
+    { "path": "entities/wd-2026-09-02/bios-000.jsonl.gz", "size": 20 }
+  ]
+}

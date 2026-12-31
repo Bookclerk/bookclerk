@@ -23,5 +23,6 @@
   "global_name": "A Reader",
   "avatar": null
  },
- "channel_id": "400000000000000001"
+ "channel_id": "400000000000000001",
+ "context": 1
 }

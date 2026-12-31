@@ -2,7 +2,10 @@
 
 - **Status:** Accepted (2026-12-23). `env.LIBRARY` later gained
   `fingerprints` ([Contributing audio fingerprints](fingerprint-contribution.md))
-  and `listings` ([Edition claims](global-catalog.md#edition-claims))
+  and `listings` ([Edition claims](global-catalog.md#edition-claims)), and
+  `env.DISCOVER` gained `matches`
+  ([How a book goes with a patron](discord-bot.md#how-a-book-goes-with-a-patron)),
+  the one lookup that answers prices and links, to a patron who may see them
 - **Date:** 2026-12-23
 - **Related:** [Plugin activity bindings](plugin-activity-bindings.md),
   [Plugin consent scopes](plugin-consent-scopes.md),

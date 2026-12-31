@@ -16,7 +16,7 @@ const LOOKUPS = new Set(["list", "listStatuses", "list_statuses", "search", "get
 
 /**
  * The methods of each part of a binding, and of `env.PATRONS`.
- * `env.DISCOVER.search` is a call of its own.
+ * `env.DISCOVER.search` and `env.DISCOVER.matches` are calls of their own.
  */
 const METHODS: Readonly<Record<string, readonly string[]>> = {
   "library.books": ["search", "get", "names"],
@@ -137,7 +137,7 @@ export function bindingWarnings(
       const whole = binding === "PATRONS";
       const area = whole ? "patrons" : `${binding.toLowerCase()}.${first}`;
       const name = whole ? first : second;
-      if (area === "discover.search") {
+      if (area === "discover.search" || area === "discover.matches") {
         found.add(`${area}:read`);
       } else if (Object.hasOwn(METHODS, area) && METHODS[area]?.includes(name)) {
         found.add(`${area}:${LOOKUPS.has(name) ? "read" : "write"}`);

@@ -23,6 +23,7 @@ import {
   parseRecords,
   parseRows,
   parseSession,
+  parseTitleRecords,
   type CatalogRecord,
 } from "../src/protocol.ts";
 
@@ -487,6 +488,40 @@ test("records answers give records, passages and biographies the host accepts", 
       assert.ok(!/\s/.test(plot.sourceUrl));
       if (plot.title !== undefined) checkText(plot.title, 2048, "title");
       assert.equal(plot.licence, "CC-BY-SA-4.0");
+    }
+  });
+  assert.ok(accepted > 0);
+});
+
+test("a title expansion contains unique works and people drawn from the response", async () => {
+  const accepted = await drive("title_answer", (input) => {
+    const found = parseTitleRecords(input);
+    const raw = (input as { titles?: unknown } | null)?.titles;
+    const ids = new Set<string>();
+    const valid =
+      Array.isArray(raw) &&
+      raw.every((entry: unknown) => {
+        if (
+          !entry ||
+          typeof entry !== "object" ||
+          !("id" in entry) ||
+          !("type" in entry) ||
+          typeof entry.id !== "string" ||
+          !/^[WP][0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25}$/.test(entry.id) ||
+          ids.has(entry.id)
+        )
+          return false;
+        ids.add(entry.id);
+        return entry.type === (entry.id[0] === "W" ? "work" : "person");
+      });
+    assert.equal(found !== undefined, valid);
+    if (found && Array.isArray(raw)) {
+      assert.deepEqual(new Set(found.keys()), ids);
+      for (const [id, record] of found)
+        checkRecord(
+          record,
+          (raw as Record<string, unknown>[]).filter((item) => item["id"] === id),
+        );
     }
   });
   assert.ok(accepted > 0);

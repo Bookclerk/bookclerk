@@ -173,8 +173,8 @@ const manifest: Manifest = {
 };
 
 /** Reads blocks from memory. */
-const readBlock: BookFiles["readBlock"] = async (path, i) =>
-  (files.get(path) ?? new Uint8Array()).subarray(i * BLOCK, (i + 1) * BLOCK);
+const readBlock: BookFiles["readBlock"] = async (path, i, _size, count) =>
+  (files.get(path) ?? new Uint8Array()).subarray(i * BLOCK, (i + count) * BLOCK);
 
 /**
  * The live files with nothing cached.
@@ -218,8 +218,8 @@ describe("suggestBooks", () => {
   it("answers titles alone when the authors take too long", async () => {
     const slow: BookFiles = {
       ...live(),
-      readBlock: (path, i, size) =>
-        path.includes("records") ? new Promise(() => {}) : readBlock(path, i, size),
+      readBlock: (path, i, size, count) =>
+        path.includes("records") ? new Promise(() => {}) : readBlock(path, i, size, count),
     };
     assert.ok(AUTHORS_MS < 3000);
     const got = await suggestBooks("tide", 10, slow, 5);
@@ -245,10 +245,10 @@ describe("suggestBooks", () => {
     const slow: BookFiles = {
       ...live(),
       manifest: { ...manifest, names: { names: bare, sounds: [] }, records: [...works, ...people] },
-      readBlock: (path, i, size) =>
+      readBlock: (path, i, size, count) =>
         people.some((file) => file.path === path)
           ? new Promise(() => {})
-          : readBlock(path, i, size),
+          : readBlock(path, i, size, count),
     };
     const got = await suggestBooks("tide", 10, slow, 50);
     assert.deepEqual(got, {
@@ -283,10 +283,10 @@ describe("suggestBooks", () => {
         names: { names: bare, sounds: [] },
         records: [...quick, ...stalled],
       },
-      readBlock: (path, i, size) =>
+      readBlock: (path, i, size, count) =>
         stalled.some((file) => file.path === path)
           ? new Promise(() => {})
-          : readBlock(path, i, size),
+          : readBlock(path, i, size, count),
     };
     const got = await suggestBooks("tide", 10, slow, 50);
     assert.ok(got.ok);
@@ -299,9 +299,9 @@ describe("suggestBooks", () => {
   it("reports a failed read", async () => {
     const broken: BookFiles = {
       ...live(),
-      readBlock: async (path, i, size) => {
+      readBlock: async (path, i, size, count) => {
         if (path.includes("records")) throw new Error("bucket");
-        return readBlock(path, i, size);
+        return readBlock(path, i, size, count);
       },
     };
     await assert.rejects(suggestBooks("tide", 10, broken), /bucket/);
@@ -419,6 +419,36 @@ describe("getBooks", () => {
     assert.deepEqual(book?.series, [{ name: "Shoreline", place: "2" }]);
     assert.equal(book?.published, "1998");
     assert.equal(book?.audio, true);
+    assert.equal(book?.isbn, "9780306406157");
+    assert.equal("asin" in book, false);
+  });
+
+  it("names one audio edition by both identifiers where it can", async () => {
+    const asin = (value: string): [string, string] => ["asin", value];
+    const isbn = (value: string): [string, string] => ["isbn", value];
+    const ask = async (editions: [string, string][][]) => {
+      const records = store(
+        "records",
+        [
+          record(1, RECORD_KINDS.work, { title: "Tide Clock", authors: [], subjects: [] }),
+          ...editions.map((audio, at) => record(1, RECORD_KINDS.audioEdition, { audio }, 21 + at)),
+        ],
+        1,
+      );
+      const got = await getBooks([id("work", 1)], {
+        ...live(),
+        manifest: { ...manifest, records },
+      });
+      assert.ok(got.ok);
+      return [got.value[0]?.asin, got.value[0]?.isbn];
+    };
+    const [first, both] = ["B00AAAAAA1", "B00AAAAAA2"];
+    const [other, same] = ["9780306406157", "9780261102217"];
+    assert.deepEqual(await ask([[asin(first)], [isbn(other)], [asin(both), isbn(same)]]), [
+      both,
+      same,
+    ]);
+    assert.deepEqual(await ask([[asin(first)], [isbn(other)]]), [first, other]);
   });
 });
 

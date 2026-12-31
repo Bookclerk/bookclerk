@@ -1,0 +1,24 @@
+{
+  "id": "700000000000000001",
+  "poll": {
+    "question": {
+      "text": "What should we read next?"
+    },
+    "answers": [
+      {
+        "answer_id": 1,
+        "poll_media": {
+          "text": "Dune by Frank Herbert"
+        }
+      },
+      {
+        "answer_id": 2,
+        "poll_media": {
+          "text": "Emma"
+        }
+      }
+    ],
+    "allow_multiselect": false,
+    "layout_type": 1
+  }
+}

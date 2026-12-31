@@ -448,9 +448,9 @@ describe("podcasts through the Worker", () => {
     } as unknown as Env;
     const deps: Deps = {
       bucket,
-      readBlock: async (file, index, size) => {
+      readBlock: async (file, index, size, count) => {
         const offset = index * 65_536;
-        const length = Math.min(65_536, size - offset);
+        const length = Math.min(count * 65_536, size - offset);
         const bytes = await bucket.get(file, { offset, length });
         assert.ok(bytes !== undefined, file);
         return bytes;

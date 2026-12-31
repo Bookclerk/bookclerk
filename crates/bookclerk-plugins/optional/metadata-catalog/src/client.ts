@@ -16,6 +16,7 @@ import {
   catalogIdHex,
   hasLeadingZeros,
   parseRecords,
+  parseTitleRecords,
   parseRows,
   parseSession,
   prefixOf,
@@ -244,12 +245,18 @@ export class CatalogClient {
    * @returns The response, whatever its status.
    * @throws {ProviderFailure} `unavailable` when the request fails or times out.
    */
-  private async send(path: string, body: string, token?: string): Promise<Response> {
+  private async send(
+    path: string,
+    body: string,
+    token?: string,
+    titles = false,
+  ): Promise<Response> {
     try {
       return await this.options.fetch(`${ORIGIN}${path}`, {
         method: "POST",
         headers: {
           accept: "application/json",
+          ...(titles ? { "x-catalog-view": "titles" } : {}),
           "content-type": "application/json",
           ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
         },
@@ -369,16 +376,26 @@ export class CatalogClient {
    * @returns The parsed body.
    * @throws {ProviderFailure} When a request fails.
    */
-  private async ask(path: string, prefixes: readonly string[]): Promise<unknown> {
+  private async ask(path: string, prefixes: readonly string[], titles = false): Promise<unknown> {
     const body = JSON.stringify({ prefixes });
     await this.turn();
-    let response = await this.send(path, body, await this.token());
+    let response = await this.send(path, body, await this.token(), titles);
     if (response.status === 401) {
       await response.body?.cancel();
       this.session = undefined;
-      response = await this.send(path, body, await this.token());
+      response = await this.send(path, body, await this.token(), titles);
     }
     return this.read(response);
+  }
+
+  /** Requests the whole title prefix. Older servers return ordinary rows alone. */
+  async titles(key: string): Promise<{ rows: IndexRow[]; records?: Map<string, CatalogRecord> }> {
+    const prefix = prefixOf(key);
+    const body = await this.ask(PATHS.lookup, [prefix], true);
+    const rows = parseRows(body, prefix);
+    const records = parseTitleRecords(body);
+    if (!records) return { rows };
+    return { rows, records };
   }
 
   /**

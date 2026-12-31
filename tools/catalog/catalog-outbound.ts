@@ -7,11 +7,13 @@
 // answered by the Worker, which reads the bucket with its own key. The job
 // processes untrusted bytes, so its requests are untrusted too: only whole
 // reads of the manifest, the index files and the record files are answered,
-// which are the facts anyone may look up anyway. The Podcast Index job
+// which are the facts anyone may look up anyway, and of the entities the last
+// full Wikidata pass kept (entity-files.ts), which are Wikidata's own. The Podcast Index job
 // (podcast-job.ts) may read the podcast manifest and the state it names.
 
 import { appleNumbers } from "./apple-claim.ts";
 import type { CatalogBucket } from "./bucket.ts";
+import { isEntityObjectKey } from "./entity-files.ts";
 import { listKeys } from "./feed-parts.ts";
 import { PODCAST_MANIFEST_KEY } from "./podcast-files.ts";
 import { MANIFEST_KEY } from "./storage.ts";
@@ -33,12 +35,12 @@ const FILE_KEY =
  * @param url - The request's URL, untrusted.
  * @returns The object key, or undefined unless it is a GET of exactly
  *   CATALOG_ORIGIN, a slash and the manifest's, an index file's or a
- *   record file's key.
+ *   record file's key, or one of the kept Wikidata entities'.
  */
 export function catalogFileKey(method: string, url: string): string | undefined {
   if (method !== "GET" || !url.startsWith(`${CATALOG_ORIGIN}/`)) return undefined;
   const key = url.slice(CATALOG_ORIGIN.length + 1);
-  return key === MANIFEST_KEY || FILE_KEY.test(key) ? key : undefined;
+  return key === MANIFEST_KEY || FILE_KEY.test(key) || isEntityObjectKey(key) ? key : undefined;
 }
 
 /** What the last podcast run left for the next (podcast-files.ts). */

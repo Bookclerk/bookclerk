@@ -837,7 +837,8 @@ export async function search(
   const key = name === "" ? undefined : await titleKey(params.title);
   if (key === undefined) return [];
   const titles = new Map<string, string[]>();
-  for (const row of await client.rows(key)) {
+  const page = await client.titles(key);
+  for (const row of page.rows) {
     if (row.scheme !== TITLE_SCHEME) continue;
     const ids = titles.get(row.key) ?? [];
     ids.push(catalogId("W", row.cid));
@@ -851,18 +852,27 @@ export async function search(
   const worksOf = (title: string): string[] => (titles.get(title) ?? []).slice(0, each);
   const wanted = new Set(worksOf(key));
   const steps = new Steps(client);
-  const works = await steps.all(run.flatMap(worksOf), "W", wanted);
+  const works = page.records ?? (await steps.all(run.flatMap(worksOf), "W", wanted));
   const candidates = [...wanted].flatMap((id) => works.get(id) ?? []);
   // Every work's first author before any second one, so a cut costs least.
   const read = run.flatMap(worksOf).flatMap((id) => works.get(id) ?? []);
   const authors: string[] = [];
   for (let place = 0; place < MAX_AUTHORS; place++)
     for (const work of read) authors.push(...work.authors.slice(place, place + 1));
-  const people = await steps.all(
-    [...new Set(authors)].slice(0, MAX_SEARCH_AUTHORS),
-    "P",
-    new Set(candidates.flatMap((work) => authorIds(undefined, work))),
-  );
+  const selected = [...new Set(authors)].slice(0, MAX_SEARCH_AUTHORS);
+  // Apply the same author budget even when the page contains more neighbours.
+  const people = page.records
+    ? new Map(
+        selected.flatMap((id) => {
+          const person = page.records?.get(id);
+          return person ? [[id, person] as const] : [];
+        }),
+      )
+    : await steps.all(
+        selected,
+        "P",
+        new Set(candidates.flatMap((work) => authorIds(undefined, work))),
+      );
   steps.finish();
   return candidates
     .map((work) => ({

@@ -4,6 +4,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
+import {
+  ENTITY_MANIFEST_KEY,
+  ENTITY_SETS,
+  entityFilePath,
+  parseEntityManifest,
+} from "./entity-files.ts";
 import { nameFiles, RECORD_LAYOUT } from "./name-files.ts";
 import { buildNameRun } from "./name-runs.ts";
 import { RECORD_KINDS } from "./records.ts";
@@ -97,7 +103,12 @@ describe("Wikidata import steps", () => {
       url,
       generation: "wd-1",
     });
+    // Without a dump: what the last full pass kept.
+    assert.deepEqual(parseJobStart('{"generation":"wd-1"}'), { generation: "wd-1" });
     for (const bad of [
+      { generation: "WD" },
+      { url },
+      { entities: "wd-0", generation: "wd-1" },
       { url: "https://example.org/x", generation: "wd-1" },
       { url: "https://dumps.wikimedia.org/../x", generation: "wd-1" },
       { url: url + "?a", generation: "wd-1" },
@@ -113,6 +124,45 @@ describe("Wikidata import steps", () => {
     const state: ImportState = { phase: "running", generation: "wd-1" };
     const { deps } = fake({ state: "running", generation: "wd-1" });
     assert.equal(await importTick(state, deps), state);
+  });
+
+  it("publishes the entities a full pass kept before the facts", async () => {
+    const kept = {
+      generation: "wd-1",
+      files: ENTITY_SETS.map((set) => ({ path: entityFilePath("wd-1", set, 0), size: 3 })),
+    };
+    const base = fake({ state: "done", generation: "wd-1" });
+    const deps = (manifestOf: unknown): TickDeps => ({
+      ...base.deps,
+      get: async (path) => {
+        if (path === `/out/${ENTITY_MANIFEST_KEY}`) return Response.json(manifestOf);
+        return path.startsWith("/out/entities/")
+          ? new Response(new Uint8Array(3))
+          : base.deps.get(path);
+      },
+    });
+    const start: ImportState = { phase: "running", generation: "wd-1" };
+    for (const bad of [
+      { version: 2, ...kept },
+      { version: 1, ...kept, generation: "wd-0" },
+    ]) {
+      const failed = await drive(start, deps(bad));
+      assert.match(failed.phase === "failed" ? failed.error : "", /manifest of the kept entities/);
+    }
+    assert.deepEqual(base.order, []);
+    const end = await drive(start, deps({ version: 1, ...kept }));
+    assert.deepEqual(end, {
+      phase: "published",
+      generation: "wd-1",
+      files: files.length + kept.files.length,
+    });
+    assert.deepEqual(
+      base.order.slice(0, 4),
+      kept.files.map(({ path }) => path),
+    );
+    assert.deepEqual(base.order.slice(-2), [ENTITY_MANIFEST_KEY, FACTS_MANIFEST_KEY]);
+    const written = base.bucket.get(ENTITY_MANIFEST_KEY);
+    assert.deepEqual(parseEntityManifest(JSON.parse(new TextDecoder().decode(written))), kept);
   });
 
   it("copies every file in batches and publishes the manifest last", async () => {

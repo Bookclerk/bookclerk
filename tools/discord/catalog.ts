@@ -1,0 +1,403 @@
+// The global catalog, asked over a private binding (tools/catalog). It has
+// no limit of its own there, so the limits are here: per person, per server
+// and per day.
+
+import { allowed, type Env } from "./env.ts";
+import { type ClubBook, type Clubs } from "./clubs.ts";
+import { isWorkId } from "./interactions.ts";
+import { isObject } from "./library-key.ts";
+import { oneLine } from "./render.ts";
+
+/** Most questions to the catalog a day, over all servers. */
+export const DAILY_CALLS = 50_000;
+
+/**
+ * How many of them suggestions and themes may use, so that a book someone
+ * chose can still be nominated after.
+ */
+export const DAILY_BROWSING = 40_000;
+
+/** Books asked for as someone types. */
+export const SUGGESTIONS = 10;
+
+/** Shortest text worth looking up. */
+const MIN_TEXT = 2;
+
+/** Longest title or list of authors kept, in characters. */
+export const MAX_BOOK_TEXT = 200;
+
+/** Most authors named. */
+const MAX_AUTHORS = 3;
+
+/** Longest description kept, in characters. */
+export const MAX_DESCRIPTION = 220;
+
+/** Most entries read from a list of names or genres. */
+export const MAX_LIST = 64;
+
+/** Most books read from one answer. */
+export const MAX_BOOKS = 25;
+
+/**
+ * How long a suggestion or a lookup may take, in milliseconds. Discord drops
+ * an interaction that is not answered within three seconds.
+ */
+const WAIT_MS = 2000;
+
+/** How long a search by theme may take. Discord is told to wait. */
+const SEARCH_WAIT_MS = 8000;
+
+/** As how many questions a search counts, for all it reads. */
+const SEARCH_COST = 5;
+
+/** The catalog Worker's `CatalogBooks` entrypoint, as far as it is used. */
+export interface CatalogBooks {
+  /**
+   * Books whose title, author or series starts like a text.
+   *
+   * @param text - What was typed.
+   * @param limit - Most books.
+   * @returns A reply for {@link readBooks}.
+   */
+  suggest(text: string, limit: number): Promise<unknown>;
+  /**
+   * Books with an ISBN, an ASIN or a catalog id.
+   *
+   * @param text - What was typed.
+   * @returns A reply for {@link readBooks}.
+   */
+  find(text: string): Promise<unknown>;
+  /**
+   * More about books.
+   *
+   * @param ids - Work ids, at most 25.
+   * @returns A reply for {@link readDetails}.
+   */
+  books(ids: readonly string[]): Promise<unknown>;
+  /**
+   * Books about something, by words and by meaning.
+   *
+   * @param text - What about.
+   * @param limit - Most books, at most 50.
+   * @returns A reply for {@link readFound}.
+   */
+  search(text: string, limit: number): Promise<unknown>;
+}
+
+/** A book that a search by theme found. */
+export type FoundBook = CatalogBook & {
+  /** How well it fits, from 0 to 1. */
+  readonly score: number;
+};
+
+/** What the catalog knows about a book beyond its title. */
+export interface BookDetails {
+  /** The start of its description in one line; empty when it has none. */
+  readonly description: string;
+  /** Its genres and subjects, each in one line. */
+  readonly genres: readonly string[];
+  /** Whether an audiobook of it is known. False says nothing. */
+  readonly audio: boolean;
+  /** The series it is in, comma-separated; empty when none is known. */
+  readonly series: string;
+  /** An ASIN of an audiobook of it. */
+  readonly asin?: string;
+  /** An ISBN of an audiobook of it. */
+  readonly isbn?: string;
+}
+
+/** A book of the catalog. */
+export type CatalogBook = ClubBook & {
+  /** Its work id. */
+  readonly work: string;
+};
+
+/**
+ * Reads one book.
+ *
+ * @param entry - A book of an answer.
+ * @returns The book, or undefined without a usable id or title.
+ */
+function readBook(entry: unknown): CatalogBook | undefined {
+  if (!isObject(entry) || !isWorkId(entry["id"])) return undefined;
+  const title = textOf(entry["title"], MAX_BOOK_TEXT);
+  if (title === "") return undefined;
+  const authors = textsOf(entry["authors"]).slice(0, MAX_AUTHORS).join(", ");
+  return { work: entry["id"], title, authors: oneLine(authors, MAX_BOOK_TEXT) };
+}
+
+/**
+ * Outside text in one line.
+ *
+ * @param value - Candidate.
+ * @param max - Longest result.
+ * @returns The text, empty for anything else.
+ */
+function textOf(value: unknown, max: number): string {
+  return typeof value === "string" ? oneLine(value, max) : "";
+}
+
+/**
+ * The texts of a list.
+ *
+ * @param value - Candidate.
+ * @returns Those that are not empty, each in one line.
+ */
+function textsOf(value: unknown): string[] {
+  return (Array.isArray(value) ? (value as unknown[]) : [])
+    .slice(0, MAX_LIST)
+    .map((one) => textOf(one, MAX_BOOK_TEXT))
+    .filter((one) => one !== "");
+}
+
+/**
+ * The names of a book's series.
+ *
+ * @param value - Candidate: a list of `{ name }`.
+ * @returns The names in one line, empty for anything else.
+ */
+function seriesOf(value: unknown): string {
+  const names = (Array.isArray(value) ? (value as unknown[]) : [])
+    .slice(0, MAX_LIST)
+    .map((one) => (isObject(one) ? one["name"] : undefined));
+  return oneLine(textsOf(names).join(", "), MAX_BOOK_TEXT);
+}
+
+/**
+ * The value of an answer of the catalog.
+ *
+ * @param reply - `{ ok: true, value }`, or a refusal.
+ * @returns The value, or undefined for a refusal or anything else.
+ */
+function valueOf(reply: unknown): unknown {
+  return isObject(reply) && reply["ok"] === true ? reply["value"] : undefined;
+}
+
+/**
+ * Reads an answer with books. A book without a usable id or title is left
+ * out.
+ *
+ * @param reply - `{ ok: true, value: [...] }`, or a refusal.
+ * @returns The books, or undefined for a refusal or anything else.
+ */
+export function readBooks(reply: unknown): CatalogBook[] | undefined {
+  const value = valueOf(reply);
+  if (!Array.isArray(value)) return undefined;
+  return (value as unknown[])
+    .slice(0, MAX_BOOKS)
+    .map(readBook)
+    .filter((book) => book !== undefined);
+}
+
+/**
+ * Reads an answer of a search by theme. A book without a usable id, title
+ * or score is left out, and so is one that is there already.
+ *
+ * @param reply - `{ ok: true, value: { books: [...] } }`, or a refusal.
+ * @returns The books, or undefined for a refusal or anything else.
+ */
+export function readFound(reply: unknown): FoundBook[] | undefined {
+  const value = valueOf(reply);
+  if (!isObject(value) || !Array.isArray(value["books"])) return undefined;
+  const found = new Map<string, FoundBook>();
+  for (const entry of (value["books"] as unknown[]).slice(0, MAX_BOOKS)) {
+    const book = readBook(entry);
+    const score = isObject(entry) ? entry["score"] : undefined;
+    if (book === undefined || typeof score !== "number" || !(score >= 0 && score <= 1)) continue;
+    // The first is the best. Discord refuses two buttons for one book.
+    if (!found.has(book.work)) found.set(book.work, { ...book, score });
+  }
+  return [...found.values()];
+}
+
+/**
+ * An identifier of a book.
+ *
+ * @param entry - The book.
+ * @param scheme - Which one.
+ * @param shape - What it looks like.
+ * @returns The identifier as a field, or no field.
+ */
+function identifier<K extends "asin" | "isbn">(
+  entry: Record<string, unknown>,
+  scheme: K,
+  shape: RegExp,
+): { [key in K]?: string } {
+  const value = entry[scheme];
+  // An object literal's computed key is typed as any string.
+  return (typeof value === "string" && shape.test(value) ? { [scheme]: value } : {}) as {
+    [key in K]?: string;
+  };
+}
+
+/**
+ * Reads what is known about books, by work id.
+ *
+ * @param reply - `{ ok: true, value: [...] }`, or a refusal.
+ * @returns The details, or undefined for a refusal or anything else.
+ */
+export function readDetails(reply: unknown): Map<string, BookDetails> | undefined {
+  const value = valueOf(reply);
+  if (!Array.isArray(value)) return undefined;
+  const details = new Map<string, BookDetails>();
+  for (const entry of (value as unknown[]).slice(0, MAX_BOOKS)) {
+    if (!isObject(entry) || !isWorkId(entry["id"])) continue;
+    details.set(entry["id"], {
+      description: textOf(entry["description"], MAX_DESCRIPTION),
+      genres: textsOf(entry["genres"]),
+      audio: entry["audio"] === true,
+      series: seriesOf(entry["series"]),
+      ...identifier(entry, "asin", /^[0-9A-Z]{10}$/),
+      ...identifier(entry, "isbn", /^[0-9]{13}$/),
+    });
+  }
+  return details;
+}
+
+/**
+ * Waits for an answer, but not for long.
+ *
+ * @param answer - The answer.
+ * @param read - Reads it.
+ * @param wait - How long, in milliseconds.
+ * @returns What was read, or undefined when it failed or took too long.
+ */
+async function within<T>(
+  answer: Promise<unknown>,
+  read: (reply: unknown) => T | undefined,
+  wait = WAIT_MS,
+): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const late = new Promise<undefined>((done) => {
+    timer = setTimeout(() => done(undefined), wait);
+  });
+  try {
+    return read(await Promise.race([answer, late]));
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Books that match what a person is typing.
+ *
+ * @param env - Bindings.
+ * @param clubs - Counts the day's questions.
+ * @param user - Who types.
+ * @param guild - The server they type in.
+ * @param text - What they typed so far.
+ * @returns The books; none when a limit is reached or the catalog is away.
+ */
+export async function suggestBooks(
+  env: Env,
+  clubs: Clubs,
+  user: string,
+  guild: string,
+  text: string,
+): Promise<readonly CatalogBook[]> {
+  if (env.CATALOG === undefined || text.length < MIN_TEXT) return [];
+  if (!(await allowed(env.LIMIT_SUGGEST, user))) return [];
+  if (!(await allowed(env.LIMIT_CLUB, guild))) return [];
+  if (!(await clubs.countCall(DAILY_BROWSING))) return [];
+  return (await within(env.CATALOG.suggest(text, SUGGESTIONS), readBooks)) ?? [];
+}
+
+/**
+ * The book with an ISBN, an ASIN or a catalog id.
+ *
+ * @param env - Bindings.
+ * @param clubs - Counts the day's questions.
+ * @param guild - The server that asks.
+ * @param text - What was typed or chosen.
+ * @returns The book, `none` when the catalog knows no such id, or `away`
+ *   when it could not be asked.
+ */
+export async function findBook(
+  env: Env,
+  clubs: Clubs,
+  guild: string,
+  text: string,
+): Promise<CatalogBook | "none" | "away"> {
+  if (env.CATALOG === undefined) return "away";
+  if (!(await allowed(env.LIMIT_CLUB, guild))) return "away";
+  if (!(await clubs.countCall(DAILY_CALLS))) return "away";
+  let refused = false;
+  const reply = env.CATALOG.find(text).then((value) => {
+    // "Not an id" is an answer too.
+    refused = isObject(value) && value["ok"] === false && value["reason"] === "invalid";
+    return value;
+  });
+  const books = await within(reply, readBooks);
+  if (refused) return "none";
+  return books === undefined ? "away" : (books[0] ?? "none");
+}
+
+/**
+ * Books about something.
+ *
+ * @param env - Bindings.
+ * @param clubs - Counts the day's questions.
+ * @param user - Who asks.
+ * @param guild - The server that asks, if one does.
+ * @param text - What about.
+ * @returns The books, the best first, or undefined when the catalog could not
+ *   be asked.
+ */
+export async function searchTheme(
+  env: Env,
+  clubs: Clubs,
+  user: string,
+  guild: string | undefined,
+  text: string,
+): Promise<readonly FoundBook[] | undefined> {
+  if (env.CATALOG === undefined) return undefined;
+  if (!(await allowed(env.LIMIT_THEMES, user))) return undefined;
+  if (guild !== undefined && !(await allowed(env.LIMIT_CLUB, guild))) return undefined;
+  if (!(await clubs.countCall(DAILY_BROWSING, SEARCH_COST))) return undefined;
+  return within(env.CATALOG.search(text, MAX_BOOKS), readFound, SEARCH_WAIT_MS);
+}
+
+/**
+ * What the catalog knows about books.
+ *
+ * @param env - Bindings.
+ * @param clubs - Counts the day's questions.
+ * @param works - Work ids, at most {@link MAX_BOOKS}.
+ * @returns The details by work id; without the books it could not read.
+ */
+export async function bookDetails(
+  env: Env,
+  clubs: Clubs,
+  works: readonly string[],
+): Promise<ReadonlyMap<string, BookDetails>> {
+  if (env.CATALOG === undefined || works.length === 0) return new Map();
+  if (!(await clubs.countCall(DAILY_BROWSING))) return new Map();
+  return (await within(env.CATALOG.books(works), readDetails, SEARCH_WAIT_MS)) ?? new Map();
+}
+
+/**
+ * One recommended book, looked up again by its id.
+ *
+ * @param env - Bindings.
+ * @param clubs - Counts the day's questions.
+ * @param user - Who asks.
+ * @param work - Its work id.
+ * @returns The book and what is known about it, or undefined when a limit is
+ *   reached, the catalog is away or no longer has it.
+ */
+export async function lookUp(
+  env: Env,
+  clubs: Clubs,
+  user: string,
+  work: string,
+): Promise<{ book: CatalogBook; details: BookDetails | undefined } | undefined> {
+  if (env.CATALOG === undefined) return undefined;
+  if (!(await allowed(env.LIMIT_THEMES, user))) return undefined;
+  if (!(await clubs.countCall(DAILY_BROWSING))) return undefined;
+  return within(env.CATALOG.books([work]), (reply) => {
+    const book = readBooks(reply)?.find((one) => one.work === work);
+    return book === undefined ? undefined : { book, details: readDetails(reply)?.get(work) };
+  });
+}

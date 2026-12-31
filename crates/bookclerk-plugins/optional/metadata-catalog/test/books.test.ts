@@ -955,3 +955,24 @@ test("a work without a title of its own takes Wikidata's label", () => {
   assert.equal(entry("work", WORK_ID)?.name, "Dune");
   assert.equal(entry("edition", EDITION_ID)?.name, undefined);
 });
+
+test("title pages return identical metadata and never send the author or follow individual hits", async () => {
+  const records = ["works", "people"].flatMap((name) =>
+    Object.values(fixture(name).records as Record<string, unknown[]>).flat(),
+  );
+  const page = { ...fixture("titles"), titles: records };
+  const { client, seen } = service((request) =>
+    request.path === PATHS.lookup ? Response.json(page) : undefined,
+  );
+  const args = searchParams("Project Hail Mary!", "Weir, Andy");
+  const old = await search(service().client, args);
+  assert.equal(old.length, 1);
+  assert.deepEqual(await search(client, args), old);
+  assert.deepEqual(await search(client, searchParams("Project Hail Mary!", "Someone Else")), []);
+  assert.deepEqual(
+    seen.map((r) => r.path),
+    [PATHS.session, PATHS.lookup, PATHS.lookup],
+  );
+  assert.deepEqual(seen[1]?.prefixes, seen[2]?.prefixes);
+  assert.deepEqual(seen[1]?.prefixes, Object.keys(fixture("titles").rows as object));
+});

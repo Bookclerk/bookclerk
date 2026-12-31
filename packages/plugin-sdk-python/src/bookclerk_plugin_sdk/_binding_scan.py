@@ -43,7 +43,7 @@ _METHODS: dict[str, frozenset[str]] = {
 }
 """The methods of each part of a binding, and of ``env.PATRONS``.
 
-``env.DISCOVER.search`` is a call of its own.
+``env.DISCOVER.search`` and ``env.DISCOVER.matches`` are calls of their own.
 """
 
 _EVENT_AREAS = (
@@ -121,7 +121,7 @@ def binding_warnings(m: dict[str, Any], sources: Iterable[tuple[str, str]]) -> l
             whole = binding == "PATRONS"
             area = "patrons" if whole else f"{binding.lower()}.{first}"
             name = first if whole else second
-            if area == "discover.search":
+            if area in ("discover.search", "discover.matches"):
                 found.add(f"{area}:read")
                 continue
             if name in _METHODS.get(area, ()):

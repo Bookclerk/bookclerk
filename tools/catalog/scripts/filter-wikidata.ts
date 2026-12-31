@@ -14,7 +14,6 @@
 
 import { createReadStream, createWriteStream, mkdirSync, type WriteStream } from "node:fs";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import { createGunzip } from "node:zlib";
@@ -26,6 +25,7 @@ import {
   parseBookLine,
   parseEntityLine,
 } from "../wikidata-dump.ts";
+import { linesOf } from "./lines.ts";
 
 const [dump, outFolder] = process.argv.slice(2);
 if (dump === undefined || outFolder === undefined)
@@ -55,7 +55,7 @@ async function source(): Promise<Readable> {
  * @returns An async iterator over lines.
  */
 async function lines(): Promise<AsyncIterable<string>> {
-  return createInterface({ input: (await source()).pipe(createGunzip()), crlfDelay: Infinity });
+  return linesOf((await source()).pipe(createGunzip()));
 }
 
 /**

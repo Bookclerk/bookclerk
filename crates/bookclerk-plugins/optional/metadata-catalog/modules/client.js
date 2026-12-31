@@ -5,7 +5,7 @@
  * global `fetch`, which the host's egress gate limits to the host
  * `plugin.toml` declares. Like `protocol.ts`, this module names no SDK type.
  */
-import { MAX_PREFIXES, ORIGIN, PATHS, ProviderFailure, SESSION_WORK_BITS, base64Url, catalogIdHex, hasLeadingZeros, parseRecords, parseRows, parseSession, prefixOf, sessionText, } from "./protocol.js";
+import { MAX_PREFIXES, ORIGIN, PATHS, ProviderFailure, SESSION_WORK_BITS, base64Url, catalogIdHex, hasLeadingZeros, parseRecords, parseTitleRecords, parseRows, parseSession, prefixOf, sessionText, } from "./protocol.js";
 /** Longest a request may take before it is abandoned, in milliseconds. */
 export const REQUEST_TIMEOUT_MS = 10_000;
 /**
@@ -147,12 +147,13 @@ export class CatalogClient {
      * @returns The response, whatever its status.
      * @throws {ProviderFailure} `unavailable` when the request fails or times out.
      */
-    async send(path, body, token) {
+    async send(path, body, token, titles = false) {
         try {
             return await this.options.fetch(`${ORIGIN}${path}`, {
                 method: "POST",
                 headers: {
                     accept: "application/json",
+                    ...(titles ? { "x-catalog-view": "titles" } : {}),
                     "content-type": "application/json",
                     ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
                 },
@@ -262,16 +263,26 @@ export class CatalogClient {
      * @returns The parsed body.
      * @throws {ProviderFailure} When a request fails.
      */
-    async ask(path, prefixes) {
+    async ask(path, prefixes, titles = false) {
         const body = JSON.stringify({ prefixes });
         await this.turn();
-        let response = await this.send(path, body, await this.token());
+        let response = await this.send(path, body, await this.token(), titles);
         if (response.status === 401) {
             await response.body?.cancel();
             this.session = undefined;
-            response = await this.send(path, body, await this.token());
+            response = await this.send(path, body, await this.token(), titles);
         }
         return this.read(response);
+    }
+    /** Requests the whole title prefix. Older servers return ordinary rows alone. */
+    async titles(key) {
+        const prefix = prefixOf(key);
+        const body = await this.ask(PATHS.lookup, [prefix], true);
+        const rows = parseRows(body, prefix);
+        const records = parseTitleRecords(body);
+        if (!records)
+            return { rows };
+        return { rows, records };
     }
     /**
      * Every index row under one key's prefix.

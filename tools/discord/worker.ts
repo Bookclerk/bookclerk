@@ -11,7 +11,11 @@
 // - DELETE /v1/libraries: a library deletes itself and everything of its own.
 // - GET /v1/connect: a library's WebSocket (frames.ts, library.ts).
 
-import { onButton, onCommand, type FirstAnswer } from "./bot.ts";
+import { kept, type FirstAnswer } from "./answers.ts";
+import { onButton, onCommand } from "./bot.ts";
+import { onSuggest } from "./club.ts";
+import { Clubs } from "./clubs.ts";
+import { stillIn } from "./discord.ts";
 import { allowed, type Env } from "./env.ts";
 import { PROTOCOL } from "./frames.ts";
 import { MAX_INTERACTION, parseInteraction } from "./interactions.ts";
@@ -40,6 +44,12 @@ export const CONNECT_PATH = "/v1/connect";
 
 /** Most abandoned libraries deleted by one daily run. */
 export const MAX_PURGE = 200;
+
+/** Most servers whose membership one daily run checks. */
+export const MAX_SERVER_CHECKS = 500;
+
+/** After how many checks in a row without an answer the run stops. */
+const MAX_FAILURES = 3;
 
 /** Headers on every answer. */
 const SECURITY_HEADERS: Readonly<Record<string, string>> = {
@@ -119,14 +129,14 @@ async function readCapped(request: Request, cap: number): Promise<Uint8Array | u
  *
  * @param request - The request.
  * @param env - Bindings.
- * @param routing - The routing database.
+ * @param database - The routing database.
  * @param ctx - Keeps work going after the answer.
  * @returns The first answer, or 401 for anything Discord did not sign.
  */
 async function interact(
   request: Request,
   env: Env,
-  routing: Routing,
+  database: D1Database,
   ctx: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Response> {
   const { DISCORD_BOT_KEY: key, DISCORD_BOT_ID: application } = env;
@@ -144,15 +154,20 @@ async function interact(
   if (interaction?.kind === "ping") return json({ type: 1 });
   if (interaction === undefined || interaction.origin.application !== application)
     return json({ type: 4, data: message(TEXT.unknown, EPHEMERAL) } satisfies FirstAnswer);
+  const routing = new Routing(database);
   const later = (work: Promise<unknown>): void => {
     ctx.waitUntil(work);
   };
-  const context = { env, routing, later };
-  return json(
-    interaction.kind === "command"
-      ? await onCommand(context, interaction.origin, interaction.command)
-      : await onButton(context, interaction.origin, interaction.button),
-  );
+  const context = { env, routing, clubs: new Clubs(database), later };
+  const { direct } = interaction.origin;
+  switch (interaction.kind) {
+    case "command":
+      return json(kept(direct, await onCommand(context, interaction.origin, interaction.command)));
+    case "button":
+      return json(kept(direct, await onButton(context, interaction.origin, interaction.button)));
+    case "suggest":
+      return json(await onSuggest(context, interaction.origin, interaction.suggest));
+  }
 }
 
 /**
@@ -240,7 +255,7 @@ export async function handle(
     return json({ error: "method" }, 405, { Allow: allow.join(", ") });
   if (env.ROUTING === undefined) return json({ error: "not_configured" }, 503);
   const routing = new Routing(env.ROUTING);
-  if (path === INTERACTIONS_PATH) return interact(request, env, routing, ctx);
+  if (path === INTERACTIONS_PATH) return interact(request, env, env.ROUTING, ctx);
   const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
   if (!(await allowed(env.LIMIT_LIBRARY, ip))) return tooMany();
   if (path === CONNECT_PATH) return connect(request, env, routing);
@@ -253,8 +268,29 @@ export async function handle(
 }
 
 /**
+ * Deletes the club of every checked server the bot is no longer in. Discord
+ * tells a bot without a gateway connection nothing when it is removed.
+ *
+ * @param clubs - The club tables.
+ * @param botToken - The bot token.
+ */
+async function purgeClubs(clubs: Clubs, botToken: string): Promise<void> {
+  let failures = 0;
+  for (const guild of await clubs.unchecked(MAX_SERVER_CHECKS)) {
+    const answer = await stillIn(botToken, guild);
+    failures = answer === undefined ? failures + 1 : 0;
+    if (answer === false) await clubs.clear(guild);
+    // Also when Discord did not say, so one server cannot hold up the rest.
+    else await clubs.checked(guild);
+    // Discord is unwell or refuses the token: asking on would not help.
+    if (failures === MAX_FAILURES) return;
+  }
+}
+
+/**
  * The daily clean-up: codes that ran out, registrations that were never
- * used, and libraries that have not connected for half a year.
+ * used, libraries that have not connected for half a year, and the clubs of
+ * servers the bot was removed from.
  *
  * @param env - Bindings.
  */
@@ -272,6 +308,10 @@ export async function purge(env: Env): Promise<void> {
     await routing.removeLibrary(id);
     await library.remove();
   }
+  const botToken = env.DISCORD_BOT_TOKEN;
+  const clubs = new Clubs(env.ROUTING);
+  await clubs.purge();
+  if (botToken !== undefined) await purgeClubs(clubs, botToken);
 }
 
 export default {

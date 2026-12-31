@@ -11,6 +11,8 @@
 
 import type {
   BookLookup,
+  BookMatch,
+  BookMatches,
   BookPage,
   BookSearch,
   DownloadAsk,
@@ -27,6 +29,7 @@ import type {
   LibraryBook,
   ListingPage,
   ListingQuery,
+  MatchQuery,
   NamePage,
   NameQuery,
   ShelfInfo,
@@ -176,10 +179,14 @@ export interface DiscoverShelves {
   get(query: ShelfQuery): Promise<StoreBookPage>;
 }
 
+/** An ask of `env.DISCOVER.matches`: where the books are sold is optional. */
+export type MatchAsk = Omit<MatchQuery, "withOffers"> & Partial<Pick<MatchQuery, "withOffers">>;
+
 /**
  * `DISCOVER` binding, present when an Administrator approved
- * `[bindings.discover.search]` or `[bindings.discover.shelves]`. No answer
- * carries a price.
+ * `[bindings.discover.search]`, `[bindings.discover.shelves]` or
+ * `[bindings.discover.matches]`. Only `matches` answers prices, to a patron
+ * who may see them.
  *
  * Every method throws a `PluginError` as {@link LibraryBinding}'s do, with
  * `DISCOVER_CALLS_PER_MINUTE` as its budget.
@@ -200,6 +207,16 @@ export interface DiscoverBinding {
   search?(search: StoreSearch): Promise<StoreBookPage>;
   /** What the library recommends to a patron. */
   shelves?: DiscoverShelves;
+  /**
+   * Says how well books from anywhere go with a patron's taste, and whether
+   * the library has them where that patron can see it. Keep the answer
+   * between you and that patron: it tells what they like.
+   *
+   * @param ask - Whose taste, and up to `MAX_MATCH_BOOKS` books. With
+   * `withOffers`, up to `MAX_OFFER_BOOKS`, and the stores are asked too.
+   * @returns One match for each book, in the order asked.
+   */
+  matches?(ask: MatchAsk): Promise<BookMatch[]>;
 }
 
 /** Methods of the adapter's library grant that cross the RPC hop. */
@@ -216,6 +233,7 @@ export const LIBRARY_METHODS = [
   "fingerprints",
   "fingerprint",
   "listings",
+  "matches",
 ] as const;
 
 /** Runs one of {@link LIBRARY_METHODS} in the adapter. */
@@ -255,6 +273,7 @@ export function libraryTransport(
     shelf: (query) => post("/discover/shelf", query),
     fingerprints: (query) => post("/library/fingerprints", query),
     listings: (query) => post("/library/listings", query),
+    matches: (query) => post("/discover/matches", query),
     fingerprint: async (read) => {
       const answer = (await post("/library/fingerprint", read)) as { bytes?: string; size: number };
       return { bytes: fromBase64(answer.bytes ?? ""), size: answer.size };
@@ -328,6 +347,12 @@ export function discoverBinding(
       list: async (patronId) => ((await call("shelves", patronId)) as ShelfList).shelves,
       get: async (query) => (await call("shelf", query)) as StoreBookPage,
     });
+  }
+  if (scopes.includes("discover.matches:read")) {
+    binding.matches = async (ask) => {
+      const query: MatchQuery = { ...ask, withOffers: ask.withOffers ?? false };
+      return ((await call("matches", query)) as BookMatches).books;
+    };
   }
   return Object.keys(binding).length > 0 ? Object.freeze(binding) : undefined;
 }

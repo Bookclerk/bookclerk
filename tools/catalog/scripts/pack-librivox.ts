@@ -3,8 +3,9 @@
 //
 // Usage: node scripts/pack-librivox.ts <pages folder> <out folder> <generation> [catalog folder] [catalog generation] [Wikidata filter folder]
 //
-// The pages are fetch-librivox.ts's. Given a catalog folder laid out like
-// the bucket, recordings are tied to works through the identifier index
+// The pages are fetch-librivox.ts's. Given a catalog, either a folder laid
+// out like the bucket or an http URL that serves the bucket's keys (which
+// needs no generation: pass an empty one), recordings are tied to works through the identifier index
 // (LibriVox and Project Gutenberg numbers), and to works that only share
 // their authors and title as look-alikes. Given filter-wikidata.ts's output
 // folder as well, its books' Gutenberg numbers add to those ties and its
@@ -25,7 +26,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { createInterface } from "node:readline";
 import { gunzipSync } from "node:zlib";
 
 import type { Identifier } from "../identifiers.ts";
@@ -43,7 +43,8 @@ import {
 import { RECORD_KINDS, recordKey } from "../records.ts";
 import type { WikidataEntity } from "../wikidata-dump.ts";
 import { FACTS_GENERATION_PATTERN } from "../wikidata-facts.ts";
-import { folderSource } from "./catalog-source.ts";
+import { openCatalog } from "./catalog-source.ts";
+import { linesOf } from "./lines.ts";
 import {
   editionSummaries,
   identifierText,
@@ -69,8 +70,8 @@ if (!existsSync(join(pagesFolder, COMPLETE_FILE)))
   throw new Error(
     "the pages folder does not hold a whole catalog; run fetch-librivox.ts to its end",
   );
-if (catalog !== undefined && catalogGeneration === undefined)
-  throw new Error("a catalog folder needs its generation");
+// Opened first: a mistake in it should not cost the reading of the pages.
+const source = await openCatalog(catalog, catalogGeneration);
 
 // A book can move between pages while they are fetched, so it may be seen twice.
 const books = new Map<string, LibrivoxBook>();
@@ -94,9 +95,8 @@ for (const name of readdirSync(pagesFolder)
  */
 async function* entities(name: string): AsyncGenerator<WikidataEntity> {
   if (wikidata === undefined) return;
-  const input = createReadStream(join(wikidata, name));
-  for await (const line of createInterface({ input, crlfDelay: Infinity }))
-    if (line.trim() !== "") yield JSON.parse(line) as WikidataEntity;
+  for await (const line of linesOf(createReadStream(join(wikidata, name))))
+    yield JSON.parse(line) as WikidataEntity;
 }
 
 /**
@@ -225,14 +225,13 @@ function noteWork(cid: Uint8Array, json: string): void {
   }
 }
 
-if (catalog !== undefined && catalogGeneration !== undefined) {
+if (source !== undefined) {
   const wanted: Identifier[] = [
     ...[...books.keys()].map((value): Identifier => ({ scheme: "librivox", value })),
     ...[...texts].map((value): Identifier => ({ scheme: "gutenberg", value })),
   ];
   // Every edition counts: one left out could be the one that shows a number
   // leads to a second work.
-  const source = folderSource(catalog, catalogGeneration);
   const named = await idsByIdentifier(source, wanted, Infinity);
   for (const [id, cids] of named) for (const cid of cids) addEdition(id, cid);
   const editions = await editionSummaries(source, new Set(viaEdition.keys()), noteWork);

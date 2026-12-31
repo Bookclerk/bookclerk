@@ -1,0 +1,15 @@
+{
+ "type": "answer",
+ "nonce": "bm9uY2U",
+ "answer": {
+  "kind": "suits",
+  "percent": 82,
+  "held": false,
+  "price": {
+   "amount": 1299,
+   "currency": "USD",
+   "url": "https://www.audible.com/pd/B0X"
+  },
+  "sample": "https://samples.audible.com/a/b.mp3"
+ }
+}

@@ -334,6 +334,20 @@ stores.
 MAX_STORE_BOOK_PAGE: int = 48
 """Most books in one `StoreBookPage`; also what a `limit` of 0 asks for."""
 
+MAX_MATCH_BOOKS: int = 48
+"""Most books one `Discover.matches` call asks about."""
+
+MAX_OFFER_BOOKS: int = 5
+"""Most books one `Discover.matches` call asks about with `withOffers`, since
+the stores are asked for each.
+"""
+
+MAX_MATCH_TEXT_BYTES: int = 32768
+"""Most bytes of UTF-8 all text of the books of one `Discover.matches` call
+takes together. Shorten each synopsis to fit: its first paragraph says
+most.
+"""
+
 MAX_SEARCH_TEXT_BYTES: int = 256
 """Longest `BookSearch.query` or `StoreSearch.query`, in UTF-8 bytes."""
 
@@ -1258,6 +1272,9 @@ __all__ = [
     "LIBRARY_CALLS_PER_MINUTE",
     "DISCOVER_CALLS_PER_MINUTE",
     "MAX_STORE_BOOK_PAGE",
+    "MAX_MATCH_BOOKS",
+    "MAX_OFFER_BOOKS",
+    "MAX_MATCH_TEXT_BYTES",
     "MAX_SEARCH_TEXT_BYTES",
     "MAX_FINGERPRINT_FILES",
     "MAX_FINGERPRINT_READ_BYTES",

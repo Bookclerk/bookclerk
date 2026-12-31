@@ -35,6 +35,10 @@ is in the [Discord bot ADR](../../../../docs/adr/discord-bot.md), and setup in
   so both sides agree.
 - A cover's address is sent only when it is on one of the image servers the
   Worker shows covers from.
+- For a book club the plugin says how books go with a linked patron's taste in
+  one word each: likely (80% or more), unlikely (below 40%), neutral or unknown.
+  The match itself, the price and whether the library has the book are sent only
+  when the patron asks about a book themselves.
 - Nothing someone typed is logged.
 
 ## Develop

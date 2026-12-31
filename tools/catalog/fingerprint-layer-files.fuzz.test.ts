@@ -65,9 +65,9 @@ function seedPrint(i: number): PrintRow {
  * @returns The file, read by blocks.
  */
 function fileOf(bytes: Uint8Array): ReturnType<typeof blockFile> {
-  return blockFile("f", bytes.length, (_path, index, size) => {
+  return blockFile("f", bytes.length, (_path, index, size, count) => {
     const from = index * 65536;
-    return Promise.resolve(bytes.subarray(from, Math.min(size, from + 65536)));
+    return Promise.resolve(bytes.subarray(from, Math.min(size, from + count * 65536)));
   });
 }
 

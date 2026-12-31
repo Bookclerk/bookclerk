@@ -728,3 +728,17 @@ export function parseRecords(body, prefixes) {
         truncated: new Set((Array.isArray(cut) ? cut : []).filter((p) => typeof p === "string" && prefixes.has(p))),
     };
 }
+/** Read a complete optional title expansion, falling back to ordinary rows as a unit. */
+export function parseTitleRecords(body) {
+    const entries = object(body)?.titles;
+    if (!Array.isArray(entries))
+        return undefined;
+    const records = new Map();
+    for (const entry of entries) {
+        const record = parseRecord(entry);
+        if (!record || record.letter === "E" || records.has(record.id))
+            return undefined;
+        records.set(record.id, record);
+    }
+    return records;
+}

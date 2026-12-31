@@ -3574,11 +3574,13 @@ receive the `Library` capability as `Bindings.library`, with `search`,
 
 A plugin with
 [`[bindings.discover.*]`](manifest.md#bindings-calls-into-the-library) rows
-can search the connected stores and read what Discover recommends:
+can search the connected stores, read what Discover recommends and ask how
+well a book from anywhere goes with a patron:
 
 ```ts
 const found = await env.DISCOVER?.search?.({ query: "tide clock", forPatron: patronId });
 const shelves = await env.DISCOVER?.shelves?.list(patronId);
+const [match] = (await env.DISCOVER?.matches?.({ patronId, books: [{ isbn, title }] })) ?? [];
 ```
 
 - `search({ query, forPatron, cursor, limit })` asks the stores. `query` is
@@ -3593,7 +3595,25 @@ const shelves = await env.DISCOVER?.shelves?.list(patronId);
   productId }`. Each of these can name the book in
   `env.ACTIVITY.wishlist.add`. A plugin that also has `library.books:read`
   gets `workId` when the library knows the book.
-- No answer carries a price, a link, or why a book was recommended.
+- `matches({ patronId, books, withOffers })` says how each of up to 48 books
+  goes with the patron's taste, in the order asked. A book needs a `title`;
+  its `authors`, `series`, `genres` and `description` make the match better,
+  and together the books' text takes at most 32 KiB. The answer is
+  `{ known, percent, held, offers, sampleUrl }` for each:
+  - `percent` is the match the web app shows, 0 to 100. `known` is `false`
+    while the patron has no taste of their own yet, or the library could not
+    read the book's text in time. Asking again later may know it.
+  - `held` says whether the library has the book where that patron may see
+    it. It is told by ASIN and ISBN alone, so `false` can also mean another
+    edition is here.
+  - With `withOffers` (at most 5 books, up to about 5 seconds), `offers` has
+    the lowest price as `{ pluginKey, priceCents, currency, url }`: the member
+    price where the patron has an account, else the list price. It is empty
+    for a patron who may not see prices, and leaves out a store that is slow:
+    asking again a little later may add its price. `sampleUrl` is a store's public
+    audio sample, never a part of the library's copy.
+- Only `matches` answers prices and links, and no answer says why a book was
+  recommended.
 - Pages hold at most 48 books. A plugin can make 20 calls a minute on each
   computer, over all its sessions, since a search asks every store.
 

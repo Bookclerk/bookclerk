@@ -243,10 +243,6 @@ search the library and see their recommendations in Discord, and a server can
 hear of new books. It is a TypeScript plugin that runs in `workerd`, in
 `crates/bookclerk-plugins/optional/integration-discord/`.
 
-> [!NOTE]
-> The bot is not running yet. Until it is, the plugin reports "not
-> connected to the bot".
-
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `library_name` | `Bookclerk library` | What people on Discord see your library called, at most 80 characters |
@@ -254,7 +250,12 @@ hear of new books. It is a TypeScript plugin that runs in `workerd`, in
 
 ### Turn it on
 
-1. Approve the plugin in **Settings → Plugins**. It reaches only
+1. Approve the plugin in **Settings → Plugins**. Two permissions are optional.
+   Without the one to see what the library recommends to each patron,
+   `/recommend` shows nobody their own recommendations. Without the one to see
+   how well any book goes with each patron's taste, the bot can't tell how a
+   book suits someone, and nobody's taste counts for a book club. The plugin
+   reaches only
    `discord.bookclerk.app`, and your library needs no public address: the
    plugin connects out.
 2. Give your library a name people will recognize:
@@ -281,8 +282,21 @@ Each patron links their own Discord account:
 
 `/search` then finds books and `/recommend` shows recommendations, both as
 that patron would see them in Bookclerk. The answers are shown to them only.
-Someone who uses two libraries links both and picks a default. To end a link, choose
+In a direct message with the bot they stay in the conversation; anywhere else
+Discord removes them after a while. The bot answers commands, not plain
+messages.
+Someone who uses two libraries links both and picks a default.
+
+Under the books of `/recommend` with a theme, a menu shows how one of them
+suits you: how well it matches your taste, whether your library has it, the
+lowest price for you and a sample. Only you see that answer.
+
+In a server where you use the bot, your taste also helps its book club choose:
+see [Run a book club](#run-a-book-club). `/taste` turns that off. To end a link, choose
 **Remove** in Bookclerk or type `/unlink` in Discord.
+
+`/addbot` gives anyone a button that adds the bot to a server they manage, or
+to their own account, where it works in every conversation.
 
 ### Connect a server
 
@@ -303,12 +317,41 @@ author, narrator and length, and the rest as a number. Everyone in the
 channel sees them, also the books you hide from some patrons, so think about
 who is in it. A post names no patron.
 
+### Run a book club
+
+A server can choose its next read with the bot, also when most members have
+no Bookclerk library. Nothing has to be linked or paired for it.
+
+1. Members type `/nominate` and choose a book from the suggestions. For a book
+   that is not suggested they give its title and author. `/nominations` shows
+   the list, and `/withdraw` takes a book back. One person can have up to 3
+   books on it. `/recommend` with a theme, such as `cozy mystery`, shows
+   five books to nominate with a button.
+2. Someone with **Manage Server** types `/vote`. Nominations close and the bot
+   posts a Discord poll. It needs **Create Polls** in that channel.
+3. The same person types `/pick` to see how the poll stands and to announce
+   the next read. Nominations then open again. `/picks` shows earlier reads.
+
+`/recommend` with a theme puts books first that resemble what the club
+nominated and read, and that its members would like. For the second, the bot
+asks the libraries of members who linked one and use the bot in that server.
+A library answers only likely, neutral, unlikely or unknown for each book. The
+bot uses it when at least three members have an opinion, and never says whose
+it was. Each member can turn it off for themselves with `/taste`.
+
+`/clearclub` deletes the list and the earlier reads.
+
 ### What the bot sees
 
 Searches, answers and posts pass through the bot, which the Bookclerk project
 runs. It keeps which Discord accounts and servers belong to which library,
 and the library's name. It does not keep or log what is searched, answered or
-posted. The [Discord bot ADR](../adr/discord-bot.md) has the details.
+posted. For a book club it keeps the server's list and its earlier reads, and
+who nominated each book until that book is in a vote. It also keeps in which
+servers people with a linked library last used it, for 90 days, unless they
+turned `/taste` off. What a library says about someone's taste is used for the
+one answer and not kept. `/forget` deletes what it keeps
+about you. The [Discord bot ADR](../adr/discord-bot.md) has the details.
 
 ## Open Library, Audnexus and Hardcover
 

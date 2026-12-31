@@ -125,7 +125,7 @@ class BusyDownload extends Error {}
  * @param error - What was thrown.
  * @returns True for a failure that passes.
  */
-function isPassing(error: unknown): boolean {
+export function isPassing(error: unknown): boolean {
   return (
     error instanceof BusyDownload ||
     error instanceof NetworkError ||

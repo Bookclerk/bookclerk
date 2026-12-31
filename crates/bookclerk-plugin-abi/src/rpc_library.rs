@@ -10,29 +10,30 @@ use std::sync::Arc;
 
 use super::from_capnp;
 use crate::generated::{
-    read_book_lookup, read_book_page_reply, read_book_search, read_download_ask,
-    read_download_ask_reply, read_download_page_reply, read_download_query,
+    read_book_lookup, read_book_matches_reply, read_book_page_reply, read_book_search,
+    read_download_ask, read_download_ask_reply, read_download_page_reply, read_download_query,
     read_fingerprint_bytes_reply, read_fingerprint_page_reply, read_fingerprint_query,
     read_fingerprint_read, read_holding_page_reply, read_holding_query, read_library_book_reply,
-    read_listing_page_reply, read_listing_query, read_name_page_reply, read_name_query,
-    read_shelf_list_reply, read_shelf_query, read_store_book_page_reply, read_store_search,
-    write_book_lookup, write_book_page_reply, write_book_search, write_download_ask,
-    write_download_ask_reply, write_download_page_reply, write_download_query,
-    write_fingerprint_bytes_reply, write_fingerprint_page_reply, write_fingerprint_query,
-    write_fingerprint_read, write_holding_page_reply, write_holding_query,
-    write_library_book_reply, write_listing_page_reply, write_listing_query, write_name_page_reply,
-    write_name_query, write_shelf_list_reply, write_shelf_query, write_store_book_page_reply,
-    write_store_search, BookLookup, BookPage, BookSearch, DownloadAsk, DownloadAsked, DownloadPage,
-    DownloadQuery, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
-    HoldingPage, HoldingQuery, LibraryBook, ListingPage, ListingQuery, NamePage, NameQuery,
-    ShelfList, ShelfQuery, StoreBookPage, StoreSearch,
+    read_listing_page_reply, read_listing_query, read_match_query, read_name_page_reply,
+    read_name_query, read_shelf_list_reply, read_shelf_query, read_store_book_page_reply,
+    read_store_search, write_book_lookup, write_book_matches_reply, write_book_page_reply,
+    write_book_search, write_download_ask, write_download_ask_reply, write_download_page_reply,
+    write_download_query, write_fingerprint_bytes_reply, write_fingerprint_page_reply,
+    write_fingerprint_query, write_fingerprint_read, write_holding_page_reply, write_holding_query,
+    write_library_book_reply, write_listing_page_reply, write_listing_query, write_match_query,
+    write_name_page_reply, write_name_query, write_shelf_list_reply, write_shelf_query,
+    write_store_book_page_reply, write_store_search, BookLookup, BookMatches, BookPage, BookSearch,
+    DownloadAsk, DownloadAsked, DownloadPage, DownloadQuery, FingerprintBytes, FingerprintPage,
+    FingerprintQuery, FingerprintRead, HoldingPage, HoldingQuery, LibraryBook, ListingPage,
+    ListingQuery, MatchQuery, NamePage, NameQuery, ShelfList, ShelfQuery, StoreBookPage,
+    StoreSearch,
 };
 use crate::library::{
-    check_book_lookup, check_book_page, check_book_search, check_download_ask, check_download_page,
-    check_download_query, check_fingerprint_bytes, check_fingerprint_page, check_fingerprint_query,
-    check_fingerprint_read, check_holding_page, check_holding_query, check_listing_page,
-    check_listing_query, check_name_page, check_name_query, check_shelf_patron, check_shelf_query,
-    check_store_book_page, check_store_search,
+    check_book_lookup, check_book_matches, check_book_page, check_book_search, check_download_ask,
+    check_download_page, check_download_query, check_fingerprint_bytes, check_fingerprint_page,
+    check_fingerprint_query, check_fingerprint_read, check_holding_page, check_holding_query,
+    check_listing_page, check_listing_query, check_match_query, check_name_page, check_name_query,
+    check_shelf_patron, check_shelf_query, check_store_book_page, check_store_search,
 };
 use crate::plugin_capnp::{discover as discover_capnp, library as library_capnp};
 use crate::{Discover, Library, Result};
@@ -406,6 +407,24 @@ impl discover_capnp::Server for DiscoverServer {
             })
         )
     }
+
+    async fn matches(
+        self: Rc<Self>,
+        params: discover_capnp::MatchesParams,
+        mut results: discover_capnp::MatchesResults,
+    ) -> capnp::Result<()> {
+        serve!(
+            params,
+            results,
+            read_match_query,
+            write_book_matches_reply,
+            check_match_query,
+            |ask, _| self.inner.matches(ask.clone()).await.and_then(|answer| {
+                check_book_matches(&answer, &ask)?;
+                Ok(answer)
+            })
+        )
+    }
 }
 
 /// Guest-side client for the host [`Discover`] binding.
@@ -452,6 +471,17 @@ impl Discover for DiscoverClient {
             check_shelf_query,
             write_shelf_query,
             read_store_book_page_reply
+        )
+    }
+
+    async fn matches(&self, params: MatchQuery) -> Result<BookMatches> {
+        call!(
+            self.client,
+            matches_request,
+            params,
+            check_match_query,
+            write_match_query,
+            read_book_matches_reply
         )
     }
 }

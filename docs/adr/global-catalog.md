@@ -120,21 +120,24 @@ nothing in B2. The cost is latency: a block that misses the cache takes
 50 to 150 ms longer from B2 than from R2.
 
 Because of that latency, a request never reads one piece after another
-when it can help it. Manifests, prefixes, sources and the blocks of a
-range are read side by side, eight prefixes at a time, since an
-invocation waits for at most six connections; a block two of them need
-is read once. The first live requests, which read one piece at a time,
-took 5 to 9 seconds for a handful of records. The Worker also runs next
-to the bucket (`[placement]` in `wrangler.toml`), not next to the caller:
-a request crosses the distance once instead of on every read, and the
-block cache, kept per data centre, is then shared by all callers.
+when it can help it. Manifests, prefixes and sources are read side by
+side, eight prefixes at a time, since an invocation waits for at most six
+connections. That limit also covers lookups in the cache, so what counts is
+how many reads there are, not their bytes: the blocks of a footer or a row
+group are one read and one cached answer. A block a read, as it was at
+first, made 250 reads of B2 and 150 of the cache for the records under 50
+prefixes, which took 6 to 8 seconds. Reading one piece after another took 5
+to 9 seconds for a handful of records. The Worker also runs next to the
+bucket (`[placement]` in `wrangler.toml`), not next to the caller: a request
+crosses the distance once instead of on every read, and the block cache, kept
+per data centre, is then shared by all callers.
 Parsed footers stay in an isolate's memory up to about 32 MB.
 
 B2 answers 503 when the server a file is on is busy, and wants the call
 made again. So a call that fails for a moment is repeated up to three times,
 after about 0.1, 0.4 and 1.2 seconds. An answer that read blocks carries a
-`Server-Timing` header: how many blocks the cache held and how many came
-from B2, how long both took together, and the slowest read from B2. It
+`Server-Timing` header: how many reads the cache answered and how many went
+to B2, how long both took together, and the slowest read from B2. It
 names no file.
 
 B2 does not accept conditional writes, so the one
@@ -649,7 +652,9 @@ way a person names them, in four methods:
 - `books(ids)`: up to 25 works by id.
 
 A book carries its title, authors, description, genres, series, first
-publication date and whether an audio edition is known. Covers are left out
+publication date, whether an audio edition is known, and an ASIN and an ISBN
+of one when it is: of the same edition where one has both. An audio edition's
+language is not kept, so they can name a translation. Covers are left out
 until there is a way to serve them that hotlinks nobody. A book the catalog
 lacks is an empty list; `not_loaded` and `invalid` are answers too, so a
 caller only sees an exception when a read fails.
@@ -785,8 +790,8 @@ of run:
 | Source | Small runs | Full runs |
 | --- | --- | --- |
 | Open Library | When a monthly dump appears | About every three months |
-| Wikidata | None: a day's changes are about 3 GB compressed, nearly all of it about other things than books | Every four months, and the join again after each Open Library run |
-| LibriVox | Daily, from the feed's `since` filter | After each Open Library or Wikidata run |
+| Wikidata | None: a day's changes are about 3 GB compressed, nearly all of it about other things than books | Every four months, and the join again after each Open Library run ([Joining Wikidata again](#joining-wikidata-again)) |
+| LibriVox | None: its whole feed is small | Weekly, joined to the live files ([LibriVox import](#librivox-import)) |
 | Podcasts | Hourly, from the shows' own feeds ([Feed checks](#feed-checks)) | Weekly, when Podcast Index publishes its export ([The weekly run](#the-weekly-run)) |
 
 Only a work whose text changed is embedded again. That runs in a Worker,
@@ -798,10 +803,8 @@ run on Cloudflare). Embedding all 42 million works, which a new model needs,
 stays a job for a GPU.
 
 > [!NOTE]
-> Built so far: both of Open Library's runs, Wikidata's, both of the
-> podcasts', and the embedding of what Open Library changed. The embedding
-> waits for the model's Worker to be deployed and bound. Joining Wikidata
-> again after an Open Library run and LibriVox's runs are not built.
+> All of these runs are built. The embedding of what Open Library changed
+> waits for the model's Worker to be deployed and bound.
 
 #### Embedding changes
 
@@ -861,8 +864,8 @@ stays in the bucket and is paid for. A daily job (`cleanup.ts`) finds these
 folders:
 
 1. It lists the folders of `index/`, `names/`, `records/`, `import/`,
-   `wikidata/`, `librivox/`, `search/` and `vectors/`, and reads the
-   manifest that says which generation of each is in use. A set whose
+   `wikidata/`, `entities/`, `librivox/`, `search/` and `vectors/`, and reads
+   the manifest that says which generation of each is in use. A set whose
    manifest is missing or malformed is left alone.
 2. It notes in `maintenance/cleanup.json` since when each folder no
    manifest names has been unused. B2 listings, as the Worker reads them,
@@ -1204,6 +1207,31 @@ pass: some tens of thousands of articles at about two requests a second.
 That is under a dollar of Container memory time per pass (estimated, not
 measured), and Wikipedia's API charges nothing.
 
+#### Joining Wikidata again
+
+A monthly Open Library run adds editions and works that Wikidata may already
+describe. The facts reach them only once they are joined to the new files,
+and that needs no new dump. So a full pass also leaves what it kept in the
+bucket: the filter's `books.jsonl` and `linked.jsonl`, and the plots and bios
+it read. `scripts/kept-entities.ts` cuts them into gzip files under
+`entities/<generation>/`, and `entities/manifest.json` lists them
+(`entity-files.ts`).
+
+The facts manifest says which catalog files its facts were joined to
+(`joined`). At 07:11 UTC every day, while `SCHEDULED_IMPORTS` names
+`wikidata`, the `WikidataImport` object compares that with the live catalog.
+When they differ, it starts the same job without a dump URL. The job reads
+the kept entities through the Worker, packs them against the live files and
+publishes a new facts generation, named after the full pass and the day.
+
+- A run started less than a week ago, even one that failed, is not followed
+  by another. A fault then costs one run a week and not one a day.
+- Without kept entities nothing starts. For facts made on a workstation, run
+  `scripts/kept-entities.ts` on the filter's output and upload the result.
+- A run reads the catalog's index once and its records twice, all of it
+  inside Cloudflare and from B2. How long that takes in the Container has not
+  been measured.
+
 ### Translations
 
 Open Library often files a translation as a work of its own, with nothing
@@ -1249,8 +1277,23 @@ recording becomes an audio edition of the catalog.
 seconds apart as LibriVox asks callers to go easy, and goes on where it
 stopped when run again. `scripts/pack-librivox.ts` then parses the pages
 (`librivox-feed.ts`) and writes record files and a manifest of LibriVox's
-own (`librivox-records.ts`) under `librivox/`. Both run on a workstation;
-no Workflow or Container runs them.
+own (`librivox-records.ts`) under `librivox/`. The first set is made with
+them on a workstation.
+
+After that a job in a Container runs both once a week
+(`librivox-import.ts`, `scripts/librivox-job.ts`), while `SCHEDULED_IMPORTS`
+names `librivox`. The cron that looks at 07:11 UTC every day starts it a week
+after the last start. LibriVox finishes a few recordings a day, and its whole
+feed is about fifty requests, so there is no second kind of run for what is
+new. Reading everything also matches older recordings to works that Open
+Library or Wikidata added since, and drops recordings LibriVox withdrew.
+
+The job joins the live catalog, read through the Worker as Wikidata's job
+reads it, and [the kept Wikidata entities](#joining-wikidata-again). Without
+those nothing starts, since a set matched without them would replace a better
+one. The `LibrivoxImport` object copies the files and puts the manifest last.
+It publishes nothing when the new files hold less than nine tenths of the
+live ones' bytes, which means the feed ended early.
 
 A recording's edition record holds the fields every edition's does and:
 
@@ -2691,6 +2734,31 @@ gaps and never decides that two works, or two people, are one. The plugin ships 
 normalization, id and sign-in rules, and
 `tools/catalog/plugin-contract.test.ts` holds the two sides together.
 
+With `X-Catalog-View: titles`, one lookup prefix can answer the search in
+one round trip. The header reveals that this is a title search. The only
+query value sent is the same five hex digits as before. The Worker returns
+all exact title rows under that prefix and the work and author summaries
+they reference, including aliases. The plugin applies the same run,
+candidate limits, ranking and author comparison locally. It sends no
+follow-up for a miss or a matching author. Access tokens and tier limits
+apply before either lookup path.
+
+The [offline title build](../../tools/catalog/README.md#title-index)
+keeps a snapshot map and immutable shards in B2. A shard depends on its
+exact title rows, work summaries and the first six credited people of each
+work, including missing references. A change of alias rewrites every shard
+using that person. Reads take two cacheable ranges and one extra range
+when an isolate first reads a map. A page larger than 1 MiB, an invalid
+page or a mismatched snapshot falls back for the whole prefix.
+
+The snapshot tracks Open Library, Wikidata and LibriVox. The current
+edition fold publishes edition identifiers, editions and work-to-edition
+links. None enter the title projection. Podcast names use their own scheme.
+Advancing either source therefore leaves the title snapshot usable.
+If the fold begins publishing title rows, work descriptions or person
+names, include that layer in the builder and snapshot identity before
+enabling those changes. Full records continue to read the live layers.
+
 The plugin also contributes the fingerprints of store copies
 ([Contributing audio fingerprints](fingerprint-contribution.md)), which
 `tools/catalog/plugin-contribution.test.ts` checks against the intake
@@ -2726,3 +2794,7 @@ abridged, from LibriVox or from what stores say.
   rights, the contributor terms, descriptions, reviews and
   the reuse of Open Library and Podcast Index data) go to legal review
   with the contributor agreement.
+
+The title rollout uses the [temporary Cloudflare benchmark](../../tools/catalog/README.md#cloudflare-title-verification).
+It exercises the production lookup code with isolated sign-in credentials
+before selecting a snapshot for the public hostname.

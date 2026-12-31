@@ -246,6 +246,18 @@ const libraryCallsPerMinute :UInt32 = 120;
 const discoverCallsPerMinute :UInt32 = 20;
 # Most books in one `StoreBookPage`; also what a `limit` of 0 asks for.
 const maxStoreBookPage :UInt32 = 48;
+
+# Most books one `Discover.matches` call asks about.
+const maxMatchBooks :UInt32 = 48;
+
+# Most books one `Discover.matches` call asks about with `withOffers`, since
+# the stores are asked for each.
+const maxOfferBooks :UInt32 = 5;
+
+# Most bytes of UTF-8 all text of the books of one `Discover.matches` call
+# takes together. Shorten each synopsis to fit: its first paragraph says
+# most.
+const maxMatchTextBytes :UInt32 = 32768;
 # Longest `BookSearch.query` or `StoreSearch.query`, in UTF-8 bytes.
 const maxSearchTextBytes :UInt32 = 256;
 # Most audio files in one `FingerprintedCopy`. A copy in more files is left
@@ -2630,8 +2642,8 @@ interface Library {
 }
 
 # `DISCOVER` binding: books in the stores the library is connected to, and
-# what the library recommends to a patron. Prices are never part of an answer,
-# as a patron may not be allowed to see them.
+# what the library recommends to a patron. Only `matches` answers prices, and
+# only to a patron who may see them.
 interface Discover {
   # Search the stores. Needs `discover.search:read`.
   search @0 (
@@ -2646,6 +2658,11 @@ interface Discover {
   shelf @2 (
       params :ShelfQuery  # The shelf and the page.
   ) -> (result :StoreBookPageReply);
+  # How well books from anywhere, such as a catalog, go with a patron's taste,
+  # and whether they have them. Needs `discover.matches:read`.
+  matches @3 (
+      params :MatchQuery  # Whose taste, and the books.
+  ) -> (result :BookMatchesReply);
 }
 
 # Marks an enum whose wire strings (where an enum travels as `Text`, e.g.
@@ -8423,6 +8440,85 @@ struct ShelfQuery {
   cursor @2 :Text $optional;
   # Most entries to return, at most `maxStoreBookPage`; 0 means that many.
   limit @3 :UInt32 $optional;
+}
+
+# A book to match with a patron's taste, by what the plugin knows of it. The
+# more it says, the better the match: a title alone says little.
+struct MatchBook {
+  # Its Audible ASIN.
+  asin @0 :Text $optional;
+  # Its ISBN.
+  isbn @1 :Text $optional;
+  # Its title, never empty.
+  title @2 :Text;
+  # Its authors, comma-separated.
+  authors @3 :Text $optional;
+  # Its series, comma-separated.
+  series @4 :Text $optional;
+  # Its genres, comma-separated.
+  genres @5 :Text $optional;
+  # Its synopsis.
+  description @6 :Text $optional;
+}
+
+# Params of `Discover.matches`.
+struct MatchQuery {
+  # Whose taste. A patron that is disabled or does not exist is refused.
+  patronId @0 :Text;
+  # The books, 1 to `maxMatchBooks`, or 1 to `maxOfferBooks` with
+  # `withOffers`. Their text takes at most `maxMatchTextBytes` together.
+  books @1 :List(MatchBook);
+  # Whether to look up where the patron can buy or hear each book, which asks
+  # the stores and takes some seconds.
+  withOffers @2 :Bool;
+}
+
+# Where a book is sold.
+struct BookOffer {
+  # Plugin key of the store.
+  pluginKey @0 :Text;
+  # What the patron pays there in minor units of `currency`, the member price
+  # where they have an account; 0 is free.
+  priceCents @1 :UInt32;
+  # ISO 4217 code of the currency.
+  currency @2 :Text;
+  # The store's `https` page of the book.
+  url @3 :Text $optional;
+}
+
+# How one book goes with a patron.
+struct BookMatch {
+  # Whether `percent` is known. It is not without a taste of the patron's own
+  # or before the library could read the book's text.
+  known @0 :Bool;
+  # How well the book goes with their taste, 0 to 100; 0 when not known.
+  percent @1 :UInt32;
+  # Whether the library has it where this patron can see it. Told by ASIN and
+  # ISBN alone, so `false` can also mean it is there as another edition.
+  held @2 :Bool;
+  # The lowest price the stores answered, at most one. Empty without
+  # `withOffers`, when no store answered a price, or when the patron may not
+  # see prices.
+  offers @3 :List(BookOffer);
+  # A store's public `https` address of an audio sample, when asked
+  # `withOffers`. Never a part of the library's own copy.
+  sampleUrl @4 :Text $optional;
+}
+
+# Success payload of `Discover.matches`.
+struct BookMatches {
+  # One for each book, in the order asked.
+  books @0 :List(BookMatch);
+}
+
+# Result union of `Discover.matches`.
+struct BookMatchesReply {
+  union {
+    # The matches.
+    ok @0 :BookMatches;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
 }
 
 # --- rust-generated: end ---

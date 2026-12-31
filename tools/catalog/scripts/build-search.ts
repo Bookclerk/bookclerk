@@ -19,7 +19,6 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { createInterface } from "node:readline";
 
 import {
   parseSearchLine,
@@ -37,6 +36,7 @@ import {
 import { searchTerms } from "../search-terms.ts";
 import { quantize } from "../vector-files.ts";
 import { parseVectorLine } from "../vector-pack.ts";
+import { linesOf } from "./lines.ts";
 
 const [worksIn, vectorsIn, model, revision, out, generation] = process.argv.slice(2);
 if (
@@ -51,17 +51,6 @@ if (
     "usage: build-search.ts <search.jsonl> <vectors.jsonl> <model> <revision> <out> <generation>",
   );
 
-/**
- * A file's lines.
- *
- * @param path - The file.
- * @yields Each line that is not empty.
- */
-async function* lines(path: string): AsyncGenerator<string> {
-  for await (const line of createInterface({ input: createReadStream(path) }))
-    if (line.trim() !== "") yield line;
-}
-
 /** A line of the vector file with nothing but its id, read before the rest is parsed. */
 const LINE_ID = /"id":\s*"([0-9a-f]{32})"/;
 
@@ -69,10 +58,10 @@ const words = new WordIndex();
 const works: Pick<SearchWork, "key" | "title" | "authors">[] = [];
 const vectors: Int8Array[] = [];
 let dims = 0;
-const vectorLines = lines(vectorsIn);
+const vectorLines = linesOf(createReadStream(vectorsIn));
 let vector = await vectorLines.next();
 let last = "";
-for await (const line of lines(worksIn)) {
+for await (const line of linesOf(createReadStream(worksIn))) {
   const work = parseSearchLine(line);
   if (work.key <= last) throw new Error(`work ${work.key} is out of order`);
   last = work.key;

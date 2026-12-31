@@ -204,7 +204,7 @@ boundary extends it.
 | `biography_request` | An Administrator's biography of an author or narrator, the body of `PUT /api/contributors/{id}/biography` | `bookclerk-library::parse_biography_request` |
 | `fingerprint_segment` | One stored segment of an audio fingerprint, as the database plugin hands it back | `bookclerk-fingerprint::segment::decode` |
 | `transcript_file` | A transcript file stored beside an audio file, as a storage destination hands it back | `bookclerk-transcript::file::Transcript::parse` |
-| `public_url` | The address of a cover, as a store or a metadata source gave it, before a plugin is given it | `bookclerk-library::is_public_url` |
+| `public_url` | The address of a cover, an audio sample or a store page, as a store or a metadata source gave it, before a plugin is given it | `bookclerk-library::is_public_url` |
 | `transcript_words` | One stored segment of the words of a transcript, as the database plugin hands it back | `bookclerk-transcript::words::SpokenWords::read_segment` |
 | `personal_request`           | What a patron sends about their store sync, ratings, reading and reviews: the `review` object, the rating fields (`rating_overall`, `rating_performance`, `rating_story`) and the reading fields (`is_finished`, `reading_status`, `started_on`, `finished_on`) of `PUT /api/library/works/{id}/state`, and the body of `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync`, `/scan` or `/permissions/{permission}`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-library::parse_review_request`, `parse_work_state_review` (the route reads the same `ReviewEdit` and runs its `validate`), `parse_work_state_ratings` (the route reads the same fields into a `RatingsRequest` and runs its `validate`), `parse_work_state_reading` (the route reads the same fields into a `ReadingRequest`, runs its `validate`, then `settle`), `parse_personal_sync_request`, `parse_account_scan_request`, `parse_account_permission_request` |
 | `work_tags_request`          | An Administrator's library tags for a work, the body of `PUT /api/library/works/{id}/tags`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `bookclerk-library::parse_work_tags_request`                                                                                                                                                                                                                                                                                                                                                                |
@@ -3654,6 +3654,20 @@ The tests and corpora live in `tools/catalog/` (see the
     `corpus/lookup_request/`.
   - Oracle: an independent validator accepts exactly the same bodies and
     yields the same distinct prefixes in order.
+- **Title index** (`titleRange` and `parseTitlePage` in `title-index.ts`).
+  Test and corpus are `title-index.fuzz.test.ts` and `corpus/title_page/`.
+  The independent checks bound offsets and lengths, check the requested
+  prefix and scheme, and decode every accepted work and person id.
+- **Title staging authorization** (`stageAllowed` in `title-stage.ts`).
+  Test and corpus are `title-stage.fuzz.test.ts` and `corpus/title_stage/`.
+  The oracle compares exact credentials, decimal deadlines and a separate
+  list of allowed methods and paths, including at expiry.
+- **Title join checkpoint** (`restoreJoin` in `scripts/title-scratch.ts`).
+  Test and corpus are `title-pack.test.ts` and `corpus/title_checkpoint/`.
+  Mutations receive a fresh checksum. Check namespace confinement, partition
+  bounds, path components and rejection under a different snapshot.
+  The packing test builds a two-part checkpoint, flips each byte of a
+  completed partition marker and rejects missing final objects before reuse.
 - **Vector bodies** (`parseVectorRequest` in `vector-request.ts`). It
   reads the body of a vector request: one model's name and the first 20
   bits of work ids.
@@ -3875,7 +3889,16 @@ The tests and corpora live in `tools/catalog/` (see the
     lowercase letters, digits and dashes, at most 100,000 files named
     `ppp-fff.parquet` under `wikidata/<generation>/` with first keys of at
     most 64 characters that do not fall in UTF-8 byte order, and positive
-    sizes) accepts exactly the same documents and yields the same files.
+    sizes, and one or two such generations joined with a plus sign as
+    `joined`) accepts exactly the same documents and yields the same files.
+- **Manifests of the kept Wikidata entities** (`parseEntityManifest` in
+  `entity-files.ts`). It reads `entities/manifest.json`, which the same job
+  writes and later jobs and the Worker read.
+  - Test and corpus: `entity-manifest.fuzz.test.ts`,
+    `corpus/entity_manifest/`.
+  - Oracle: the list of files rebuilt from how many each of the four outputs
+    has must be the document's, with whole sizes from 1 byte to 32 MiB; it
+    accepts exactly the same documents.
 - **Wikidata facts entries** (`factAnswers` in `wikidata-facts.ts`). It
   reads each entry's key, kind and facts JSON from the facts files the
   Wikidata import job writes.
@@ -3887,8 +3910,9 @@ The tests and corpora live in `tools/catalog/` (see the
 - **Wikidata import job statuses** (`parseJobStatus` in
   `wikidata-job-protocol.ts`). The `WikidataImport` object reads each
   `/status` reply of the job, which runs over untrusted dump bytes in its
-  Container; the manifest it then reads goes through `parseFactManifest`,
-  fuzzed above.
+  Container; the manifests it then reads go through `parseFactManifest` and
+  `parseEntityManifest`, fuzzed above. The `LibrivoxImport` object reads its
+  job the same way, with `parseLibrivoxManifest`.
   - Test and corpus: `wikidata-job-status.fuzz.test.ts`,
     `corpus/wikidata_job_status/`.
   - Oracle: an independent check (state `idle`, or `running` / `done` /
@@ -3901,8 +3925,8 @@ The tests and corpora live in `tools/catalog/` (see the
   gets.
   - Test and corpus: `catalog-file.fuzz.test.ts`, `corpus/catalog_file/`.
   - Oracle: an independent reading of the URL (the exact host, then
-    `manifest.json` or a folder, a generation and a file name of the index
-    or the records) gives exactly the same key, and none for any other
+    `manifest.json` or a folder, a generation and a file name of the index,
+    the records or the kept Wikidata entities) gives exactly the same key, and none for any other
     text or method.
 - **Podcast Index import inputs** (`exportDay`, `parsePodcastStart` and
   `isPodcastOutput` in `podcast-job.ts`, `podcastFileKey` in
@@ -3963,8 +3987,8 @@ The tests and corpora live in `tools/catalog/` (see the
   gets.
   - Test and corpus: `catalog-file.fuzz.test.ts`, `corpus/catalog_file/`.
   - Oracle: an independent reading of the URL (the exact host, then
-    `manifest.json` or a folder, a generation and a file name of the index
-    or the records) gives exactly the same key, and none for any other
+    `manifest.json` or a folder, a generation and a file name of the index,
+    the records or the kept Wikidata entities) gives exactly the same key, and none for any other
     text or method.
 - **Range responses** (`contentRangeStart` in `bucket.ts`). It reads the
   `Content-Range` header of each range of the dump the import fetches, and
@@ -4279,6 +4303,23 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/interaction/`.
   - Oracle: an independent reading that says who did what and where, with
     the permission bits taken by division. The result matches it exactly.
+- **Poll votes** (`parseTally` in `discord.ts`). It reads the message of a
+  club's poll.
+  - Corpus: `corpus/tally/`.
+  - Oracle: an independent reading. Votes are counted only for a poll whose
+    answers are exactly the ones that were posted.
+- **Catalog books** (`readBooks` in `catalog.ts`). It reads what the global
+  catalog's Worker answers.
+  - Corpus: `corpus/catalog/`.
+  - Oracle: an independent choice of the entries with a work id and a title.
+    Every kept text is one line without control characters.
+- **Catalog themes** (`readFound` and `readDetails` in `catalog.ts`). They
+  read what the catalog answers to a search by theme and what it knows about
+  books.
+  - Corpus: `corpus/found/` and `corpus/details/`.
+  - Oracle: an independent choice of the entries with a work id, a title and
+    a score from 0 to 1, in the same order. Every kept text is one bounded
+    line.
 - **Library message** (`parseFrame` in `frames.ts`). It reads what a
   library sends over its WebSocket.
   - Corpus: `corpus/frame/`.
@@ -4975,6 +5016,9 @@ only throw the guest's own `ProviderFailure` or `IntakeFailure`.
   `crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts`).
   Corpus `fuzz/session_answer/`. Oracle: the token and life the answer
   names, a token that fits a header and a life of at most a day.
+- **Title expansions** (`parseTitleRecords`). Corpus `fuzz/title_answer/`.
+  A separate check verifies unique, correctly typed ids and compares the
+  returned fields to the records in the input.
 - **Lookup answers** (`parseRows`). Corpus `fuzz/lookup_answer/`. Oracle:
   exactly the rows an independent filter finds well formed under the asked
   prefix, sorted by key.

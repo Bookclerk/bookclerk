@@ -11,7 +11,7 @@ import { PING } from "./frames.ts";
 import { MAX_INTERACTION, parseInteraction } from "./interactions.ts";
 import { sha256 } from "./library-key.ts";
 import { MAX_NOTICES, MAX_SOCKETS, MAX_WAITING } from "./library.ts";
-import { TEXT } from "./render.ts";
+import { EPHEMERAL, SUPPRESS_EMBEDS, TEXT } from "./render.ts";
 import { ABANDONED_MS, MAX_LINKS, MAX_SERVERS, type Routing } from "./routing.ts";
 import {
   call,
@@ -138,7 +138,11 @@ describe("interactions", () => {
   it("defines each command so that Discord's own form of it is understood", () => {
     for (const command of COMMANDS) {
       assert.ok(command.description.length <= 100, command.name);
-      const options = (command.options ?? []).map((o) => ({ type: 3, name: o.name, value: "abc" }));
+      const options = (command.options ?? []).map(({ type: kind, name, choices }) => ({
+        type: kind,
+        name,
+        value: kind === 4 ? 2 : (choices?.[0]?.value ?? "abc"),
+      }));
       const parsed = parseInteraction(
         JSON.stringify({
           type: 2,
@@ -151,13 +155,32 @@ describe("interactions", () => {
       assert.equal(parsed?.kind, "command", command.name);
     }
     assert.equal(new Set(COMMANDS.map((c) => c.name)).size, COMMANDS.length);
-    // Pairing needs the bot in the server. The rest also works for someone
-    // who added the bot to their own account, in any conversation.
+    // The rest also works for someone who added the bot to their own
+    // account, in any conversation.
+    const servers = /^(un)?pair$|^(nominat|withdraw|vote|picks?$|clearclub)/;
     for (const { name, contexts, integration_types: installs } of COMMANDS) {
-      const pairing = name === "pair" || name === "unpair";
-      assert.deepEqual(contexts, pairing ? [0] : [0, 1, 2], name);
-      assert.deepEqual(installs, pairing ? [0] : [0, 1], name);
+      assert.deepEqual(contexts, servers.test(name) ? [0] : [0, 1, 2], name);
+      assert.deepEqual(installs, servers.test(name) ? [0] : [0, 1], name);
     }
+    const managed = COMMANDS.filter((c) => c.default_member_permissions !== undefined);
+    const names = ["pair", "unpair", "vote", "pick", "clearclub"];
+    assert.deepEqual(
+      managed.map((c) => c.name),
+      names,
+    );
+  });
+
+  it("hands out the page that adds the bot", async () => {
+    const { data } = await type("addbot");
+    assert.equal(data?.flags, EPHEMERAL | SUPPRESS_EMBEDS);
+    assert.deepEqual(data?.components?.[0]?.components, [
+      {
+        type: 2,
+        style: 5,
+        label: "Add Bookclerk",
+        url: "https://discord.com/oauth2/authorize?client_id=123456789012345678",
+      },
+    ]);
   });
 });
 
@@ -398,6 +421,17 @@ describe("linking", () => {
 });
 
 describe("asking a library", () => {
+  it("keeps its answers in a direct message with the bot, and nowhere else", async () => {
+    await linked();
+    const flags = async (from: { direct?: boolean; permissions?: string }) => [
+      (await type("search", { query: "dune" }, from)).data?.flags,
+      (await type("libraries", {}, from)).data?.flags,
+    ];
+    assert.deepEqual(await flags({ direct: true }), [0, 4]);
+    assert.deepEqual(await flags({ direct: false }), [64, 64 | 4]);
+    assert.deepEqual(await flags({ permissions: "0" }), [64, 64 | 4]);
+  });
+
   it("shows what the library found, as plain text", async () => {
     const library = await linked();
     const first = await type("search", { query: "dune" });

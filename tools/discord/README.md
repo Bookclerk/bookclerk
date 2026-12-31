@@ -18,13 +18,18 @@ the [Discord bot ADR](../../docs/adr/discord-bot.md).
 | `signature.ts` | Checks Discord's Ed25519 signature and its age |
 | `interactions.ts` | Sans-IO parser for commands and buttons |
 | `bot.ts` | What each command and button does |
+| `answers.ts` | The first answer to an interaction, shared by the commands |
+| `club.ts`, `clubs.ts` | The commands for book clubs, and their tables |
+| `recommend.ts` | `/recommend` with a theme |
+| `tastes.ts` | How recommended books go with a club's members and with the person who asks |
+| `catalog.ts` | Questions to the global catalog, and the limits on them |
 | `commands.ts` | The slash commands as Discord takes them |
 | `frames.ts` | The protocol with libraries, and the sans-IO parser for their messages |
 | `library.ts` | The Durable Object that holds one library's sockets and waiting questions |
-| `routing.ts`, `migrations/` | The D1 database: libraries, links, pairings and codes |
+| `routing.ts`, `migrations/` | The D1 database: libraries, links, pairings, codes and book clubs |
 | `render.ts` | Every message the bot writes, and the escaping of outside text |
 | `discord.ts` | The calls to Discord's API |
-| `scripts/setup.ts` | Checks the application's secrets, and registers the commands and the address with Discord |
+| `scripts/setup.ts` | Checks the application's secrets, and registers the commands and the address with Discord, and adds the website to the application's description |
 
 ## Routes
 
@@ -55,7 +60,7 @@ Messages are JSON text of at most 16 KiB. A library's heartbeat is exactly
 
 | From the Worker | What it means |
 | --- | --- |
-| `ask` | A `question` from a Discord `user`: `search`, `recommend`, `link` or `pair` |
+| `ask` | A `question` from a Discord `user`: `search`, `recommend`, `tastes`, `suits`, `link` or `pair` |
 | `unlinked`, `unpaired` | Someone ended it in Discord. Kept for a library that is offline |
 | `unreadable` | A message was not understood |
 
@@ -63,6 +68,39 @@ An `added` message can be sent again with the same `id`, also hours later: it
 is posted once. Each book has a `title` and `authors`, and may have
 `narrators`, a `series`, its `minutes` and the address of its `cover`. A cover
 is shown only from the image servers in `COVER_HOSTS`.
+
+`tastes` asks how up to 48 books of the global catalog go with a patron's
+taste, and is answered with `likely`, `neutral`, `unlikely` or `unknown` for
+each. `suits` asks about one book for the patron's own eyes. Its answer says
+whether the library has it (`held`), and may have the match in `percent`, a
+`price` (`amount` in minor units, `currency`, `url`) and the address of a
+`sample`. Both questions wait in memory only.
+
+## Book clubs
+
+These commands work in any server the bot was added to. Nobody has to link a
+library, and the server needs no pairing.
+
+| Command | Who | What it does |
+| --- | --- | --- |
+| `/nominate` | Everyone | Puts a book on the server's list. Suggests books of the global catalog while typing; an ISBN or ASIN works too, and so does a title with its author |
+| `/nominations` | Everyone | Shows the list |
+| `/recommend` with a theme | Everyone | Shows five books about it from the global catalog, each with a button to nominate it. What the server nominated and picked moves books with the same genres up, and so do the tastes of members who linked a library. A menu shows how one of the books suits whoever opens it, only to them. Without a theme it shows picks from the person's own library |
+| `/withdraw` | Everyone | Takes back one's own book. Someone who manages the server can take off any |
+| `/picks` | Everyone | Shows what the server picked before |
+| `/taste` | Everyone, anywhere | Chooses whether one's taste may help clubs choose; on unless turned off |
+| `/vote` | Manage Server | Closes nominations and posts a Discord poll for 1 to 32 days, 3 by default |
+| `/pick` | Manage Server | Shows how the poll stands, then announces the book that is chosen and opens nominations again |
+| `/clearclub` | Manage Server | Deletes the list and the past picks |
+
+A list holds 25 books, at most 3 from one person. A poll holds 10, so with
+more on the list `/vote` asks which ones to use. The others wait for the next
+round.
+
+The catalog is reached through the `CATALOG` binding, so the
+`bookclerk-catalog` Worker has to exist before the bot is deployed. When the
+catalog doesn't answer, nothing is suggested, `/recommend` finds no themes,
+and books are nominated by title and author.
 
 ## Develop
 
@@ -117,10 +155,12 @@ Without any of the settings below it posts a notice and deploys nothing.
 3. It applies `migrations/`.
 4. It waits until `/v1/interactions` refuses an unsigned request.
 5. It sets that adding the bot to a server asks for View Channel, Send
-   Messages and Embed Links, and adding it to a person's own account for
-   nothing more than its commands. Then it registers `COMMANDS` (`commands.ts`), replacing the
-   ones Discord has. Someone who added the bot to their own account gets all
-   of them but `/pair` and `/unpair`, which need the bot in the server.
+   Messages, Embed Links, Create Polls and Read Message History, which
+   `/pick` needs to read the votes. Adding it to a person's own account asks
+   for nothing more than its commands. Then it registers `COMMANDS`
+   (`commands.ts`), replacing the ones Discord has. Someone who added the bot
+   to their own account gets all but the ones for pairing and for a club's
+   list, which need the bot in the server.
 6. It gives Discord the address. Discord calls it with good and bad
    signatures before it accepts it, and from then on the bot answers people.
 
@@ -134,6 +174,12 @@ These have no setting in Discord's API:
    application, so set it before anyone else uses the bot.
 3. Terms of service for the bot's users have to be written before the bot is
    submitted for verification.
+
+### After the first deploy with book clubs
+
+Try a whole round in a test server. Discord's documentation exempts a bot's
+own messages from the Message Content intent, which should let `/pick` read
+the votes of its poll. If it doesn't, `/pick` says it has no votes to count.
 
 ### Turn it off
 

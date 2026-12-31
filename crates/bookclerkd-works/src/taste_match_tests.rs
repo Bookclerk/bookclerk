@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use super::*;
 use crate::embedding::tests::FakeModel;
 use crate::taste_radar::caller_profile;
-use crate::taste_radar::tests::{embed, library, store_taste, work};
+use crate::taste_radar::tests::{embed, library, store_taste, store_taste_of, work};
 
 /// The query `text` holds, as the route reads it from a request.
 fn query<T: DeserializeOwned>(text: &str) -> Query<T> {
@@ -525,4 +525,46 @@ async fn a_result_of_a_hidden_work_is_measured_by_its_text() {
     )
     .await;
     assert_eq!(kept[0].work_id.as_deref(), Some("w-nobody-holds"));
+}
+
+#[tokio::test]
+async fn a_patrons_matches_are_read_from_their_own_taste() {
+    let files = tempfile::tempdir().unwrap();
+    let model = FakeModel::new();
+    let (state, library) = library(&files, Some(&model)).await;
+    embed(&state, &library).await;
+    let reader = library.list_users().await.unwrap()[0].id;
+    let subject = bookclerk_library::DiscoverSubject::User(reader);
+    store_taste_of(&state, &library, &subject).await;
+    let song = work(&library, "Dragon Song").await.work_id.unwrap();
+    let books = || {
+        vec![
+            MatchBook {
+                work_id: None,
+                text: listing_text("Dragon Flight", None, None, Some("Fantasy"), None),
+            },
+            MatchBook {
+                work_id: Some(song.clone()),
+                text: String::new(),
+            },
+            MatchBook {
+                work_id: None,
+                text: String::new(),
+            },
+        ]
+    };
+    let answer = patron_matches(&state, &library, reader, None, books()).await;
+    let known: Vec<bool> = answer.iter().map(Option::is_some).collect();
+    assert_eq!(known, [true, true, false], "the last says nothing");
+
+    let other = library
+        .create_user(
+            bookclerk_library::models::UserRole::Member,
+            Some("New"),
+            None,
+        )
+        .await
+        .unwrap();
+    let nothing = patron_matches(&state, &library, other.id, None, books()).await;
+    assert_eq!(nothing, [None; 3], "nobody else's taste stands in");
 }

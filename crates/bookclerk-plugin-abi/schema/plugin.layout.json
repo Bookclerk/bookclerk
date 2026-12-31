@@ -2860,6 +2860,164 @@
         }
       ]
     },
+    "BookMatch": {
+      "name": "BookMatch",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "known",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 0
+        },
+        {
+          "name": "percent",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
+        },
+        {
+          "name": "held",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 1
+        },
+        {
+          "name": "offers",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "BookOffer"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "sampleUrl",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "BookMatches": {
+      "name": "BookMatches",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "books",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "BookMatch"
+            }
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "BookMatchesReply": {
+      "name": "BookMatchesReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "BookMatches"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "BookOffer": {
+      "name": "BookOffer",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "pluginKey",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "priceCents",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        },
+        {
+          "name": "currency",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "url",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        }
+      ]
+    },
     "BookPage": {
       "name": "BookPage",
       "file": "plugin.capnp",
@@ -7629,6 +7787,46 @@
             "element": {
               "kind": "text"
             }
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Discover.matches$Params": {
+      "name": "Discover.matches$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "MatchQuery"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Discover.matches$Results": {
+      "name": "Discover.matches$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "BookMatchesReply"
           },
           "offset": 0
         }
@@ -14761,6 +14959,120 @@
             "kind": "text"
           },
           "offset": 1
+        }
+      ]
+    },
+    "MatchBook": {
+      "name": "MatchBook",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 7,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "asin",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "isbn",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "title",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "authors",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "series",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
+        },
+        {
+          "name": "genres",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 5
+        },
+        {
+          "name": "description",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 6
+        }
+      ]
+    },
+    "MatchQuery": {
+      "name": "MatchQuery",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "patronId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "books",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "MatchBook"
+            }
+          },
+          "offset": 1
+        },
+        {
+          "name": "withOffers",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 0
         }
       ]
     },
@@ -30669,6 +30981,12 @@
           "ordinal": 2,
           "params": "Discover.shelf$Params",
           "results": "Discover.shelf$Results"
+        },
+        {
+          "name": "matches",
+          "ordinal": 3,
+          "params": "Discover.matches$Params",
+          "results": "Discover.matches$Results"
         }
       ]
     },
@@ -31843,6 +32161,16 @@
       "file": "plugin.capnp",
       "value": 256
     },
+    "maxMatchBooks": {
+      "name": "maxMatchBooks",
+      "file": "plugin.capnp",
+      "value": 48
+    },
+    "maxMatchTextBytes": {
+      "name": "maxMatchTextBytes",
+      "file": "plugin.capnp",
+      "value": 32768
+    },
     "maxMessageThemeLogoBytes": {
       "name": "maxMessageThemeLogoBytes",
       "file": "plugin.capnp",
@@ -32012,6 +32340,11 @@
       "name": "maxObservabilityRetryAfterMs",
       "file": "plugin.capnp",
       "value": 300000
+    },
+    "maxOfferBooks": {
+      "name": "maxOfferBooks",
+      "file": "plugin.capnp",
+      "value": 5
     },
     "maxOriginHeaderBytes": {
       "name": "maxOriginHeaderBytes",

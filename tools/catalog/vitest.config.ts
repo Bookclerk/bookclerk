@@ -37,6 +37,7 @@ if (CRONS === undefined) throw new Error("wrangler.toml has no crons");
 
 /** Tests that run outside the Workers runtime. */
 const NODE_TESTS = [
+  "title-pack.test.ts",
   "episode-search.test.ts",
   "inflate.fuzz.test.ts",
   "podcast-job.test.ts",

@@ -15,13 +15,14 @@ use std::rc::Rc;
 use bookclerk_plugin_abi::library::{
     check_book_lookup, check_book_search, check_download_ask, check_download_query,
     check_fingerprint_query, check_fingerprint_read, check_holding_query, check_listing_query,
-    check_name_query, check_shelf_patron, check_shelf_query, check_store_search,
+    check_match_query, check_name_query, check_shelf_patron, check_shelf_query, check_store_search,
 };
 use bookclerk_plugin_abi::{
-    BookLookup, BookPage, BookSearch, Discover, DownloadAsk, DownloadAsked, DownloadPage,
-    DownloadQuery, FingerprintBytes, FingerprintPage, FingerprintQuery, FingerprintRead,
-    HoldingPage, HoldingQuery, Library, LibraryBook, ListingPage, ListingQuery, NamePage,
-    NameQuery, PluginError, ShelfList, ShelfQuery, StoreBookPage, StoreSearch,
+    BookLookup, BookMatches, BookPage, BookSearch, Discover, DownloadAsk, DownloadAsked,
+    DownloadPage, DownloadQuery, FingerprintBytes, FingerprintPage, FingerprintQuery,
+    FingerprintRead, HoldingPage, HoldingQuery, Library, LibraryBook, ListingPage, ListingQuery,
+    MatchQuery, NamePage, NameQuery, PluginError, ShelfList, ShelfQuery, StoreBookPage,
+    StoreSearch,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +32,7 @@ use crate::granted_activity::{
 };
 
 /// Paths the route serves.
-pub const LIBRARY_ROUTE_PATHS: [&str; 12] = [
+pub const LIBRARY_ROUTE_PATHS: [&str; 13] = [
     "/library/search",
     "/library/get",
     "/library/names",
@@ -44,6 +45,7 @@ pub const LIBRARY_ROUTE_PATHS: [&str; 12] = [
     "/library/fingerprints",
     "/library/fingerprint",
     "/library/listings",
+    "/discover/matches",
 ];
 
 /// The host stubs behind `env.LIBRARY` and `env.DISCOVER`; the one the
@@ -105,6 +107,8 @@ pub enum LibraryCall {
     Shelves(String),
     /// `Discover.shelf`.
     Shelf(ShelfQuery),
+    /// `Discover.matches`.
+    Matches(MatchQuery),
     /// `Library.fingerprints`.
     Fingerprints(FingerprintQuery),
     /// `Library.fingerprint`.
@@ -133,6 +137,8 @@ pub enum LibraryReply {
     StoreBooks(StoreBookPage),
     /// A patron's shelves.
     Shelves(ShelfList),
+    /// How books go with a patron's taste.
+    Matches(BookMatches),
     /// A page of fingerprinted copies.
     Fingerprints(FingerprintPage),
     /// Part of a fingerprint; its bytes are base64.
@@ -213,6 +219,11 @@ pub fn parse_library_call(path: &str, body: &[u8]) -> Result<LibraryCall, Plugin
             let params: ShelfQuery = decode(path, body)?;
             check_shelf_query(&params)?;
             LibraryCall::Shelf(params)
+        }
+        "/discover/matches" => {
+            let params: MatchQuery = decode(path, body)?;
+            check_match_query(&params)?;
+            LibraryCall::Matches(params)
         }
         "/library/fingerprints" => {
             let params: FingerprintQuery = decode(path, body)?;
@@ -299,6 +310,7 @@ async fn run_library_call(
         LibraryCall::Stores(params) => LibraryReply::StoreBooks(discover()?.search(params).await?),
         LibraryCall::Shelves(patron) => LibraryReply::Shelves(discover()?.shelves(patron).await?),
         LibraryCall::Shelf(params) => LibraryReply::StoreBooks(discover()?.shelf(params).await?),
+        LibraryCall::Matches(params) => LibraryReply::Matches(discover()?.matches(params).await?),
         LibraryCall::Fingerprints(params) => {
             LibraryReply::Fingerprints(library()?.fingerprints(params).await?)
         }
@@ -342,7 +354,7 @@ mod tests {
     use super::*;
 
     /// One well-formed body for each path.
-    const CALLS: [(&str, &str); 12] = [
+    const CALLS: [(&str, &str); 13] = [
         ("/library/search", r#"{"query":"tide","limit":5}"#),
         ("/library/get", r#"{"book":{"asin":"B000000001"}}"#),
         ("/library/names", r#"{"kind":"series"}"#),
@@ -361,6 +373,10 @@ mod tests {
             r#"{"digest":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff","offset":131072}"#,
         ),
         ("/library/listings", r#"{"limit":5}"#),
+        (
+            "/discover/matches",
+            r#"{"patronId":"7","books":[{"title":"Tide"}],"withOffers":true}"#,
+        ),
     ];
 
     #[test]
@@ -389,6 +405,7 @@ mod tests {
             ("/discover/search", r#"{"query":"t"}"#),
             ("/discover/shelves", r#"{"patronId":"7","extra":1}"#),
             ("/discover/shelf", r#"{"patronId":"7"}"#),
+            ("/discover/matches", r#"{"patronId":"7","books":[]}"#),
             ("/library/fingerprints", r#"{"workId":"w1","limit":201}"#),
             ("/library/fingerprint", r#"{"digest":"tide"}"#),
             ("/library/listings", r#"{"limit":201}"#),
@@ -424,6 +441,10 @@ mod tests {
 
         async fn shelves(&self, _: String) -> bookclerk_plugin_abi::Result<ShelfList> {
             Ok(ShelfList::default())
+        }
+
+        async fn matches(&self, _: MatchQuery) -> bookclerk_plugin_abi::Result<BookMatches> {
+            Ok(BookMatches::default())
         }
 
         async fn shelf(&self, _: ShelfQuery) -> bookclerk_plugin_abi::Result<StoreBookPage> {

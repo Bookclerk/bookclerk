@@ -21,19 +21,20 @@ use async_trait::async_trait;
 use bookclerk_fingerprint::window::{self, Window};
 use bookclerk_library::{FoundBook, LibraryStore, WorkScope};
 use bookclerk_plugin_abi::library::{
-    check_book_lookup, check_book_page, check_book_search, check_download_ask, check_download_page,
-    check_download_query, check_fingerprint_bytes, check_fingerprint_page, check_fingerprint_query,
-    check_fingerprint_read, check_holding_page, check_holding_query, check_listing_page,
-    check_listing_query, check_name_page, check_name_query, check_shelf_patron, check_shelf_query,
-    check_store_book_page, check_store_search, CheckedPage, LibraryArea, DOWNLOAD_WRITE_SCOPE,
-    HOLDING_IDENTITY_SCOPE,
+    check_book_lookup, check_book_matches, check_book_page, check_book_search, check_download_ask,
+    check_download_page, check_download_query, check_fingerprint_bytes, check_fingerprint_page,
+    check_fingerprint_query, check_fingerprint_read, check_holding_page, check_holding_query,
+    check_listing_page, check_listing_query, check_match_query, check_name_page, check_name_query,
+    check_shelf_patron, check_shelf_query, check_store_book_page, check_store_search, CheckedPage,
+    LibraryArea, DOWNLOAD_WRITE_SCOPE, HOLDING_IDENTITY_SCOPE,
 };
 use bookclerk_plugin_abi::{
-    BookLookup, BookPage, BookSearch, Discover, DownloadAsk, DownloadAskOutcome, DownloadAsked,
-    DownloadPage, DownloadQuery, FingerprintBytes, FingerprintPage, FingerprintQuery,
-    FingerprintRead, HoldingPage, HoldingQuery, Library, LibraryBook, ListingPage, ListingQuery,
-    NamePage, NameQuery, PluginError, ShelfList, ShelfQuery, StoreBookPage, StoreSearch,
-    DISCOVER_CALLS_PER_MINUTE, LIBRARY_CALLS_PER_MINUTE, MAX_FINGERPRINT_READ_BYTES,
+    BookLookup, BookMatches, BookPage, BookSearch, Discover, DownloadAsk, DownloadAskOutcome,
+    DownloadAsked, DownloadPage, DownloadQuery, FingerprintBytes, FingerprintPage,
+    FingerprintQuery, FingerprintRead, HoldingPage, HoldingQuery, Library, LibraryBook,
+    ListingPage, ListingQuery, MatchQuery, NamePage, NameQuery, PluginError, ShelfList, ShelfQuery,
+    StoreBookPage, StoreSearch, DISCOVER_CALLS_PER_MINUTE, LIBRARY_CALLS_PER_MINUTE,
+    MAX_FINGERPRINT_READ_BYTES,
 };
 use bookclerk_plugin_catalog::PluginKey;
 
@@ -145,6 +146,28 @@ pub trait LibraryServices: Send + Sync {
         shelf_id: &str,
         page: CheckedPage<'_>,
     ) -> Result<StoreBookPage>;
+
+    /// How well books go with a patron's taste, whether the library has them
+    /// for them and, when asked, where they can buy or hear them.
+    ///
+    /// # Arguments
+    ///
+    /// As [`Self::shelves`], with the checked books.
+    ///
+    /// # Returns
+    ///
+    /// One match for each book, in order.
+    ///
+    /// # Errors
+    ///
+    /// `unavailable` when the library cannot be read.
+    async fn matches(
+        &self,
+        library: &LibraryStore,
+        patron: i64,
+        scope: Option<WorkScope>,
+        query: &MatchQuery,
+    ) -> Result<BookMatches>;
 }
 
 /// The running host's services; `None` in a process that runs none, such as
@@ -484,6 +507,18 @@ impl Discover for HostLibrary {
             .await?;
         check_store_book_page(&page, checked.page.limit)?;
         Ok(self.without_unapproved_work_ids(page))
+    }
+
+    async fn matches(&self, params: MatchQuery) -> Result<BookMatches> {
+        self.admit_discover(LibraryArea::Matches)?;
+        let patron = check_match_query(&params)?;
+        let scope = self.store.plugin_view(Some(patron)).await?;
+        let answer = self
+            .running()?
+            .matches(&self.store, patron, scope, &params)
+            .await?;
+        check_book_matches(&answer, &params)?;
+        Ok(answer)
     }
 }
 

@@ -124,7 +124,7 @@ plugin. The design is in the
 | `podcast-import.ts` | The Durable Object that looks for a new Podcast Index export and runs the weekly import |
 | `podcast-job.ts` | What the Podcast Index import object and job say to each other, and the object's steps |
 | `wikidata-import.ts` | The Durable Object that runs the Wikidata import job in its Container |
-| `Dockerfile` | The Wikidata import job's Container image |
+| `Dockerfile` | The import jobs' Container image |
 | `scripts/job-server.ts` | The server an import job answers its object with, inside its Container |
 | `scripts/podcast-job.ts` | The weekly Podcast Index import job inside its Container |
 | `scripts/podcast-steps.ts` | That job's steps: the live list, the download and the import |
@@ -143,6 +143,13 @@ plugin. The design is in the
 | `scripts/build-episodes.ts` | Builds search sets of episodes or shows |
 | `scripts/episode-job.ts` | The daily build of those sets inside its Container |
 | `scripts/episode-steps.ts` | That job's steps: the rows and the build |
+| `librivox-job.ts` | The LibriVox import object's steps over its job |
+| `librivox-import.ts` | The Durable Object that starts the weekly LibriVox import and runs its job in a Container |
+| `entity-files.ts` | The files that keep what a full Wikidata pass found, for later joins, and their manifest |
+| `scripts/kept-entities.ts` | Cuts the Wikidata filter's output into those files, and brings it back |
+| `scripts/librivox-job.ts` | The weekly LibriVox import job inside its Container |
+| `scripts/librivox-steps.ts` | That job's steps: the feed, the kept Wikidata entities and the pack |
+| `scripts/lines.ts` | Lines of the files the scripts hand each other |
 
 ## Develop
 
@@ -155,7 +162,7 @@ npm test
 
 `npm test` runs the Worker's tests in the Workers runtime and the gzip
 decoder's fuzz test in Node, where `node:zlib` is its oracle, with the test
-that runs the Wikidata pack.
+that runs the Wikidata and LibriVox packs.
 
 ## Deploy
 
@@ -182,7 +189,8 @@ less than a week (`rollout_active_grace_period` in `wrangler.toml`): its work
 is on the Container's own disk and would be lost.
 
 Every scheduled import is off until the Actions variable
-`CATALOG_SCHEDULED_IMPORTS` names its source: `openlibrary`, `wikidata`,
+`CATALOG_SCHEDULED_IMPORTS` names its source: `openlibrary`, `wikidata` (the
+dump every four months, and its join to newer Open Library files), `librivox`,
 `podcast-index` (the weekly list of shows), `podcast-feeds` (their episodes,
 hourly, and the daily build of their search), besides that one
 `podcast-transcripts` (what is said in the episodes), or `vectors` (embeds
@@ -239,9 +247,16 @@ node scripts/fetch-librivox.ts <pages folder>
 node scripts/pack-librivox.ts <pages folder> <out folder> librivox-2026-12-25 <catalog folder> ol-2026-11-30 <Wikidata filter folder>
 ```
 
-Upload `librivox/<generation>/`, then `librivox/manifest.json` last. Pack
-again whenever the catalog generation or the Wikidata filter output
-changes, since either can tie more recordings to their works. Give every
+Upload `librivox/<generation>/`, then `librivox/manifest.json` last. The
+weekly import takes over from there, once it is turned on. It and the later
+joins of Wikidata need what the filter kept, so upload that too:
+
+```bash
+node scripts/kept-entities.ts <Wikidata filter folder> <out folder> <Wikidata generation>
+```
+
+That writes `entities/<generation>/` and `entities/manifest.json`; the
+manifest goes last again. Give every
 pack a generation name never used before: the Worker caches files by
 their path for a year, so a changed file under an old name would not be
 read. The script refuses a generation its output folder already holds.
@@ -347,3 +362,138 @@ megabytes) from Open Library and run:
 ```bash
 npm run measure -- ol_dump_editions_latest.txt.gz 40
 ```
+
+## Title index
+
+Send an authenticated `POST /catalog/v1/lookup` with `X-Catalog-View: titles`
+and one prefix, for example `{"prefixes":["84b76"]}`. Use the first five
+hex digits of the existing exact title key. Keep the author and the full
+key on the client. The header tells the service this is a title search.
+
+The optional `titles` array expands the normal JSON lookup answer. On a
+hit, `rows[prefix]` contains exact title rows only. Each tuple gives the
+title key, scheme 16 and work id in hex. Convert the id with
+`catalogId("W", hex)`, then match the work by `id` and its
+`data.authors` against person ids in the same array. A summary has
+`id`, `type` (work or person) and the available `data`, `description`,
+`plot`, `resolved` and `wikidata` fields from the records API. Missing
+author records are possible. The plugin compares names, aliases and
+pseudonyms locally. Without `titles`, use the original lookup rows and
+follow the complete cover run. Never request a single selected work.
+Older clients, other views and batches continue to use the original API.
+
+### GitHub Actions build
+
+Run the manual `catalog-deploy` workflow with `title_build` set to
+`plan` to read the live manifests and report input sizes. Set it to
+`build` for a private B2 build. Both modes skip deployment. The remote
+builder requires no local scratch disk. It groups work references by
+id, streams the sorted records, routes person summaries to the title
+partitions that requested them and packs 16 shards per partition.
+It buffers up to 2 MiB per active partition in each of two sets of
+256 partitions, plus decoded records for one partition and Parquet
+input. Test peak memory on representative data before sizing a container.
+The build reports compressed scratch bytes and peak process RSS.
+
+Temporary chunks under `titles/scratch/v2/<snapshot hash>/<run id>/` are
+compressed and checked against SHA-256 digests. After the join the builder
+saves the ordered chunk keys and digests to `joined.bin` under that
+snapshot. A retry during packing rereads those chunks, skips the source
+scan and join, and reuses finished shards. Only run one builder per
+snapshot. A missing or corrupt chunk invalidates the checkpoint and
+fails the attempt. Run again to rebuild it. Earlier interruptions and
+failures after packing require another join.
+
+After packing the builder deletes the checkpoint and its temporary keys.
+A hard kill can leave chunks behind. For unattended use consider
+a B2 lifecycle rule limited to that scratch prefix with a retention
+period longer than the maximum build duration. No rule is installed here.
+
+Only missing durable shards are uploaded. The builder rechecks source
+versions before publishing the map last. A completed snapshot skips the
+Parquet scan and all scratch work. All retries can reuse previously uploaded
+shards. Budget for scratch uploads and reads as
+well as source reads and changed shards. B2 downloads to GitHub are
+outside the Cloudflare transfer arrangement.
+
+The new map becomes eligible for traffic after the release step below.
+Leave `title_build` at `off` and `title_probe` unchecked for a normal
+deployment on main.
+
+### Local build and release
+
+1. Take a read-only snapshot with the original paths. Include
+   `manifest.json`, its base and change index and record files, and
+   Wikidata and LibriVox manifests and record files where published.
+   Embeddings, contribution and podcast files are unnecessary.
+2. From `tools/catalog` run `npm ci`, then
+   `node scripts/build-titles.ts /path/to/snapshot /path/to/output`.
+   Keep that output directory for subsequent runs. Use a local SSD with
+   space for the temporary SQLite join, immutable shards and prior builds.
+   Only one builder should write to it at a time. After a crash, remove
+   only its abandoned scratch database before retrying.
+3. The final JSON line gives the new `root` and shard counts. A matching
+   completed snapshot returns immediately after checking the referenced
+   files exist. A changed source still requires scanning Parquet and
+   joining records. Only changed inputs cause a shard to be packed.
+   `bytes`, `packed` and `skipped` count newly written shards only.
+4. Copy missing `titles/objects/v2/*.bin` to the same private B2 keys.
+   Verify the copy and upload `<root>/shards.bin` last. Never mirror with
+   deletion or overwrite published objects. Retain every object referenced
+   by an active map or rollback snapshot. There is no scheduled pruning.
+5. The deploy workflow defaults to the snapshot validated in Cloudflare staging.
+   To override it, set the Actions variable `CATALOG_TITLE_INDEX` to the reported
+   `titles/v2/<digest>` and deploy the catalog from main. The Worker
+   matches it against Open Library, Wikidata and LibriVox. Rebuild and
+   select a new root when those revisions change. The ordinary manifest
+   cache can take five minutes to refresh. Set the variable to `off` and redeploy
+   to disable the optimization.
+
+A 128 KiB snapshot map holds 4,096 SHA-256 input digests. The Worker
+keeps one map per isolate. Each object starts with a 10 KiB directory.
+Its 256 entries hold a big-endian offset and byte count (four bytes
+each) and a SHA-256 page digest. A zero length uses the original lookup.
+Stored pages use an internal version marker. Responses name the current
+catalog generation. Unchanged objects keep their range cache keys.
+
+### Title benchmark
+
+Choose `title_probe` together with `title_build=plan` for a read-only
+comparison against the full current snapshot. A missing page or map
+fails the comparison. With `title_build=build`, the same check runs
+after publication.
+
+#### Isolated rehearsal
+
+Choose `title_probe` alone in the manual `catalog-deploy` workflow. It skips the
+deployment job. Only the measurement step uses `CATALOG_B2_KEY_ID` and
+`CATALOG_B2_APPLICATION_KEY`. The script obtains two complete public
+title prefixes through ordinary API calls, verifies the B2 scratch join
+resumes from a checkpoint and produces identical pages, then stores the
+rehearsal pages under `titles/probes/v2/` and verifies
+identical plugin results. The benchmark does not select a production
+root or write catalog manifests. It reports aggregate vector sizes and
+checks whether book and podcast search manifests exist. Rerunning reuses identical probe files.
+
+The baseline sums legacy HTTP calls excluding sign-in and the requests
+to complete each prefix. Indexed times measure direct B2 reads from the
+runner. The first also fetches the map. These are different paths. For
+end-to-end latency after deployment, compare signed-in plugin searches
+with and without the header, checking that the indexed reply has
+`titles`. To rehearse with live legacy queries and in-memory objects,
+run `node scripts/title-probe.ts --memory`.
+
+### Cloudflare title verification
+
+Dispatch catalog-deploy with title_build set to stage and title_probe
+unchecked. Wrangler starts a Cloudflare remote preview for up to 15
+minutes of access, with independent session signing and a random gateway
+secret. Only the session, lookup and record routes are reachable. No
+intake, scheduled tasks, imports or production routes are bound. Only use title-stage.toml with wrangler dev --remote.
+Never deploy it as the public Worker. The job stops the preview proxy. The gateway refuses traffic after its deadline.
+
+The job compares the public plugin answers for fixed examples with and
+without the titles header. It checks complete results, requires a single
+indexed lookup, and measures HTTP time including response bodies but
+excluding sign-in and client pacing. First reads can hit existing caches.
+Use verify after rollout to repeat this check against production alone.

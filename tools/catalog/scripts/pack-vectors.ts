@@ -12,7 +12,6 @@
 
 import { createReadStream, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { createInterface } from "node:readline";
 
 import type { NameFile } from "../name-files.ts";
 import {
@@ -25,6 +24,7 @@ import {
 } from "../vector-files.ts";
 import { parseVectorLine, VectorPacker } from "../vector-pack.ts";
 import { EMBED_TEXT_FORMAT } from "../work-texts.ts";
+import { linesOf } from "./lines.ts";
 
 const [model, dimsText, input, outFolder, generation, revision] = process.argv.slice(2);
 if (
@@ -63,9 +63,8 @@ function save(file: { first: string; bytes: Uint8Array }): void {
 }
 
 let line = 0;
-for await (const text of createInterface({ input: createReadStream(input) })) {
+for await (const text of linesOf(createReadStream(input))) {
   line++;
-  if (text.trim() === "") continue;
   const parsed = parseVectorLine(text, dims);
   if (!parsed.ok) throw new Error(`line ${line}: ${parsed.reason}`);
   const file = packer.add(parsed.key, parsed.values);

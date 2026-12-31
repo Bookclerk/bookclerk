@@ -23,6 +23,15 @@ const STATE_KEY = "run";
 /** Storage key of the count of ticks in a row that threw. */
 const ERRORS_KEY = "errors";
 
+/** Storage key of when the last run was started, milliseconds since the epoch. */
+const STARTED_KEY = "started";
+
+/**
+ * Milliseconds between the starts of two runs the daily checks begin: a run
+ * that fails is not paid for again every day.
+ */
+export const RESTART_MS = 7 * 86_400_000;
+
 /** Storage key of when the last tick started, milliseconds since the epoch. */
 const TICKED_KEY = "ticked";
 
@@ -54,6 +63,18 @@ export abstract class ImportObject<Copy> extends Container<Env> {
   protected abstract step(state: ImportState<Copy>): Promise<ImportState<Copy>>;
 
   /**
+   * Whether a run was started less than RESTART_MS ago. An hour is let go,
+   * since a weekly run's cron does not fire at the same second each time.
+   *
+   * @param now - The time, milliseconds since the epoch.
+   * @returns True when it was.
+   */
+  protected async startedLately(now: number): Promise<boolean> {
+    const at = await this.ctx.storage.get<number>(STARTED_KEY);
+    return at !== undefined && now - at < RESTART_MS - 3_600_000;
+  }
+
+  /**
    * Starts a run unless one is going.
    *
    * @param start - What the job is posted, its generation included.
@@ -71,6 +92,7 @@ export abstract class ImportObject<Copy> extends Container<Env> {
       if (Date.now() - ticked > 3 * this.poll * 1000) await this.schedule(RETRY_SECONDS, "tick");
       return current;
     }
+    await this.ctx.storage.put(STARTED_KEY, Date.now());
     await this.startAndWaitForPorts(JOB_PORT);
     const response = await this.containerFetch(
       "http://job/start",

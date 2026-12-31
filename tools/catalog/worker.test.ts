@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { importSecret, signToken, type Tier } from "./access.ts";
+import stage from "./title-stage.ts";
 import { CONTEXT } from "./test-support/context.ts";
 import { INDEX_SHARDS } from "./identifiers.ts";
 import { keyPrefix, prefixShard, writeIndexFile, type IndexRow } from "./parquet-index.ts";
@@ -274,11 +275,11 @@ let blocksRead = 0;
 const deps: Deps = {
   bucket: manifests(),
   readRange: memoryRanges(files),
-  readBlock: async (path, index) => {
+  readBlock: async (path, index, _size, count) => {
     blocksRead++;
     const bytes = files.get(path);
     if (bytes === undefined) throw new Error("missing");
-    return bytes.subarray(index * BLOCK, (index + 1) * BLOCK);
+    return bytes.subarray(index * BLOCK, (index + count) * BLOCK);
   },
   now: () => NOW,
 };
@@ -327,6 +328,29 @@ describe("worker", () => {
     assert.equal(await response.text(), "ok\n");
     assert.equal(response.headers.get("x-content-type-options"), "nosniff");
     assert.equal(response.headers.get("cache-control"), "no-store");
+  });
+
+  it("requires both the preview key and normal catalog authentication", async () => {
+    const preview = {
+      ...env(),
+      STAGE_KEY: "a".repeat(64),
+      STAGE_UNTIL: String(Date.now() + 60000),
+    };
+    const check = async (path: string, key: string, bindings = preview) => {
+      const req = new Request("https://preview.invalid" + path, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-stage-key": key },
+        body: "{}",
+      });
+      return (await stage.fetch(req, bindings, CONTEXT)).status;
+    };
+    assert.equal(await check(LOOKUP_PATH, "b".repeat(64)), 404);
+    assert.equal(await check("/catalog/v1/claims", preview.STAGE_KEY), 404);
+    assert.equal(
+      await check(LOOKUP_PATH, preview.STAGE_KEY, { ...preview, STAGE_UNTIL: String(Date.now()) }),
+      404,
+    );
+    assert.equal(await check(LOOKUP_PATH, preview.STAGE_KEY), 401);
   });
 
   it("builds the B2 bucket only for catalog routes and refuses bad settings", async () => {
@@ -810,7 +834,12 @@ describe("worker", () => {
     // Every read under way ends at the same time: one wait.
     let waits = 0;
     let gate: Promise<void> | undefined;
-    const read = async (path: string, index: number): Promise<Uint8Array> => {
+    const read = async (
+      path: string,
+      index: number,
+      _size: number,
+      count: number,
+    ): Promise<Uint8Array> => {
       gate ??= new Promise((resolve) =>
         setTimeout(() => {
           waits++;
@@ -819,7 +848,7 @@ describe("worker", () => {
         }, 5),
       );
       await gate;
-      return (local.get(path) ?? new Uint8Array()).subarray(index * BLOCK, (index + 1) * BLOCK);
+      return (local.get(path) ?? new Uint8Array()).subarray(index * BLOCK, (index + count) * BLOCK);
     };
     const layers = [source("g-b"), source("g-c")];
     const footers = new FooterCache();
@@ -836,8 +865,12 @@ describe("worker", () => {
     );
     const footers = new FooterCache();
     const request = (): (() => Promise<unknown>) => {
-      const read = async (_: string, index: number): Promise<Uint8Array> =>
-        bytes.subarray(index * BLOCK, (index + 1) * BLOCK);
+      const read = async (
+        _: string,
+        index: number,
+        _size: number,
+        count: number,
+      ): Promise<Uint8Array> => bytes.subarray(index * BLOCK, (index + count) * BLOCK);
       return () => footers.get("a", blockFile("a", bytes.length, read));
     };
     const [one, other] = [request(), request()];
@@ -910,8 +943,13 @@ describe("worker", () => {
       names: { names: [], sounds: [] },
       records: list,
     };
-    const read = async (path: string, index: number): Promise<Uint8Array> =>
-      (local.get(path) ?? new Uint8Array()).subarray(index * BLOCK, (index + 1) * BLOCK);
+    const read = async (
+      path: string,
+      index: number,
+      _size: number,
+      count: number,
+    ): Promise<Uint8Array> =>
+      (local.get(path) ?? new Uint8Array()).subarray(index * BLOCK, (index + count) * BLOCK);
     const got = await lookupRecords([0xaaaaa, 0xbbbbb], manifest, read, new FooterCache());
     const denseAnswer = got.get(0xaaaaa);
     assert.equal(denseAnswer?.records.length, RECORD_LAYOUT.rowGroup * RECORD_GROUPS_PER_PREFIX);

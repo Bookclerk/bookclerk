@@ -4422,8 +4422,8 @@ class Library(Protocol):
 
 class Discover(Protocol):
     """`DISCOVER` binding: books in the stores the library is connected to, and
-    what the library recommends to a patron. Prices are never part of an answer,
-    as a patron may not be allowed to see them.
+    what the library recommends to a patron. Only `matches` answers prices, and
+    only to a patron who may see them.
     """
 
     async def search(self, params: StoreSearch) -> StoreBookPageReply:
@@ -4457,6 +4457,18 @@ class Discover(Protocol):
 
         Returns:
             ``StoreBookPageReply``
+        """
+        ...
+
+    async def matches(self, params: MatchQuery) -> BookMatchesReply:
+        """How well books from anywhere, such as a catalog, go with a patron's taste,
+        and whether they have them. Needs `discover.matches:read`.
+
+        Args:
+            params: Whose taste, and the books.
+
+        Returns:
+            ``BookMatchesReply``
         """
         ...
 
@@ -13130,6 +13142,132 @@ class ShelfQuery(TypedDict):
     limit: NotRequired[int]
 
 
+class MatchBook(TypedDict):
+    """A book to match with a patron's taste, by what the plugin knows of it. The
+    more it says, the better the match: a title alone says little.
+
+    Attributes:
+        asin: Its Audible ASIN. Omitted when absent (wire zero value).
+        isbn: Its ISBN. Omitted when absent (wire zero value).
+        title: Its title, never empty.
+        authors: Its authors, comma-separated. Omitted when absent (wire zero value).
+        series: Its series, comma-separated. Omitted when absent (wire zero value).
+        genres: Its genres, comma-separated. Omitted when absent (wire zero value).
+        description: Its synopsis. Omitted when absent (wire zero value).
+    """
+
+    asin: NotRequired[str]
+    isbn: NotRequired[str]
+    title: str
+    authors: NotRequired[str]
+    series: NotRequired[str]
+    genres: NotRequired[str]
+    description: NotRequired[str]
+
+
+class MatchQuery(TypedDict):
+    """Params of `Discover.matches`.
+
+    Attributes:
+        patronId: Whose taste. A patron that is disabled or does not exist is refused.
+        books: The books, 1 to `maxMatchBooks`, or 1 to `maxOfferBooks` with
+            `withOffers`. Their text takes at most `maxMatchTextBytes` together.
+        withOffers: Whether to look up where the patron can buy or hear each book, which
+            asks the stores and takes some seconds.
+    """
+
+    patronId: str
+    books: list[MatchBook]
+    withOffers: bool
+
+
+class BookOffer(TypedDict):
+    """Where a book is sold.
+
+    Attributes:
+        pluginKey: Plugin key of the store.
+        priceCents: What the patron pays there in minor units of `currency`, the member
+            price where they have an account; 0 is free.
+        currency: ISO 4217 code of the currency.
+        url: The store's `https` page of the book. Omitted when absent (wire zero
+            value).
+    """
+
+    pluginKey: str
+    priceCents: int
+    currency: str
+    url: NotRequired[str]
+
+
+class BookMatch(TypedDict):
+    """How one book goes with a patron.
+
+    Attributes:
+        known: Whether `percent` is known. It is not without a taste of the patron's own
+            or before the library could read the book's text.
+        percent: How well the book goes with their taste, 0 to 100; 0 when not known.
+        held: Whether the library has it where this patron can see it. Told by ASIN and
+            ISBN alone, so `false` can also mean it is there as another edition.
+        offers: The lowest price the stores answered, at most one. Empty without
+            `withOffers`, when no store answered a price, or when the patron may not see
+            prices.
+        sampleUrl: A store's public `https` address of an audio sample, when asked
+            `withOffers`. Never a part of the library's own copy. Omitted when absent
+            (wire zero value).
+    """
+
+    known: bool
+    percent: int
+    held: bool
+    offers: list[BookOffer]
+    sampleUrl: NotRequired[str]
+
+
+class BookMatches(TypedDict):
+    """Success payload of `Discover.matches`.
+
+    Attributes:
+        books: One for each book, in the order asked.
+    """
+
+    books: list[BookMatch]
+
+
+class BookMatchesReplyOk(TypedDict):
+    """``BookMatchesReply`` member ``ok``.
+
+    The matches.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: The matches.
+    """
+
+    kind: Literal["ok"]
+    value: BookMatches
+
+
+class BookMatchesReplyErr(TypedDict):
+    """``BookMatchesReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+BookMatchesReply = Union[
+    BookMatchesReplyOk,
+    BookMatchesReplyErr,
+]
+"""Result union of `Discover.matches`."""
+
+
 class FetchedStream(TypedDict):
     """One file of a fetched title, streamed to the host. The host drains the
     files one at a time in list order, each to `done`, so a guest holds at
@@ -15901,6 +16039,14 @@ __all__ = [
     "ShelfListReplyErr",
     "ShelfListReply",
     "ShelfQuery",
+    "MatchBook",
+    "MatchQuery",
+    "BookOffer",
+    "BookMatch",
+    "BookMatches",
+    "BookMatchesReplyOk",
+    "BookMatchesReplyErr",
+    "BookMatchesReply",
     "FetchedStream",
     "PlainFetch",
     "FetchTitleReplyOk",

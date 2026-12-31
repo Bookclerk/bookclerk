@@ -4,7 +4,7 @@
 // The job runs over untrusted dump bytes, so what it asks of the Worker is
 // untrusted (fuzzing ADR decision 6). catalogFileKey must give a key
 // exactly for the URLs an independent reading accepts, and the key must
-// always lie in one of the three places a job may read.
+// always lie in one of the places a job may read.
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
@@ -23,6 +23,9 @@ const FRAGMENTS = [
   "index/",
   "records/",
   "names/",
+  "entities/",
+  "bios-",
+  ".jsonl.gz",
   "claims/",
   "manifest.json",
   ".parquet",
@@ -62,9 +65,16 @@ function oracle(url: string): string | undefined {
   if (parts.slice(0, 3).join("/") !== "http://catalog.internal") return undefined;
   const [folder, generation, file, ...more] = parts.slice(3);
   const key = parts.slice(3).join("/");
-  if (key === "manifest.json") return key;
+  if (key === "manifest.json" || key === "entities/manifest.json") return key;
   if (more.length > 0 || !madeOf(generation, GENERATION, 1, 40) || file === undefined)
     return undefined;
+  if (folder === "entities") {
+    const [set, rest, ...others] = file.split("-");
+    const [part, ...ending] = (rest ?? "").split(".");
+    const known = ["books", "linked", "plots", "bios"].includes(set ?? "");
+    const good = known && others.length === 0 && ending.join(".") === "jsonl.gz";
+    return good && madeOf(part, DIGITS, 3, 3) ? key : undefined;
+  }
   if (!file.endsWith(".parquet")) return undefined;
   const name = file.slice(0, -".parquet".length);
   if (folder === "index") return madeOf(name, `${DIGITS}abcdef`, 3, 3) ? key : undefined;

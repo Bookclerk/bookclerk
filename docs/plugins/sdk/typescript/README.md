@@ -297,6 +297,16 @@ async find(patronId: string, words: string): Promise<string[]> {
 }
 ```
 
+`this.env.DISCOVER.matches` says how well a book from anywhere goes with a
+patron, for an answer only they see:
+
+```ts
+async suits(patronId: string, book: MatchBook): Promise<string> {
+  const [match] = await this.env.DISCOVER!.matches!({ patronId, books: [book] });
+  return match?.known ? `${match.percent}% match` : "I don't know your taste yet";
+}
+```
+
 `this.env.LIBRARY.fingerprints` lists what the stored audio sounds like and
 reads it in pieces:
 

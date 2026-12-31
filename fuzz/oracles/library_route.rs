@@ -4,7 +4,7 @@
 //!
 //! The input is one `POST /library/<op>` or `POST /discover/<op>` call a
 //! workerd isolate sends on the granted reverse channel: the first byte
-//! picks the path (`0` to `11` index `LIBRARY_ROUTE_PATHS`; anything else is
+//! picks the path (`0` to `12` index `LIBRARY_ROUTE_PATHS`; anything else is
 //! a path the route does not serve) and the rest is the JSON body.
 //! [`parse_library_call`] must:
 //!
@@ -14,13 +14,15 @@
 //!   a body that is not a JSON object;
 //! - accept only calls inside the ABI rules, restated here over the JSON the
 //!   isolate sent rather than the decoded call: a patron named one way, one
-//!   book named one way, and ids, words and pages within bounds;
+//!   book named one way, matched books with titles, and ids, words, pages
+//!   and the books' text within bounds;
 //! - parse what it accepts the same way again after the call is written back
 //!   out in the route's JSON form.
 
 use bookclerk_plugin_abi::{
     PluginErrorCode, MAX_ACTIVITY_CURSOR_BYTES, MAX_ACTIVITY_ID_BYTES, MAX_ACTIVITY_PAGE,
-    MAX_SEARCH_TEXT_BYTES, MAX_STORE_BOOK_PAGE,
+    MAX_MATCH_BOOKS, MAX_MATCH_TEXT_BYTES, MAX_OFFER_BOOKS, MAX_SEARCH_TEXT_BYTES,
+    MAX_STORE_BOOK_PAGE,
 };
 use bookclerk_workerd::granted_library::{
     parse_library_call, LibraryCall, RoutePatron, LIBRARY_ROUTE_PATHS,
@@ -53,23 +55,38 @@ fn id_ok(id: &str) -> bool {
         && id.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
-/// A book's fields by name. The JSON form also allows an array of them in the
+/// The fields of a [`BookRef`](bookclerk_plugin_abi::BookRef), in the
 /// schema's order.
-fn book_fields(book: &Value) -> Option<Map<String, Value>> {
-    let names = [
-        "workId",
-        "editionId",
-        "productId",
-        "pluginKey",
-        "asin",
-        "isbn",
-    ];
+const BOOK_REF: [&str; 6] = [
+    "workId",
+    "editionId",
+    "productId",
+    "pluginKey",
+    "asin",
+    "isbn",
+];
+
+/// The fields of a [`MatchBook`](bookclerk_plugin_abi::MatchBook), in the
+/// schema's order.
+const MATCH_BOOK: [&str; 7] = [
+    "asin",
+    "isbn",
+    "title",
+    "authors",
+    "series",
+    "genres",
+    "description",
+];
+
+/// A book's fields by name. The JSON form also allows an array of them in the
+/// order of `names`.
+fn book_fields(book: &Value, names: &[&str]) -> Option<Map<String, Value>> {
     match book {
         Value::Object(book) => Some(book.clone()),
         Value::Array(values) if values.len() <= names.len() => Some(
             names
-                .into_iter()
-                .map(str::to_string)
+                .iter()
+                .map(|name| (*name).to_string())
                 .zip(values.iter().cloned())
                 .collect(),
         ),
@@ -80,7 +97,8 @@ fn book_fields(book: &Value) -> Option<Map<String, Value>> {
 /// The book rule, restated: exactly one name, and a store only for a
 /// product id.
 fn book_ok(fields: &Map<String, Value>) -> bool {
-    let Some(book) = fields.get("book").and_then(book_fields) else {
+    let book = fields.get("book");
+    let Some(book) = book.and_then(|book| book_fields(book, &BOOK_REF)) else {
         return false;
     };
     let book = &book;
@@ -91,6 +109,33 @@ fn book_ok(fields: &Map<String, Value>) -> bool {
     let store_ok = sent(book, "pluginKey")
         .is_none_or(|store| id_ok(store) && sent(book, "productId").is_some());
     names.len() == 1 && id_ok(names[0]) && store_ok
+}
+
+/// The rule for matched books, restated: some, not too many, each with a
+/// title and sound ids, and together no more text than allowed.
+fn matched_ok(fields: &Map<String, Value>) -> bool {
+    let Some(Value::Array(books)) = fields.get("books") else {
+        return false;
+    };
+    let most = match fields.get("withOffers") {
+        Some(Value::Bool(true)) => MAX_OFFER_BOOKS,
+        _ => MAX_MATCH_BOOKS,
+    };
+    let mut bytes = 0;
+    let each = books.iter().all(|book| {
+        let Some(book) = book_fields(book, &MATCH_BOOK) else {
+            return false;
+        };
+        bytes += ["title", "authors", "series", "genres", "description"]
+            .into_iter()
+            .filter_map(|name| sent(&book, name))
+            .map(str::len)
+            .sum::<usize>();
+        sent(&book, "title").is_some_and(|title| !title.trim().is_empty())
+            && sent(&book, "asin").is_none_or(id_ok)
+            && sent(&book, "isbn").is_none_or(id_ok)
+    });
+    each && (1..=cap(most)).contains(&books.len()) && bytes <= cap(MAX_MATCH_TEXT_BYTES)
 }
 
 /// The rule for words, restated.
@@ -133,6 +178,7 @@ fn route_body(call: &LibraryCall) -> Vec<u8> {
         LibraryCall::Fingerprints(params) => serde_json::to_vec(params),
         LibraryCall::Fingerprint(params) => serde_json::to_vec(params),
         LibraryCall::Listings(params) => serde_json::to_vec(params),
+        LibraryCall::Matches(params) => serde_json::to_vec(params),
     };
     match encoded {
         Ok(bytes) => bytes,
@@ -173,9 +219,11 @@ pub fn check(data: &[u8]) {
     let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(body) else {
         panic!("{path}: accepted a body that is not an object");
     };
-    // Whose view it is; a shelf is always one patron's.
+    // Whose view it is; a shelf and a match are always one patron's.
     let patrons = match path {
-        "/library/holdings" | "/discover/shelves" | "/discover/shelf" => "patronId",
+        "/library/holdings" | "/discover/shelves" | "/discover/shelf" | "/discover/matches" => {
+            "patronId"
+        }
         _ => "forPatron",
     };
     let patron = match path {
@@ -188,8 +236,8 @@ pub fn check(data: &[u8]) {
     };
     assert!(patron.is_none_or(patron_ok), "{path}: patron {patron:?}");
     assert!(
-        patron.is_some() || !path.starts_with("/discover/shel"),
-        "{path}: whose shelves?"
+        patron.is_some() || path == "/discover/search" || !path.starts_with("/discover/"),
+        "{path}: whose taste?"
     );
     let ok = match &call {
         LibraryCall::Search(_) => {
@@ -211,6 +259,7 @@ pub fn check(data: &[u8]) {
         LibraryCall::Fingerprints(_) | LibraryCall::Listings(_) => {
             page_ok(&fields, MAX_ACTIVITY_PAGE)
         }
+        LibraryCall::Matches(_) => matched_ok(&fields),
         LibraryCall::Fingerprint(_) => sent(&fields, "digest").is_some_and(digest_ok),
     };
     assert!(ok, "{path}: accepted {call:?}");

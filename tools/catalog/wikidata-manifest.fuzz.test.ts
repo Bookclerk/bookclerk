@@ -47,6 +47,8 @@ interface Expected {
   readonly files: { path: string; first: string; size: number }[];
   /** The record files, in document order. */
   readonly records: { path: string; first: string; size: number }[];
+  /** The catalog files joined, when stated. */
+  readonly joined?: string;
 }
 
 /**
@@ -89,7 +91,15 @@ function oracle(value: unknown): Expected | undefined {
     "wikidata/" + generation + "/records/",
   );
   if (files === undefined || records === undefined) return undefined;
-  return { generation, files, records };
+  const { joined } = value;
+  if (joined === undefined) return { generation, files, records };
+  if (typeof joined !== "string") return undefined;
+  const names = joined.split("+");
+  if (names.length > 2) return undefined;
+  for (const name of names)
+    if (name.length < 1 || name.length > 40 || !only(name, "abcdefghijklmnopqrstuvwxyz0123456789-"))
+      return undefined;
+  return { generation, files, records, joined };
 }
 
 /**

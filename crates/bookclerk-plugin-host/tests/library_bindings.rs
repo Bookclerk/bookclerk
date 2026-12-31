@@ -14,8 +14,8 @@ use bookclerk_library::{
 };
 use bookclerk_plugin_abi::library::CheckedPage;
 use bookclerk_plugin_abi::{
-    BookPage, DownloadAskOutcome, PluginError, ShelfInfo, ShelfList, StoreBook, StoreBookPage,
-    WebhookRequest,
+    BookMatch, BookMatches, BookOffer, BookPage, DownloadAskOutcome, MatchQuery, PluginError,
+    ShelfInfo, ShelfList, StoreBook, StoreBookPage, WebhookRequest,
 };
 use bookclerk_plugin_host::{
     consent_request, discover_plugins, refuse_scopes, set_library_services, LibraryServices,
@@ -78,6 +78,10 @@ reason = "Answers /find."
 [bindings.discover.shelves]
 access = ["read"]
 reason = "Answers /next."
+
+[bindings.discover.matches]
+access = ["read"]
+reason = "Answers /suits."
 
 [[settings]]
 key = "sender_public_key"
@@ -154,6 +158,11 @@ const COMMANDS = {
     const [shelf] = await env.DISCOVER.shelves.list(patronId);
     const page = await env.DISCOVER.shelves.get({ patronId, shelfId: shelf.shelfId });
     return { shelf: shelf.title, books: page.books.map((book) => book.title) };
+  },
+  async suits(env, { patronId, title }) {
+    const books = [{ title, genres: "Fantasy" }];
+    const [match] = await env.DISCOVER.matches({ patronId, books, withOffers: true });
+    return match;
   },
 };
 
@@ -240,6 +249,30 @@ impl LibraryServices for EchoHost {
         _page: CheckedPage<'_>,
     ) -> Result<StoreBookPage, PluginError> {
         Ok(Self::page(shelf_id))
+    }
+
+    async fn matches(
+        &self,
+        _library: &LibraryStore,
+        _patron: i64,
+        _scope: Option<WorkScope>,
+        query: &MatchQuery,
+    ) -> Result<BookMatches, PluginError> {
+        assert_eq!(query.books[0].genres.as_deref(), Some("Fantasy"));
+        Ok(BookMatches {
+            books: vec![BookMatch {
+                known: true,
+                percent: 83,
+                held: true,
+                offers: vec![BookOffer {
+                    plugin_key: "platform:shop".into(),
+                    price_cents: 1499,
+                    currency: "USD".into(),
+                    url: None,
+                }],
+                sample_url: Some("https://shop.example/a.mp3".into()),
+            }],
+        })
     }
 }
 
@@ -396,7 +429,7 @@ async fn a_bot_looks_books_up_and_asks_for_a_download() {
             json!({"command": "parts"}),
             json!([
                 ["books", "downloads", "fingerprints", "holdings", "listings"],
-                ["search", "shelves"]
+                ["matches", "search", "shelves"]
             ]),
         ),
         (json!({"command": "walk"}), json!(["Alpha", "Beta"])),
@@ -429,6 +462,18 @@ async fn a_bot_looks_books_up_and_asks_for_a_download() {
             json!({"command": "next", "patronId": riley}),
             json!({"shelf": "More from Ann", "books": ["author:ann"]}),
         ),
+        (
+            json!({"command": "suits", "patronId": riley, "title": "Tide"}),
+            json!({
+                "known": true,
+                "percent": 83,
+                "held": true,
+                "offers": [
+                    {"pluginKey": "platform:shop", "priceCents": 1499, "currency": "USD"}
+                ],
+                "sampleUrl": "https://shop.example/a.mp3",
+            }),
+        ),
     ] {
         assert_eq!(ask(&bot, command.clone()).await["ok"], answer, "{command}");
     }
@@ -460,6 +505,7 @@ async fn a_bot_gets_only_what_was_approved() {
             "library.holdings.identity:read",
             "discover.search:read",
             "discover.shelves:read",
+            "discover.matches:read",
         ],
     )
     .await;
