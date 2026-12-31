@@ -4,6 +4,8 @@ import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import type { CatalogBucket } from "../bucket.ts";
+import { CLAIMS_MANIFEST_KEY, parseClaimManifest } from "../claim-files.ts";
+import { PODCAST_MANIFEST_KEY, parsePodcastManifest } from "../podcast-files.ts";
 import { overlayRecords } from "../changes.ts";
 
 import { INDEX_SHARDS } from "../identifiers.ts";
@@ -14,6 +16,7 @@ import type { NameEntry } from "../name-runs.ts";
 import { NAME_KINDS } from "../names.ts";
 
 import {
+  RECORD_KINDS,
   RECORD_KIND_OF,
   isRecordKind,
   recordAnswers,
@@ -61,7 +64,11 @@ async function read(snapshot: Source, file: Pick<NameFile, "path" | "size">) {
 /** Streams one sorted layer, keeping one Parquet file in memory.
  * @yields Each validated entry.
  */
-async function* entries(snapshot: Source, files: readonly NameFile[]): AsyncGenerator<NameEntry> {
+async function* entries(
+  snapshot: Source,
+  files: readonly NameFile[],
+  only?: RecordAnswer["type"],
+): AsyncGenerator<NameEntry> {
   let last = "";
   for (const file of files) {
     for (const { key, name, kind, cid } of await read(snapshot, file)) {
@@ -80,7 +87,10 @@ async function* entries(snapshot: Source, files: readonly NameFile[]): AsyncGene
       // Editions and series have their own ids. A work fact derived from an
       // edition is keyed as a work and does pass this filter, as do removals.
       const type = RECORD_KIND_OF[kind];
-      if (type !== "work" && type !== "person") continue;
+      if (
+        only ? type !== only && kind !== RECORD_KINDS.removed : type !== "work" && type !== "person"
+      )
+        continue;
       yield { key, name, kind, cid };
     }
   }
@@ -227,6 +237,28 @@ async function existing(bucket: Exclude<Source, string>) {
     cursor = page.cursor;
   } while (cursor !== undefined);
   return keys;
+}
+
+/** Reuse the catalog overlay for a read-only offline field export.
+ * @yields Public records of the requested kind, with only vested contributions.
+ */
+export async function* snapshotRecords(snapshot: string, kind: RecordAnswer["type"] | "show") {
+  if (kind === "show") {
+    const shows = await manifest(snapshot, PODCAST_MANIFEST_KEY, parsePodcastManifest);
+    if (!shows) throw new Error("missing podcast manifest");
+    for await (const answer of merged([
+      entries(snapshot, []),
+      entries(snapshot, shows.records, "work"),
+    ]))
+      if (answer.data && "podcast" in answer.data && answer.data.podcast) yield answer;
+    return;
+  }
+  const { base, facts, audio } = await titlePlan(snapshot);
+  const claims = await manifest(snapshot, CLAIMS_MANIFEST_KEY, parseClaimManifest);
+  const layers = [base.changes, base, facts, audio, claims].map((layer) =>
+    entries(snapshot, layer?.records ?? [], kind),
+  );
+  for await (const answer of merged(layers)) if (answer.type === kind) yield answer;
 }
 
 /** Project sorted records once for either join.

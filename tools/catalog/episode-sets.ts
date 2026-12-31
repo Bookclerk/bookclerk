@@ -171,7 +171,7 @@ export function setPieces(set: EpisodeSet): { path: string; size: number }[] {
  */
 export async function readSetFile(
   set: EpisodeSet,
-  read: (path: string, offset: number, length: number) => Promise<Uint8Array>,
+  read: (path: string, offset: number, length: number, objectSize?: number) => Promise<Uint8Array>,
   file: SetFile,
   offset: number,
   length: number,
@@ -180,7 +180,8 @@ export async function readSetFile(
   for (let at = offset; at < offset + length;) {
     const inPiece = at % SET_PIECE;
     const own = Math.min(SET_PIECE - inPiece, offset + length - at);
-    parts.push(read(setPiecePath(set, file, Math.floor(at / SET_PIECE)), inPiece, own));
+    const objectSize = Math.min(SET_PIECE, setFileSize(set, file) - (at - inPiece));
+    parts.push(read(setPiecePath(set, file, Math.floor(at / SET_PIECE)), inPiece, own, objectSize));
     at += own;
   }
   const [first, ...rest] = await Promise.all(parts);

@@ -9,6 +9,8 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 
 import { readTitles, titleRoot, TitleMapCache } from "./title-index.ts";
+import type { FieldRelease } from "./field-updates.ts";
+import { FieldMaps, parseFields, searchFields, type Collection } from "./field-search.ts";
 import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
 import {
   DEFAULT_SUGGESTIONS,
@@ -196,6 +198,9 @@ export const SIMILAR_PODCASTS_PATH = `${BASE_PATH}/v1/podcasts/similar`;
 /** Path of the search over podcasts. */
 export const PODCAST_SEARCH_PATH = `${BASE_PATH}/v1/podcasts/search`;
 
+/** Path for explicit public field intersections. */
+export const FIELD_PATH = `${BASE_PATH}/v1/fields`;
+
 /** Path of the records route. */
 export const RECORDS_PATH = `${BASE_PATH}/v1/records`;
 
@@ -291,7 +296,9 @@ export interface SearchWordsService {
 
 /** The Worker's bindings. */
 export interface Env extends BucketEnv {
-  /** Published title directory. Only the matching snapshot can use it. */
+  /** Selected public metadata releases, one per collection. */
+  readonly FIELD_GENERATIONS?: Partial<Record<Collection, string | FieldRelease>>;
+  /** Selected private title index. */
   readonly TITLE_INDEX?: string;
   /** The token signing secret, at least 32 characters. */
   readonly TOKEN_SECRET: string;
@@ -303,6 +310,8 @@ export interface Env extends BucketEnv {
   readonly LIMIT_STEWARD: RateLimiter;
   /** Makes a search's vector; without it a search compares words only. */
   readonly SEARCH_WORDS?: SearchWordsService;
+  /** Opt into bounded whole-cluster cache fills for book search. */
+  readonly ALIGN_BOOK_CLUSTERS?: string;
   /** The Wikidata import's object, bound where the import is deployed. */
   readonly WIKIDATA_IMPORT?: DurableObjectNamespace<WikidataImport>;
   /** The LibriVox import's object; likewise. */
@@ -952,12 +961,17 @@ async function searchVector(
 async function searchLive(
   text: string,
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS">,
+  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS">,
   deps: Deps,
 ): Promise<Found | undefined> {
   const manifest = await liveSearchManifest(deps.bucket, deps.now());
   if (manifest === undefined) return undefined;
-  const set = { manifest, readRange: deps.readRange, centers };
+  const set = {
+    manifest,
+    readRange: deps.readRange,
+    centers,
+    alignClusters: env.ALIGN_BOOK_CLUSTERS === "on",
+  };
   return searchBooks(text, limit, searchVector(text, env.SEARCH_WORDS), set);
 }
 
@@ -976,6 +990,25 @@ async function search(request: Request, env: Env, deps: Deps): Promise<Response>
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const found = await searchLive(parsed.request.text, parsed.request.limit, env, deps);
   return found === undefined ? reply("search not loaded\n", 503) : json({ ...found }, 200);
+}
+
+/** Completed immutable directory maps for public metadata. */
+const fieldMaps = new FieldMaps();
+
+/** Run only authenticated, explicit searches. No implicit conversion of private lookups. */
+async function fields(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const body = await authorizedBody(request, env, deps.now(), MAX_SEARCH_BODY);
+  if (body instanceof Response) return body;
+  const query = parseFields(body);
+  if (!query) return json({ error: "invalid_filters" }, 400);
+  const generation = env.FIELD_GENERATIONS?.[query.collection];
+  if (!generation) return json({ error: "not_loaded" }, 503);
+  try {
+    const found = await searchFields(query, generation, deps.readRange, fieldMaps);
+    return found ? json(found, 200) : json({ error: "invalid_cursor" }, 400);
+  } catch {
+    return json({ error: "unavailable" }, 503);
+  }
 }
 
 /** What this isolate keeps of the episodes' sets. */
@@ -1701,6 +1734,7 @@ const POST_ROUTES: ReadonlyMap<
   [RECORDS_PATH, records],
   [VECTORS_PATH, vectors],
   [FACTS_PATH, facts],
+  [FIELD_PATH, fields],
   [SEARCH_PATH, search],
   [MCP_PATH, mcp],
 ]);
@@ -2096,7 +2130,7 @@ export async function withBookFiles<T>(
 export async function searchForWorker(
   text: string,
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS">,
+  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS">,
   deps: Deps,
 ): Promise<BookReply<Found>> {
   const wanted = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), MAX_FOUND) : undefined;

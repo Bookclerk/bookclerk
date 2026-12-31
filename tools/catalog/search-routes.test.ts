@@ -8,12 +8,14 @@ import { importSecret, signToken } from "./access.ts";
 import { MCP_VERSION, META_CAPABILITIES, META_VERSION } from "./mcp-request.ts";
 import { EPISODE_SETS_KEY, episodeSetsBytes, setPiecePath } from "./episode-sets.ts";
 import { SEARCH_FILES, SEARCH_MANIFEST_KEY, searchFilePath } from "./search-files.ts";
+import { FIELD_MAP, DISPLAY, ENTRY } from "./field-search.ts";
 import { MAX_SEARCH } from "./search.ts";
 import { bucketRanges } from "./storage.ts";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import { REVISION, searchSet, vectorOf } from "./test-support/search-set.ts";
 import {
   EPISODE_SEARCH_PATH,
+  FIELD_PATH,
   handle,
   MCP_PATH,
   PODCAST_SEARCH_PATH,
@@ -148,6 +150,13 @@ describe("POST /catalog/v1/search", () => {
     const answer = (await response.json()) as Answer;
     assert.equal(answer.meaning, true);
     assert.deepEqual(titles(answer).slice(0, 2), ["Tide", "After"]);
+  });
+
+  it("keeps the same response with whole cluster cache fills enabled", async () => {
+    const run = async (settings: Env) =>
+      (await post(SEARCH_PATH, { text: "grief" }, settings, depsOver(files))).json();
+    const ordinary = await run(env(loss));
+    assert.deepEqual(await run({ ...env(loss), ALIGN_BOOK_CLUSTERS: "on" }), ordinary);
   });
 
   it("answers text without spaces by meaning, however long", async () => {
@@ -406,4 +415,77 @@ it("reads the snapshot map whole and only the requested slice of a title object"
     [key, undefined],
     [object, { offset: 0, length: 2 }],
   ]);
+});
+
+it("uses a whole B2 GET only for a complete search object", async () => {
+  const operations: unknown[] = [];
+  const key = "search/fixture/centers.bin";
+  const inner = memoryBucket(new Map([[key, Uint8Array.of(11, 22, 33)]]));
+  const read = bucketRanges(
+    {
+      ...inner,
+      get: (path, range) => {
+        operations.push(range);
+        return inner.get(path, range);
+      },
+    },
+    caches.default,
+  );
+  assert.deepEqual([...(await read(key, 0, 3, 3))], [11, 22, 33]);
+  assert.deepEqual([...(await read(key, 0, 2, 3))], [11, 22]);
+  await assert.rejects(read(key, 0, 4, 4), /missing catalog file/);
+  assert.deepEqual(operations, [undefined, { offset: 0, length: 2 }, undefined]);
+});
+
+it("authorizes filters and serves JSON without returning any posting keys", async () => {
+  const route = "https://api.bookclerk.app" + FIELD_PATH;
+  const objects = new Map<string, Uint8Array>();
+  const deps = depsOver(objects);
+  const bindings = { ...env(), FIELD_GENERATIONS: { show: "test" } };
+  const body = { collection: "show", fields: { author: "Anne" } };
+  assert.equal(
+    (
+      await handle(
+        new Request(route, { method: "POST", body: JSON.stringify(body) }),
+        bindings,
+        deps,
+      )
+    ).status,
+    401,
+  );
+  assert.equal(
+    (await post(FIELD_PATH, { ...body, fields: { token: "secret" } }, bindings, deps)).status,
+    400,
+  );
+  assert.equal((await post(FIELD_PATH, body, env(), deps)).status, 503);
+  const root = "fields/v1/show/test/";
+  const key = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode("author\0anne")),
+  );
+  const index = new DataView(key.buffer).getUint16(0);
+  const sizes = new Uint8Array(FIELD_MAP);
+  const view = new DataView(sizes.buffer);
+  view.setUint32(FIELD_MAP - 4, 1);
+  view.setUint32(index * 12 + 4, ENTRY);
+  view.setUint32(index * 12 + 8, ENTRY);
+  objects.set(root + "sizes.bin", sizes);
+  const entry = new Uint8Array(ENTRY);
+  entry.set(key.subarray(0, 16));
+  new DataView(entry.buffer).setUint32(32, 4);
+  objects.set(root + (index >>> 4).toString(16).padStart(3, "0") + ".idx", entry);
+  const row = new Uint8Array(DISPLAY);
+  row.set(new TextEncoder().encode('["4","Ocean"]'));
+  objects.set(root + "rows-0.bin", row);
+  const response = await post(FIELD_PATH, body, bindings, deps);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), {
+    collection: "show",
+    generation: "test",
+    matchedFields: ["author"],
+    next: null,
+    results: [{ id: "4", title: "Ocean" }],
+  });
+  objects.delete(root + "rows-0.bin");
+  assert.equal((await post(FIELD_PATH, body, bindings, deps)).status, 503);
 });

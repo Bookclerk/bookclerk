@@ -3654,6 +3654,14 @@ The tests and corpora live in `tools/catalog/` (see the
     `corpus/lookup_request/`.
   - Oracle: an independent validator accepts exactly the same bodies and
     yields the same distinct prefixes in order.
+- **Public field queries and ranges** (`field-search.ts`). The seeds in
+  `corpus/field_search/` and `field-search.fuzz.test.ts` check the allowlist,
+  display shape, row bounds and request limits. A damaged directory cannot
+  cause an oversized read.
+  `corpus/field_updates/` exercises cumulative update lengths, duplicate IDs,
+  deletions, lookup keys and truncated records in the same test file.
+  `corpus/field_bitmap/` covers bitmap word boundaries. The oracle checks
+  set membership, ordering, corrupt bit counts, padding and short reads.
 - **Title index** (`titleRange` and `parseTitlePage` in `title-index.ts`).
   Test and corpus are `title-index.fuzz.test.ts` and `corpus/title_page/`.
   The independent checks bound offsets and lengths, check the requested

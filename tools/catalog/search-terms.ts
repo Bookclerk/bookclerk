@@ -90,3 +90,38 @@ export function termHash(term: string): TermHash {
   b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
   return [a >>> 0, b >>> 0];
 }
+
+/**
+ * A run of letters of a script that puts no space between words: Chinese,
+ * Japanese, Thai, Lao, Khmer or Burmese. Korean has spaces.
+ */
+const UNSPACED =
+  /(?:[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}ー々]\p{M}*)+/gu;
+
+/**
+ * The terms of a podcast's or an episode's text, or of a search for one, in
+ * order, repeats kept. Like searchTerms, but a run without spaces becomes
+ * every two characters that follow each other, since nothing says where its
+ * words end; searchTerms makes one word of the whole run.
+ *
+ * The live search for books compares searchTerms' words, so that stays as it is.
+ *
+ * @param text - Any text.
+ * @returns The terms.
+ */
+export function podcastTerms(text: string): string[] {
+  return scriptTerms(text, searchTerms);
+}
+
+/** Tokenize unspaced runs separately without changing how neighboring words are indexed. */
+export function scriptTerms(text: string, spacedTerms: (part: string) => string[]): string[] {
+  const out: string[] = [];
+  const spaced = text.normalize("NFKC").replace(UNSPACED, (run) => {
+    const letters = [...run];
+    if (letters.length === 1) out.push(run);
+    for (let i = 0; i + 1 < letters.length; i++) out.push(`${letters[i]}${letters[i + 1]}`);
+    return " ";
+  });
+  out.push(...spacedTerms(spaced));
+  return out;
+}
