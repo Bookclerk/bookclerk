@@ -3,7 +3,7 @@ import { normalizeIsbn, normalizeOclc } from "./identifiers.ts";
 import { changedHits, changedRows, itemKey, type FieldRelease } from "./field-updates.ts";
 import { DISPLAY, COLLECTIONS, fieldRoot, displayRow, type Collection } from "./field-format.ts";
 export { DISPLAY, COLLECTIONS, fieldRoot, displayRow, type Collection } from "./field-format.ts";
-import { languageCode, languageOfTag } from "./languages.ts";
+import { fieldLanguage, languageOfTag } from "./languages.ts";
 import { foldedWords, scriptTerms } from "./search-terms.ts";
 import type { RangeReader } from "./search.ts";
 
@@ -111,9 +111,8 @@ export function fieldTerms(field: PublicField, value: string): string[] {
   if (field === "isbn") text = normalizeIsbn(text) ?? text.replace(/[\s-]+/g, "");
   if (field === "oclc") text = normalizeOclc(text) ?? text;
   if (field === "language") {
-    const name = text.replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
     text =
-      languageCode(name) ??
+      fieldLanguage(text) ??
       (/^[a-z]{2,3}(-[a-z0-9]+)*$/.test(text) ? languageOfTag(text) : undefined) ??
       text;
   }

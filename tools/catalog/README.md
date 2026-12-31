@@ -499,6 +499,27 @@ before copying and checking the manifest. The first candidate is
    digest or set `off` and redeploy to return to `search/manifest.json`.
    Selection never rewrites the source vectors or the previous generation.
 
+#### Preview results for the described works
+
+The [first run](https://github.com/Bookclerk/bookclerk/actions/runs/53055038855)
+returned all 56 reference winners. The first search took 6.44 seconds
+including a 1.5 second model timeout. It used words alone, so the hybrid
+check stopped the run. The other 55 used both signals. The median was
+694 ms and p95 was 1,567 ms. The
+[second run](https://github.com/Bookclerk/bookclerk/actions/runs/53055346482)
+used the same revision and already cached ranges.
+
+| Requests | Median | p95 | p99 | Same first result | Shared top-ten IDs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 56 distinct | 176 ms | 247 ms | 1,735 ms | 56 | 543 of 560 |
+| 12 repeated | 95 ms | 115 ms | 115 ms | 12 | 116 of 120 |
+| 12 in groups of three | 214 ms | 1,539 ms | 1,539 ms | 12 | 116 of 120 |
+
+All 80 used meaning and returned HTTP 200. These comparisons measure
+agreement with local ranking, including the local misses, and do not
+establish relevance on their own. The small samples make p99 the slowest
+observation. The timings include the preview proxy.
+
 ## Public metadata filters
 
 Authenticated clients can explicitly POST JSON to `/catalog/v1/fields` with
