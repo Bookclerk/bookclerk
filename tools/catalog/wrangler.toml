@@ -26,6 +26,8 @@ subrequests = 200_000
 # learns the bucket's id. The bucket keeps only the last version of each
 # file (lifecycle rule), since manifests are rewritten in place.
 [vars]
+# ALIGN_BOOK_CLUSTERS = "on"
+# FIELD_GENERATIONS = { edition = "edition-snapshot-1" }
 B2_BUCKET = "bookclerk-catalog"
 # The sources whose scheduled import may start by itself, separated by
 # commas (import-switch.ts knows the names). Empty: none does, whatever the

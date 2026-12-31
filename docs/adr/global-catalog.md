@@ -2609,3 +2609,23 @@ abridged, from LibriVox or from what stores say.
 The title rollout uses the [temporary Cloudflare benchmark](../../tools/catalog/README.md#cloudflare-title-verification).
 It exercises the production lookup code with isolated sign-in credentials
 before selecting a snapshot for the public hostname.
+
+### Public metadata filters and semantic reads
+
+Explicit metadata queries use the authenticated JSON route
+`POST /catalog/v1/fields`. They disclose the submitted terms to the Worker.
+The client must keep private title and identifier queries on their original
+prefix paths. No query text is logged. Only allowlisted public values feed
+the index, including contributions after agreement. A transcript flag
+reports link availability. Raw transcripts and intake rows stay out.
+
+[Build and rollout](../../tools/catalog/README.md#public-metadata-filters)
+use independent immutable collections with bounded replacement files.
+A query pins its cursor to the selected generation. Publication and
+selection are separate. Missing selected files fail closed to avoid
+resurrecting superseded hits.
+
+Search reads cluster centers only for compatible query vectors. Requests
+share parsed centers and deletion sets within an isolate. Pending I/O stays
+with its originating request. Adjacent word hits use one range and are
+scored in the original order.

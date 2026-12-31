@@ -5,7 +5,14 @@ import { describe, it } from "vitest";
 
 import { formatId } from "./ids.ts";
 import { keyBytes } from "./records.ts";
-import { CenterCache, searchBooks, type Found, type SearchSet } from "./search.ts";
+import {
+  BOOK_READS,
+  CenterCache,
+  weighSets,
+  searchBooks,
+  type Found,
+  type SearchSet,
+} from "./search.ts";
 import {
   COMMON_SHARE,
   groupVectors,
@@ -219,6 +226,19 @@ describe("searchBooks", () => {
         return ranges(path, offset, length);
       },
     };
+    assert.equal((await find("grief", undefined, set)).meaning, false);
+    assert.equal(
+      (
+        await searchBooks(
+          "grief",
+          5,
+          Promise.resolve({ revision: "wrong", vector: vectorOf({ 0: 1 }) }),
+          set,
+        )
+      ).meaning,
+      false,
+    );
+    assert.equal(reads, 0);
     await assert.rejects(find("grief", { 0: 1 }, set), /down/);
     broken = false;
     await find("grief", { 0: 1 }, set);
@@ -422,4 +442,53 @@ describe("the build", () => {
     for (const bad of [{ id: "5" }, { title: 1 }, { authors: "A" }, { genres: [1] }])
       assert.throws(() => parseSearchLine(JSON.stringify({ ...line, ...bad })), SyntaxError);
   });
+});
+
+it("reuses one final cluster range without scoring its tail or exceeding the extra byte cap", async () => {
+  const { manifest, files } = searchSet(WORKS);
+  const bytes = files.get(searchFilePath(manifest.generation, "works"));
+  assert.ok(bytes);
+  const stride = rowBytes(DIMS);
+  const ranges: number[] = [];
+  const run = async (total: number, nearWorks: number, alignClusters: boolean) => {
+    const axis = Int8Array.from(vectorOf({ 0: 1 }));
+    const result = await weighSets(
+      "",
+      10,
+      Promise.resolve({ revision: REVISION, vector: vectorOf({ 0: 1 }) }),
+      [
+        {
+          manifest: { ...manifest, works: total },
+          alignClusters,
+          read: async (file, offset, length) => {
+            assert.equal(file, "works");
+            ranges.push(length);
+            return bytes.slice(offset, offset + length);
+          },
+          centers: async () => ({
+            starts: Uint32Array.of(0, total),
+            centers: axis,
+            centerUnits: Float32Array.of(1),
+            sample: Int8Array.from([...axis, ...new Int8Array(DIMS * 7)]),
+            sampleUnits: Float32Array.of(1, 0, 0, 0, 0, 0, 0, 0),
+          }),
+        },
+      ],
+      { ...BOOK_READS, nearWorks },
+    );
+    assert.ok(result.meaning);
+    assert.ok(result.candidates.length);
+    assert.ok(result.candidates.every((c) => c.rows.count === nearWorks));
+    return result.candidates.map((c) => c.rows.key(c.at));
+  };
+  const plain = await run(WORKS.length, 100, false);
+  assert.deepEqual(await run(WORKS.length, 100, true), plain);
+  await run(WORKS.length, 101, true);
+  await run(100 + Math.ceil((512 * 1024) / stride) + 1, 100, true);
+  assert.deepEqual(ranges, [
+    100 * stride,
+    WORKS.length * stride,
+    WORKS.length * stride,
+    100 * stride,
+  ]);
 });

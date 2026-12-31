@@ -466,3 +466,131 @@ without the titles header. It checks complete results, requires a single
 indexed lookup, and measures HTTP time including response bodies but
 excluding sign-in and client pacing. First reads can hit existing caches.
 Use verify after rollout to repeat this check against production alone.
+
+## Public metadata filters
+
+Authenticated clients can explicitly POST JSON to `/catalog/v1/fields` with
+the usual Bearer token. An example request follows.
+
+```json
+{
+  "collection": "edition",
+  "fields": { "publisher": "Signet Classic", "language": "eng", "year": 1993 },
+  "limit": 10
+}
+```
+
+The response includes the generation, collection, matchedFields, results
+and next. Each result carries a stable id and a short display title.
+Episodes also carry the numeric show ID. Use the usual record routes for
+details. Repeat the original request with next as cursor until next is null.
+A broad intersection can yield an empty page with a continuation. Restart
+after a generation change. Invalid requests return 400. An unconfigured
+collection or unreadable generation returns 503.
+
+Use work, edition, person, series, show or episode. See PUBLIC_FIELDS in
+[field-search.ts](field-search.ts) and the [projection](scripts/field-documents.ts).
+The service intersects up to six fields and twelve distinct normalized
+terms. The default page is ten hits, maximum twenty. Results follow build
+order. Words may occur in different values on the same record. Use a
+scheme-specific field such as isbn or asin to bind the identifier to its
+scheme. Numeric filters such as year accept integers or strings.
+Episode guest and host use explicit credits. Notes are independently
+searchable. Transcript and captions filter link availability only.
+
+Queries here send the selected filters to the Worker. Keep private title
+lookups on the prefix path. Never forward them here automatically. Do not
+log request bodies. B2 receives object keys and ranges. Hashed postings
+can still be guessed and must remain private. Exclude intake, credentials,
+private library records and transcript contents from exports.
+
+### Build a separate generation
+
+From tools/catalog, run the following for a local rehearsal.
+
+```sh
+node scripts/build-fields.ts edition trial-1 public-editions.jsonl ./trial-output
+```
+
+Supply a trusted, deduplicated public export in stable order. Each line
+contains record (a RecordAnswer) and optional names (PublicNames). Episode
+lines contain show, episode (PublishedEpisode) and optional showTitle.
+Alternatively supply a local snapshot directory containing the matching
+manifests, records and, for episodes, feed files. Confirmed edition links
+supply alternate titles and series. Tentative work matches are ignored.
+Missing feed files yield no episodes. Check source coverage before release.
+
+The explicit --b2 output uses B2_KEY_ID and B2_APPLICATION_KEY for the
+private catalog. Run a single writer per fresh generation. Scratch goes
+under fields/scratch/v1 with a random run ID. Only owned scratch keys are
+cleaned up. The writer stages fields/v1/<collection>/<generation>/ and
+writes sizes.bin last. A failed run may leave partial objects. Retry
+with a new generation. A full build processes one collection at a time.
+It has no resume checkpoint yet. Posting buffers can take up to 1 GiB.
+Snapshot name and series maps require additional memory proportional to
+the source. Use pre-resolved JSONL for a smaller process.
+
+Verify results and completeness before selecting a generation with the
+FIELD_GENERATIONS Worker variable. Roll back by restoring the old selection.
+Each collection uses a 768 KiB plus four byte directory map cached in the
+isolate. A query reads term directories, up to four rounds of blocks and
+grouped display rows. Contiguous postings need no extra block read.
+
+### Apply incremental metadata changes
+
+Once a base exists, append an update name and, after the first batch, the
+previous update name to the same command. Each invocation writes one
+cumulative object under the base. For example, after building trial-1 above,
+
+```sh
+node scripts/build-fields.ts edition trial-1 changes-1.jsonl ./trial-output batch-1
+node scripts/build-fields.ts edition trial-1 changes-2.jsonl ./trial-output batch-2 batch-1
+```
+
+Supply complete replacement rows in the same JSONL format or deletion
+markers such as `{"remove":"E030BCMRQ9XSWKPPT2SXJQP82JC"}`. Use canonical
+keys, including the 32-character episodeKey for an episode. Last change
+wins. Include all affected dependents, for example linked editions after
+a work series correction. Feed only released changes. The caller is
+responsible for collecting these changes and serializing publication.
+Omitting the previous update starts again from the original base.
+
+The writer returns the base, update and byte count for the collection's
+FIELD_GENERATIONS entry. Verify it before switching. Restore an earlier
+entry for rollback. Replacements match first. All changed IDs suppress
+older hits even when a new value no longer matches. Continue paging through
+short or empty pages. A new update invalidates old cursors. The Worker
+caches one validated change file per collection. Compact into a fresh base
+before exceeding 4,096 distinct pending IDs or 2 MiB. Multiple batches
+never create a chain of reads on the request path. Missing selected files
+fail closed. No scheduled fold or automatic production activation is set.
+
+### Field posting formats
+
+Each group of up to 4,096 matching IDs uses its own representation.
+Consecutive IDs including singletons occupy only a directory entry.
+Scattered IDs use a sorted list of 32-bit ordinals or a bitmap starting
+at the first ordinal, whichever takes fewer bytes after 32-bit alignment.
+Ties stay lists. The high 16 bits of the directory length word store the
+bitmap cardinality, zero for lists and spans. Bit zero is the low bit of
+the first byte. The reader checks size, endpoints, padding and cardinality
+before consulting a bitmap. It iterates the shortest list or bitmap and
+checks other terms for membership.
+
+For the display rows the reader combines nearby ranges within an object,
+spending at most 1 KiB extra across the page. Rows in gaps are never decoded
+or returned. No bitmap is needed for the private title prefix directory.
+
+### Stable book cluster reads
+
+Set `ALIGN_BOOK_CLUSTERS = "on"` in a preview to test this option.
+Leave it unset by default. Compare B2 traffic and cold tail latency
+per location before enabling it on live traffic.
+
+The last semantic cluster can be only partly scored. Many different
+queries ask for the same cluster with different cutoffs. Since range
+length is part of the cache key, the book reader fetches the whole final
+cluster if that adds at most 512 KiB for the request. It passes only the
+original prefix to scoring. Larger overreads stay clipped. This does not
+change the candidate budget, the ranking or any stored file. The episode
+and podcast readers keep their existing read policy.

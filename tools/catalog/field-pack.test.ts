@@ -1,0 +1,283 @@
+/** Exercise the offline B2 builder and the Worker reader over the same bytes. */
+import assert from "node:assert/strict";
+import { it } from "vitest";
+import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
+import { FieldDocument, recordDocument, episodeDocument } from "./scripts/field-documents.ts";
+import { buildFields, updateFields } from "./scripts/field-pack.ts";
+import { parseFields, searchFields, BLOCK, type Collection } from "./field-search.ts";
+import { openLibraryEditionId, formatId } from "./ids.ts";
+/** Construct a request just as a library client does. */
+function query(
+  collection: Collection,
+  fields: Record<string, string>,
+  limit = 10,
+  cursor?: string,
+) {
+  const parsed = parseFields(JSON.stringify({ collection, fields, limit, cursor }));
+  assert.ok(parsed);
+  return parsed;
+}
+
+it("intersects fields and serves only a minimal authenticated JSON response", async () => {
+  const files = new Map<string, Uint8Array>();
+  const bucket = memoryBucket(files);
+  const documents = await Promise.all(
+    [1, 2, 3].map(async (i) =>
+      recordDocument(
+        {
+          type: "edition",
+          id: formatId(await openLibraryEditionId("OL" + i + "M")),
+          data: {
+            title: "Edition " + i,
+            authors: [],
+            series: [],
+            inSeries: [{ name: "The Archive", position: "3.5" }],
+            languages: ["eng"],
+            covers: [],
+            identifiers: [["isbn13", "978000000000" + i]],
+            published: i === 2 ? "1991" : "1994",
+            publishers: ["Éditions Soleil"],
+            media: "audio",
+            recording: { seconds: 123, narrators: [{ id: "P", name: "A. Smith" }] },
+          },
+        },
+        { authors: ["Ann Lee"] },
+      ),
+    ),
+  );
+  const stats = await buildFields(bucket, "edition", "e1", documents);
+  assert.equal(stats.count, 3);
+  assert.ok([...files.keys()].every((key) => key.startsWith("fields/v1/edition/e1/")));
+  await assert.rejects(buildFields(bucket, "edition", "e1", documents), /already in use/);
+  const fields = {
+    publisher: "editions soleil",
+    year: "1994",
+    narrator: "smith",
+    language: "eng",
+    position: "3.5",
+  };
+  const search = (q: ReturnType<typeof query>) => searchFields(q, "e1", memoryRanges(files));
+  const a = await search(query("edition", fields, 1));
+  assert.equal(a?.results[0]?.title, "Edition 1");
+  assert.ok(a?.next);
+  const b = await search(query("edition", fields, 1, a.next));
+  assert.equal(b?.results[0]?.title, "Edition 3");
+  assert.equal(b?.next, null);
+  assert.equal(await search(query("edition", fields, 1, "other:1")), undefined);
+  assert.equal(
+    (await search(query("edition", { identifier: "978-0-00000000-2" })))?.results[0]?.title,
+    "Edition 2",
+  );
+  assert.equal(
+    (await search(query("edition", { author: "Ann Lee", series: "Archive" })))?.results.length,
+    3,
+  );
+  assert.deepEqual((await search(query("edition", { author: "no such author" })))?.results, []);
+  files.delete("fields/v1/edition/e1/rows-0.bin");
+  await assert.rejects(search(query("edition", fields, 1)));
+});
+
+it("searches public episode credits and notes without indexing transcript text or addresses", async () => {
+  const doc = episodeDocument(7, {
+    id: "0000000000000001",
+    title: "Whales",
+    notes: "Deep ocean",
+    guid: "private URL",
+    kind: "full",
+    explicit: false,
+    tags: {
+      people: [{ name: "Maya", role: "guest", group: "cast" }],
+      transcripts: [{ type: "text/vtt", page: "https://example.org/private" }],
+    },
+  });
+  assert.ok([...doc.keys].every((k) => !k.includes("private")));
+  const files = new Map<string, Uint8Array>();
+  await buildFields(memoryBucket(files), "episode", "p1", [doc]);
+  const result = await searchFields(
+    query("episode", { notes: "ocean", guest: "maya", transcript: "true" }),
+    "p1",
+    memoryRanges(files),
+  );
+  assert.deepEqual(result?.results, [{ show: 7, id: "0000000000000001", title: "Whales" }]);
+});
+
+it("seeks across common blocks and resumes without duplicates", async () => {
+  const files = new Map<string, Uint8Array>();
+  const docs = Array.from({ length: BLOCK + 5 }, (_, i) => {
+    const d = new FieldDocument("show", String(i + 1), "Show " + i);
+    d.add("genre", "news");
+    if (i >= BLOCK - 1) d.add("language", "fr");
+    return d;
+  });
+  await buildFields(memoryBucket(files), "show", "test", docs);
+  const fields = { genre: "news", language: "fr" };
+  const first = await searchFields(query("show", fields, 2), "test", memoryRanges(files));
+  assert.ok(first?.next);
+  const rest = await searchFields(
+    query("show", fields, 10, first.next),
+    "test",
+    memoryRanges(files),
+  );
+  assert.deepEqual(
+    [...first.results, ...(rest?.results ?? [])].map((hit) => hit.id),
+    docs.slice(-6).map((doc) => doc.id),
+  );
+});
+
+it("spills sparse postings across chunks and serves dense spans from the directory", async () => {
+  const files = new Map<string, Uint8Array>();
+  function* shows() {
+    for (let i = 1; i <= 28000; i++) {
+      const d = new FieldDocument("show", String(i), "show " + i);
+      d.add("genre", "news");
+      if (i % 2 === 0) d.add("host", "Alice");
+      yield d;
+    }
+  }
+  await buildFields(memoryBucket(files), "show", "batch", shows());
+  const paths: string[] = [];
+  const read = memoryRanges(files);
+  const page = await searchFields(
+    query("show", { genre: "news" }, 2, "batch:16383"),
+    "batch",
+    async (key, ...args) => {
+      paths.push(key);
+      return read(key, ...args);
+    },
+  );
+  assert.deepEqual(
+    page?.results.map((item) => item.title),
+    ["show 16384", "show 16385"],
+  );
+  assert.equal(paths.length, 4);
+  const sparse = await searchFields(
+    query("show", { genre: "news", host: "Alice" }, 2, "batch:26213"),
+    "batch",
+    read,
+  );
+  assert.deepEqual(
+    sparse?.results.map((item) => item.id),
+    ["26214", "26216"],
+  );
+});
+it("keeps transcript filters boolean and normalizes equivalent ISBNs", () => {
+  assert.equal(
+    parseFields(JSON.stringify({ collection: "episode", fields: { transcript: "a phrase" } })),
+    undefined,
+  );
+  assert.deepEqual(
+    query("edition", { isbn: "0-451-52338-5" }).terms,
+    query("edition", { isbn: "9780451523389" }).terms,
+  );
+});
+
+it("merges corrections, removes obsolete matches and pins pagination to one release", async () => {
+  const files = new Map<string, Uint8Array>();
+  const bucket = memoryBucket(files);
+  const doc = (id: string, genre: string) => {
+    const d = new FieldDocument("show", id, "Label " + id);
+    d.add("genre", genre);
+    d.add("title", "Label " + id);
+    return d;
+  };
+  await buildFields(
+    bucket,
+    "show",
+    "original",
+    ["1", "2", "3"].map((id) => doc(id, "old")),
+  );
+  const before = new Map(files);
+  const first = await updateFields(bucket, "show", "original", "one", [
+    doc("1", "new"),
+    "2",
+    doc("4", "new"),
+  ]);
+  const second = await updateFields(
+    bucket,
+    "show",
+    "original",
+    "two",
+    [doc("4", "later"), doc("5", "new")],
+    "one",
+  );
+  assert.equal(files.size, before.size + 2);
+  for (const [key, value] of before) assert.equal(files.get(key), value);
+  const read = memoryRanges(files);
+  const old = query("show", { genre: "old" });
+  assert.deepEqual(
+    (await searchFields(old, second, read))?.results.map((r) => r.id),
+    ["3"],
+  );
+  assert.deepEqual(
+    (await searchFields(old, "original", read))?.results.map((r) => r.id),
+    ["1", "2", "3"],
+  );
+  const page = await searchFields(query("show", { genre: "new" }, 1), second, read);
+  assert.equal(page?.results[0]?.id, "1");
+  assert.ok(page?.next);
+  const next = query("show", { genre: "new" }, 10, page.next);
+  assert.equal(await searchFields(next, first, read), undefined);
+  assert.deepEqual(
+    (await searchFields(next, second, read))?.results.map((r) => r.id),
+    ["5"],
+  );
+  assert.deepEqual(
+    (await searchFields(query("show", { title: "Label" }), second, read))?.results.map((r) => r.id),
+    ["1", "4", "5", "3"],
+  );
+  await assert.rejects(updateFields(bucket, "show", "original", "two", ["1"]));
+  await assert.rejects(updateFields(bucket, "show", "original", "three", ["1"], "missing"));
+  await assert.rejects(searchFields(old, { ...second, update: "missing" }, read));
+  await assert.rejects(searchFields(old, { ...second, bytes: second.bytes - 1 }, read));
+});
+
+it("uses spans, dense bitmaps and sparse lists together without returning gap rows", async () => {
+  const files = new Map<string, Uint8Array>();
+  const docs = Array.from({ length: 1024 }, (_, i) => {
+    const d = new FieldDocument("show", String(i + 1), "Show " + i);
+    d.add("genre", "science");
+    if (i % 2 === 0) d.add("host", "Anne");
+    if (i === 0 || i === 2 || i === 10 || i === 999) d.add("author", "Lee");
+    return d;
+  });
+  await buildFields(memoryBucket(files), "show", "mixed", docs);
+  const read = memoryRanges(files);
+  const sizes: number[] = [],
+    labels: number[] = [];
+  const found = await searchFields(
+    query("show", { genre: "science", host: "Anne", author: "Lee" }),
+    "mixed",
+    async (path, offset, length, size) => {
+      if (path.includes("rows-")) labels.push(length);
+      else if (path.endsWith(".bin") && !path.endsWith("sizes.bin")) sizes.push(length);
+      return read(path, offset, length, size);
+    },
+  );
+  assert.deepEqual(
+    found?.results.map((r) => r.id),
+    ["1", "3", "11"],
+  );
+  assert.deepEqual(
+    sizes.sort((a, b) => a - b),
+    [16, 128],
+  );
+  assert.deepEqual(labels, [3 * 256, 256]);
+});
+
+it("intersects adjacent unspaced character pairs with independently normalized words", async () => {
+  const files = new Map<string, Uint8Array>();
+  const docs = ["東京旅行 with Alice", "東京散歩 with Alice", "東京旅行 with Bob"].map(
+    (title, i) => {
+      const doc = new FieldDocument("show", String(i + 1), title);
+      doc.add("title", title);
+      return doc;
+    },
+  );
+  await buildFields(memoryBucket(files), "show", "mixed-language", docs);
+  const request = query("show", { title: "東京旅 ALICE" });
+  assert.ok(request.terms.includes("title\0東京"));
+  assert.ok(request.terms.includes("title\0京旅"));
+  const page = await searchFields(request, "mixed-language", memoryRanges(files));
+  assert.deepEqual(page?.results, [{ id: "1", title: "東京旅行 with Alice" }]);
+  assert.equal(query("show", { title: "旅" }).terms[0], "title\0旅");
+});

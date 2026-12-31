@@ -61,6 +61,7 @@ import type { PodcastDeps } from "./podcast-job.ts";
 import { episodeSteps } from "./scripts/episode-steps.ts";
 import { jobServer, runScript } from "./scripts/job-server.ts";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
+import { rowBytes } from "./search-files.ts";
 import { vectorOf } from "./test-support/search-set.ts";
 import { quantize } from "./vector-files.ts";
 
@@ -275,8 +276,9 @@ describe("a search over episodes", () => {
         [2],
       );
     }
-    // Without anything gone, no more is read than before.
-    let reads = 0;
+    // The same four adjacent rows are fetched in one contiguous range.
+    let reads = 0,
+      bytes = 0;
     const [first] = (await publishedSets(bucket))?.sets ?? [];
     await searchEpisodes(
       "whales",
@@ -284,12 +286,17 @@ describe("a search over episodes", () => {
       Promise.resolve(undefined),
       [first as EpisodeSet],
       (path, offset, length) => {
-        if (path.includes("/works-")) reads++;
+        if (path.includes("/works-")) {
+          reads++;
+          bytes += length;
+        }
         return memoryRanges(objects)(path, offset, length);
       },
       new SetCache(),
     );
-    assert.equal(reads, 4);
+    assert.equal(reads, 1);
+    assert.ok(first);
+    assert.equal(bytes, 4 * rowBytes(first.search.dims));
   });
 
   it("finds the shows nearest to a vector, past a damaged row, or says it compared none", async () => {
@@ -519,8 +526,25 @@ describe("a search over episodes", () => {
       }
       return memoryRanges(objects)(path, offset, length);
     };
+    const lexical = await searchEpisodes(
+      "whales",
+      5,
+      Promise.resolve(undefined),
+      sets,
+      read,
+      cache,
+    );
+    assert.equal(lexical.meaning, false);
+    assert.equal(reads, 0);
     const search = (): Promise<FoundEpisodes> =>
-      searchEpisodes("whales", 5, Promise.resolve(undefined), sets, read, cache);
+      searchEpisodes(
+        "whales",
+        5,
+        Promise.resolve({ revision: MADE.revision, vector: vectorOf({ 0: 1 }) }),
+        sets,
+        read,
+        cache,
+      );
     await assert.rejects(search(), /no answer/);
     failing = false;
     await search();

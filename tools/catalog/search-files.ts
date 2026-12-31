@@ -293,6 +293,17 @@ export class SearchRows {
     this.count = Math.floor(bytes.length / this.size);
   }
 
+  /** One row of a combined range, without copying its bytes. */
+  single(at: number): SearchRows | undefined {
+    if (!Number.isInteger(at) || at < 0 || at >= this.count) return undefined;
+    if (this.count === 1) return this;
+    return new SearchRows(
+      this.first + at,
+      this.bytes.subarray(at * this.size, (at + 1) * this.size),
+      this.dims,
+    );
+  }
+
   /**
    * How close each work is to a search, from -1 to 1.
    *

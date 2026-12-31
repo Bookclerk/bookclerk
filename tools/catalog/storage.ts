@@ -393,7 +393,7 @@ export function bucketRanges(
   defer?: Defer,
   times = new ReadTimes(),
 ): RangeReader {
-  return async (path, offset, length) => {
+  return async (path, offset, length, objectSize) => {
     const url = `https://catalog-ranges.invalid/${path}?offset=${offset}&length=${length}`;
     const start = Date.now();
     const hit = await cache.match(url);
@@ -406,8 +406,10 @@ export function bucketRanges(
     }
     // B2 can answer a range covering an entire object with HTTP 200.
     // The title map is always read whole. Keep strict 206 checks for slices.
-    const wholeMap = offset === 0 && path.startsWith("titles/v2/") && path.endsWith("/shards.bin");
-    const bytes = await bucket.get(path, wholeMap ? undefined : { offset, length });
+    const whole =
+      offset === 0 &&
+      (objectSize === length || (path.startsWith("titles/v2/") && path.endsWith("/shards.bin")));
+    const bytes = await bucket.get(path, whole ? undefined : { offset, length });
     times.addBucketRead(Date.now() - missed);
     if (bytes?.length !== length) throw new Error(`missing catalog file ${path}`);
     const kept = cache.put(

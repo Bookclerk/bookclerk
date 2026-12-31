@@ -43,7 +43,7 @@ const MAX_TERMS = 32;
 export interface SearchReads {
   /** Most bytes of posting lists; the most common words go first. */
   readonly postingBytes: number;
-  /** Works near in meaning, in whole clusters. */
+  /** Score at most this many works by meaning before considering word-only hits. */
   readonly nearWorks: number;
   /** Most clusters. */
   readonly nearClusters: number;
@@ -72,7 +72,12 @@ const LEAST_DEVIATIONS = 1;
  * Reads bytes of one file under `search/`. A generation's files never
  * change, and a range is always the same few: a cluster, a page, a list.
  */
-export type RangeReader = (path: string, offset: number, length: number) => Promise<Uint8Array>;
+export type RangeReader = (
+  path: string,
+  offset: number,
+  length: number,
+  objectSize?: number,
+) => Promise<Uint8Array>;
 
 /** A search's vector and what made it. */
 export interface SearchVector {
@@ -106,8 +111,8 @@ export interface Found {
 export class CenterCache {
   /** The set they belong to. */
   private generation = "";
-  /** The centers, or their read under way. */
-  private centers: Promise<Centers | undefined> | undefined;
+  /** Cache completed data only. Cloudflare scopes in-flight I/O to one request. */
+  private centers: Centers | undefined;
 
   /**
    * A set's centers, read once.
@@ -116,24 +121,21 @@ export class CenterCache {
    * @param readRange - Reads file ranges.
    * @returns The centers, or undefined when the file is damaged.
    */
-  get(manifest: SearchManifest, readRange: RangeReader): Promise<Centers | undefined> {
+  async get(manifest: SearchManifest, readRange: RangeReader): Promise<Centers | undefined> {
     if (this.centers !== undefined && this.generation === manifest.generation) return this.centers;
     const path = searchFilePath(manifest.generation, "centers");
-    const centers = readRange(path, 0, manifest.sizes.centers).then((bytes) =>
-      readCenters(bytes, manifest),
-    );
+    const size = manifest.sizes.centers;
+    const centers = readCenters(await readRange(path, 0, size, size), manifest);
     this.generation = manifest.generation;
     this.centers = centers;
-    // A failed read is tried again by the next search.
-    centers.catch(() => {
-      if (this.centers === centers) this.centers = undefined;
-    });
     return centers;
   }
 }
 
 /** The live search set and how to read it. */
 export interface SearchSet {
+  /** Fetch a bounded whole final cluster for reuse across queries. */
+  readonly alignClusters?: boolean;
   /** Its manifest. */
   readonly manifest: SearchManifest;
   /** Reads file ranges. */
@@ -159,6 +161,8 @@ export interface ReadSet {
   readonly manifest: SearchManifest;
   /** Reads bytes of one of its files. */
   readonly read: (file: SearchFile, offset: number, length: number) => Promise<Uint8Array>;
+  /** Let a partial last cluster share the complete cluster cache entry. */
+  readonly alignClusters?: boolean;
   /** Its centers; undefined when the file is damaged. */
   readonly centers: () => Promise<Centers | undefined>;
   /** Tells by its key whether a work is gone; without it none is. */
@@ -238,16 +242,13 @@ async function wordLists(
 ): Promise<WordLists[] | undefined> {
   const terms = [...new Set(searchTerms(text))].slice(0, MAX_LOOKUPS);
   const title = titleTerm(text);
-  const [found, titled] = await Promise.all([
-    Promise.all(sets.map((set) => lookUp(set, terms))),
-    Promise.all(
-      sets.map(async (set) =>
-        set.titles === "indexed" && title !== undefined
-          ? (await lookUp(set, [title]))[0]
-          : undefined,
-      ),
+  // One directory cache for the ordinary terms and exact title in each set.
+  const found = await Promise.all(
+    sets.map((set) =>
+      lookUp(set, set.titles === "indexed" && title !== undefined ? [...terms, title] : terms),
     ),
-  ]);
+  );
+  const titled = found.map((entries) => entries[terms.length]);
   const works = sets.reduce((sum, { manifest }) => sum + manifest.works, 0);
   const counted = terms
     .map((_, i) => {
@@ -290,8 +291,10 @@ interface RowRange {
   readonly set: number;
   /** The first row. */
   readonly first: number;
-  /** How many. */
+  /** Rows to score. */
   readonly count: number;
+  /** Entire cluster when scoring only its prefix. */
+  readonly clusterRows?: number;
 }
 
 /**
@@ -335,7 +338,7 @@ function nearClusters(
     // One huge cluster is read only as far as a search may read at all.
     const part = Math.min(count, reads.nearWorks - rows);
     rows += part;
-    out.push({ set, first, count: part });
+    out.push({ set, first, count: part, clusterRows: count });
   }
   return out;
 }
@@ -436,10 +439,21 @@ export async function weighSets(
   sets: readonly ReadSet[],
   reads: SearchReads,
 ): Promise<{ candidates: Candidate[]; meaning: boolean }> {
-  const read = async ({ set, first, count }: RowRange): Promise<SearchRows> => {
-    const { manifest, read } = sets[set] as ReadSet;
+  const read = async ({
+    set,
+    first,
+    count,
+    clusterRows = count,
+  }: RowRange): Promise<SearchRows> => {
+    const { manifest, read, alignClusters } = sets[set] as ReadSet;
     const size = rowBytes(manifest.dims);
-    return new SearchRows(first, await read("works", first * size, count * size), manifest.dims);
+    // Only the final cluster can be partial. Cache a stable range across
+    // queries while keeping both the scoring and extra transfer bounded.
+    const wanted = count * size;
+    const length =
+      alignClusters && (clusterRows - count) * size <= 512 * 1024 ? clusterRows * size : wanted;
+    const bytes = await read("works", first * size, length);
+    return new SearchRows(first, bytes.subarray(0, wanted), manifest.dims);
   };
   const byMeaning = async (): Promise<
     | {
@@ -450,16 +464,16 @@ export async function weighSets(
       }
     | undefined
   > => {
-    const [made, all] = await Promise.all([
-      vector,
-      Promise.all(sets.map(({ centers }) => centers())),
-    ]);
+    const made = await vector;
     if (made === undefined) return undefined;
     const query = made.vector;
-    const centers = all.map((own, i) => {
-      const { revision, dims } = (sets[i] as ReadSet).manifest;
-      return made.revision === revision && query.length === dims ? own : undefined;
-    });
+    const centers = await Promise.all(
+      sets.map(({ manifest, centers }) =>
+        made.revision === manifest.revision && query.length === manifest.dims
+          ? centers()
+          : undefined,
+      ),
+    );
     const usable = centers.filter((own) => own !== undefined);
     if (usable.length === 0) return undefined;
     const near = await Promise.all(
@@ -526,15 +540,28 @@ export async function weighSets(
   for (let at = 0, live = 0; at < alone.length && live < needed;) {
     const batch = alone.slice(at, at + Math.max(at, needed));
     at += batch.length;
-    const rows = await Promise.all(
-      batch.map(({ set, row }) => read({ set, first: row, count: 1 })),
-    );
-    batch.forEach(({ set, share }, i) => {
-      const own = rows[i] as SearchRows;
-      if (gone[set]?.(own.key(0)) === true) return;
+    // Adjacent word hits need just one range. Keep the scoring order
+    // unchanged even when file order differs, including ties and removals.
+    const ranges: { set: number; first: number; count: number }[] = [];
+    const locations = new Map<(typeof batch)[number], { index: number; at: number }>();
+    for (const hit of [...batch].sort((a, b) => a.set - b.set || a.row - b.row)) {
+      let range = ranges.at(-1);
+      if (!range || range.set !== hit.set || range.first + range.count !== hit.row) {
+        range = { set: hit.set, first: hit.row, count: 0 };
+        ranges.push(range);
+      }
+      locations.set(hit, { index: ranges.length - 1, at: range.count++ });
+    }
+    const rows = await Promise.all(ranges.map(read));
+    for (const hit of batch) {
+      const { set, share } = hit;
+      const place = locations.get(hit);
+      if (!place) throw new Error("missing search row");
+      const own = (rows[place.index] as SearchRows).single(place.at);
+      if (!own || gone[set]?.(own.key(0)) === true) continue;
       live++;
       weigh(set, own, () => share);
-    });
+    }
   }
   // The scale ends at 1, so the very near ones are told apart by their closeness.
   const byFit = (a: Candidate, b: Candidate): number => b.score - a.score || b.cosine - a.cosine;
@@ -598,7 +625,13 @@ export async function searchBooks(
       {
         manifest,
         read: (file, offset, length) =>
-          readRange(searchFilePath(manifest.generation, file), offset, length),
+          readRange(
+            searchFilePath(manifest.generation, file),
+            offset,
+            length,
+            manifest.sizes[file],
+          ),
+        alignClusters: set.alignClusters === true,
         centers: () => set.centers.get(manifest, readRange),
       },
     ],

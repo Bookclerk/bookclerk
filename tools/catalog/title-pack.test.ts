@@ -14,7 +14,7 @@ import { writeNameFile } from "./name-files.ts";
 import { writeIndexFile } from "./parquet-index.ts";
 import { RECORD_KINDS, recordKey, recordAnswers } from "./records.ts";
 import { indexPath, MANIFEST_KEY } from "./storage.ts";
-import { buildTitles, summary } from "./scripts/title-pack.ts";
+import { buildTitles, summary, snapshotRecords } from "./scripts/title-pack.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 import { readTitles } from "./title-index.ts";
 
@@ -63,6 +63,9 @@ it("joins an author and work, reuses unaffected shards across contributions and 
       }),
     );
     write(MANIFEST_KEY, manifest);
+    const visible = [];
+    for await (const item of snapshotRecords(folder, "work")) visible.push(item.id);
+    assert.deepEqual(visible, [formatId(work)]);
     write("vectors/manifest.json", Buffer.from("untouched"));
     const objects = new Map<string, Uint8Array>([
       [MANIFEST_KEY, manifest],
