@@ -588,9 +588,16 @@ Bookclerk's own shared catalog, which joins Open Library's records with
 Wikidata's facts and Wikipedia's texts. One plugin then answers what
 otherwise takes three.
 
-> [!IMPORTANT]
-> The catalog service is not open yet, so there is nothing to turn on:
-> every lookup fails as unavailable until it is.
+For a deliberate global search, run this command with the plugin enabled.
+
+```sh
+bookclerk plugins catalog search --query "a mystery aboard a spaceship" --limit 10
+```
+
+This command sends the text you type to `api.bookclerk.app`. It returns ranked
+JSON with work ids, titles, authors, scores and a `meaning` flag indicating
+whether the service used semantic search. Ask for 1 to 50 works. Automatic
+metadata lookups never use this command or send your library's search text.
 
 | Plugin | Answers | Reaches |
 | --- | --- | --- |

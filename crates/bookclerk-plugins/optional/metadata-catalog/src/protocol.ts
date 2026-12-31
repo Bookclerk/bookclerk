@@ -15,6 +15,7 @@ export const ORIGIN = "https://api.bookclerk.app";
 /** Paths of the routes the plugin calls. */
 export const PATHS = {
   session: "/catalog/v1/session",
+  search: "/catalog/v1/search",
   lookup: "/catalog/v1/lookup",
   records: "/catalog/v1/records",
 } as const;
@@ -918,4 +919,69 @@ export function parseTitleRecords(body: unknown): Map<string, CatalogRecord> | u
     records.set(record.id, record);
   }
   return records;
+}
+
+/** Public fields returned by an explicit global search, in rank order. */
+export interface RankedBooks {
+  /** Whether the catalog used semantic retrieval for this query. */
+  meaning: boolean;
+  /** One entry per work. */
+  books: {
+    /** Stable catalog work id. */
+    id: string;
+    /** Display title. */
+    title: string;
+    /** Display names in credit order. */
+    authors: string[];
+    /** Catalog score in the unit interval. */
+    score: number;
+  }[];
+}
+
+/**
+ * Check a whole ranked page. Never forward arbitrary server JSON to the CLI.
+ *
+ * @param body - Untrusted search answer.
+ * @param limit - Number of works requested.
+ * @returns The public display fields in server order.
+ * @throws ProviderFailure if the page is inconsistent or oversized.
+ */
+export function parseSearch(body: unknown, limit: number): RankedBooks {
+  const page = object(body);
+  if (
+    !page ||
+    typeof page.meaning !== "boolean" ||
+    !Array.isArray(page.books) ||
+    page.books.length > limit ||
+    page.books.length > 50
+  )
+    throw malformed("search");
+  const seen = new Set<string>();
+  const books: RankedBooks["books"] = [];
+  for (const raw of page.books) {
+    const book = object(raw);
+    if (
+      !book ||
+      typeof book.id !== "string" ||
+      !catalogIdHex(book.id, "W") ||
+      seen.has(book.id) ||
+      typeof book.score !== "number" ||
+      !Number.isFinite(book.score) ||
+      book.score < 0 ||
+      book.score > 1 ||
+      !Array.isArray(book.authors) ||
+      book.authors.length > MAX_ITEMS
+    )
+      throw malformed("search");
+    const title = text(book.title, 2048);
+    if (!title) throw malformed("search");
+    const authors = book.authors.map((name: unknown) => {
+      const author = label(name);
+      if (!author) throw malformed("search");
+      return author;
+    });
+    books.push({ id: book.id, title, authors, score: book.score });
+    seen.add(book.id);
+  }
+  return { meaning: page.meaning, books };
 }
