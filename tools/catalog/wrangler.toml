@@ -126,6 +126,41 @@ name = "bookclerk-catalog-podcast-feeds"
 binding = "PODCAST_FEEDS"
 class_name = "PodcastFeeds"
 
+# Has the files of changes those runs leave embedded side by side
+# (embed-queue.ts). A message is one piece of a file, at most 512 texts,
+# which takes the model about 10 seconds; max_concurrency is how many wait for
+# its one Container at once. A piece that fails three
+# more times is given up: its file stays in the bucket, and the next hour's
+# run names it again. A deploy creates the queue, for which its API token
+# needs the Queues Edit permission.
+[[queues.producers]]
+binding = "EMBED_QUEUE"
+queue = "bookclerk-catalog-embed"
+
+[[queues.consumers]]
+queue = "bookclerk-catalog-embed"
+max_batch_size = 1
+max_batch_timeout = 0
+max_concurrency = 8
+max_retries = 3
+retry_delay = 60
+
+# Has the transcripts of new episodes read and added to their vectors
+# (transcript-embed.ts). A message is at most 16 transcripts, a second apart.
+# Five hosts serve most of them, so max_concurrency is also how many are asked
+# of one host at once.
+[[queues.producers]]
+binding = "TRANSCRIPT_QUEUE"
+queue = "bookclerk-catalog-transcripts"
+
+[[queues.consumers]]
+queue = "bookclerk-catalog-transcripts"
+max_batch_size = 1
+max_batch_timeout = 0
+max_concurrency = 4
+max_retries = 3
+retry_delay = 60
+
 # What the feeds' hubs say between two of those runs (podcast-notices.ts).
 [[durable_objects.bindings]]
 name = "PODCAST_NOTICES"
@@ -220,6 +255,20 @@ rollout_active_grace_period = 86_400
 name = "EPISODE_SEARCH"
 class_name = "EpisodeSearch"
 
+# Embeds new episodes and their transcripts for the queues above
+# (text-embedder.ts). It starts with the first call and stops after a minute
+# without one, so one core at most is all an hour can cost.
+[[containers]]
+class_name = "TextEmbedder"
+image = "./embed.Dockerfile"
+image_build_context = "../.."
+instance_type = { vcpu = 1, memory_mib = 3072, disk_mb = 2000 }
+max_instances = 1
+
+[[durable_objects.bindings]]
+name = "TEXT_EMBEDDER"
+class_name = "TextEmbedder"
+
 [[migrations]]
 tag = "v1-wikidata-import"
 new_sqlite_classes = ["WikidataImport"]
@@ -244,3 +293,7 @@ new_sqlite_classes = ["PodcastNotices"]
 [[migrations]]
 tag = "v6-librivox-import"
 new_sqlite_classes = ["LibrivoxImport"]
+
+[[migrations]]
+tag = "v7-text-embedder"
+new_sqlite_classes = ["TextEmbedder"]

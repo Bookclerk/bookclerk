@@ -2,8 +2,7 @@
 // (docs/adr/global-catalog.md#episode-vectors).
 //
 // The hourly run reads the changes its checks wrote, has the texts embedded
-// by the model compiled to Wasm in a Worker of its own (tools/search-words,
-// `TextVectors`), and keeps each episode's words and vector for the next
+// by the model in a Container (text-embedder.ts), and keeps each episode's words and vector for the next
 // build of the month's search set. A changes file is deleted once all of it
 // is kept, so one that failed, or was written while no model was bound,
 // waits for the next hour. Doing a piece again writes the same file again.
@@ -13,10 +12,13 @@ import type { ChangedShow, PublishedEpisode } from "./feed-check.ts";
 import { SHOWS_SET } from "./episode-sets.ts";
 import { getText, listKeys } from "./feed-parts.ts";
 import { cut } from "./feed-values.ts";
+import { daysOf } from "./podcast-job.ts";
+import { factsOf, type ShowFacts } from "./show-about.ts";
 import { gzip } from "./show-episodes.ts";
+import { FILE_TRANSCRIPTS, leaveTranscripts } from "./transcript-embed.ts";
 import { MAX_DIMS, MIN_DIMS, MODEL_PATTERN, quantize, REVISION_PATTERN } from "./vector-files.ts";
 
-/** The Worker that embeds texts (tools/search-words, `TextVectors`). */
+/** What embeds texts (text-embedder.ts). */
 export interface TextVectorsService {
   /** One vector a text, in their order, and the model that made them, or why there are none. */
   embed(
@@ -28,9 +30,8 @@ export interface TextVectorsService {
 }
 
 /**
- * Characters of an episode's notes that are embedded. The model takes about
- * 0.23 ms a character, and an episode says what it is about first; links and
- * sponsors follow.
+ * Characters of an episode's notes that are embedded. An
+ * episode says what it is about first; links and sponsors follow.
  */
 export const EMBED_NOTES = 500;
 
@@ -168,12 +169,24 @@ export interface EmbeddedEpisode {
   readonly title: string;
   /** Its show's title. */
   readonly show: string;
+  /** Its show's language tag as the feed writes it. */
+  readonly language?: string;
   /** When it was published, seconds since the Unix epoch. */
   readonly at?: number;
   /** What its tags name (namedIn) and the start of its notes, for their words. */
   readonly notes: string;
   /** Its vector as int8 in base64 (quantize). */
   readonly vector: string;
+}
+
+/** A show ready to be put in a search set. */
+export interface EmbeddedShow extends EmbeddedEpisode {
+  /** Its author, as the feed names them. */
+  readonly author?: string;
+  /** Its podcast GUID. */
+  readonly guid?: string;
+  /** Its feed's address. */
+  readonly feed?: string;
 }
 
 /** What one changes file asks for. */
@@ -183,8 +196,15 @@ export interface ChangesWork {
    * changed, or a show's 16 digits for all it had before.
    */
   readonly gone: readonly string[];
-  /** The episodes to embed. */
-  readonly episodes: readonly { episode: PublishedEpisode; key: string; show: string }[];
+  /** What the feeds' tags say of their shows, where that changed. */
+  readonly shows: readonly ShowFacts[];
+  /** The episodes to embed, each with its key and its show's title and language tag. */
+  readonly episodes: readonly {
+    readonly episode: PublishedEpisode;
+    readonly key: string;
+    readonly show: string;
+    readonly language?: string | undefined;
+  }[];
 }
 
 /**
@@ -195,6 +215,7 @@ export interface ChangesWork {
  */
 export function changesWork(text: string): ChangesWork {
   const gone: string[] = [];
+  const shows: ShowFacts[] = [];
   const episodes: ChangesWork["episodes"][number][] = [];
   for (const line of text.split("\n")) {
     if (line === "") continue;
@@ -202,13 +223,19 @@ export function changesWork(text: string): ChangesWork {
     if (change.replaced === true) gone.push(episodeKey(change.show, ""));
     for (const id of [...change.removed, ...(change.changed ?? [])])
       gone.push(episodeKey(change.show, id));
+    if (change.tags !== undefined) shows.push(factsOf(change.show, change.tags));
     for (const episode of change.episodes) {
       const show = change.title ?? "";
       if (episodeText(episode, show) !== "")
-        episodes.push({ episode, key: episodeKey(change.show, episode.id), show });
+        episodes.push({
+          episode,
+          key: episodeKey(change.show, episode.id),
+          show,
+          language: change.language,
+        });
     }
   }
-  return { gone, episodes };
+  return { gone, shows, episodes };
 }
 
 /**
@@ -219,13 +246,14 @@ export function changesWork(text: string): ChangesWork {
  * @returns A line of JSON (EmbeddedEpisode).
  */
 export function rowLine(
-  { episode, key, show }: ChangesWork["episodes"][number],
+  { episode, key, show, language }: ChangesWork["episodes"][number],
   vector: string,
 ): string {
   const row: EmbeddedEpisode = {
     key,
     title: episode.title,
     show,
+    ...(language === undefined ? {} : { language }),
     ...(episode.at === undefined ? {} : { at: episode.at }),
     notes: start([namedIn(episode), episode.notes].join("\n").trim(), WORD_NOTES),
     vector,
@@ -246,13 +274,13 @@ export function monthOf(hour: number): string {
 /**
  * Has some texts embedded.
  *
- * @param service - The model's Worker.
+ * @param service - The model.
  * @param texts - The texts.
  * @returns Their vectors as int8 in base64, and what made them.
  * @throws Error when the model answers none, or something else than one
  *   vector a text, all by one revision.
  */
-async function embedAll(
+export async function embedAll(
   service: TextVectorsService,
   texts: readonly string[],
 ): Promise<{ made: { model: string; revision: string } | undefined; vectors: string[] }> {
@@ -301,14 +329,18 @@ export async function waitingChanges(bucket: CatalogBucket): Promise<string[]> {
  * The piece is gzipped JSON lines at
  * `podcasts/found/<month>/<hour>-<part>-<round>-<piece>.jsonl.gz`, under the
  * month of the run, so that a month is complete once it is over: first
- * what made the vectors, with the keys that are gone in the first piece,
- * then an EmbeddedEpisode a line.
+ * what made the vectors, with the keys that are gone and what the feeds say
+ * of their shows in the first piece, then an EmbeddedEpisode a line. The
+ * episodes that have a transcript are left for a later hour
+ * (transcript-embed.ts).
  *
  * @param bucket - The catalog bucket.
  * @param key - The file.
  * @param piece - The piece, from 0.
  * @param now - The hour of the run that embeds it, hours since the Unix epoch.
- * @param service - The model's Worker.
+ * @param service - The model.
+ * @param transcripts - Whether episodes' transcripts are read at all; without
+ *   it none are left for later.
  * @returns How many episodes were embedded, and whether more pieces follow.
  *   A file that is no longer there has none.
  * @throws Error when the model gives no vectors; the file then stays.
@@ -319,24 +351,38 @@ export async function embedPiece(
   piece: number,
   now: number,
   service: TextVectorsService,
+  transcripts: boolean,
 ): Promise<{ embedded: number; more: boolean }> {
   const [, hour = "", name = ""] = CHANGES_FILE.exec(key) ?? [];
   if (name === "") throw new Error(`${key} is no changes file`);
   const text = await getText(bucket, key);
   if (text === undefined) return { embedded: 0, more: false };
-  const { gone, episodes } = changesWork(text);
+  const { gone, shows, episodes } = changesWork(text);
   const from = piece * PIECE_EPISODES;
   const own = episodes.slice(from, from + PIECE_EPISODES);
   const { made, vectors } = await embedAll(
     service,
     own.map(({ episode, show }) => episodeText(episode, show)),
   );
-  const head = { ...made, gone: piece === 0 ? gone : [] };
+  const head = { ...made, ...(piece === 0 ? { gone, shows } : { gone: [] }) };
   const lines = own.map((work, i) => rowLine(work, vectors[i] ?? ""));
-  if (own.length > 0 || head.gone.length > 0)
+  if (own.length > 0 || (piece === 0 && gone.length + shows.length > 0))
     await bucket.put(
       `${foundPrefix(monthOf(now))}${hour}-${name}-${piece}.jsonl.gz`,
       await gzip([JSON.stringify(head), ...lines, ""].join("\n")),
+    );
+  if (transcripts && made !== undefined)
+    await leaveTranscripts(
+      bucket,
+      {
+        due: now,
+        set: monthOf(now),
+        from: `${hour}-${name}`,
+        piece,
+        files: PIECE_EPISODES / FILE_TRANSCRIPTS,
+      },
+      made,
+      own.map((episode, i) => ({ episode, line: lines[i] as string })),
     );
   const more = from + PIECE_EPISODES < episodes.length;
   if (!more) await bucket.delete([key]);
@@ -345,7 +391,21 @@ export async function embedPiece(
 
 /** What the weekly list left of shows that are new or changed (podcast-job.ts). */
 const SHOW_CHANGES =
-  /^podcasts\/show-changes\/\d{4}-\d{2}-\d{2}\/(?:texts-\d{3}\.jsonl|removed\.txt)$/;
+  /^podcasts\/show-changes\/(\d{4}-\d{2}-\d{2})\/(?:texts-(\d{3})\.jsonl|removed\.txt)$/;
+
+/**
+ * Orders each file by its source export, even after a later export finishes.
+ *
+ * @param key - The file the weekly list left.
+ * @returns The hour, part and round in foundOrder. Removals come first.
+ */
+function showSource(key: string): string | undefined {
+  const match = SHOW_CHANGES.exec(key);
+  const day = daysOf(match?.[1] ?? "");
+  if (day === undefined || day < 0) return undefined;
+  const number = match?.[2];
+  return `${day * 24}-${number === undefined ? "fe-0" : `ff-${Number(number)}`}`;
+}
 
 /** Most characters of a show's text that are embedded: a batch of them must fit one call. */
 export const SHOW_TEXT = 6000;
@@ -370,24 +430,35 @@ export interface ShowText {
   readonly title: string;
   /** Its author, as the feed names them. */
   readonly author?: string;
+  /** Its language tag as the feed writes it. */
+  readonly language?: string;
+  /** Its podcast GUID. */
+  readonly guid?: string;
+  /** Its feed's address. */
+  readonly feed?: string;
   /** What it is embedded from. */
   readonly text: string;
+  /** What it says of itself besides its names: its categories and its description. */
+  readonly words: string;
 }
 
 /**
- * A show as a line of a file of rows. Its author's words count in a search
- * and are no part of the vector.
+ * A show as a line of a file of rows.
  *
  * @param show - The show.
  * @param vector - Its vector as int8 in base64.
- * @returns A line of JSON (EmbeddedEpisode); its show's title is empty.
+ * @returns A line of JSON (EmbeddedShow); its show's title is empty.
  */
-export function showRow({ show, title, author = "", text }: ShowText, vector: string): string {
-  const row: EmbeddedEpisode = {
+export function showRow(
+  { id: _id, show, title, text: _text, words, ...rest }: ShowText,
+  vector: string,
+): string {
+  const row: EmbeddedShow = {
     key: showKey(show),
     title,
     show: "",
-    notes: `${author}\n${text}`.replace(/\p{Cc}+/gu, "\n").trim(),
+    ...rest,
+    notes: words,
     vector,
   };
   return JSON.stringify(row);
@@ -401,7 +472,7 @@ export function showRow({ show, title, author = "", text }: ShowText, vector: st
  */
 export async function waitingShows(bucket: CatalogBucket): Promise<string[]> {
   return (await listKeys(bucket, "podcasts/show-changes/"))
-    .filter((key) => SHOW_CHANGES.test(key))
+    .filter((key) => showSource(key) !== undefined)
     .sort();
 }
 
@@ -412,21 +483,19 @@ export async function waitingShows(bucket: CatalogBucket): Promise<string[]> {
  *
  * @param bucket - The catalog bucket.
  * @param key - The file.
- * @param number - The file's number among this run's, from 0 to 9.
  * @param piece - The piece, from 0.
- * @param now - The hour of the run, hours since the Unix epoch.
- * @param service - The model's Worker.
+ * @param service - The model.
  * @returns How many shows were embedded, and whether more pieces follow.
- * @throws Error when the model gives no vectors; the file then stays.
+ * @throws Error for an invalid file or when the model gives no vectors.
  */
 export async function embedShows(
   bucket: CatalogBucket,
   key: string,
-  number: number,
   piece: number,
-  now: number,
   service: TextVectorsService,
 ): Promise<{ embedded: number; more: boolean }> {
+  const source = showSource(key);
+  if (source === undefined) throw new Error("no show changes at this key");
   const lines = ((await getText(bucket, key)) ?? "").split("\n").filter((line) => line !== "");
   const removed = key.endsWith(".txt");
   const from = piece * PIECE_EPISODES;
@@ -442,7 +511,7 @@ export async function embedShows(
   const rows = own.map((show, i) => showRow(show, vectors[i] ?? ""));
   if (rows.length > 0 || gone.length > 0)
     await bucket.put(
-      `${foundPrefix(SHOWS_SET)}${now}-ff-${number}-${piece}.jsonl.gz`,
+      `${foundPrefix(SHOWS_SET)}${source}-${piece}.jsonl.gz`,
       await gzip([JSON.stringify({ ...made, gone }), ...rows, ""].join("\n")),
     );
   const more = !removed && from + PIECE_EPISODES < lines.length;

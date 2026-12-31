@@ -2,7 +2,8 @@
 // that puts them live, and what a newer set takes away from older ones
 // (docs/adr/global-catalog.md#podcast-search).
 //
-// The shows have a set of their own beside those of their episodes.
+// The shows have two sets of their own beside those of their episodes: one to
+// search, and one whose vectors say what each show's episodes are like.
 //
 // A set is one that search-build.ts writes, its works being episodes. There
 // are several: the seed's, then one a month, the running month's built again
@@ -10,7 +11,9 @@
 // A set also has `gone`: hashes of the keys that rows of older sets may not
 // answer any more, since the episode was removed or has a newer row. A set
 // may be left with no episode: it then has no search files, and what it takes
-// from older sets still counts.
+// from older sets still counts. And it has `about`, which no search reads: what
+// its episodes and their feeds say of the shows, for the build of the shows'
+// sets (show-about.ts).
 //
 // The manifest is this pipeline's own file but is checked like the others,
 // and so are the counts of a set a Container built.
@@ -45,20 +48,33 @@ const MAX_RETIRED_SETS = 100;
 /** The set of the shows themselves; the others hold episodes. */
 export const SHOWS_SET = "shows";
 
-/** A set's name: the shows, a part of the seed or a month. */
-const SET_NAME = /^(?:shows|seed-\d{2}|\d{4}-(?:0[1-9]|1[0-2]))$/;
+/** The set of the shows by what they are like, to find those like one of them. */
+export const ALIKE_SET = "alike";
+
+/** A set's name: one of the shows', a part of the seed or a month. */
+const SET_NAME = /^(?:shows|alike|seed-\d{2}|\d{4}-(?:0[1-9]|1[0-2]))$/;
 
 /** The files of an episodes' set. */
-export type SetFile = SearchFile | "gone";
+export type SetFile = SearchFile | "gone" | "about";
 
-/** One set of episodes. */
+/** The files of a set, in the order they are copied. */
+export const SET_FILES = [...SEARCH_FILES, "gone", "about"] as const satisfies readonly SetFile[];
+
+/** Most bytes of an `about` file. */
+export const MAX_ABOUT = 1024 * 1024 * 1024;
+
+/** One set of episodes, or of the shows. */
 export interface EpisodeSet {
-  /** SHOWS_SET, `seed-NN` or the month, `YYYY-MM`. */
+  /** SHOWS_SET, ALIKE_SET, `seed-NN` or the month, `YYYY-MM`. */
   readonly name: string;
   /** Its counts and sizes; the generation names its folder. */
   readonly search: SearchManifest;
   /** How many keys it takes from older sets. */
   readonly gone: number;
+  /** Bytes of what it says of the shows; 0 for the shows' own sets. */
+  readonly about: number;
+  /** Number of immutable show files read by a shows' set, when known. */
+  readonly showFiles?: number;
 }
 
 /** What the manifest says. */
@@ -68,6 +84,12 @@ export interface EpisodeSets {
   /** Sets replaced last time, whose files a search under way may still read. */
   readonly retired: readonly EpisodeSet[];
 }
+
+/**
+ * The manifest's version. It changes when the sets' words, rows or files do,
+ * so that a search never reads sets built for another one.
+ */
+const SETS_VERSION = 2;
 
 /** What an empty set says of its vectors, since no model made any. */
 const NO_MODEL = "none";
@@ -113,10 +135,20 @@ function parseEmptySearch(value: unknown): SearchManifest | undefined {
  * Whether a text names a set.
  *
  * @param name - Any text.
- * @returns True for SHOWS_SET, `seed-NN` and `YYYY-MM`.
+ * @returns True for SHOWS_SET, ALIKE_SET, `seed-NN` and `YYYY-MM`.
  */
 export function isSetName(name: string): boolean {
   return SET_NAME.test(name);
+}
+
+/**
+ * Whether a set holds episodes.
+ *
+ * @param name - Its name.
+ * @returns False for the shows' own sets.
+ */
+export function ofEpisodes(name: string): boolean {
+  return name !== SHOWS_SET && name !== ALIKE_SET;
 }
 
 /**
@@ -126,8 +158,18 @@ export function isSetName(name: string): boolean {
  * @param file - Which file.
  * @returns The size in bytes.
  */
-export function setFileSize({ search, gone }: EpisodeSet, file: SetFile): number {
-  return file === "gone" ? 8 * gone : search.sizes[file];
+export function setFileSize({ search, gone, about }: EpisodeSet, file: SetFile): number {
+  switch (file) {
+    case "gone":
+      return 8 * gone;
+    case "about":
+      return about;
+    case "works":
+    case "centers":
+    case "terms":
+    case "postings":
+      return search.sizes[file];
+  }
 }
 
 /**
@@ -150,7 +192,7 @@ export function setPiecePath({ name, search }: EpisodeSet, file: SetFile, piece:
  * @returns Each piece's key and exact size.
  */
 export function setPieces(set: EpisodeSet): { path: string; size: number }[] {
-  return ([...SEARCH_FILES, "gone"] as const).flatMap((file) => {
+  return SET_FILES.flatMap((file) => {
     const size = setFileSize(set, file);
     return Array.from({ length: Math.ceil(size / SET_PIECE) }, (_, i) => ({
       path: setPiecePath(set, file, i),
@@ -204,14 +246,25 @@ export async function readSetFile(
  */
 export function parseEpisodeSet(value: unknown): EpisodeSet | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const { name, gone, search } = value as Record<string, unknown>;
+  const { name, gone, about, search, showFiles } = value as Record<string, unknown>;
   if (typeof name !== "string" || !isSetName(name)) return undefined;
   if (typeof gone !== "number" || !Number.isInteger(gone) || gone < 0 || gone > MAX_GONE)
+    return undefined;
+  if (typeof about !== "number" || !Number.isInteger(about) || about < 0 || about > MAX_ABOUT)
+    return undefined;
+  if (about > 0 && !ofEpisodes(name)) return undefined;
+  if (
+    showFiles !== undefined &&
+    (ofEpisodes(name) ||
+      typeof showFiles !== "number" ||
+      !Number.isSafeInteger(showFiles) ||
+      showFiles < 1)
+  )
     return undefined;
   const counts = parseSearchManifest(search) ?? parseEmptySearch(search);
   return counts === undefined || !GENERATION_PATTERN.test(counts.generation)
     ? undefined
-    : { name, gone, search: counts };
+    : { name, gone, about, search: counts, ...(showFiles === undefined ? {} : { showFiles }) };
 }
 
 /**
@@ -224,7 +277,7 @@ export function parseEpisodeSet(value: unknown): EpisodeSet | undefined {
 export function parseEpisodeSets(value: unknown): EpisodeSets | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const { version, sets, retired } = value as Record<string, unknown>;
-  if (version !== 1 || !Array.isArray(sets) || !Array.isArray(retired)) return undefined;
+  if (version !== SETS_VERSION || !Array.isArray(sets) || !Array.isArray(retired)) return undefined;
   if (sets.length > MAX_SETS || retired.length > MAX_RETIRED_SETS) return undefined;
   const live = sets.map(parseEpisodeSet);
   const old = retired.map(parseEpisodeSet);
@@ -232,6 +285,41 @@ export function parseEpisodeSets(value: unknown): EpisodeSets | undefined {
   if (!live.every(whole) || !old.every(whole)) return undefined;
   if (new Set(live.map(({ name }) => name)).size !== live.length) return undefined;
   return { sets: live, retired: old };
+}
+
+/**
+ * Reads a version 1 manifest solely to plan an offline rebuild from rows.
+ * No old set or file reference can reach a version 2 search this way.
+ *
+ * @param value - Untrusted legacy manifest.
+ * @param generation - New folder, distinct even from retired generations.
+ * @returns Live names in order plus the shows' second set, or undefined
+ *   for a bad manifest, an unsafe generation or too many sets to publish.
+ */
+export function rebuildNames(value: unknown, generation: string): string[] | undefined {
+  if (!GENERATION_PATTERN.test(generation) || typeof value !== "object" || value === null)
+    return undefined;
+  const { version, sets, retired } = value as Record<string, unknown>;
+  if (version !== 1 || !Array.isArray(sets) || !Array.isArray(retired)) return undefined;
+  if (sets.length > MAX_SETS || retired.length > MAX_RETIRED_SETS) return undefined;
+  const legacy = (set: unknown): unknown => {
+    if (typeof set !== "object" || set === null || Array.isArray(set)) return undefined;
+    const { name, gone, search } = set as Record<string, unknown>;
+    return name === ALIKE_SET ? undefined : { name, gone, search, about: 0 };
+  };
+  const parsed = parseEpisodeSets({
+    version: SETS_VERSION,
+    sets: sets.map(legacy),
+    retired: retired.map(legacy),
+  });
+  if (
+    parsed === undefined ||
+    [...parsed.sets, ...parsed.retired].some(({ search }) => search.generation === generation)
+  )
+    return undefined;
+  const names = parsed.sets.map(({ name }) => name);
+  if (names.includes(SHOWS_SET)) names.push(ALIKE_SET);
+  return names.length <= MAX_SETS ? names : undefined;
 }
 
 /**
@@ -252,7 +340,11 @@ export function versioned(set: EpisodeSet): unknown {
  */
 export function episodeSetsBytes({ sets, retired }: EpisodeSets): Uint8Array {
   return new TextEncoder().encode(
-    JSON.stringify({ version: 1, sets: sets.map(versioned), retired: retired.map(versioned) }),
+    JSON.stringify({
+      version: SETS_VERSION,
+      sets: sets.map(versioned),
+      retired: retired.map(versioned),
+    }),
   );
 }
 

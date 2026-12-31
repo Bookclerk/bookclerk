@@ -3956,19 +3956,36 @@ The tests and corpora live in `tools/catalog/` (see the
     and spells the feeds of the others the same; the import's text is taken
     apart line by line and holds the same numbers. Every accepted pair
     survives that text.
+- **Episodes' transcripts** (`readTranscript`, `passagesOf` in
+  `transcript.ts`). A feed names their address and type, and anyone can write
+  both. They are WebVTT, SubRip, JSON, HTML or plain text, told apart by their
+  content.
+  - Test and corpus: `transcript.fuzz.test.ts`, `corpus/transcript/`.
+  - Oracle: known speech, written in each format apart from the reader, comes
+    back word for word. For any file, what is read has no control characters
+    and keeps its limits, and the passages follow each other and leave
+    nothing out.
+- **The embedding Container's answers** (`embedAnswer` in `embed-answer.ts`).
+  They are the vectors of texts from feeds anyone can write.
+  - Test and corpus: `embed-answer.fuzz.test.ts`, `corpus/embed_answer/`.
+  - Oracle: numbers put together from their bits, apart from the reader, are
+    the same, and an answer is taken exactly when all of them are there and
+    finite.
 - **Podcast search files** (`parseEpisodeSets` and `GoneKeys` in
   `episode-sets.ts`, `parseEpisodeStart`, `parseMade` and `isEpisodeOutput` in
   `episode-job.ts`, and `foundKey` in
   `catalog-outbound.ts`). They read the manifest of the episodes' search
   sets, the start the daily build's Container is posted and the sets it
   reports, the keys a set takes
-  from older ones, and what that Container asks the Worker for. The search
+  from older ones, and what that Container asks the Worker for: rows, the
+  sets' manifest and what a set says of its shows (`about`). The search
   files themselves are read by the code fuzzed above.
   - Test and corpus: `episode-sets.fuzz.test.ts`, `corpus/episode_sets/`,
-    `corpus/episode_start/`, `corpus/episode_made/`,
+    `corpus/episode_sets_v1/`, `corpus/episode_start/`, `corpus/episode_made/`,
     `corpus/episode_catalog_file/`.
   - Oracle: a check field by field accepts exactly the same manifests, whose
-    files add up to the sizes they state, and the same starts and results of
+    files add up to the sizes they state, the same names to rebuild from a
+    version 1 inventory, and the same starts and results of
     the sets a day may build; a reading of the URL by its parts
     gives exactly the same key; and a list of gone keys holds exactly what a
     plain set of them holds.

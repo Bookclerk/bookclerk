@@ -1,12 +1,12 @@
 # Deploy the global catalog Worker (tools/catalog,
-# docs/adr/global-catalog.md) via wrangler-action when tools/catalog changes
-# on main.
+# docs/adr/global-catalog.md) via wrangler-action when tools/catalog, or a
+# crate in one of its images, changes on main.
 #
 # GitHub repository secrets:
 #   CLOUDFLARE_API_TOKEN   needs Workers Editor on the account, D1 edit,
-#                          Containers edit and Workers Routes edit on the
-#                          DOMAIN zone, and the first deploy needs the
-#                          Worker to exist, see
+#                          Containers edit, Queues edit and Workers Routes
+#                          edit on the DOMAIN zone, and the first deploy
+#                          needs the Worker to exist, see
 #                          docs/contributing/automation.md#cloudflare-worker-deploys
 #   CLOUDFLARE_ACCOUNT_ID
 #   CATALOG_B2_KEY_ID           → Worker B2_KEY_ID
@@ -46,6 +46,13 @@ on:
     branches: [main]
     paths:
       - "tools/catalog/**"
+      # What the image of tools/catalog/embed.Dockerfile is built from.
+      - "crates/bookclerk-text-vectors/**"
+      - "crates/bookclerk-search-words/**"
+      - "crates/bookclerk-text-model/**"
+      - "crates/bookclerk-model-pack/**"
+      - "crates/bookclerk-sentencepiece/**"
+      - "crates/bookclerk-plugins/platform/ai-embedder/models.json"
   workflow_dispatch:
     inputs:
       title_build:
@@ -270,8 +277,8 @@ jobs:
           HOST: ${{ steps.settings.outputs.host }}
         run: printf '\n[[routes]]\npattern = "%s"\ncustom_domain = true\n' "$HOST" >> wrangler.toml
 
-      # Builds the import job's image from tools/catalog/Dockerfile and
-      # pushes it to Cloudflare's registry on the way.
+      # Builds the images from tools/catalog/Dockerfile and embed.Dockerfile
+      # and pushes them to Cloudflare's registry on the way.
       - name: Deploy Worker
         id: deploy
         if: steps.settings.outputs.ready == 'true'

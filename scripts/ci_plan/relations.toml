@@ -796,6 +796,15 @@ paths = [
 ]
 
 [[test_input]]
+package = "bookclerk-text-vectors"
+# Its tests run the embedder's tiny model (shared through `#[path]`).
+paths = [
+    "crates/bookclerk-plugins/platform/ai-embedder/tests/support/**",
+    "crates/bookclerk-plugins/platform/ai-embedder/tests/fixtures/**",
+    "crates/bookclerk-sentencepiece/tests/fixtures/**",
+]
+
+[[test_input]]
 package = "bookclerk-plugin-e2e"
 # The staged suite installs the embedder's and the transcriber's tiny
 # models (shared through `#[path]`).
@@ -1181,6 +1190,19 @@ checks = ["plugin_sdk_abi", "python_sdk"]
 paths = [
     "crates/bookclerk-plugins/optional/metadata-catalog/src/**",
     "crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/**",
+]
+checks = ["catalog_test"]
+
+[[check_input]]
+# The catalog's embedding image is built from these (tools/catalog/embed.Dockerfile),
+# and the check builds it.
+paths = [
+    "crates/bookclerk-text-vectors/**",
+    "crates/bookclerk-search-words/**",
+    "crates/bookclerk-text-model/**",
+    "crates/bookclerk-model-pack/**",
+    "crates/bookclerk-sentencepiece/**",
+    "crates/bookclerk-plugins/platform/ai-embedder/models.json",
 ]
 checks = ["catalog_test"]
 

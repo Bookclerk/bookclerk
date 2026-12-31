@@ -47,9 +47,10 @@ import {
 } from "./podcast-records.ts";
 import type { PodcastData, RecordAnswer, WorkData } from "./records.ts";
 import { EPISODE_SETS_KEY, episodeSetsBytes, setPiecePath } from "./episode-sets.ts";
-import { showKey, type TextVectorsService } from "./episode-embed.ts";
+import { showKey } from "./episode-embed.ts";
+import { showTerm } from "./episode-search.ts";
 import { SEARCH_FILES, searchFilePath } from "./search-files.ts";
-import { REVISION, searchSet, vectorOf } from "./test-support/search-set.ts";
+import { searchSet } from "./test-support/search-set.ts";
 import { MANIFEST_KEY } from "./storage.ts";
 import { publishEpisodes } from "./show-episodes.ts";
 import { seed } from "./test-support/fuzz.ts";
@@ -424,7 +425,6 @@ describe("podcasts through the Worker", () => {
    * @param body - The body.
    * @param headers - More headers.
    * @param status - The status the answer must have.
-   * @param vectors - What embeds texts, where it is bound.
    * @returns The answer; empty when it is no JSON.
    */
   async function ask(
@@ -432,7 +432,6 @@ describe("podcasts through the Worker", () => {
     body: unknown,
     headers: Record<string, string> = {},
     status = 200,
-    vectors?: TextVectorsService,
   ): Promise<Record<string, unknown>> {
     const token = await signToken(await importSecret(SECRET), {
       key: "podcasts",
@@ -446,7 +445,6 @@ describe("podcasts through the Worker", () => {
       LIMIT_BASIC: limiter,
       LIMIT_CONTRIBUTOR: limiter,
       LIMIT_STEWARD: limiter,
-      ...(vectors === undefined ? {} : { TEXT_VECTORS: vectors }),
     } as unknown as Env;
     const deps: Deps = {
       bucket,
@@ -501,18 +499,21 @@ describe("podcasts through the Worker", () => {
     const objects = new Map(files.map((f) => [f.path, f.bytes]));
     objects.set(MANIFEST_KEY, new TextEncoder().encode(JSON.stringify(base)));
     objects.set(PODCAST_MANIFEST_KEY, podcastManifestBytes(manifest satisfies PodcastManifest));
-    // Both shows and one that has left the list are searched for by meaning.
+    // What both shows and some that have left the list are like.
+    const like = (show: number, title: string, near: Readonly<Record<number, number>>) => ({
+      n: BigInt(`0x${showKey(show)}`),
+      title,
+      whole: [showTerm(show)],
+      near,
+    });
     const own = searchSet([
-      { n: BigInt(`0x${showKey(1)}`), title: "The History Hour", near: { 0: 1 } },
-      { n: BigInt(`0x${showKey(2)}`), title: "Knitting Now", near: { 0: 1, 1: 0.3 } },
-      { n: BigInt(`0x${showKey(3)}`), title: "Gone", near: { 0: 1, 1: 0.2 } },
-      ...Array.from({ length: 60 }, (_, i) => ({
-        n: BigInt(`0x${showKey(100 + i)}`),
-        title: `Other ${i}`,
-        near: { [4 + (i % 9)]: 1 },
-      })),
+      like(1, "The History Hour", { 0: 1 }),
+      like(2, "Knitting Now", { 0: 1, 1: 0.3 }),
+      like(3, "Gone", { 0: 1, 1: 0.2 }),
+      like(4, "History Hour (video) HD", { 0: 1, 1: 0.1 }),
+      ...Array.from({ length: 60 }, (_, i) => like(100 + i, `Other ${i}`, { [4 + (i % 9)]: 1 })),
     ]);
-    const set = { name: "shows", gone: 0, search: own.manifest };
+    const set = { name: "alike", gone: 0, about: 0, search: own.manifest };
     objects.set(EPISODE_SETS_KEY, episodeSetsBytes({ sets: [set], retired: [] }));
     for (const file of SEARCH_FILES)
       objects.set(
@@ -550,17 +551,10 @@ describe("podcasts through the Worker", () => {
   });
 
   it("answers the listed shows most like one, with what it takes to follow them", async () => {
-    const texts: string[] = [];
-    const made = (revision = REVISION): TextVectorsService => ({
-      embed: async (batch) => {
-        texts.push(...batch);
-        return { ok: true, model: "tiny", revision, vectors: [vectorOf({ 0: 1 })] };
-      },
-    });
     const guid = { scheme: PODCAST_LABELS.guid, value: "00000000-0000-5000-8000-000000000001" };
     const key = [...(await indexKey(guid))].map((b) => b.toString(16).padStart(2, "0")).join("");
     for (const body of [{ show: 1 }, { key, limit: 5 }]) {
-      const { podcasts } = (await ask(SIMILAR_PODCASTS_PATH, body, {}, 200, made())) as {
+      const { podcasts } = (await ask(SIMILAR_PODCASTS_PATH, body)) as {
         podcasts: { title: string; score: number; podcast: PodcastData }[];
       };
       assert.deepEqual(
@@ -568,25 +562,28 @@ describe("podcasts through the Worker", () => {
         ["Knitting Now"],
       );
       const [{ score, podcast }] = podcasts as [(typeof podcasts)[0]];
-      assert.ok(score > 0.5 && score <= 1, String(score));
+      assert.ok(score > 0.3 && score <= 1, String(score));
       assert.deepEqual(
         [podcast.podcastIndex, podcast.author, podcast.feed],
         [2, "Author 2", "https://feeds.example.com/2.xml"],
       );
     }
-    // The text is the one the weekly run has embedded.
-    const { text } = await showEntries(show(1, { title: "The History Hour" }), TODAY, false);
-    assert.deepEqual(texts, [text, text]);
+    const status = (body: unknown, code: number) => ask(SIMILAR_PODCASTS_PATH, body, {}, code);
+    await status({ show: 3 }, 404);
+    await status({ key: "0".repeat(32) }, 404);
+    await status({ show: 0 }, 400);
+  });
 
-    const status = (body: unknown, code: number, vectors?: TextVectorsService) =>
-      ask(SIMILAR_PODCASTS_PATH, body, {}, code, vectors);
-    await status({ show: 3 }, 404, made());
-    await status({ key: "0".repeat(32) }, 404, made());
-    await status({ show: 0 }, 400, made());
-    await status({ show: 1 }, 503);
-    await status({ show: 1 }, 503, made("another"));
-    await status({ show: 1 }, 503, { embed: async () => ({ ok: false, reason: "busy" }) });
-    await status({ show: 1 }, 503, { embed: () => Promise.reject(new Error("down")) });
+  it("asks to try again for a show that is in no set yet, or none that can be read", async () => {
+    const { objects } = await published;
+    const key = [...objects.keys()].find((own) => own.includes("/terms-")) ?? "";
+    const held = objects.get(key);
+    assert.ok(held !== undefined);
+    // A table without entries holds no show.
+    objects.set(key, new Uint8Array(held.length));
+    await ask(SIMILAR_PODCASTS_PATH, { show: 1 }, {}, 503);
+    objects.set(key, held);
+    await ask(SIMILAR_PODCASTS_PATH, { show: 1 });
   });
 
   it("answers its record as a work and names the export", async () => {

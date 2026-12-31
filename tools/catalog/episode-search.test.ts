@@ -19,6 +19,7 @@ import {
   showKey,
   showRow,
   type EmbeddedEpisode,
+  type ShowText,
 } from "./episode-embed.ts";
 import {
   episodeTick,
@@ -36,10 +37,12 @@ import {
   searchEpisodes,
   searchPodcasts,
   SetCache,
+  showVector,
   type FoundEpisodes,
 } from "./episode-search.ts";
 import { buildEpisodeSet } from "./episode-set-build.ts";
 import {
+  ALIKE_SET,
   EPISODE_SETS_KEY,
   episodeSetsBytes,
   GoneKeys,
@@ -132,12 +135,14 @@ const FILLER = Array.from({ length: 60 }, (_, i) =>
  * @param name - The set's name.
  * @param texts - Its files of rows.
  * @param generation - The build's generation.
+ * @param abouts - What the episodes' sets say of the shows.
  * @returns The set.
  */
 async function publish(
   name: string,
   texts: readonly string[],
   generation = "g1",
+  abouts: readonly string[] = [],
 ): Promise<EpisodeSet> {
   const parts = new Map<SetFile, Uint8Array[]>();
   const set = await buildEpisodeSet(
@@ -147,6 +152,9 @@ async function publish(
       yield* texts;
     },
     (file, bytes) => void parts.set(file, [...(parts.get(file) ?? []), bytes]),
+    async function* () {
+      yield* abouts;
+    },
   );
   assert.ok(set !== undefined);
   for (const [file, own] of parts) {
@@ -393,7 +401,7 @@ describe("a search over episodes", () => {
         ["Crime", true],
         ["Crime", true],
         ["Crime", true],
-        ["Criminal cases", false],
+        ["Crime", false],
       ],
     );
     assert.deepEqual(new Set(crime.map(({ show }) => show)), new Set([1, 2, 3, 4, 5, 6, 7]));
@@ -486,9 +494,9 @@ describe("a search over episodes", () => {
     const got = await find("whales", { 0: 1 });
     assert.equal(got.meaning, true);
     const scores = new Map(got.episodes.map(({ show, score }) => [show, score]));
-    // Half of a score is meaning, which the old set has none of.
+    // A third of a score is meaning, which the old set has none of.
     const alone = (await find("whales")).episodes[0]?.score ?? 0;
-    assert.ok(Math.abs((scores.get(1) ?? 0) - alone / 2) < 0.002);
+    assert.ok(Math.abs((scores.get(1) ?? 0) - 0.65 * alone) < 0.002);
     assert.ok(scores.has(2));
   });
 
@@ -550,6 +558,174 @@ describe("a search over episodes", () => {
     await search();
     await search();
     assert.equal(reads, 2);
+  });
+});
+
+describe("what a search for podcasts counts", () => {
+  /**
+   * A show as showRow writes it.
+   *
+   * @param n - Its number.
+   * @param title - Its title.
+   * @param over - What else it says.
+   * @param near - Its vector, by dimension.
+   * @returns A line of JSON.
+   */
+  const show = (
+    n: number,
+    title: string,
+    over: Partial<ShowText> = {},
+    near: Readonly<Record<number, number>> = { 9: 1 },
+  ): string => {
+    const { vector } = quantize([...vectorOf(near)]);
+    return showRow(
+      { id: "0".repeat(32), show: n, title, text: title, words: "", ...over },
+      Buffer.from(vector.buffer).toString("base64"),
+    );
+  };
+
+  /**
+   * Builds a set of shows and searches it.
+   *
+   * @param rows - The shows.
+   * @param name - The set.
+   * @param abouts - What the episodes' sets say.
+   * @returns Searches it: the shows' numbers and scores, best first.
+   */
+  const shows = async (
+    rows: readonly string[],
+    name = SHOWS_SET,
+    abouts: readonly string[] = [],
+  ) => {
+    const all = [...rows, ...Array.from({ length: 60 }, (_, i) => show(900 + i, `Filler ${i}`))];
+    const set = await publish(name, [found(all)], "g1", abouts);
+    const read = memoryRanges(objects);
+    const search = async (
+      text: string,
+      near?: Readonly<Record<number, number>>,
+    ): Promise<[number, number][]> => {
+      const vector = near && { revision: MADE.revision, vector: vectorOf(near) };
+      const asked = Promise.resolve(vector);
+      const got = await searchPodcasts(text, 10, asked, set, read, new SetCache());
+      return got.podcasts.map(({ show, score }) => [show, score]);
+    };
+    return { set, read, search };
+  };
+
+  it("finds words in text without spaces, and only the ones asked for", async () => {
+    const { search } = await shows([
+      show(1, "毎日の歴史", { words: "日本の歴史を語る番組です。" }),
+      show(2, "料理の時間", { words: "毎日の料理を語る番組です。" }),
+      show(3, "นิทานก่อนนอน"),
+    ]);
+    const [first] = await search("日本の歴史");
+    assert.equal(first?.[0], 1);
+    assert.deepEqual(
+      (await search("料理")).map(([n]) => n),
+      [2],
+    );
+    assert.deepEqual(
+      (await search("นิทาน")).map(([n]) => n),
+      [3],
+    );
+  });
+
+  it("tells a name from a text with both words, and counts it more in a name", async () => {
+    const { search } = await shows([
+      show(1, "Evening Talk", { words: "Ann met Lee. Later Lee and Ann talk of Lee, and Ann." }),
+      show(2, "Morning Talk", { words: "In the studio is Ann B. Lee with the news of the day." }),
+      show(3, "Night Talk", { author: "Ann Lee", words: "The news of the day, at night." }),
+    ]);
+    assert.deepEqual(
+      (await search("ann lee")).map(([n]) => n),
+      [3, 2, 1],
+    );
+  });
+
+  it("finds a show by the hosts its feed names, as the newest set says", async () => {
+    const line = (hosts: string[]): string =>
+      `${JSON.stringify({ show: 1, hosts, recommends: [], episodes: 0 })}\n`;
+    const { search } = await shows([show(1, "Evening Talk"), show(2, "Morning Talk")], SHOWS_SET, [
+      line(["Old Host"]),
+      line(["Zoe Quill"]),
+    ]);
+    assert.deepEqual(
+      (await search("zoe quill")).map(([n]) => n),
+      [1],
+    );
+    assert.deepEqual(await search("old host"), []);
+  });
+
+  it("puts shows in the search's language ahead, by its words or by what it finds", async () => {
+    const alike = [
+      show(1, "Historia uno", { language: "en-US" }, { 1: 1 }),
+      show(2, "Historia dos", { language: "es" }, { 1: 1 }),
+      show(3, "Historia dos", { language: "" }, { 1: 1 }),
+    ];
+    const { search } = await shows(alike);
+    const scores = new Map(await search("una historia para los reyes", { 1: 1 }));
+    assert.ok(Math.abs((scores.get(2) ?? 0) - (scores.get(1) ?? 0) - 0.1) < 0.002);
+    assert.equal(scores.get(3), scores.get(1));
+    // "historia" alone could be of several languages, and so are the shows it finds.
+    const alone = new Map(await search("historia", { 1: 1 }));
+    assert.equal(alone.get(2), alone.get(1));
+    const { search: again } = await shows([
+      ...Array.from({ length: 5 }, (_, i) => show(10 + i, `Kissa ${i}`, { language: "fi" })),
+      show(20, "Kissa 5", { language: "en" }),
+    ]);
+    const cats = new Map(await again("kissa"));
+    assert.ok(Math.abs((cats.get(10) ?? 0) - (cats.get(20) ?? 0) - 0.1) < 0.002);
+  });
+
+  it("puts a show others recommend a little ahead", async () => {
+    const guid = "11111111-0000-5000-8000-000000000000";
+    const rows = [
+      show(1, "Tide one"),
+      show(2, "Tide two", { guid, feed: "https://a.example/two.xml" }),
+      ...Array.from({ length: 30 }, (_, i) => show(100 + i, `Reef ${i}`)),
+    ];
+    const about = Array.from({ length: 30 }, (_, i) =>
+      JSON.stringify({ show: 100 + i, recommends: i % 2 ? [guid] : ["a.example/two.xml"] }),
+    );
+    const { search } = await shows(rows, SHOWS_SET, [`${about.join("\n")}\n`]);
+    const scores = new Map(await search("tide"));
+    assert.ok(Math.abs((scores.get(2) ?? 0) - (scores.get(1) ?? 0) - 0.05) < 0.002);
+  });
+
+  it("goes by meaning more in a long search", async () => {
+    const { search } = await shows([
+      show(1, "Whales", {}, { 5: 1 }),
+      show(2, "Something else", {}, { 1: 1 }),
+    ]);
+    assert.equal((await search("whales", { 1: 1 }))[0]?.[0], 1);
+    const [first] = await search("whales or another animal that lives deep under water", { 1: 1 });
+    assert.equal(first?.[0], 2);
+  });
+
+  it("compares shows by the middle of their episodes", async () => {
+    const middle = (near: Readonly<Record<number, number>>): string =>
+      Buffer.from(vectorOf(near).buffer).toString("base64");
+    const line = (n: number, near: Readonly<Record<number, number>>, episodes = 5): string =>
+      `${JSON.stringify({ show: n, episodes, middle: middle(near) })}\n`;
+    const { set, read } = await shows(
+      [show(1, "One", {}, { 0: 1 }), show(2, "Two", {}, { 0: 1 }), show(3, "Three", {}, { 1: 1 })],
+      ALIKE_SET,
+      [line(1, { 2: 1 }, 1) + line(2, { 3: 1 }), line(1, { 4: 1 }, 9) + line(3, { 4: 1 })],
+    );
+    const vector = await showVector(1, set, read);
+    assert.ok(vector !== undefined);
+    const { 0: own = 0, 2: old = 0, 4: most = 0 } = vector.vector;
+    assert.ok(most > own && own > old && old > 0, [...vector.vector].join());
+    const near = await nearPodcasts(vector, 3, set, read, new SetCache());
+    assert.deepEqual(
+      near?.slice(0, 2).map(({ show }) => show),
+      [1, 3],
+    );
+    assert.equal(await showVector(77, set, read), undefined);
+    assert.equal(
+      await showVector(1, { ...set, search: { ...set.search, works: 0 } }, read),
+      undefined,
+    );
   });
 });
 
@@ -675,7 +851,7 @@ describe("the files of the sets", () => {
     for (const bad of [
       null,
       [],
-      { ...bytes, version: 2 },
+      { ...bytes, version: 1 },
       { ...bytes, sets: {} },
       { ...bytes, sets: [...bytes.sets, ...bytes.sets] },
       { ...bytes, sets: [1] },
@@ -863,8 +1039,9 @@ describe("the daily build", () => {
     const show = (n: number, title: string): string => {
       const { vector } = quantize([...vectorOf({ [n]: 1 })]);
       const text = `${title}\u001fAbout ${title.toLowerCase()} and the sea.`;
+      const words = `About ${title.toLowerCase()} and the sea.`;
       return showRow(
-        { id: "0".repeat(32), show: n, title, text },
+        { id: "0".repeat(32), show: n, title, text, words },
         Buffer.from(vector.buffer).toString("base64"),
       );
     };
@@ -874,11 +1051,25 @@ describe("the daily build", () => {
     objects.set(at("shows/1-ff-0-0"), gzipSync(found(shows)));
     objects.set(at("shows/496002-ff-0-0"), gzipSync(found([], [showKey(3)])));
     objects.set(at("shows/496002-ff-1-0"), gzipSync(found([show(2, "Tea Hour")])));
-    assert.equal((await run("both", ["2026-12", SHOWS_SET])).phase, "published");
+    // The seed says who hosts a show, and the month what its episodes are about.
+    const told = JSON.parse(found([row(2, 1, { near: { 6: 1 } })]).split("\n")[0] ?? "") as object;
+    const facts = { ...told, shows: [{ show: 2, hosts: ["Zoe Quill"], recommends: [] }] };
+    await publish("seed-00", [`${JSON.stringify(facts)}\n${row(2, 1, { near: { 6: 1 } })}\n`]);
+    const due = ["2026-12", SHOWS_SET, ALIKE_SET];
+    assert.equal((await run("both", due)).phase, "published");
     const live = await publishedSets(bucket);
     const set = live?.sets.find(({ name }) => name === SHOWS_SET);
     assert.ok(live !== undefined && set !== undefined);
-    assert.equal(live.sets.length, 2);
+    assert.deepEqual(
+      live.sets.map(({ name }) => name),
+      ["seed-00", ...due],
+    );
+    const alike = live.sets.find(({ name }) => name === ALIKE_SET);
+    assert.ok(alike !== undefined);
+    const tea = await showVector(2, alike, memoryRanges(objects));
+    assert.ok((tea?.vector[6] ?? 0) > (tea?.vector[2] ?? 1) && (tea?.vector[2] ?? 0) > 0);
+    const whale = await showVector(1, alike, memoryRanges(objects));
+    assert.ok((whale?.vector[9] ?? 0) > (whale?.vector[1] ?? 1));
     const search = (text: string, near?: Readonly<Record<number, number>>) =>
       searchPodcasts(
         text,
@@ -891,6 +1082,10 @@ describe("the daily build", () => {
     const { podcasts, meaning } = await search("whale sea", { 1: 1 });
     assert.equal(meaning, true);
     assert.deepEqual([podcasts[0]?.show, podcasts[0]?.title], [1, "Whale Hour"]);
+    assert.deepEqual(
+      (await search("zoe quill")).podcasts.map(({ show }) => show),
+      [2],
+    );
     const all = await search("hour");
     assert.deepEqual(
       new Map(all.podcasts.map(({ show, title }) => [show, title])),
@@ -903,9 +1098,16 @@ describe("the daily build", () => {
     const rows = [...objects.keys()].filter((key) => key.startsWith("podcasts/found/shows/"));
     const newest = at(`shows/${Date.UTC(2026, 11, 30) / 3_600_000}-ff-0-0`);
     assert.deepEqual(setsDue(DAY, live, ["2026-12"], [...rows, newest]), []);
-    assert.deepEqual(setsDue("2026-12-31", live, ["2026-12"], rows), ["2026-12"]);
-    assert.deepEqual(setsDue("2026-12-31", live, [], [...rows, newest]), [SHOWS_SET]);
-    assert.deepEqual(setsDue(DAY, undefined, [], rows), [SHOWS_SET]);
+    // An episode-only build changes the shows' vectors and facts.
+    assert.deepEqual(setsDue("2026-12-31", live, ["2026-12"], rows), due);
+    assert.deepEqual(setsDue("2026-12-31", live, [], rows), []);
+    // Even a late retry from an old export can change a show's rows.
+    assert.deepEqual(setsDue("2026-12-31", live, [], [...rows, at("shows/2-ff-1-0")]), [
+      SHOWS_SET,
+      ALIKE_SET,
+    ]);
+    assert.deepEqual(setsDue("2026-12-31", live, [], [...rows, newest]), [SHOWS_SET, ALIKE_SET]);
+    assert.deepEqual(setsDue(DAY, undefined, [], rows), [SHOWS_SET, ALIKE_SET]);
   });
 
   it("completes the month before when the build on the first failed", () => {
@@ -916,7 +1118,7 @@ describe("the daily build", () => {
       ["2027-01"],
     ]);
     const live = (generation: string): EpisodeSets => ({
-      sets: [{ name: "2026-12", gone: 0, search: { generation } } as EpisodeSet],
+      sets: [{ name: "2026-12", gone: 0, about: 0, search: { generation } } as EpisodeSet],
       retired: [],
     });
     const months = ["2026-12", "2027-01"];
@@ -1027,6 +1229,7 @@ describe("the seed's tools", () => {
       show: 7,
       title: "Whale Hour",
       text: "Whale Hour\u001fThe sea.",
+      words: "The sea.",
     };
     writeFileSync(join(folder, "changes/texts-000.jsonl"), `${JSON.stringify(show)}\n`);
     writeFileSync(join(folder, "changes/texts-count.txt"), "1");
@@ -1047,6 +1250,41 @@ describe("the seed's tools", () => {
     assert.deepEqual(
       live?.sets.map(({ name, search }) => [name, search.works]),
       [[SHOWS_SET, 1]],
+    );
+    // The legacy manifest is only an inventory. Rebuild from rows and switch
+    // versions only once every set, including alike, is ready.
+    const path = join(out, EPISODE_SETS_KEY);
+    const old = JSON.parse(readFileSync(path, "utf8")) as {
+      sets: { name: string; search: unknown; gone: number }[];
+    };
+    const legacy = old.sets.map(({ name, search, gone }) => ({ name, search, gone }));
+    const upgrade = (generation: string): Promise<void> =>
+      runScript(512, "build-episodes.ts", [
+        "all",
+        generation,
+        folder,
+        out,
+        "--publish",
+        "--upgrade",
+      ]);
+    const missing = JSON.stringify({
+      version: 1,
+      sets: [...legacy, { ...legacy[0], name: "seed-99" }],
+      retired: [],
+    });
+    writeFileSync(path, missing);
+    await assert.rejects(upgrade("g2"));
+    assert.equal(readFileSync(path, "utf8"), missing);
+    writeFileSync(path, JSON.stringify({ version: 1, sets: legacy, retired: [] }));
+    await assert.rejects(upgrade("2026-12-29"));
+    await upgrade("g2");
+    const next = parseEpisodeSets(JSON.parse(readFileSync(path, "utf8")));
+    assert.deepEqual(
+      next?.sets.map(({ name, search }) => [name, search.generation, search.works]),
+      [
+        [SHOWS_SET, "g2", 1],
+        [ALIKE_SET, "g2", 1],
+      ],
     );
   });
 });

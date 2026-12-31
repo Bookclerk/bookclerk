@@ -860,6 +860,8 @@ error in the Worker's log rather than an import left off unnoticed. The
 deploy sets it from the Actions variable `CATALOG_SCHEDULED_IMPORTS`, so
 turning a source on or off is a changed variable and a run of
 `catalog-deploy.yml`, not a commit. It does not stop a run already going.
+`podcast-transcripts` is a part of `podcast-feeds` and does nothing without
+it.
 
 #### Cleanup
 
@@ -1708,36 +1710,150 @@ December 2026).
 
 #### Episode vectors
 
-The hourly run ends by embedding what its checks found (`episode-embed.ts`).
-It has the texts embedded by the same model that embeds a search, compiled to
-Wasm in a Worker of its own, and never by the parts themselves.
+The hourly run ends by naming each file of changes its checks left in a
+message on a queue (`embed-queue.ts`), and the queue's consumers embed the
+files side by side (`episode-embed.ts`). The texts go to the same model that
+embeds a search, in [a Container of its own](#the-embedding-container), and
+never through the parts themselves.
 
 - An episode is embedded from its title, its show's title and the first 500
-  characters of its notes. The model takes about a quarter of a millisecond a
-  character, an episode says first what it is about, and links and sponsors
-  follow. Up to 4,000 characters of the notes can still be found by their
+  characters of its notes. An episode says first what it is about, and links
+  and sponsors follow. Up to 4,000 characters of the notes can still be found by their
   words.
 - The people, the places, the season and the highlights its
   [tags](#podcasting-20-tags) name come before the notes among those words, so
-  that a guest is found also when the notes leave them out. A show is found by
-  its author's name in the same way. Neither changes the vector.
+  that a guest is found also when the notes leave them out. They do not change
+  the vector.
+- The first piece of a file also keeps whom each changed show's tags name as
+  its hosts and which shows they recommend, for the
+  [search over shows](#podcast-search).
 - What was embedded is kept as files of rows under
   `podcasts/found/<month>/`: each episode's words and vector, and the ids of
   episodes that went or changed. Only then is the file of changes deleted, so
   what failed, or came while no model was bound, waits for the next hour.
-- An hour embeds at most 256 files of changes; more wait.
+- A message is one piece of a file, at most 512 episodes. Its consumer sends
+  the next piece as a message of its own, so different files do not wait for
+  each other. At most eight run at once (`max_concurrency` in
+  `wrangler.toml`).
+- The files in the bucket say what is left, not the queue. A piece that fails
+  four times is given up, and the next hour names its file again, so there is
+  no dead-letter queue. A message that comes twice does the same work again.
+- The switch of the feed checks turns the consumers off too: they then drop
+  their messages, and the files wait.
+- An hour names at most 256 files of changes; more wait.
 
-From 68 shows we estimate 1.3 million new episodes a month, which is about
-$2 of computing. One show gave almost half of the sample's, so the number is
-rough.
+The 54,372 shows of a trial published 289,000 episodes in 30 days, so all of
+them may publish about 1.2 million a month (estimated).
+
+#### The embedding Container
+
+`TextEmbedder` (`text-embedder.ts`) is a Durable Object whose Container runs
+the model as native code. The server in it is `bookclerk-text-vectors`, which
+wraps the crate the search Worker runs as Wasm. `embed.Dockerfile` puts the
+model that the `embedder` plugin offers by default into the image, each file
+checked against its SHA-256.
+
+Workers and Containers cost the same for a second of a core
+([Workers](https://developers.cloudflare.com/workers/platform/pricing/) and
+[Containers](https://developers.cloudflare.com/containers/pricing/) prices,
+December 2026), but native code needs far fewer. On one core of a Xeon at
+2.1 GHz, with AVX-512:
+
+| Characters | As Wasm, in Node | Native |
+| --- | --- | --- |
+| 40 | 16 ms | 3 ms |
+| 560 | 118 ms | 15 to 22 ms |
+| 1,000 | 220 to 250 ms | 25 to 28 ms |
+
+A search is still embedded as Wasm in a Worker: it is a few words that
+someone waits for, and a Container would have to start first.
+
+- **The vectors are comparable.** For 64 texts, those of the image and of the
+  Wasm module had a cosine similarity of 0.9997 on average and 0.9976 at
+  least.
+- **One call** takes at most 64 texts, together at most 400,000 UTF-16 units.
+  The model reads the first 512 tokens of each.
+- **One instance** with one core serves all callers, a call at a time, so
+  callers take turns after each batch. It is ready about a second after its
+  start and used 144 MB of memory. Cloudflare gives a core at least 3 GiB.
+- **It stops** after a minute without a call. One core all month would cost
+  about $70, which is therefore the most a mistake can cost.
+- **It has no network** and no credentials, and what it answers is checked
+  like any other input (`embed-answer.ts`).
+- When it cannot start, the queue tries the piece again.
+
+New episodes and [their transcripts](#transcripts) need about 63 hours of a
+core a month by these times. With the memory, that is about $6 (estimated, not
+yet measured on Cloudflare). As Wasm it would be about $40.
+
+#### Transcripts
+
+About 18% of new episodes name a transcript (`podcast:transcript`), which says
+far more than their notes. An episode can be searched for by its title and
+notes within the hour, and what is said in it is added to its vector later
+(`transcript-embed.ts`).
+
+1. Embedding a piece leaves its episodes that have a transcript in files that
+   wait, `podcasts/transcripts/<hour due>/`, at most 16 in each.
+2. The next hour names the files that are due, at most 600, in messages on a
+   second queue. At most four of its consumers run at once, because five
+   hosts serve 78% of the transcripts we counted. A consumer waits a second
+   between two requests.
+3. The transcript is read, all of it is embedded in passages, and the
+   episode's row is written again with the new vector. The row is filed right
+   after the first one, so an episode that changed or went since stays so.
+4. A site that does not answer is asked again an hour and then six hours
+   later. The other transcripts of a site that asks for fewer requests wait
+   with it.
+
+**The vector** is half the episode's own and half the middle of its passages'.
+The passages are 700 to 1,000 characters long. In a trial of 64 searches,
+things said in an episode were found among the first ten for 48% of searches
+instead of 27%, and for 47% with only 16 passages of each transcript. A vector
+for each passage needed far more space.
+
+**The text is not kept**, and its words cannot be searched for. Counting them
+found what was said more often still (88%), but it pushed episodes without a
+transcript down.
+
+**What a transcript is** is told from its content, since the type a feed or a
+server states is often wrong (`transcript.ts`). WebVTT, SubRip, the podcast
+namespace's JSON, plain text and pieces of HTML are read, up to 4 MB, without
+times, speakers' markup and repeated captions. These are left out, about 2% in
+a sample of 1,293:
+
+- PDF and Word files, and web pages with scripts, menus or forms;
+- texts that are damaged, under 400 characters, or mostly no letters;
+- words of no language, for shows in eleven languages of which we know the
+  commonest words;
+- the same few words again and again;
+- a transcript in another language than the show's that is not about the
+  episode either, such as speech recognized as the wrong language.
+
+A transcript read after the last build of its episode's month is not added.
+That concerns the last hours of a month.
+
+All shows may publish about 211,000 transcripts a month with 7.8 million
+passages (estimated), which is most of what
+[the Container](#the-embedding-container) has to do. The transcripts of the
+episodes there are already, about four million, are embedded on a
+workstation, not here.
+
+Transcripts are read only while `SCHEDULED_IMPORTS` also names
+`podcast-transcripts`. Should they cost more than they are worth, they can be
+turned off alone. Libraries could then contribute the vectors of the
+transcripts they read for their patrons; embedding a transcript only once
+someone asks for the episode would come too late for the search that should
+have found it.
 
 #### Podcast search
 
 `POST /catalog/v1/podcasts/episodes/search` with `{"text", "limit"}` answers
 `episodes`, best first, each with its `show` (the Podcast Index number), `id`,
 `title`, `podcast` (the show's title), `at` and `score`, and `meaning` as the
-search over books does. The score is that of [Search](#search), and so is the
-code: a search over books is one over a single set.
+search over books does. The code is that of [Search](#search), and a search
+over books is one over a single set, but podcasts are
+[weighed differently](#what-counts-in-a-podcast-search).
 `POST /catalog/v1/podcasts/search` does the same for the shows themselves and
 answers `podcasts`, each with `show`, `title` and `score`. The search over
 books leaves both out.
@@ -1765,8 +1881,16 @@ ten of the first run, then one for each month.
 **The shows** have a set of their own, `shows`: there are more than a hundred
 episodes for each, which would crowd them out. The weekly run leaves the texts
 of new and changed shows and the numbers of those taken off. The hourly run
-embeds them into rows under `podcasts/found/shows/`, and the set is built from
-all of those rows.
+embeds them into rows under `podcasts/found/shows/`. The export day, source
+file number and piece determine their order, so retrying an older export
+cannot supersede a newer change. A second set, `alike`, has the same shows with other
+vectors, for [similar podcasts](#similar-podcasts).
+
+The weekly list does not know who hosts a show, which shows it recommends or
+what its episodes are about. The build of each episodes' set reads all of that
+anyway, so it writes a line a show into a file of the set's own, `about`
+(`show-about.ts`). The shows' sets are built from those few files too. What a
+feed says of its show therefore counts in the same build as its episodes.
 
 A show is mostly looked for by its name, so unlike a book a show
 whose title is the search comes first, with a score of 1. Case, accents and
@@ -1781,13 +1905,69 @@ no term: 39 million of them would add much to the files and to the memory a
 build needs. Only the titles of the 256 best matches are compared, which come
 with their rows.
 
+#### What counts in a podcast search
+
+People look for podcasts by a host's name, by half of a title, in every
+language and by a description of what they would like to hear. About 1,500
+searches over the trial's shows and a quarter of its episodes said what to
+change. Half of them were kept aside while choosing, and the numbers here are
+from that half, measured with a prototype of this code.
+
+- **Text without spaces.** Chinese, Japanese, Thai, Lao, Khmer and Burmese
+  put no space between words, so a whole phrase was one word that no search
+  matched. Such text is now cut into every two characters that follow each
+  other. A search for a topic in Chinese found shows in Chinese for 16% of its
+  results before and 85% after, in Japanese 42% and 88%.
+- **Pairs of words.** Two words in a row are a term of their own, so "Ann Lee"
+  is told from a text that has an Ann and a Lee. Titles and names give all
+  their pairs, and other text only those between words with capitals. A pair
+  adds to a score and takes nothing from a text without it. A middle initial
+  may be left out. When an episode query contains several pairs and its
+  language is recognizable, pairs with common words in that language do
+  not earn this bonus. A two-word query and a search for a show keep every pair.
+- **Names.** A word in a title, an author's or a host's name counts as
+  four more in the description or notes, and each part is measured against
+  its own usual length (BM25F).
+- **Hosts.** A show is found by the hosts its feed's tags name. For a host
+  named there, the show was the first result in 14% of searches before and in
+  90% after, together with the changes above.
+- **Words or meaning.** In a search of up to five words, the words are 65% of
+  the score and meaning is the rest. In a longer one they are 40%.
+- **Language.** A result in the search's own language is 0.1 ahead. The
+  language is guessed from the script or the commonest short words. When
+  neither tells, it is that of the texts its words are found in, if at least
+  80% of what they count is in one language. Nothing is left out for its
+  language.
+- **Recommendations.** A show that other listed shows recommend is up to 0.05
+  ahead, in full from 28 of them.
+
+A show's commonly said title now finds it first in 89% of searches instead of
+74%. The price is that results for a topic are on topic a little less often,
+97.6% instead of 99.6%, because a pair of common words in a title counts too.
+An episode described in other words than its notes use is still rarely found:
+18% are among the first ten.
+
+We tried and left out: putting shows ahead that still publish or that have
+many episodes, which made topic searches worse, and a word list for each
+language.
+
+The language and the recommendations are two bytes of a row that were unused.
+The pairs make the files about a fifth larger. The sets' manifest has a version
+of its own, which changes when their words or rows do, so a Worker never
+searches sets built for another one. The
+[offline upgrade](../../tools/catalog/README.md#upgrading-podcast-search-from-version-1)
+reads the old inventory and rebuilds every live set from its source rows
+before publishing version 2. The search over books is as it was.
+
 **The running month.** Every day at 04:40 UTC an object starts a Container
 (`episode-import.ts`, `scripts/episode-job.ts`) that builds the running
 month's set again from its rows, and that of the month before on the first.
 Should that last build fail, the next two days' builds make it up.
-It builds the shows' set too when any show was embedded since.
-The Container holds no bucket credentials: it can read those sets' rows
-through the Worker, and the object copies only the files that the set's own
+It rebuilds both show sets whenever a month's set is due or new files of
+shows arrive. The show files accumulate, so comparing their count with
+the count recorded by each build detects even late arrivals.
+The Container holds no bucket credentials: it can read those sets' rows and
+what the live sets say of the shows through the Worker, and the object copies only the files that the set's own
 counts call for, each of exactly the size they say. The set it replaces stays
 until the next build, for searches under way. New episodes are therefore
 found by search a day later at most; their show's file has them within the
@@ -1811,7 +1991,10 @@ nothing has run on Cloudflare yet:
 | 300,000 | 2.5 minutes | 1.6 GB |
 | 1,300,000 (a full month) | about 17 minutes | 6.8 GB |
 
-The Container therefore has 12 GiB. A month of builds comes to less than $1
+The Container therefore has 12 GiB. The builds in the table were made before the
+[changes above](#what-counts-in-a-podcast-search). The build now holds the
+words as numbers and keeps no text of the rows it has read: 300,000 made-up
+episodes take about 1 GB. A real month is still to be measured. A month of builds comes to less than $1
 (estimated). A search over two sets with 1.6 million episodes made 49 reads
 and took 34 ms of computing; one over ten sets made 80 reads and took 57 ms.
 In 20 searches of the 300,000, the groups read held 99% of the ten nearest
@@ -1831,12 +2014,20 @@ to 1, and `podcast`: what its [record](#podcast-index-import) says of it, its
 feed's address among them, so that a library can offer to follow it without
 asking again. A show the catalog does not list is answered 404.
 
-The search files lead from a vector to shows and not from a show to its vector.
-So the show's text is read from its record and embedded again, which gives the
-same vector (`podcast-similar.ts`), and only meaning counts. A file with every
-show's vector in key order would save about a tenth of a second of computing a
-request and cost another file to build and publish with each set. Until the
-model's Worker is bound the route answers 503.
+Shows are compared by a vector of their own (`podcast-similar.ts`), which is
+70% the middle of all their episodes' vectors and 30% that of the show's text:
+a description says little of what a show is like. Of the shows that podcasters
+recommend themselves, 9% were among the ten nearest by text alone and 24% by
+this vector.
+
+These vectors are the set `alike`, whose only words are the shows' numbers. One
+of those leads to a show's row and its vector, so a request embeds nothing and
+does not need the model's Worker. The set takes about 140 MB for all shows. A
+show listed since the set was built is answered 503 until the next build.
+
+The same show is often published several times, as audio, as video and as an
+archive. Titles that differ only by such a word, or by what is in round
+brackets, are answered once, and never beside the show asked about.
 
 What a feed recommends itself is in its tags as `recommends`
 ([Podcasting 2.0 tags](#podcasting-20-tags)). The two are kept apart, since one

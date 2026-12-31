@@ -2,16 +2,23 @@
 // (docs/adr/global-catalog.md#podcast-search).
 //
 // Usage: node --max-old-space-size=7000 scripts/build-episodes.ts \
-//          <sets> <generation> <catalog folder> <out folder> [--publish]
+//          <sets> <generation> <catalog folder> <out folder> [--publish [--upgrade]]
+//
+// To replace a version 1 manifest, use all as <sets>, a fresh generation and
+// --publish --upgrade. Rebuild every live set before replacing the manifest.
 //
 // <sets> is one or more, with commas between: a month, `YYYY-MM`, `seed-NN`,
-// or `shows`. A set's rows are read from podcasts/found/<set>/ in the
-// catalog folder, which is laid out like the bucket. Its files go to podcasts/search/<set>/<generation>/ in the
-// out folder and the sets' counts to podcasts/search/made.json, which the
+// `shows` or `alike`, both made from the rows of the shows. A set's rows are
+// read from podcasts/found/<set>/ in the catalog folder, which is laid out like
+// the bucket. Its files go to podcasts/search/<set>/<generation>/ in the out
+// folder and the sets' counts to podcasts/search/made.json, which the
 // Worker object that asked for them copies (episode-import.ts). For the seed,
 // --publish instead writes the sets into podcasts/search/manifest.json
 // there: copy the files to the bucket first and the manifest last, since it
-// puts them live. A set without rows is left out; one whose rows all went is
+// puts them live. The shows' sets also read what the episodes' sets say of
+// the shows (show-about.ts): those made with them, and those of the manifest,
+// which with --publish is the one in the out folder. So build the seed's
+// episodes first. A set without rows is left out; one whose rows all went is
 // published empty.
 
 import {
@@ -21,6 +28,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -32,25 +40,35 @@ import { MADE_KEY, parseMade } from "../episode-job.ts";
 import { foundOrder, foundPrefix } from "../episode-embed.ts";
 import { buildEpisodeSet } from "../episode-set-build.ts";
 import {
+  ALIKE_SET,
   EPISODE_SETS_KEY,
   episodeSetsBytes,
+  ofEpisodes,
   parseEpisodeSets,
+  rebuildNames,
   SET_PIECE,
+  SHOWS_SET,
   withSets,
   versioned,
   type EpisodeSet,
   type SetFile,
 } from "../episode-sets.ts";
+import { aboutPieces } from "./episode-steps.ts";
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
-  options: { publish: { type: "boolean", default: false } },
+  options: {
+    publish: { type: "boolean", default: false },
+    upgrade: { type: "boolean", default: false },
+  },
 });
 const [names, generation, folder, out] = positionals;
 if (names === undefined || generation === undefined || folder === undefined || out === undefined)
   throw new Error(
-    "usage: build-episodes.ts <sets> <generation> <catalog folder> <out> [--publish]",
+    "usage: build-episodes.ts <sets> <generation> <catalog folder> <out> [--publish [--upgrade]]",
   );
+if (options.upgrade && (!options.publish || names !== "all"))
+  throw new Error("use all and --publish with --upgrade");
 
 /**
  * A set's rows.
@@ -59,7 +77,7 @@ if (names === undefined || generation === undefined || folder === undefined || o
  * @yields Each file's text, in order.
  */
 async function* rowsOf(name: string): AsyncGenerator<string> {
-  const prefix = foundPrefix(name);
+  const prefix = foundPrefix(name === ALIKE_SET ? SHOWS_SET : name);
   const keys = existsSync(join(folder as string, prefix))
     ? readdirSync(join(folder as string, prefix))
     : [];
@@ -113,25 +131,65 @@ class PieceWriter {
 }
 
 const made: EpisodeSet[] = [];
-for (const name of names.split(",")) {
+/** The folder whose manifest says which sets are live. */
+const liveFolder = options.publish ? out : folder;
+const manifestPath = join(liveFolder, EPISODE_SETS_KEY);
+const manifest: unknown = existsSync(manifestPath)
+  ? JSON.parse(readFileSync(manifestPath, "utf8"))
+  : undefined;
+const requested = options.upgrade ? rebuildNames(manifest, generation) : names.split(",");
+if (requested === undefined)
+  throw new Error("upgrade needs a version 1 manifest and a fresh generation");
+const live =
+  !options.upgrade && manifest !== undefined
+    ? parseEpisodeSets(manifest)
+    : { sets: [], retired: [] };
+if (live === undefined) throw new Error(`${manifestPath} is malformed`);
+
+/**
+ * What the episodes' sets say of the shows.
+ *
+ * @param revision - The model's revision; sets another made are left out.
+ * @yields Each set's file, the oldest set first.
+ */
+async function* aboutsOf(revision: string): AsyncGenerator<string> {
+  const mine = new Set(made);
+  for (const set of withSets(live, made).sets.sets) {
+    // A set left with no episode was made by no model.
+    if (!ofEpisodes(set.name) || (set.search.works > 0 && set.search.revision !== revision))
+      continue;
+    const from = mine.has(set) ? out : liveFolder;
+    const pieces = aboutPieces(set).map((path) => readFileSync(join(from as string, path)));
+    yield Buffer.concat(pieces).toString();
+  }
+}
+
+// The shows' sets last: they read what the others say.
+const ordered = requested.sort((a, b) => Number(!ofEpisodes(a)) - Number(!ofEpisodes(b)));
+for (const name of ordered) {
   const writer = new PieceWriter(join(out, `podcasts/search/${name}/${generation}`));
-  const set = await buildEpisodeSet(
-    name,
-    generation,
-    () => rowsOf(name),
-    (file, bytes) => writer.write(file, bytes),
-  );
-  writer.close();
+  let set: EpisodeSet | undefined;
+  try {
+    set = await buildEpisodeSet(
+      name,
+      generation,
+      () => rowsOf(name),
+      (file, bytes) => writer.write(file, bytes),
+      aboutsOf,
+    );
+  } finally {
+    writer.close();
+  }
   console.log(JSON.stringify({ set: name, rows: set?.search.works ?? 0 }));
   if (set !== undefined) made.push(set);
+  else if (options.upgrade) throw new Error(`missing rows for ${name}`);
 }
 if (options.publish) {
-  const path = join(out, EPISODE_SETS_KEY);
-  const before = existsSync(path)
-    ? parseEpisodeSets(JSON.parse(readFileSync(path, "utf8")))
-    : { sets: [], retired: [] };
-  if (before === undefined) throw new Error(`${path} is malformed`);
-  writeFileSync(path, episodeSetsBytes(withSets(before, made).sets));
+  const bytes = episodeSetsBytes(withSets(live, made).sets);
+  if (parseEpisodeSets(JSON.parse(new TextDecoder().decode(bytes))) === undefined)
+    throw new Error("the Worker would refuse this manifest");
+  writeFileSync(`${manifestPath}.tmp`, bytes);
+  renameSync(`${manifestPath}.tmp`, manifestPath);
 } else {
   const path = join(out, MADE_KEY);
   writeFileSync(path, JSON.stringify(made.map(versioned)));

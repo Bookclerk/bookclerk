@@ -82,7 +82,10 @@ describe("episode search object", () => {
     // Shows that were embedded need no episode of the month.
     const shows = fakeObject(["podcasts/found/shows/499587-ff-0-0.jsonl.gz"]);
     assert.equal(await check.call(shows.self, "2027-01-02"), "started");
-    assert.equal(shows.calls[1], 'http://job/start {"generation":"2027-01-02","sets":["shows"]}');
+    assert.equal(
+      shows.calls[1],
+      'http://job/start {"generation":"2027-01-02","sets":["shows","alike"]}',
+    );
   });
 
   it("answers its Container with a month's rows only", async () => {
