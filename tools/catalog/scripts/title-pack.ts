@@ -346,7 +346,7 @@ export async function buildTitles(snapshot: Source, out = "", expectedRoot?: str
   const index = titleRows(snapshot, plan.base);
   const records = documents(snapshot, plan);
   const inputs = cloud
-    ? remoteJoin(cloud, index, records, TITLE_AUTHORS)
+    ? remoteJoin(cloud, index, records, TITLE_AUTHORS, root)
     : localJoin(dir, index, records);
   let rebuilt = 0,
     reused = 0,

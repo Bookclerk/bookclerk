@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
+import { createHash } from "node:crypto";
+import { restoreJoin } from "./scripts/title-scratch.ts";
+import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 import { it } from "vitest";
 import { INDEX_SHARDS, indexShard } from "./identifiers.ts";
 import { formatId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
@@ -90,7 +93,24 @@ it("joins an author and work, reuses unaffected shards across contributions and 
     assert.equal(writes.length, 0);
     assert.ok(temporary.length > 0 && temporary.every((key) => !objects.has(key)));
     temporary.length = 0;
-    const uploaded = await buildTitles(remote, scratch);
+    const interrupted = {
+      ...remote,
+      put: async (key: string, bytes: Uint8Array) => {
+        if (key.startsWith("titles/objects/")) throw new Error("upload interrupted");
+        await remote.put(key, bytes);
+      },
+    };
+    await assert.rejects(buildTitles(interrupted, scratch), /upload interrupted/);
+    assert.ok([...objects.keys()].some((key) => key.endsWith("/joined.bin")));
+    assert.equal(writes.length, 0);
+    const retry = {
+      ...remote,
+      get: async (key: string) => {
+        assert.ok(!key.endsWith(".parquet"), "resume must skip source data");
+        return bucket.get(key);
+      },
+    };
+    const uploaded = await buildTitles(retry, scratch);
     assert.ok(temporary.length > 0 && temporary.every((key) => !objects.has(key)));
     assert.ok(objects.has(otherRun));
     temporary.length = 0;
@@ -211,4 +231,40 @@ it("a vested edition changes the work links but leaves the title projection inta
   assert.equal(after.editions?.length, 1);
   assert.equal(before.editions, undefined);
   assert.deepEqual(summary(after), summary(before));
+});
+
+it("restores checkpoint keys only in the exact build namespace", () => {
+  const corpus = seeds("title_checkpoint");
+  const scope = "titles/scratch/v2/test/";
+  for (let i = 0; i < 1000 + corpus.length; i++) {
+    const random = rng(i);
+    const body =
+      corpus[i]?.[1] ??
+      mutate(random, choose(random, corpus)[1], ["../", "/", "00 ", "\n", "ff", "-"]);
+    const marker = Buffer.from(
+      createHash("sha256")
+        .update(scope + body)
+        .digest("hex") +
+        "\n" +
+        body,
+    );
+    assert.equal(restoreJoin(scope + "other/", marker), undefined);
+    const files = restoreJoin(scope, marker);
+    if (i < corpus.length) assert.equal(!!files, corpus[i]?.[0] === "valid.txt");
+    if (files)
+      for (const [part, keys] of files) {
+        assert.ok(part >= 0 && part < 256);
+        for (const key of keys) {
+          assert.ok(key.startsWith(scope));
+          const fields = key.slice(scope.length).split("/");
+          assert.equal(fields.length, 2);
+          assert.deepEqual(
+            fields[0]?.split("-").map((x) => x.length),
+            [8, 4, 4, 4, 12],
+          );
+          assert.match(fields[0] ?? "", /^[a-f0-9-]+$/);
+          assert.match(fields[1] ?? "", /^\d{1,8}-[a-f0-9]{64}$/);
+        }
+      }
+  }
 });

@@ -3658,6 +3658,10 @@ The tests and corpora live in `tools/catalog/` (see the
   Test and corpus are `title-index.fuzz.test.ts` and `corpus/title_page/`.
   The independent checks bound offsets and lengths, check the requested
   prefix and scheme, and decode every accepted work and person id.
+- **Title join checkpoint** (`restoreJoin` in `scripts/title-scratch.ts`).
+  Test and corpus are `title-pack.test.ts` and `corpus/title_checkpoint/`.
+  Mutations receive a fresh checksum. Check namespace confinement, partition
+  bounds, path components and rejection under a different snapshot.
 - **Vector bodies** (`parseVectorRequest` in `vector-request.ts`). It
   reads the body of a vector request: one model's name and the first 20
   bits of work ids.

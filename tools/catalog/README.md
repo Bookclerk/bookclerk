@@ -364,17 +364,24 @@ It buffers up to 2 MiB per active partition in each of two sets of
 input. Test peak memory on representative data before sizing a container.
 The build reports compressed scratch bytes and peak process RSS.
 
-Temporary chunks under `titles/scratch/v2/<random run id>/` are compressed
-and checked against locally held SHA-256 digests. Cleanup deletes only
-the exact temporary keys issued by this run, including on ordinary
-failure. A hard kill can leave chunks behind. For unattended use consider
+Temporary chunks under `titles/scratch/v2/<snapshot hash>/<run id>/` are
+compressed and checked against SHA-256 digests. After the join the builder
+saves the ordered chunk keys and digests to `joined.bin` under that
+snapshot. A retry during packing rereads those chunks, skips the source
+scan and join, and reuses finished shards. Only run one builder per
+snapshot. A missing or corrupt chunk invalidates the checkpoint and
+fails the attempt. Run again to rebuild it. Earlier interruptions and
+failures after packing require another join.
+
+After packing the builder deletes the checkpoint and its temporary keys.
+A hard kill can leave chunks behind. For unattended use consider
 a B2 lifecycle rule limited to that scratch prefix with a retention
 period longer than the maximum build duration. No rule is installed here.
 
 Only missing durable shards are uploaded. The builder rechecks source
 versions before publishing the map last. A completed snapshot skips the
-Parquet scan and all scratch work. An interrupted build can reuse uploaded
-shards but must redo the join. Budget for scratch uploads and reads as
+Parquet scan and all scratch work. All retries can reuse previously uploaded
+shards. Budget for scratch uploads and reads as
 well as source reads and changed shards. B2 downloads to GitHub are
 outside the Cloudflare transfer arrangement.
 
@@ -430,9 +437,11 @@ Choose `title_probe` alone in the manual `catalog-deploy` workflow. It skips the
 deployment job. Only the measurement step uses `CATALOG_B2_KEY_ID` and
 `CATALOG_B2_APPLICATION_KEY`. The script obtains two complete public
 title prefixes through ordinary API calls, verifies the B2 scratch join
-produces identical pages, then stores the rehearsal pages under `titles/probes/v2/` and verifies
+resumes from a checkpoint and produces identical pages, then stores the
+rehearsal pages under `titles/probes/v2/` and verifies
 identical plugin results. The benchmark does not select a production
-root or touch catalog manifests. Rerunning reuses identical probe files.
+root or write catalog manifests. It reports aggregate vector sizes and
+checks whether book and podcast search manifests exist. Rerunning reuses identical probe files.
 
 The baseline sums legacy HTTP calls excluding sign-in and the requests
 to complete each prefix. Indexed times measure direct B2 reads from the

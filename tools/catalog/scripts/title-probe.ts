@@ -1,6 +1,6 @@
 /** Compare two public searches against isolated pages or the complete B2 snapshot. */
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { CatalogClient } from "../../../crates/bookclerk-plugins/optional/metadata-catalog/src/client.ts";
 import {
   catalogId,
@@ -12,6 +12,10 @@ import type { RecordAnswer } from "../records.ts";
 import { TITLE_MAP_BYTES, readTitles, TitleMapCache } from "../title-index.ts";
 import { packShard, pageBytes, summary, titlePlan, type TitleRow } from "./title-pack.ts";
 import { remoteJoin } from "./title-scratch.ts";
+import { parseVectorManifest, VECTOR_MANIFEST_KEY } from "../vector-files.ts";
+import { SEARCH_MANIFEST_KEY } from "../search-files.ts";
+import { EPISODE_SETS_KEY } from "../episode-sets.ts";
+import { PODCAST_MANIFEST_KEY } from "../podcast-files.ts";
 import { memoryBucket } from "../test-support/memory-bucket.ts";
 
 /** Never use a request, caller's data or a workflow parameter to choose a key. */
@@ -118,7 +122,14 @@ async function measure(bucket: CatalogBucket, title: string, author: string, roo
       .filter((doc) => selected.has(doc.id))
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     let checked = 0;
-    for await (const part of remoteJoin(bucket, [[number, rows]], records, 6)) {
+    // Close the iterator after the join. A fresh invocation must now produce
+    // the exact same page even without access to any input records.
+    const rehearsal = "probe/" + randomUUID();
+    for await (const part of remoteJoin(bucket, [[number, rows]], records, 6, rehearsal)) {
+      assert.equal(part.shard, number);
+      break;
+    }
+    for await (const part of remoteJoin(bucket, [], [], 6, rehearsal)) {
       assert.equal(part.shard, number);
       assert.deepEqual(pageBytes("v2", prefix, part.rows, part.get), page);
       checked++;
@@ -210,6 +221,25 @@ try {
   if (!local) assert.ok(await bucket.get("manifest.json"));
   const root = process.argv[2] === "--published" ? (await titlePlan(bucket)).root : undefined;
   console.log("Storage ready", root ?? "isolated");
+  if (!local && !root) {
+    stage = "read-only search inventory";
+    const bytes = await bucket.get(VECTOR_MANIFEST_KEY);
+    const model =
+      bytes &&
+      parseVectorManifest(JSON.parse(new TextDecoder().decode(bytes)))?.models["bookclerk-a8m-1"];
+    const vectorFiles = model ? [...model.files, ...(model.changes?.files ?? [])] : [];
+    console.log(
+      JSON.stringify({
+        vectorFiles: vectorFiles.length,
+        vectorBytes: vectorFiles.reduce((sum, file) => sum + file.size, 0),
+        dims: model?.dims,
+        textFormat: model?.textFormat,
+        bookSearch: !!(await bucket.get(SEARCH_MANIFEST_KEY)),
+        podcasts: !!(await bucket.get(PODCAST_MANIFEST_KEY)),
+        episodeSearch: !!(await bucket.get(EPISODE_SETS_KEY)),
+      }),
+    );
+  }
   await measure(bucket, "Dune", "Frank Herbert", root);
   await measure(bucket, "Pride and Prejudice", "Jane Austen", root);
 } catch (error) {
