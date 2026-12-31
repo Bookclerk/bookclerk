@@ -92,8 +92,7 @@ jobs:
           node-version-file: .tool-versions
           package-manager-cache: false
       - run: npm ci --ignore-scripts && npm run typecheck
-      - name: Deploy a temporary read-only title Worker
-        id: stage
+      - name: Compare authenticated responses through Cloudflare remote staging
         if: inputs.title_build == 'stage'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -103,30 +102,28 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          name="bk-title-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          file="$(mktemp --suffix=.json)"
-          trap 'rm -f "$file"' EXIT
           export STAGE_KEY="$(openssl rand -hex 32)"
           export TOKEN_SECRET="$(openssl rand -hex 32)"
           echo "::add-mask::$STAGE_KEY"
           echo "::add-mask::$TOKEN_SECRET"
-          jq -n '{B2_KEY_ID:env.B2_KEY_ID,B2_APPLICATION_KEY:env.B2_APPLICATION_KEY,TOKEN_SECRET:env.TOKEN_SECRET,STAGE_KEY:env.STAGE_KEY}' > "$file"
-          echo "STAGE_KEY=$STAGE_KEY" >> "$GITHUB_ENV"
-          unset B2_KEY_ID B2_APPLICATION_KEY TOKEN_SECRET STAGE_KEY
-          node_modules/.bin/wrangler deploy -c title-stage.toml --name "$name" --secrets-file "$file" \
+          log="$(mktemp)"
+          cleanup() {
+            if [[ -n "${pid:-}" ]]; then kill "$pid" 2>/dev/null || true; fi
+            grep -Eo 'code: [0-9]+|No access to the specified resource|Authentication error|Starting remote preview|Ready on|not supported in remote mode' "$log" || true
+            rm -f "$log" .dev.vars
+          }
+          trap cleanup EXIT
+          jq -nr '["STAGE_KEY","TOKEN_SECRET","B2_KEY_ID","B2_APPLICATION_KEY"][] as $k | $k + "=" + (env[$k]|@json)' > .dev.vars
+          unset B2_KEY_ID B2_APPLICATION_KEY TOKEN_SECRET
+          node_modules/.bin/wrangler dev --remote -c title-stage.toml --ip 127.0.0.1 --port 8787 \
             --var "STAGE_UNTIL:$(( ($(date +%s) + 900) * 1000 ))" \
-            --var TITLE_INDEX:titles/v2/7d00301aa9b6ca606f68dfd906d0bc20368beab51f05420701f281a63621339a | tee "$RUNNER_TEMP/stage.log"
-          origin="$(grep -Eo "https://${name}\\.[a-z0-9-]+\\.workers\\.dev" "$RUNNER_TEMP/stage.log" | head -1)"
-          test -n "$origin"
-          echo "STAGE_ORIGIN=$origin" >> "$GITHUB_ENV"
-      - name: Compare authenticated Cloudflare responses
+            --var TITLE_INDEX:titles/v2/7d00301aa9b6ca606f68dfd906d0bc20368beab51f05420701f281a63621339a > "$log" 2>&1 &
+          pid=$!
+          unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
+          STAGE_ORIGIN=http://127.0.0.1:8787 node scripts/edge-titles.ts
+      - name: Verify production
+        if: inputs.title_build == 'verify'
         run: node scripts/edge-titles.ts
-      - name: Remove this run's temporary Worker
-        if: always() && steps.stage.outcome != 'skipped' && inputs.title_build == 'stage'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: node_modules/.bin/wrangler delete -c title-stage.toml --name "bk-title-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --force
 
   title-probe:
     if: github.event_name == 'workflow_dispatch' && (inputs.title_probe || inputs.title_build == 'plan' || inputs.title_build == 'build')

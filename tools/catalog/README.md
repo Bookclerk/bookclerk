@@ -454,12 +454,11 @@ run `node scripts/title-probe.ts --memory`.
 ### Cloudflare title verification
 
 Dispatch catalog-deploy with title_build set to stage and title_probe
-unchecked. This creates a run-specific workers.dev Worker for up to 15
+unchecked. Wrangler starts a Cloudflare remote preview for up to 15
 minutes of access, with independent session signing and a random gateway
 secret. Only the session, lookup and record routes are reachable. No
-intake, scheduled tasks, imports or production routes are bound. The last
-step removes the temporary Worker. If the runner dies, delete that run's
-bk-title worker manually. The gateway refuses traffic after its deadline.
+intake, scheduled tasks, imports or production routes are bound. Only use title-stage.toml with wrangler dev --remote.
+Never deploy it as the public Worker. The job stops the preview proxy. The gateway refuses traffic after its deadline.
 
 The job compares the public plugin answers for fixed examples with and
 without the titles header. It checks complete results, requires a single

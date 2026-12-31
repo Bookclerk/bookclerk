@@ -14,7 +14,7 @@ const origin = process.env["STAGE_ORIGIN"];
 const secret = process.env["STAGE_KEY"];
 const staging = !!origin;
 if (staging) {
-  assert.match(origin, /^https:\/\/bk-title-\d+-\d+\.[a-z0-9-]+\.workers\.dev$/);
+  assert.equal(origin, "http://127.0.0.1:8787");
   assert.ok(secret);
 }
 let operation = "start";
@@ -33,7 +33,11 @@ function reader(indexed: boolean) {
         url = origin + path;
         headers.set("x-stage-key", secret);
         if (session)
-          body = await sessionBody(url, Math.floor(Date.now() / 1000), SESSION_WORK_BITS);
+          body = await sessionBody(
+            "https://stage.invalid" + path,
+            Math.floor(Date.now() / 1000),
+            SESSION_WORK_BITS,
+          );
       }
       operation = (indexed ? "indexed" : "baseline") + path;
       if (indexed && !session) {

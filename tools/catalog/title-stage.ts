@@ -24,6 +24,8 @@ export default {
       ![SESSION_PATH, LOOKUP_PATH, RECORDS_PATH].includes(new URL(request.url).pathname)
     )
       return new Response(null, { status: 404 });
-    return worker.fetch(request, env, ctx);
+    // Wrangler proxies through a transient host. Both ends sign a fixed staging origin.
+    const url = new URL(request.url);
+    return worker.fetch(new Request("https://stage.invalid" + url.pathname, request), env, ctx);
   },
 };
