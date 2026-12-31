@@ -21,9 +21,9 @@ import {
 import { dirname, join } from "node:path";
 
 import {
+  bookTerms,
   parseSearchLine,
   WordIndex,
-  wordText,
   writeSearchSet,
   type SearchWork,
 } from "../search-build.ts";
@@ -77,7 +77,7 @@ for await (const line of linesOf(createReadStream(worksIn))) {
   const parsed = parseVectorLine(vector.value, dims);
   if (!parsed.ok) throw new Error(`vector ${work.key}: ${parsed.reason}`);
   vectors.push(quantize(parsed.values).vector);
-  words.add(wordText(work));
+  words.add(bookTerms(work));
   works.push({ key: work.key, title: work.title, authors: work.authors });
 }
 if (works.length === 0) throw new Error("no work has both a line and a vector");

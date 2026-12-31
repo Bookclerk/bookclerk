@@ -726,9 +726,12 @@ token, the MCP tool `search_books`, and our own Workers through
   search's than an unrelated work's, where 8 is full marks and under 1
   counts as nothing. The mean and the deviation come from a fixed random
   sample of 1,024 vectors, since a search never sees all of them.
-- A title that holds every word earns nothing extra: among 2 million works
-  dozens are titled "Grief", and they would fill the list. `suggest` and
-  `search_names` find books by name.
+- Up to three whole names lead the list. The builder counts how often
+  editions carry each title and series, including translated titles. It
+  indexes titles with common forms of the first two authors' names and
+  drops isolated aliases on works with many editions. A series counts
+  half as much as a title with the same number of editions. Older sets
+  without name postings still answer by words and meaning.
 
 Copies of one book (same title and first author) are answered once. A row may
 cut a long title, so it also holds a hash of the whole one to compare.

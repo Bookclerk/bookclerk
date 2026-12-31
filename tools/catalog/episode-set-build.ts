@@ -16,6 +16,7 @@ import {
   type EpisodeSet,
   type SetFile,
 } from "./episode-sets.ts";
+import { searchTerms, titleTerm } from "./search-terms.ts";
 import { COMMON_SHARE, WordIndex, writeSearchSet } from "./search-build.ts";
 import { MAX_SEARCH_WORKS, ROW_TEXT, ROW_TITLE, type SearchManifest } from "./search-files.ts";
 
@@ -155,7 +156,11 @@ export async function buildEpisodeSet(
       }
       if (bytes.length !== dims) throw new Error(`episode ${key} has a vector of another size`);
       vectors.set(new Int8Array(bytes.buffer, bytes.byteOffset, dims), works.length * dims);
-      words.add([title, show, notes].join("\n"), name === SHOWS_SET ? title : "");
+      const whole = name === SHOWS_SET ? titleTerm(title) : undefined;
+      words.add({
+        terms: searchTerms([title, show, notes].join("\n")),
+        whole: whole ? [whole] : [],
+      });
       works.push({ key, title, authors: rowNames(at, showOf(show, title)) });
     }
     number++;

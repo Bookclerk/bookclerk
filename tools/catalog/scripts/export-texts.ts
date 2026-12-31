@@ -19,7 +19,9 @@
 // With --search, the works that have a description are also written to a
 // second file, one line each with the fields the search files are built from
 // (scripts/build-search.ts): {"id", "title", "authors", "series", "genres",
-// "description"}.
+// "description", "names"}, the last what the work's editions call it
+// (edition-names.ts). That reads the first folder once more, and takes a few
+// gigabytes: run node with --max-old-space-size=16000.
 
 import { createWriteStream, openSync, readdirSync, readSync, closeSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -27,8 +29,15 @@ import { parseArgs } from "node:util";
 
 import { parquetMetadataAsync, parquetReadObjects, type AsyncBuffer } from "hyparquet";
 
+import { EditionNames } from "../edition-names.ts";
 import { formatId } from "../ids.ts";
-import { keyBytes, RECORD_KINDS, recordAnswers, type PersonData } from "../records.ts";
+import {
+  keyBytes,
+  RECORD_KINDS,
+  recordAnswers,
+  type EditionData,
+  type PersonData,
+} from "../records.ts";
 import { personName, workFields, workText } from "../work-texts.ts";
 
 const { values: options, positionals } = parseArgs({
@@ -132,10 +141,28 @@ async function* joined(folders: readonly string[]): AsyncGenerator<Entry[]> {
 }
 
 const names = new Map<string, string>();
+const editionNames = new EditionNames();
+/**
+ * Notes a work whose description or plot the entry holds, since only those
+ * are searched.
+ *
+ * @param e - Any entry.
+ */
+function wantDescribed(e: Entry): void {
+  if (e.kind === RECORD_KINDS.workDescription || e.kind === RECORD_KINDS.workPlot)
+    editionNames.want(formatId({ kind: "work", bytes: keyBytes(e.key) }));
+}
 for await (const e of entries(folder)) {
+  if (options.search !== undefined) wantDescribed(e);
   if (e.kind !== RECORD_KINDS.person) continue;
   const name = personName(JSON.parse(e.name) as PersonData);
   if (name !== undefined) names.set(formatId({ kind: "person", bytes: keyBytes(e.key) }), name);
+}
+
+if (options.search !== undefined) {
+  for (const layer of layers) for await (const e of entries(layer)) wantDescribed(e);
+  for await (const e of entries(folder))
+    if (e.kind === RECORD_KINDS.edition) editionNames.add(JSON.parse(e.name) as EditionData);
 }
 
 /**
@@ -168,7 +195,7 @@ for await (const group of joined([folder, ...layers])) {
     const id = group[0]?.key ?? "";
     await sink.write({ id, text: workText(fields) });
     if (fields.description.trim() !== "") {
-      await searchSink?.write({ id, ...fields });
+      await searchSink?.write({ id, ...fields, names: editionNames.of(record.id) });
       described++;
     }
     works++;

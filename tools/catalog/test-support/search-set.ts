@@ -2,13 +2,15 @@
 // writes a real one. Vectors have 16 dimensions, one per theme, so which
 // works are near in meaning can be read off the page.
 
-import { WordIndex, wordText, writeSearchSet } from "../search-build.ts";
+import type { WorkNames } from "../edition-names.ts";
+import { bookTerms, WordIndex, wordText, writeSearchSet } from "../search-build.ts";
 import {
   SEARCH_MANIFEST_KEY,
   searchFilePath,
   type SearchFile,
   type SearchManifest,
 } from "../search-files.ts";
+import { searchTerms } from "../search-terms.ts";
 import { quantize } from "../vector-files.ts";
 
 /** Dimensions of the test vectors. */
@@ -27,6 +29,10 @@ export interface TestWork {
   readonly authors?: readonly string[];
   /** Its description. */
   readonly description?: string;
+  /** Terms it has or has not (WorkTerms). */
+  readonly whole?: readonly string[];
+  /** Edition evidence when the fixture uses ranked title postings. */
+  readonly names?: WorkNames;
   /** Its vector, by dimension; the rest are 0. */
   readonly near?: Readonly<Record<number, number>>;
 }
@@ -68,8 +74,15 @@ export function searchSet(
 ): { files: Map<string, Uint8Array>; manifest: SearchManifest } {
   const words = new WordIndex();
   const bytes = new Int8Array(works.length * DIMS);
-  works.forEach(({ title, authors = [], description = "", near = {} }, i) => {
-    words.add(wordText({ title, authors, series: [], genres: [], description }));
+  works.forEach(({ title, authors = [], description = "", names, whole = [], near = {} }, i) => {
+    words.add(
+      names
+        ? bookTerms({ title, authors, description, series: [], genres: [], names })
+        : {
+            terms: searchTerms(wordText({ title, authors, series: [], genres: [], description })),
+            whole,
+          },
+    );
     bytes.set(quantize([...vectorOf(near)]).vector, i * DIMS);
   });
   const pieces = writeSearchSet({
