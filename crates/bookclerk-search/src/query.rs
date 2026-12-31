@@ -40,6 +40,18 @@ pub enum SearchField {
     Narrator,
     /// Series names.
     Series,
+    /// Publisher and imprint names.
+    Publisher,
+    /// Genre and category labels.
+    Genre,
+    /// Subject headings.
+    Subject,
+    /// Language codes.
+    Language,
+    /// Edition formats.
+    Media,
+    /// Series ordinals.
+    Position,
     /// Product ids, ASINs and ISBNs, whole.
     Identifier,
 }
@@ -52,6 +64,13 @@ impl SearchField {
             "author" | "authors" => Self::Author,
             "narrator" | "narrators" => Self::Narrator,
             "series" => Self::Series,
+            "publisher" => Self::Publisher,
+            "genre" => Self::Genre,
+            "subject" => Self::Subject,
+            "language" => Self::Language,
+            "media" => Self::Media,
+            "position" => Self::Position,
+
             "asin" | "isbn" | "productid" | "product_id" | "identifier" | "identifiers" => {
                 Self::Identifier
             }
@@ -254,6 +273,9 @@ impl Reader {
             } else {
                 vec![code]
             }
+        } else if field == Some(SearchField::Language) {
+            let code = bookclerk_language::normalize_language(text);
+            self.folder.words(code.as_deref().unwrap_or(text))
         } else {
             self.folder.words(text)
         };
@@ -301,7 +323,7 @@ impl SearchText {
                     quoted,
                     minus,
                 } => {
-                    let exclude = minus || std::mem::take(&mut not);
+                    let exclude = std::mem::take(&mut not) || minus;
                     if exclude {
                         if let Some(term) = reader.term(field, text, quoted) {
                             reader.current.excluded.push(term);

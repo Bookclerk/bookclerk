@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+bookclerk-language.workspace = true
 bookclerk-library.workspace = true
 serde.workspace = true
 tantivy.workspace = true

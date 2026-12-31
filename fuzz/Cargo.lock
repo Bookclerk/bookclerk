@@ -1823,6 +1823,7 @@ name = "bookclerk-search"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bookclerk-language",
  "bookclerk-library",
  "serde",
  "tantivy",

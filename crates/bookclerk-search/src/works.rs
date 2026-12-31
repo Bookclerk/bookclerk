@@ -30,8 +30,8 @@ use crate::{blend, Result, SearchError, SearchText, WordMatch, WordRanking};
 
 /// Version of the works document layout; a rebuild marker of another
 /// version does not count. Bump it too when what a work's document says
-/// changes: 7 adds the words said in the recordings.
-const WORKS_SCHEMA_VERSION: u32 = 7;
+/// changes: 8 indexes public-facing metadata and unspaced text.
+const WORKS_SCHEMA_VERSION: u32 = 8;
 
 /// Tokenizer of the identifiers field: the whole value, lowercased, so a
 /// query's `B0DUNE` matches the stored `b0dune`.
@@ -81,7 +81,7 @@ pub struct WorkHit {
 }
 
 /// The works schema and its fields, in [`WorkSearchIndex`] field order.
-fn works_schema() -> (Schema, [Field; 10]) {
+fn works_schema() -> (Schema, [Field; 16]) {
     let mut builder = Schema::builder();
     let names = || {
         TextOptions::default().set_indexing_options(
@@ -103,6 +103,12 @@ fn works_schema() -> (Schema, [Field; 10]) {
     let authors = builder.add_text_field("authors", names());
     let narrators = builder.add_text_field("narrators", names());
     let series = builder.add_text_field("series", names());
+    let publishers = builder.add_text_field("publishers", names());
+    let genres = builder.add_text_field("genres", names());
+    let subjects = builder.add_text_field("subjects", names());
+    let languages = builder.add_text_field("languages", names());
+    let media = builder.add_text_field("media", names());
+    let positions = builder.add_text_field("positions", names());
     let identifiers = builder.add_text_field("identifiers", whole());
     let whole_titles = builder.add_text_field("whole_titles", whole());
     // Counts but no positions: a text is never searched for a phrase, and
@@ -125,6 +131,12 @@ fn works_schema() -> (Schema, [Field; 10]) {
             authors,
             narrators,
             series,
+            publishers,
+            genres,
+            subjects,
+            languages,
+            media,
+            positions,
             identifiers,
             whole_titles,
             text,
@@ -231,7 +243,7 @@ impl WorkSearchIndex {
             .register(SPOKEN_TOKENIZER, SpokenTokenizer);
         let (
             _,
-            [work_id, title, other_titles, authors, narrators, series, identifiers, whole_titles, text, spoken],
+            [work_id, title, other_titles, authors, narrators, series, publishers, genres, subjects, languages, media, positions, identifiers, whole_titles, text, spoken],
         ) = works_schema();
         Self {
             dir: dir.to_path_buf(),
@@ -243,6 +255,12 @@ impl WorkSearchIndex {
                 authors,
                 narrators,
                 series,
+                publishers,
+                genres,
+                subjects,
+                languages,
+                media,
+                positions,
                 identifiers,
                 whole_titles,
                 text,
@@ -419,6 +437,14 @@ impl WorkSearchIndex {
             fields.authors => work.authors.join("\n"),
             fields.narrators => work.narrators.join("\n"),
             fields.series => work.series.join("\n"),
+            fields.publishers => work.publishers.join("\n"),
+            fields.genres => work.genres.join("\n"),
+            fields.subjects => work.subjects.join("\n"),
+            fields.languages => work.languages.iter().map(|name| {
+                bookclerk_language::normalize_language(name).unwrap_or_else(|| name.clone())
+            }).collect::<Vec<_>>().join("\n"),
+            fields.media => work.media.join("\n"),
+            fields.positions => work.positions.join("\n"),
         );
         let mut folder = Folder::new();
         for id in &work.identifiers {
@@ -433,7 +459,13 @@ impl WorkSearchIndex {
             .chain(&work.other_titles)
             .chain(&work.authors)
             .chain(&work.narrators)
-            .chain(&work.series);
+            .chain(&work.series)
+            .chain(&work.publishers)
+            .chain(&work.genres)
+            .chain(&work.subjects)
+            .chain(&work.languages)
+            .chain(&work.media)
+            .chain(&work.positions);
         for text in names.chain(&work.description) {
             document.add_text(fields.text, text);
         }
@@ -945,6 +977,72 @@ mod tests {
             authors: vec![author.into()],
             description: Some(description.into()),
             ..WorkSearchDoc::default()
+        }
+    }
+
+    #[test]
+    fn an_identifier_leads_even_when_a_title_is_the_same_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        let mut dune = described("Dune", "Frank Herbert", "");
+        dune.identifiers.push("9780441172719".into());
+        index
+            .replace_with(&[described("9780441172719", "Ann", ""), dune])
+            .unwrap();
+        assert_eq!(
+            index.search("978-0-441-17271-9", 10).unwrap()[0].title,
+            "Dune"
+        );
+    }
+
+    #[test]
+    fn library_and_catalog_find_the_same_works_by_name_and_public_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        let mut dune = described("Dune", "Frank Herbert", "a desert planet");
+        dune.identifiers.push("9780441172719".into());
+        dune.subjects.push("Ecology".into());
+        dune.genres.push("Science fiction".into());
+        dune.languages.push("eng".into());
+        let mut eye = described("The Eye of the World", "Robert Jordan", "");
+        eye.narrators.push("Michael Kramer".into());
+        eye.series.push("The Wheel of Time".into());
+        eye.positions.push("1".into());
+        eye.publishers.push("Orbit".into());
+        eye.media.push("audio".into());
+        let mut hobbit = described("The Hobbit", "J.R.R. Tolkien", "");
+        hobbit.genres.push("Fantasy".into());
+        index
+            .replace_with(&[
+                dune,
+                eye,
+                hobbit,
+                described("Small Gods", "Terry Pratchett", ""),
+                described("Small Town Gods", "Ann", ""),
+                described("Fantasy Abridged", "Ann", ""),
+                described("Foundation", "Isaac Asimov", ""),
+                described("Dragons", "Ann", ""),
+                described("Les Misérables", "Victor Hugo", ""),
+                described("東京旅行", "Ann", ""),
+                described("旅程の終わり", "Ann", ""),
+                described("Spider-Man", "Ann", ""),
+                described("L'Étranger", "Camus", ""),
+            ])
+            .unwrap();
+        for line in include_str!("../../../tools/catalog/corpus/book_query/shared.tsv").lines() {
+            let (query, expected) = line.split_once('\t').unwrap();
+            let mut titles: Vec<_> = index
+                .search(query, 10)
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.title)
+                .collect();
+            titles.sort();
+            assert_eq!(
+                titles.join("|"),
+                if expected == "-" { "" } else { expected },
+                "{query}"
+            );
         }
     }
 
