@@ -393,6 +393,8 @@ PUT /api/users/{id}/scope Public -
 GET /api/wishlist OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 POST /api/wishlist OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 DELETE /api/wishlist/{uuid} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+DELETE /api/wishlist/{uuid}/target-price OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PUT /api/wishlist/{uuid}/target-price OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/works/{work_id}/card OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/works/{work_id}/entities OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/works/{work_id}/reviews OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth

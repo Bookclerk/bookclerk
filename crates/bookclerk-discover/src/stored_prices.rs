@@ -199,6 +199,11 @@ fn hint_of_listing(
 pub(crate) struct StoredCard {
     /// The card's own store products, in its marketplace.
     pub products: Vec<ListedProduct>,
+    /// Products a store named for it. They say which recordings it is, and
+    /// nothing about which listing of those counts.
+    pub found: Vec<ListedProduct>,
+    /// Recordings (expression ids) it is known to be, whatever its products.
+    pub recordings: BTreeSet<String>,
     /// The marketplace it is priced in.
     pub marketplace: String,
 }
@@ -233,23 +238,31 @@ impl StoredPrices {
     ) -> Result<Self> {
         let products: Vec<ListedProduct> = cards
             .iter()
-            .flat_map(|(_, card)| card.products.iter().cloned())
+            .flat_map(|(_, card)| card.products.iter().chain(&card.found).cloned())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        if products.is_empty() {
+        let known: BTreeSet<&String> = cards.iter().flat_map(|(_, c)| &c.recordings).collect();
+        if products.is_empty() && known.is_empty() {
             return Ok(Self::default());
         }
         let expressions = library.listing_expressions(&products).await?;
-        let wanted: Vec<String> = expressions.values().flatten().cloned().collect();
+        let wanted: Vec<String> = expressions
+            .values()
+            .flatten()
+            .chain(known)
+            .cloned()
+            .collect();
         let listings = library.priced_listings_of_expressions(&wanted).await?;
         let mut out = Self::default();
         for (index, card) in cards {
             let recordings: BTreeSet<&String> = card
                 .products
                 .iter()
+                .chain(&card.found)
                 .filter_map(|product| expressions.get(product))
                 .flatten()
+                .chain(&card.recordings)
                 .collect();
             let rows: Vec<PricedListingRow> = recordings
                 .into_iter()
@@ -264,6 +277,11 @@ impl StoredPrices {
             }
         }
         Ok(out)
+    }
+
+    /// Every listing of the recordings of card `index`, at any store.
+    pub(crate) fn listings_of(&self, index: usize) -> &[PricedListingRow] {
+        self.listings.get(&index).map_or(&[], Vec::as_slice)
     }
 
     /// The listings that count for card `index` at the store with PluginKey

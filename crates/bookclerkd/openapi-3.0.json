@@ -24613,7 +24613,7 @@
         "tags": [
           "Notifications"
         ],
-        "summary": "Reads the caller's notification settings: the types they can receive\nbeyond the inbox, what they chose, and their destinations.",
+        "summary": "Reads the caller's notification settings: the types they can receive\nbeyond the inbox or ask for, what they chose, and their destinations.\nPrice notifications are left out for a caller who may not see prices.",
         "description": "Access: any signed-in library user, for their own settings, or an\noperator session acting as a library user; a plain operator session or\nthe operator token has none.",
         "operationId": "get_my_settings",
         "responses": {
@@ -41490,6 +41490,416 @@
           },
           "500": {
             "description": "The request could not be read or written.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/wishlist/{uuid}/target-price": {
+      "put": {
+        "tags": [
+          "Wishlist"
+        ],
+        "summary": "Sets the price an open wish waits for: the caller is told once a store\nasks no more than it, sale or not.",
+        "description": "Access: the wish's owner, when they may see prices. The operator has no\ninbox to be told in, so their own wishes wait for no price.",
+        "operationId": "put_target_price",
+        "parameters": [
+          {
+            "name": "uuid",
+            "in": "path",
+            "description": "Request UUID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TargetPrice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The price is saved."
+          },
+          "400": {
+            "description": "The wish is no longer open, or the body is not one object with a price that is not negative and a currency of three capital letters. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "examples": {
+                  "extractor": {
+                    "summary": "The JSON extractor's refusal",
+                    "value": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": "a price is not negative"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No signed-in caller.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The wish belongs to someone else, or the caller may not see prices. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "not your wishlist item"
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such wish.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "wishlist item not found: 0b7e4c1d-2a3f-4e5d-9c8b-7a6f5e4d3c2b"
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `price_cents` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The wish could not be read or written.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      },
+      "delete": {
+        "tags": [
+          "Wishlist"
+        ],
+        "summary": "Drops the price a wish waits for.",
+        "description": "Access: the wish's owner, when they may see prices.",
+        "operationId": "delete_target_price",
+        "parameters": [
+          {
+            "name": "uuid",
+            "in": "path",
+            "description": "Request UUID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The wish waits for no price."
+          },
+          "400": {
+            "description": "The wish is no longer open.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "only an open wish can wait for a price"
+              }
+            }
+          },
+          "401": {
+            "description": "No signed-in caller.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The wish belongs to someone else, or the caller may not see prices. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "not your wishlist item"
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such wish.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "wishlist item not found: 0b7e4c1d-2a3f-4e5d-9c8b-7a6f5e4d3c2b"
+              }
+            }
+          },
+          "500": {
+            "description": "The wish could not be read or written.",
             "content": {
               "text/plain": {
                 "schema": {
@@ -81109,7 +81519,7 @@
         "properties": {
           "enabled": {
             "type": "boolean",
-            "description": "`false` keeps the type in the inbox only.",
+            "description": "`false` keeps the type in the inbox only; one raised on request\n(`on_request`) is then not raised at all.",
             "example": true
           },
           "destination_ids": {
@@ -81117,7 +81527,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The caller's own destinations it goes to; at most 32. Left out or\nempty, the type goes to no destination outside the inbox, even\nwith `enabled: true`; delete the choice to return to the defaults.",
+            "description": "The caller's own destinations it goes to; at most 32. Left out or\nempty, the type goes to no destination outside the inbox, even\nwith `enabled: true`, which still asks for a type raised on request;\ndelete the choice to return to the defaults.",
             "example": [
               "8a7b6c5d-4e3f-4a2b-9c1d-0e9f8a7b6c5d"
             ],
@@ -88171,6 +88581,7 @@
           "passage_lookup",
           "person_lookup",
           "personal_sync",
+          "price_watch",
           "edition_match",
           "invalid"
         ]
@@ -96116,7 +96527,7 @@
             "items": {
               "$ref": "#/components/schemas/PatronTypeJson"
             },
-            "description": "Patron types administrators offer a notifier for."
+            "description": "Patron types administrators offer a notifier for, and those a patron\nasks for."
           },
           "destinations": {
             "type": "array",
@@ -96269,6 +96680,7 @@
           "id",
           "title",
           "offers",
+          "on_request",
           "chosen",
           "enabled",
           "destination_ids"
@@ -96290,6 +96702,11 @@
               "$ref": "#/components/schemas/PatronOfferJson"
             },
             "description": "Notifiers offered for it."
+          },
+          "on_request": {
+            "type": "boolean",
+            "description": "Whether it is raised only for a patron who asked for it: until then\nit is not in the inbox either. Such a type is listed also when no\nnotifier is offered for it, and `enabled` says whether the patron\nasked.",
+            "example": false
           },
           "chosen": {
             "type": "boolean",
@@ -108838,6 +109255,29 @@
         },
         "additionalProperties": false
       },
+      "TargetPrice": {
+        "type": "object",
+        "description": "The price a patron waits for before buying a wished book.",
+        "required": [
+          "price_cents",
+          "currency"
+        ],
+        "properties": {
+          "price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Price in minor units of the currency.",
+            "example": 500,
+            "minimum": 0
+          },
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 currency code, in upper case. Only prices in it count.",
+            "example": "USD"
+          }
+        },
+        "additionalProperties": false
+      },
       "TasteChart": {
         "type": "string",
         "description": "The chart a patron's My Taste page draws their taste as: each draws\nthe broad groups and the fine interests inside them, sized by how much\neach weighs.",
@@ -110107,6 +110547,30 @@
               "$ref": "#/components/schemas/WishlistPurchaseHint"
             },
             "description": "Purchase URLs and prices observed per storefront."
+          },
+          "target_price": {
+            "description": "The price the wisher asked to be told of, when they set one.",
+            "type": "object",
+            "required": [
+              "price_cents",
+              "currency"
+            ],
+            "properties": {
+              "price_cents": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Price in minor units of the currency.",
+                "example": 500,
+                "minimum": 0
+              },
+              "currency": {
+                "type": "string",
+                "description": "ISO 4217 currency code, in upper case. Only prices in it count.",
+                "example": "USD"
+              }
+            },
+            "additionalProperties": false,
+            "nullable": true
           },
           "created_at": {
             "type": "string",
@@ -112394,11 +112858,114 @@
                   }
                 },
                 "nullable": true
+              },
+              "sale": {
+                "description": "The book's lower price, while a store asks less than it usually does\nor no more than the wish waits for. Absent otherwise, once the book\nhas arrived, and for a caller who may not see prices.",
+                "type": "object",
+                "required": [
+                  "source",
+                  "store",
+                  "price_cents",
+                  "currency",
+                  "price_label"
+                ],
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "description": "The store, by id.",
+                    "example": "libro"
+                  },
+                  "store": {
+                    "type": "string",
+                    "description": "The store, by name.",
+                    "example": "Libro.fm"
+                  },
+                  "price_cents": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "What it asks, in minor units of `currency`.",
+                    "example": 499
+                  },
+                  "currency": {
+                    "type": "string",
+                    "description": "ISO 4217 currency code.",
+                    "example": "USD"
+                  },
+                  "price_label": {
+                    "type": "string",
+                    "description": "The price as text.",
+                    "example": "$4.99"
+                  },
+                  "usual_label": {
+                    "type": "string",
+                    "description": "What the store usually asks, as text; absent when that is not known,\nor not more.",
+                    "example": "$14.99",
+                    "nullable": true
+                  },
+                  "ends_at": {
+                    "type": "string",
+                    "description": "When the sale ends (RFC 3339); absent when the store did not say.",
+                    "example": "2026-12-31T07:59:00Z",
+                    "nullable": true
+                  }
+                },
+                "nullable": true
               }
             }
           }
         ],
         "description": "One of the caller's open wishes."
+      },
+      "WishSaleJson": {
+        "type": "object",
+        "description": "A lower price of a wished book, for the Wishlist.",
+        "required": [
+          "source",
+          "store",
+          "price_cents",
+          "currency",
+          "price_label"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "The store, by id.",
+            "example": "libro"
+          },
+          "store": {
+            "type": "string",
+            "description": "The store, by name.",
+            "example": "Libro.fm"
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What it asks, in minor units of `currency`.",
+            "example": 499
+          },
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 currency code.",
+            "example": "USD"
+          },
+          "price_label": {
+            "type": "string",
+            "description": "The price as text.",
+            "example": "$4.99"
+          },
+          "usual_label": {
+            "type": "string",
+            "description": "What the store usually asks, as text; absent when that is not known,\nor not more.",
+            "example": "$14.99",
+            "nullable": true
+          },
+          "ends_at": {
+            "type": "string",
+            "description": "When the sale ends (RFC 3339); absent when the store did not say.",
+            "example": "2026-12-31T07:59:00Z",
+            "nullable": true
+          }
+        }
       },
       "WishlistPurchaseHint": {
         "type": "object",

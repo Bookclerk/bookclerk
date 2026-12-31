@@ -207,6 +207,19 @@ async fn seed(db: &impl ConnectionTrait) {
                 at(-729),
                 at(-729)
             ),
+            // What a patron was told goes a year after the sale ended. One
+            // that may still run stays while its product has a history.
+            format!(
+                "INSERT INTO price_alerts (user_id, plugin_key, marketplace, product_id, \
+                 currency, price_cents, alerted_at, ended_at) VALUES \
+                 (1, 'libro', 'us', '1', 'USD', 499, '{old}', NULL), \
+                 (1, 'libro', 'uk', '1', 'USD', 499, '{old}', NULL), \
+                 (1, 'libro', 'us', 'ended', 'USD', 499, '{old}', '{old}'), \
+                 (1, 'libro', 'us', 'just-ended', 'USD', 499, '{old}', '{recent}'), \
+                 (1, 'libro', 'us', 'told', 'USD', 499, '{recent}', NULL)",
+                old = at(-365),
+                recent = at(-364)
+            ),
             // A quiet sign-in count goes, unless its lockout still runs.
             format!(
                 "INSERT INTO sign_in_counts (account, step, client, run, revision, failures, lockouts, \
@@ -245,7 +258,7 @@ async fn each_step_deletes_only_rows_past_its_window_under_every_profile() {
         }
         assert_eq!(
             removed,
-            [1, 2, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+            [1, 2, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 0, 2, 1, 1],
             "{name}"
         );
         let grants: Vec<String> = crate::test_support::uncapped(
@@ -257,6 +270,16 @@ async fn each_step_deletes_only_rows_past_its_window_under_every_profile() {
         .map(|row| row.copy_id)
         .collect();
         assert_eq!(grants, ["g-live"], "{name}");
+        let mut alerts: Vec<String> = crate::test_support::uncapped(
+            crate::entities::price_alerts::Entity::find().all(kit.connection()),
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| format!("{}/{}", row.marketplace, row.product_id))
+        .collect();
+        alerts.sort();
+        assert_eq!(alerts, ["us/1", "us/just-ended", "us/told"], "{name}");
         assert_eq!(kit.refused_begins(), 0, "{name}");
 
         let db = kit.connection();

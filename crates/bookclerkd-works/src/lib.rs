@@ -42,6 +42,7 @@ pub mod my_taste;
 pub mod new_books;
 pub mod passage_lookup;
 pub mod person_lookup;
+pub mod price_watch;
 pub mod routes;
 pub mod search_index;
 pub mod search_rerank;

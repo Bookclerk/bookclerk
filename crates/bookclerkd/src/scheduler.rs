@@ -29,6 +29,7 @@ pub fn spawn_scheduler(state: Arc<AppState>) {
     spawn_edition_lookup_sweep_loop(state.clone());
     spawn_passage_lookup_sweep_loop(state.clone());
     spawn_person_lookup_sweep_loop(state.clone());
+    spawn_price_watch_sweep_loop(state.clone());
     spawn_edition_match_sweep_loop(state.clone());
     crate::catalog_fill::spawn_fill_loop(state.clone());
     spawn_discover_refresh_loop(state);
@@ -113,6 +114,28 @@ fn spawn_passage_lookup_sweep_loop(state: Arc<AppState>) {
                 }
             }
             .instrument(pass_span("scheduler.passage_lookup_sweep"))
+            .await;
+        }
+    });
+}
+
+/// Every few hours, admits a price watch on this node when a store deployed
+/// here is due to be asked about a wished or recommended book.
+fn spawn_price_watch_sweep_loop(state: Arc<AppState>) {
+    bookclerk_config::task::spawn_service("scheduler.price_watch_sweep", async move {
+        loop {
+            tokio::time::sleep(jittered_delay(crate::price_watch::PRICE_SWEEP)).await;
+            async {
+                match crate::price_watch::sweep_price_watch(&state).await {
+                    Ok(false) => {}
+                    Ok(true) => info!("price watch enqueued by the sweep"),
+                    Err(err) => {
+                        fail_pass();
+                        warn!(error = %err, "price watch sweep failed");
+                    }
+                }
+            }
+            .instrument(pass_span("scheduler.price_watch_sweep"))
             .await;
         }
     });

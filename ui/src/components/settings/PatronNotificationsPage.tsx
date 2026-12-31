@@ -211,10 +211,18 @@ function KindRow({
   const usable = addressesFor(kind, destinations);
   const stored = addressesInUse(kind, destinations);
   const [draft, setDraft] = useState(stored);
-  if (useKeyChanged(stored.join(" "))) setDraft(stored);
+  // Going back to the library's choice drops the edits too, also when it
+  // comes to the same.
+  const isChosen = String(kind.chosen);
+  if (useKeyChanged(`${isChosen} ${stored.join(" ")}`)) setDraft(stored);
   const picked = usable.filter((d) => draft.includes(d.id));
   const names = usable.filter((d) => stored.includes(d.id)).map((d) => d.label);
-  const changed = picked.map((d) => d.id).join(" ") !== stored.join(" ");
+  // A kind raised on request is off, in the bell too, until it is asked for.
+  const [asked, setAsked] = useState(kind.enabled);
+  if (useKeyChanged(`${isChosen} ${String(kind.enabled)}`)) setAsked(kind.enabled);
+  const changed =
+    picked.map((d) => d.id).join(" ") !== stored.join(" ") ||
+    (kind.on_request && asked !== kind.enabled);
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -223,6 +231,7 @@ function KindRow({
         saveChoice(
           kind.id,
           picked.map((d) => d.id),
+          kind.on_request ? asked : undefined,
         ),
       "Saved.",
       "Could not save your choice",
@@ -230,8 +239,17 @@ function KindRow({
   }
 
   return (
-    <Row label={kind.title} value={namesInShort(names, "Not sent")}>
-      {usable.length === 0 ? (
+    <Row
+      label={kind.title}
+      value={
+        kind.on_request
+          ? kind.enabled
+            ? namesInShort(["The bell", ...names], "")
+            : "Off"
+          : namesInShort(names, "Not sent")
+      }
+    >
+      {usable.length === 0 && !kind.on_request ? (
         <p className="text-ink/70">
           Add a place through{" "}
           {namesInShort(
@@ -247,12 +265,18 @@ function KindRow({
           onSubmit={(e) => void onSubmit(e)}
         >
           <fieldset disabled={page.busy} className="flex flex-col gap-3">
-            <legend className="mb-2 text-ink/70">Send it to</legend>
+            <legend className="mb-2 text-ink/70">
+              {kind.on_request ? "Tell me" : "Send it to"}
+            </legend>
+            {kind.on_request ? (
+              <Tick label="In the bell, once a day at most" checked={asked} onChange={setAsked} />
+            ) : null}
             {usable.map((d) => (
               <Tick
                 key={d.id}
                 label={d.label}
                 sub={d.paused_at !== null ? "Paused" : undefined}
+                disabled={kind.on_request && !asked}
                 checked={draft.includes(d.id)}
                 onChange={(on) =>
                   setDraft((current) =>
@@ -266,7 +290,7 @@ function KindRow({
             <Button type="submit" variant="secondary" disabled={page.busy || !changed}>
               Save
             </Button>
-            {kind.chosen ? (
+            {kind.chosen && kind.offers.length > 0 ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -292,7 +316,8 @@ function KindRow({
 /**
  * Settings, Your notifications: the patron's own addresses outside the app,
  * such as a Discord webhook, and which kinds of notification each gets.
- * Only what administrators offer to the patron's role is here.
+ * Only what administrators offer to the patron's role is here, and the kinds
+ * a patron asks for, which need no address.
  */
 export function PatronNotificationsPage() {
   const [settings, setSettings] = useState<PatronNotifications | null>(null);
@@ -328,33 +353,26 @@ export function PatronNotificationsPage() {
         </Note>
       ) : null}
       {settings !== null && !nothing ? (
-        <>
-          <Group title="Where to send them">
-            {settings.destinations.map((destination) => (
-              <AddressRow
-                key={destination.id}
-                destination={destination}
-                notifier={settings.notifiers.find(
-                  (n) => n.plugin_instance_id === destination.plugin_instance_id,
-                )}
-                page={page}
-              />
-            ))}
-            <AddAddressRow notifiers={settings.notifiers} page={page} />
-          </Group>
-          {settings.types.length > 0 ? (
-            <Group title="What is sent">
-              {settings.types.map((kind) => (
-                <KindRow
-                  key={kind.id}
-                  kind={kind}
-                  destinations={settings.destinations}
-                  page={page}
-                />
-              ))}
-            </Group>
-          ) : null}
-        </>
+        <Group title="Where to send them">
+          {settings.destinations.map((destination) => (
+            <AddressRow
+              key={destination.id}
+              destination={destination}
+              notifier={settings.notifiers.find(
+                (n) => n.plugin_instance_id === destination.plugin_instance_id,
+              )}
+              page={page}
+            />
+          ))}
+          <AddAddressRow notifiers={settings.notifiers} page={page} />
+        </Group>
+      ) : null}
+      {settings !== null && settings.types.length > 0 ? (
+        <Group title={nothing ? "What the bell shows" : "What is sent"}>
+          {settings.types.map((kind) => (
+            <KindRow key={kind.id} kind={kind} destinations={settings.destinations} page={page} />
+          ))}
+        </Group>
       ) : null}
     </>
   );

@@ -594,6 +594,43 @@ from the day's cache, so a refresh is cheap, and a fetch already waiting
 absorbs the request. When the job queue is full the route answers `429`
 and queues nothing, and the page shows the error.
 
+### Watched prices
+
+Every 3 hours each daemon looks for a watched book that a store deployed on
+it is due to be asked about, and admits one `price_watch` job if there is one.
+The job:
+
+1. gathers the open wishes whose book the library lacks, and up to 60
+   recommendations of each patron who asked to be told of their sales, all
+   within each patron's scope and only for patrons who may see prices;
+2. asks each store about the books that are due, 24 at a time and at most
+   200 a day: a wished book after 20 hours, a recommended one after 68, and
+   a book the store does not sell after 164. A stored price younger than 20
+   hours counts as asked, and so does a question the store did not answer.
+   When more books are due, wishes go first, the ones asked about longest ago
+   before the others. The `price_watch.<PluginKey>` [lease](jobs.md) lets one
+   node ask a store at a time; another node leaves that store to it;
+3. compares the stored prices of every store with what each usually asks,
+   and raises a [sale notice](../server/notifications.md#sales) for each
+   patron with news, at most 30 books in one. A notice is stored only if the
+   patron was told of no price since the job read what they know; else the job
+   works out again what is still news.
+
+`price_watches` holds when a store was last asked about a book, whether it
+sells it and the product it named, for 30 days. That product says which
+recording a wish without a product at the store is for, so one made before any
+store sold the book is told of too. A wish that names only a title is for any
+recording of its work: the listings of all of them count, and a store's search
+results are compared with the work. Another wish's are compared with its
+edition. `price_alerts` holds the last price each patron was told of per
+store product and currency, for a year, with the price the patron waited for
+and whether the store's sale is over.
+
+`GET /api/wishlist` reads the same comparison for the caller's wishes and
+answers `sale` on each wish whose book is on sale. It asks no store.
+`PUT /api/wishlist/{uuid}/target-price` sets the price a wish waits for, and
+`DELETE` clears it.
+
 ### Taste events
 
 Shelves also refresh when someone's taste changes, without waiting for a

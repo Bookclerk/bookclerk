@@ -263,6 +263,16 @@ const PAGES: AppPage[] = [
     },
   },
   { name: "wishlist", viewer: "owner", path: "/wishlist" },
+  {
+    name: "wishlist-target-price",
+    viewer: "owner",
+    path: "/wishlist",
+    prepare: async (page) => {
+      const waiting = page.getByRole("listitem").filter({ hasText: "Waiting for $5.00" });
+      await waiting.getByRole("button", { name: /^Tell me at a price/ }).click();
+      await expect(page.getByRole("dialog", { name: "Tell me at a price" })).toBeVisible();
+    },
+  },
   { name: "my-taste", viewer: "owner", path: "/taste" },
   {
     name: "my-taste-stores",
@@ -3586,6 +3596,53 @@ test("a removed outside account leaves the list", async ({ page }) => {
     plugin_key: "platform:bookclerk/discord-bot",
     external_id: "80351110224678912",
   });
+});
+
+test("a patron asks to be told of sales of books recommended to them", async ({ page }) => {
+  await serveSamples(page, "owner", "notifications-none");
+  const sent: unknown[] = [];
+  await page.route("**/api/me/notifications/choices/*", (route) => {
+    sent.push([route.request().url().split("/").at(-1), route.request().postDataJSON()]);
+    return route.fulfill({ status: 204, body: "" });
+  });
+  await page.goto(APP_ORIGIN + "/settings/notifications");
+  await settingsRow("Books recommended to you are on sale")(page);
+  const form = page.getByRole("form", { name: "Books recommended to you are on sale" });
+  await expect(form.getByRole("button", { name: "Save" })).toBeDisabled();
+  await form.getByLabel("In the bell, once a day at most").check();
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+  expect(sent).toEqual([["recommended_price_drop", { enabled: true, destination_ids: [] }]]);
+});
+
+test("a patron sets the price a wish waits for", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const sent: unknown[] = [];
+  await page.route("**/api/wishlist/*/target-price", (route) => {
+    sent.push([route.request().method(), route.request().postDataJSON()]);
+    return route.fulfill({ status: 204, body: "" });
+  });
+  await page.goto(APP_ORIGIN + "/wishlist");
+  const dialog = page.getByRole("dialog", { name: "Tell me at a price" });
+  // The first tile is the one on sale.
+  const ask = page.getByRole("button", { name: /^Tell me at a price/ });
+  await expect(page.getByText("$4.99 at Echo, usually $12.99")).toBeVisible();
+  await ask.first().click();
+  await dialog.getByLabel("Price in USD").fill("cheap");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Enter a price, such as 5 or 4.99.");
+  await dialog.getByLabel("Price in USD").fill("3.50");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Waiting for $5.00")).toBeVisible();
+  const waiting = page.getByRole("listitem").filter({ hasText: "Waiting for $5.00" });
+  await waiting.getByRole("button", { name: /^Tell me at a price/ }).click();
+  await dialog.getByRole("button", { name: "Forget $5.00" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(sent).toEqual([
+    ["PUT", { price_cents: 350, currency: "USD" }],
+    ["DELETE", null],
+  ]);
 });
 
 test("a patron adds a webhook and picks what it gets", async ({ page }) => {

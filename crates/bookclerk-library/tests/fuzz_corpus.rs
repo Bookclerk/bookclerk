@@ -798,6 +798,29 @@ fn fuzz_corpus_queue_entry_request_replays() {
     assert!(refused > 0, "every queue_entry_request seed was accepted");
 }
 
+/// The `target_price_request` oracle, shared with the fuzz target: the
+/// price a wish waits for is accepted exactly when it is a whole number that
+/// is not negative, in a currency of three capital letters.
+#[path = "../../../fuzz/oracles/target_price_request.rs"]
+mod target_price_request_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_target_price_request_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("target_price_request") {
+        if target_price_request_oracle::check(&std::fs::read(&path).expect("read")) {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(accepted > 0, "no target_price_request seed was accepted");
+    assert!(refused > 0, "every target_price_request seed was accepted");
+}
+
 /// The `pace_request` oracle, shared with the fuzz target: a store
 /// account's pace change body is accepted exactly when it has the
 /// documented shape, and only a custom pace carries numbers.

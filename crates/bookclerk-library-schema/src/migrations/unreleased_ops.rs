@@ -564,6 +564,35 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_listing_price_history_seen ON listing_price_history(last_seen_at)",
     ),
+    // When a store was last asked what a watched book costs, whether it
+    // sells the book and as which product (docs/adr/store-prices.md).
+    // `card_key` names the wished or recommended recording.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS price_watches (
+        plugin_key TEXT NOT NULL,
+        card_key TEXT NOT NULL,
+        asked_at TEXT NOT NULL,
+        sold INTEGER NOT NULL CHECK (sold IN (0, 1)),
+        product_id TEXT,
+        PRIMARY KEY (plugin_key, card_key)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_price_watches_asked ON price_watches(asked_at)",
+    ),
+    // How many watched books a store was asked about at a time, for its
+    // daily budget: `price_watches` forgets all but the last time.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS price_watch_asks (
+        id TEXT NOT NULL PRIMARY KEY,
+        plugin_key TEXT NOT NULL,
+        asked_at TEXT NOT NULL,
+        books INTEGER NOT NULL
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_price_watch_asks_store ON price_watch_asks(plugin_key, asked_at)",
+    ),
     // An Administrator's decision the resolver obeys: pin a listing to an
     // edition, or keep the work matcher away from a work it split.
     // `revision` is new with every write of the row, so the events a pin
@@ -827,6 +856,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         resolved_edition_id TEXT,
         cover_url TEXT,
         named_as TEXT,
+        target_price_cents INTEGER CHECK (target_price_cents >= 0),
+        target_price_currency TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY(identity_id) REFERENCES portal_identities(id) ON DELETE SET NULL
@@ -3291,6 +3322,29 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         created_at TEXT NOT NULL,
         PRIMARY KEY (notification_type, plugin_instance_id)
     )",
+    ),
+    // The last lower price a patron was told of, per store product and
+    // currency (docs/adr/store-prices.md), so a sale is told once. The
+    // product is named as `store_listings` does, without a reference: a
+    // listing the pool dropped and found again has the same sale.
+    // `target_cents` is the price the patron waited for when that was why,
+    // and `ended_at` when the store was next seen to ask its usual price.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS price_alerts (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        plugin_key TEXT NOT NULL,
+        marketplace TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        currency TEXT NOT NULL,
+        price_cents INTEGER NOT NULL,
+        target_cents INTEGER,
+        alerted_at TEXT NOT NULL,
+        ended_at TEXT,
+        PRIMARY KEY (user_id, plugin_key, marketplace, product_id, currency)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_price_alerts_alerted ON price_alerts(alerted_at)",
     ),
     // One patron's choice for one patron type: on or off, and (in
     // `notify_patron_targets`) the personal destinations it goes to. With

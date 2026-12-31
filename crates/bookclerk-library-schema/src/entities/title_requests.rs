@@ -32,6 +32,11 @@ pub struct Model {
     /// The names plugins wished for the book by, a JSON array of
     /// [`crate::models::WishName`]; `None` when no plugin did.
     pub named_as: Option<String>,
+    /// The price the wisher waits for, in minor units of
+    /// [`Self::target_price_currency`].
+    pub target_price_cents: Option<i64>,
+    /// ISO 4217 code of [`Self::target_price_cents`]; set with it.
+    pub target_price_currency: Option<String>,
     /// RFC 3339 timestamp when the row was inserted.
     pub created_at: String,
     /// RFC 3339 timestamp when the row was last modified.

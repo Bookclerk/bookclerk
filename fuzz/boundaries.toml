@@ -1149,6 +1149,13 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.target_price_request]
+crate = "bookclerk-library"
+boundary = "The price a wish waits for, from PUT /api/wishlist/{uuid}/target-price"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.pace_request]
 crate = "bookclerk-library"
 boundary = "A person's pace for one of their store accounts, from POST /api/portal/sources/{source}/connections/{account_id}/pace"

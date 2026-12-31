@@ -2,11 +2,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PurchaseHint, Wish, WishArrival } from "@/lib/api";
 import type { CatalogTitle } from "@/lib/catalogTitle";
 import {
+  amountText,
   followPrices,
   isReadyToPlay,
+  onSaleFirst,
   priceLine,
   priceLines,
+  readAmount,
+  saleLine,
   wishArrival,
+  wishCurrency,
   wishRowKey,
 } from "@/lib/wishlist";
 import { PRICE_RETRY_DELAYS_MS } from "@/lib/priceRetries";
@@ -106,5 +111,61 @@ describe("the key of a row", () => {
     expect(wishRowKey(mine)).toBe("w1");
     expect(wishRowKey(queued)).toBe("work|narration");
     expect(wishRowKey({})).toBeNull();
+  });
+});
+
+describe("a wished book on sale", () => {
+  const sale = {
+    source: "libro",
+    store: "Libro.fm",
+    price_cents: 499,
+    currency: "USD",
+    price_label: "$4.99",
+    usual_label: "$14.99",
+  };
+
+  it("says what it costs, and usually costs", () => {
+    expect(saleLine(null)).toBeNull();
+    expect(saleLine(sale)).toBe("$4.99 at Libro.fm, usually $14.99");
+    expect(saleLine({ ...sale, usual_label: null })).toBe("$4.99 at Libro.fm");
+    expect(saleLine({ ...sale, price_cents: 0, price_label: "$0.00" })).toBe(
+      "Free at Libro.fm, usually $14.99",
+    );
+  });
+
+  it("comes before the others, which keep their order", () => {
+    const rows = [
+      { id: 1, wish: {} },
+      { id: 2 },
+      { id: 3, wish: { sale } },
+      { id: 4, wish: { sale } },
+    ];
+    expect(onSaleFirst(rows).map((row) => row.id)).toEqual([3, 4, 1, 2]);
+  });
+});
+
+describe("the price a wish waits for", () => {
+  it("is asked for in the currency its stores use", () => {
+    expect(wishCurrency({})).toBe("USD");
+    expect(wishCurrency({ purchase_hints: [{ currency: "GBP" } as PurchaseHint] })).toBe("GBP");
+    expect(wishCurrency({ target_price: { price_cents: 5, currency: "EUR" } })).toBe("EUR");
+  });
+
+  it("reads what is typed in the currency's own units", () => {
+    expect(readAmount(" 5 ", "USD")).toBe(500);
+    expect(readAmount("4.99", "USD")).toBe(499);
+    expect(readAmount("4,9", "EUR")).toBe(490);
+    expect(readAmount("300", "JPY")).toBe(300);
+    for (const wrong of ["", "five", "-1", "4.999", "1e3", "1234567"]) {
+      expect(readAmount(wrong, "USD")).toBeNull();
+    }
+    expect(readAmount("3.5", "JPY")).toBeNull();
+    expect(amountText(499, "USD")).toBe("4.99");
+    expect(amountText(300, "JPY")).toBe("300");
+    // As the server counts them, not as a browser usually shows them.
+    expect(readAmount("5", "IDR")).toBe(500);
+    expect(amountText(500, "IDR")).toBe("5.00");
+    expect(readAmount("5.25", "IQD")).toBe(5250);
+    expect(amountText(499, "not a code")).toBe("4.99");
   });
 });

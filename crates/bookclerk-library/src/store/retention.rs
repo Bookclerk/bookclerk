@@ -15,6 +15,7 @@
 //! after the seconds field, which no day-sized window can notice.
 
 use chrono::{DateTime, Duration, Utc};
+use sea_orm::sea_query::{Expr, ExprTrait, Query, SelectStatement};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter};
 
 use super::sign_in_throttle::{SIGN_IN_CLIENT_TTL, SIGN_IN_QUIET_PERIOD};
@@ -22,8 +23,8 @@ use super::LibraryStore;
 use crate::entities::{
     bookclerk_receipts, claim_tickets, configuration_audit, configuration_changes, copy_grants,
     edition_files, listing_price_history, node_enrollment_links, node_upload_sessions, nodes,
-    oidc_auth_codes, oidc_refresh_tokens, portal_sessions, security_audit_events, sign_in_clients,
-    sign_in_counts, user_invites,
+    oidc_auth_codes, oidc_refresh_tokens, portal_sessions, price_alerts, price_watches,
+    security_audit_events, sign_in_clients, sign_in_counts, store_listings, user_invites,
 };
 use crate::error::{LibraryError, Result};
 
@@ -96,6 +97,16 @@ pub enum RecordPruneStep {
     /// Prices last seen more than [`super::price_history::PRICE_HISTORY_DAYS`]
     /// ago. A listing's history also goes with the listing.
     PriceHistory,
+    /// Stores' last answers about watched books older than
+    /// [`super::price_watch::PRICE_WATCH_DAYS`]: nobody waits for the book
+    /// any more.
+    PriceWatches,
+    /// Lower prices patrons were told of more than
+    /// [`super::price_watch::PRICE_ALERT_DAYS`] ago, once the sale is over
+    /// for as long. One that is not known to be over stays while its
+    /// product has a price history, or a sale that runs on would be told
+    /// again.
+    PriceAlerts,
     /// Sign-in counts without an attempt for [`SIGN_IN_QUIET_PERIOD`],
     /// once their lockout is over.
     SignInCounts,
@@ -105,7 +116,7 @@ pub enum RecordPruneStep {
 
 impl RecordPruneStep {
     /// Every step, in the order a maintenance pass runs them.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::OidcAuthCodes,
         Self::OidcRefreshTokens,
         Self::PortalSessions,
@@ -121,6 +132,8 @@ impl RecordPruneStep {
         Self::Notifications,
         Self::AccountMail,
         Self::PriceHistory,
+        Self::PriceWatches,
+        Self::PriceAlerts,
         Self::SignInCounts,
         Self::SignInClients,
     ];
@@ -129,6 +142,38 @@ impl RecordPruneStep {
 /// RFC 3339 text for `days` before `now`.
 fn days_before(now: DateTime<Utc>, days: i64) -> String {
     (now - Duration::days(days)).to_rfc3339()
+}
+
+/// The price history of the product a `price_alerts` row is of, for a
+/// condition on that row.
+fn alerted_price_history() -> SelectStatement {
+    let same = |listing: store_listings::Column, alert: price_alerts::Column| {
+        Expr::col((store_listings::Entity, listing)).equals((price_alerts::Entity, alert))
+    };
+    Query::select()
+        .expr(Expr::val(1))
+        .from(store_listings::Entity)
+        .inner_join(
+            listing_price_history::Entity,
+            Expr::col((
+                listing_price_history::Entity,
+                listing_price_history::Column::ListingId,
+            ))
+            .equals((store_listings::Entity, store_listings::Column::Id)),
+        )
+        .and_where(same(
+            store_listings::Column::PluginKey,
+            price_alerts::Column::PluginKey,
+        ))
+        .and_where(same(
+            store_listings::Column::Marketplace,
+            price_alerts::Column::Marketplace,
+        ))
+        .and_where(same(
+            store_listings::Column::ProductId,
+            price_alerts::Column::ProductId,
+        ))
+        .to_owned()
 }
 
 impl LibraryStore {
@@ -231,6 +276,30 @@ impl LibraryStore {
                     .filter(
                         listing_price_history::Column::LastSeenAt
                             .lte(days_before(now, super::price_history::PRICE_HISTORY_DAYS)),
+                    )
+                    .exec(&self.db)
+                    .await
+            }
+            RecordPruneStep::PriceWatches => {
+                price_watches::Entity::delete_many()
+                    .filter(
+                        price_watches::Column::AskedAt
+                            .lte(days_before(now, super::price_watch::PRICE_WATCH_DAYS)),
+                    )
+                    .exec(&self.db)
+                    .await
+            }
+            RecordPruneStep::PriceAlerts => {
+                let old = days_before(now, super::price_watch::PRICE_ALERT_DAYS);
+                let forgotten = Condition::all()
+                    .add(price_alerts::Column::EndedAt.is_null())
+                    .add(Expr::exists(alerted_price_history()).not());
+                price_alerts::Entity::delete_many()
+                    .filter(price_alerts::Column::AlertedAt.lte(old.clone()))
+                    .filter(
+                        Condition::any()
+                            .add(price_alerts::Column::EndedAt.lte(old))
+                            .add(forgotten),
                     )
                     .exec(&self.db)
                     .await

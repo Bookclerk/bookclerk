@@ -1751,6 +1751,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::patron_reviews::list_patron_reviews))
         .routes(routes!(list_wishlist, create_wishlist))
         .routes(routes!(delete_wishlist))
+        .routes(routes!(put_target_price, delete_target_price))
         .routes(routes!(list_request_queue))
         .routes(routes!(get_preferences, patch_preferences))
 }
@@ -8489,6 +8490,11 @@ struct WishJson {
     /// the caller's patron scope.
     #[serde(skip_serializing_if = "Option::is_none")]
     arrival: Option<crate::wished_works::WishArrivalJson>,
+    /// The book's lower price, while a store asks less than it usually does
+    /// or no more than the wish waits for. Absent otherwise, once the book
+    /// has arrived, and for a caller who may not see prices.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sale: Option<crate::price_watch::WishSaleJson>,
 }
 
 /// Lists open wishlist rows for the caller (portal identity or operator-owned),
@@ -8536,9 +8542,22 @@ async fn list_wishlist(
         crate::wished_works::wish_arrivals(&state, &library, &headers, &rows, "GET /api/wishlist")
             .await
             .map_err(|(status, Json(body))| (status, body.error))?;
+    let mut sales = std::collections::BTreeMap::new();
+    if sees_prices && !rows.is_empty() {
+        let stores = preferred_sources_for_caller(&state, &headers).await?;
+        match crate::price_watch::wish_sales(&state, &library, &rows, &stores).await {
+            Ok(found) => sales = found,
+            // The wishes are worth showing without it.
+            Err(err) => tracing::warn!(error = %err, "sales of wished books not read"),
+        }
+    }
     Ok(Json(
         rows.into_iter()
             .map(|wish| WishJson {
+                // A book that arrived is no longer one to buy.
+                sale: sales
+                    .remove(&wish.uuid)
+                    .filter(|_| !arrivals.contains_key(&wish.uuid)),
                 arrival: arrivals.remove(&wish.uuid),
                 wish,
             })
@@ -8578,6 +8597,165 @@ async fn create_wishlist(
     Ok((StatusCode::ACCEPTED, Json(row)))
 }
 
+/// Checks that `uuid` is an open wish of the caller's: their own, or an
+/// operator's for the operator.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+/// * `library` - Open library store.
+/// * `headers` - The caller's request.
+/// * `uuid` - The wish.
+/// * `closed` - What to answer for a wish that is no longer open.
+///
+/// # Errors
+///
+/// A 404 for an unknown wish, a 400 for a closed one, a 403 for someone
+/// else's, a 401 when the caller's session ended and a 500 when the library
+/// cannot be read.
+async fn own_open_wish(
+    state: &AppState,
+    library: &LibraryStore,
+    headers: &HeaderMap,
+    uuid: &str,
+    closed: &str,
+) -> Result<(), auth::TextRefusal> {
+    let row = library
+        .get_title_request_by_uuid(uuid)
+        .await
+        .map_err(internal_err)?
+        .ok_or((
+            StatusCode::NOT_FOUND,
+            format!("wishlist item not found: {uuid}"),
+        ))?;
+    if row.status != RequestStatus::Open {
+        return Err((StatusCode::BAD_REQUEST, String::from(closed)).into());
+    }
+    // Resolved before any ownership check: a caller who cannot be
+    // identified is refused, never taken for the operator, who owns only
+    // the wishes without an identity.
+    let caller = auth::caller_portal_identity(state, headers).await?;
+    if row.identity_id != caller.map(|identity| identity.id) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            String::from("not your wishlist item"),
+        )
+            .into());
+    }
+    Ok(())
+}
+
+/// Sets the price an open wish waits for: the caller is told once a store
+/// asks no more than it, sale or not.
+///
+/// Access: the wish's owner, when they may see prices. The operator has no
+/// inbox to be told in, so their own wishes wait for no price.
+#[utoipa::path(
+    put,
+    path = "/api/wishlist/{uuid}/target-price",
+    params(("uuid" = String, Path, description = "Request UUID.")),
+    request_body = bookclerk_library::TargetPrice,
+    responses(
+        (status = 204, description = "The price is saved."),
+        (status = 400, description = "The wish is no longer open, or the body is not one object with a price that is not negative and a currency of three capital letters.", body = String, content_type = "text/plain", example = json!("a price is not negative")),
+        (status = 401, description = "No signed-in caller."),
+        (status = 403, description = "The wish belongs to someone else, or the caller may not see prices.", body = String, content_type = "text/plain", example = json!("not your wishlist item")),
+        (status = 404, description = "No such wish.", body = String, content_type = "text/plain", example = json!("wishlist item not found: 0b7e4c1d-2a3f-4e5d-9c8b-7a6f5e4d3c2b")),
+        (status = 500, description = "The wish could not be read or written.", body = String, content_type = "text/plain", example = json!("ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection")),
+    ),
+)]
+async fn put_target_price(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(uuid): AxumPath<String>,
+    Json(body): Json<Box<serde_json::value::RawValue>>,
+) -> Result<StatusCode, auth::TextRefusal> {
+    let target =
+        bookclerk_library::parse_target_price_request(body.get().as_bytes()).map_err(|err| {
+            match err {
+                bookclerk_library::LibraryError::Invalid(message) => {
+                    (StatusCode::BAD_REQUEST, message)
+                }
+                err => internal_err(err),
+            }
+        })?;
+    set_target_price(&state, &headers, &uuid, Some(&target)).await
+}
+
+/// Drops the price a wish waits for.
+///
+/// Access: the wish's owner, when they may see prices.
+#[utoipa::path(
+    delete,
+    path = "/api/wishlist/{uuid}/target-price",
+    params(("uuid" = String, Path, description = "Request UUID.")),
+    responses(
+        (status = 204, description = "The wish waits for no price."),
+        (status = 400, description = "The wish is no longer open.", body = String, content_type = "text/plain", example = json!("only an open wish can wait for a price")),
+        (status = 401, description = "No signed-in caller."),
+        (status = 403, description = "The wish belongs to someone else, or the caller may not see prices.", body = String, content_type = "text/plain", example = json!("not your wishlist item")),
+        (status = 404, description = "No such wish.", body = String, content_type = "text/plain", example = json!("wishlist item not found: 0b7e4c1d-2a3f-4e5d-9c8b-7a6f5e4d3c2b")),
+        (status = 500, description = "The wish could not be read or written.", body = String, content_type = "text/plain", example = json!("ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection")),
+    ),
+)]
+async fn delete_target_price(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(uuid): AxumPath<String>,
+) -> Result<StatusCode, auth::TextRefusal> {
+    set_target_price(&state, &headers, &uuid, None).await
+}
+
+/// Sets or drops the price the caller's own open wish waits for.
+///
+/// # Errors
+///
+/// As [`own_open_wish`]; also a 403 for a caller who may not see prices and
+/// a 400 for a price or currency that is none.
+async fn set_target_price(
+    state: &AppState,
+    headers: &HeaderMap,
+    uuid: &str,
+    target: Option<&bookclerk_library::TargetPrice>,
+) -> Result<StatusCode, auth::TextRefusal> {
+    let library = state.library_snapshot().await;
+    own_open_wish(
+        state,
+        &library,
+        headers,
+        uuid,
+        "only an open wish can wait for a price",
+    )
+    .await?;
+    if !caller_sees_prices(state, headers).await {
+        return Err((
+            StatusCode::FORBIDDEN,
+            String::from("this library does not show you prices"),
+        )
+            .into());
+    }
+    // The operator owns the wishes without an identity, and has no inbox.
+    if target.is_some()
+        && auth::caller_portal_identity(state, headers)
+            .await?
+            .is_none()
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            String::from("only a patron's wish can wait for a price"),
+        )
+            .into());
+    }
+    library
+        .set_wish_target_price(uuid, target)
+        .await
+        .map_err(|err| match err {
+            bookclerk_library::LibraryError::Invalid(message) => (StatusCode::BAD_REQUEST, message),
+            err => internal_err(err),
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Cancels an open wishlist item the caller owns; others get 403.
 #[utoipa::path(
     delete,
@@ -8598,46 +8776,14 @@ async fn delete_wishlist(
     AxumPath(uuid): AxumPath<String>,
 ) -> Result<Json<TitleRequestRecord>, auth::TextRefusal> {
     let library = state.library_snapshot().await;
-    let row = library
-        .get_title_request_by_uuid(&uuid)
-        .await
-        .map_err(internal_err)?
-        .ok_or((
-            StatusCode::NOT_FOUND,
-            format!("wishlist item not found: {uuid}"),
-        ))?;
-
-    if row.status != RequestStatus::Open {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            String::from("only open wishlist items can be removed"),
-        )
-            .into());
-    }
-    // Resolved before any ownership check: a caller who cannot be
-    // identified is refused, never taken for the operator.
-    let portal = auth::caller_portal_identity(&state, &headers).await?;
-    match portal {
-        Some(identity) => {
-            if row.identity_id != Some(identity.id) {
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    String::from("not your wishlist item"),
-                )
-                    .into());
-            }
-        }
-        None => {
-            // Operator token: only un-wishlist operator-owned rows.
-            if row.identity_id.is_some() {
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    String::from("not your wishlist item"),
-                )
-                    .into());
-            }
-        }
-    }
+    own_open_wish(
+        &state,
+        &library,
+        &headers,
+        &uuid,
+        "only open wishlist items can be removed",
+    )
+    .await?;
 
     library
         .update_title_request_status(

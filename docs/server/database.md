@@ -1508,7 +1508,12 @@ library holds as works, expressions and editions:
   `listing_offers` (its price per audience, `non_member` or `member`, with
   the usual price and end of a sale and the price in credits),
   `listing_price_history` (what it cost before: one row per stretch of time
-  the price stayed the same, kept for two years) and
+  the price stayed the same, kept for two years),
+  `price_watches` (when each store was last asked about a watched book, and
+  whether it sells it, and as which product), `price_watch_asks` (how many of
+  them each store was asked about at a time, for two days, so a store's daily
+  budget holds), `price_alerts` (the last sale price each patron was told of,
+  per store product and currency) and
   `holdings` (who holds each listing: an account or a branch library, in
   typed columns whose foreign keys drop the holding with its account or
   node; a holding a scan no longer lists, of a revoked account, or of a

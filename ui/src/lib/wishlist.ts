@@ -10,8 +10,10 @@ import type {
   PurchaseHintsQuery,
   PurchaseHintsResponse,
   Wish,
+  WishSale,
 } from "@/lib/api";
 import { type CatalogTitle, formatShelfBestPrice, storeLabel } from "@/lib/catalogTitle";
+import { minorDigits } from "@/lib/entityText";
 import { PRICE_RETRY_DELAYS_MS } from "@/lib/priceRetries";
 import type { TitleDetail } from "@/lib/titleDetail";
 
@@ -62,6 +64,68 @@ export function priceLine(
 ): string | null {
   const price = hint ? formatShelfBestPrice(hint) : null;
   return hint && price ? `${price} at ${storeLabel(hint.source)}` : null;
+}
+
+/**
+ * What a wish's tile says while its book is on sale.
+ *
+ * @param sale - The lower price, if there is one.
+ * @returns For example `$4.99 at Libro.fm, usually $14.99`, or `null`.
+ */
+export function saleLine(sale: WishSale | null | undefined): string | null {
+  if (!sale) return null;
+  const now = `${sale.price_cents === 0 ? "Free" : sale.price_label} at ${sale.store}`;
+  return sale.usual_label ? `${now}, usually ${sale.usual_label}` : now;
+}
+
+/**
+ * Puts the wishes on sale first, each part in the order it had.
+ *
+ * @param rows - Rows with the wish each shows.
+ * @returns The rows in the order the page shows them.
+ */
+export function onSaleFirst<T extends { wish?: Pick<Wish, "sale"> }>(rows: readonly T[]): T[] {
+  return [...rows.filter((row) => row.wish?.sale), ...rows.filter((row) => !row.wish?.sale)];
+}
+
+/**
+ * The currency a wish's price is asked for in: the one it waits in already,
+ * else the one the stores ask.
+ *
+ * @param wish - One of the reader's wishes.
+ * @returns An ISO 4217 code; US dollars when no store named one.
+ */
+export function wishCurrency(wish: Pick<Wish, "target_price" | "sale" | "purchase_hints">): string {
+  const hinted = wish.purchase_hints?.find((hint) => hint.currency)?.currency;
+  return wish.target_price?.currency ?? wish.sale?.currency ?? hinted ?? "USD";
+}
+
+/**
+ * An amount as it is typed, without the currency.
+ *
+ * @param cents - Minor units.
+ * @param currency - ISO 4217 code.
+ * @returns For example `4.99`.
+ */
+export function amountText(cents: number, currency: string): string {
+  const decimals = minorDigits(currency);
+  return (cents / 10 ** decimals).toFixed(decimals);
+}
+
+/**
+ * Reads a typed amount.
+ *
+ * @param text - Digits, with a point or a comma before the decimals.
+ * @param currency - ISO 4217 code.
+ * @returns Minor units, or `null` for anything else.
+ */
+export function readAmount(text: string, currency: string): number | null {
+  const decimals = minorDigits(currency);
+  const typed = /^(\d{1,6})(?:[.,](\d+))?$/.exec(text.trim());
+  if (!typed) return null;
+  const part = typed[2] ?? "";
+  if (part.length > decimals) return null;
+  return Number(typed[1] + part.padEnd(decimals, "0"));
 }
 
 /** What the stores answered for a list of titles. */

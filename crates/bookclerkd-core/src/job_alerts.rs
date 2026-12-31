@@ -231,6 +231,7 @@ fn work_name(kind: JobKind) -> Option<&'static str> {
         JobKind::EditionLookup => "Matching editions to books",
         JobKind::EditionMatch => "Looking up book details",
         JobKind::PassageLookup => "Reading plot summaries",
+        JobKind::PriceWatch => "Checking book prices",
         JobKind::PersonLookup => "Reading about authors and narrators",
         JobKind::PersonalSync => "Syncing a reading state with a store",
         // The delivery log keeps failed sends, and an alert about one would

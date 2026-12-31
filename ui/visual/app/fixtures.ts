@@ -2371,6 +2371,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         language: "en",
         sources: [],
         ...storeMatch(s.key),
+        identity_id: 1,
         store_editions: [{ source: "echo", product_id: `p-${s.key}` }],
         purchase_hints: [
           {
@@ -2383,6 +2384,21 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         ],
         created_at: ago((i + 2) * DAY),
         updated_at: ago((i + 2) * DAY),
+        // The third is on sale, and the fourth waits for a price.
+        ...(i === 2
+          ? {
+              sale: {
+                source: "echo",
+                store: "Echo",
+                price_cents: 499,
+                currency: "USD",
+                price_label: "$4.99",
+                usual_label: "$12.99",
+                ends_at: null,
+              },
+            }
+          : {}),
+        ...(i === 3 ? { target_price: { price_cents: 500, currency: "USD" } } : {}),
         ...(s.book
           ? {
               arrival: {
@@ -4641,14 +4657,27 @@ export const SCENARIOS = {
               { plugin_instance_id: "discord-1", name: "Discord webhook", default_on: true },
               { plugin_instance_id: "email-1", name: "Email", default_on: false },
             ],
+            on_request: false,
             chosen: true,
             enabled: true,
             destination_ids: ["own-discord"],
           },
           {
+            id: "recommended_price_drop",
+            title: "Books recommended to you are on sale",
+            offers: [
+              { plugin_instance_id: "discord-1", name: "Discord webhook", default_on: false },
+            ],
+            on_request: true,
+            chosen: true,
+            enabled: true,
+            destination_ids: [],
+          },
+          {
             id: "staff_alerts",
             title: "Failed jobs and expired store sign-ins",
             offers: [{ plugin_instance_id: "email-1", name: "Email", default_on: false }],
+            on_request: false,
             chosen: false,
             enabled: true,
             destination_ids: [],
@@ -4670,7 +4699,21 @@ export const SCENARIOS = {
   /** No plugin that sends notifications is installed. */
   "notifications-none": {
     "GET /api/me/notifications": () => ({
-      json: { types: [], destinations: [], notifiers: [] },
+      json: {
+        types: [
+          {
+            id: "recommended_price_drop",
+            title: "Books recommended to you are on sale",
+            offers: [],
+            on_request: true,
+            chosen: false,
+            enabled: false,
+            destination_ids: [],
+          },
+        ],
+        destinations: [],
+        notifiers: [],
+      },
     }),
   },
 } satisfies Record<string, Routes>;

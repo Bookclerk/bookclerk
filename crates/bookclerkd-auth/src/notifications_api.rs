@@ -16,10 +16,12 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
+use bookclerk_control_plane::MemberControl;
 use bookclerk_library::notifications::{
-    host_notification_type, lowest_role, qualified_plugin_type, DeliveryRecord, DeliveryReport,
-    Destination, DestinationKind, InboxEntry, NewDestination, NewNotification, PatronChoice,
-    PatronOffer, Route, HOST_NOTIFICATION_TYPES, TEST_NOTIFICATION_TYPE,
+    host_notification_type, is_asked_for, lowest_role, names_prices, qualified_plugin_type,
+    DeliveryRecord, DeliveryReport, Destination, DestinationKind, InboxEntry, NewDestination,
+    NewNotification, PatronChoice, PatronOffer, Route, HOST_NOTIFICATION_TYPES,
+    TEST_NOTIFICATION_TYPE,
 };
 use bookclerk_library::{LibraryError, LibraryStore, NotifyCursor, UserRole};
 use bookclerk_plugin_abi::notifications::{
@@ -1652,6 +1654,12 @@ pub(crate) struct PatronTypeJson {
     title: String,
     /// Notifiers offered for it.
     offers: Vec<PatronOfferJson>,
+    /// Whether it is raised only for a patron who asked for it: until then
+    /// it is not in the inbox either. Such a type is listed also when no
+    /// notifier is offered for it, and `enabled` says whether the patron
+    /// asked.
+    #[schema(example = false)]
+    on_request: bool,
     /// Whether the patron made a choice; without one the defaults apply.
     #[schema(example = false)]
     chosen: bool,
@@ -1672,7 +1680,8 @@ pub(crate) struct PatronTypeJson {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[doc(hidden)]
 pub struct PatronSettings {
-    /// Patron types administrators offer a notifier for.
+    /// Patron types administrators offer a notifier for, and those a patron
+    /// asks for.
     types: Vec<PatronTypeJson>,
     /// The patron's own destinations.
     destinations: Vec<DestinationJson>,
@@ -1714,7 +1723,8 @@ async fn offers_open_to(
 }
 
 /// Reads the caller's notification settings: the types they can receive
-/// beyond the inbox, what they chose, and their destinations.
+/// beyond the inbox or ask for, what they chose, and their destinations.
+/// Price notifications are left out for a caller who may not see prices.
 ///
 /// Access: any signed-in library user, for their own settings, or an
 /// operator session acting as a library user; a plain operator session or
@@ -1739,7 +1749,19 @@ pub async fn get_my_settings(
     let user = patron(&caller)?;
     let library = state.library_snapshot().await;
     let catalog = catalog(&state, &library).await?;
-    let offers = offers_open_to(&library, user, "get_my_settings").await?;
+    let mut offers = offers_open_to(&library, user, "get_my_settings").await?;
+    for asked_for in HOST_NOTIFICATION_TYPES
+        .iter()
+        .filter(|t| is_asked_for(t.id))
+    {
+        offers.entry(asked_for.id.to_owned()).or_default();
+    }
+    if !bookclerk_control_plane::user_may(&library, user, MemberControl::SeePrices)
+        .await
+        .map_err(|err| store_error("get_my_settings", err))?
+    {
+        offers.retain(|type_id, _| !names_prices(type_id));
+    }
     let choices: BTreeMap<String, PatronChoice> = library
         .patron_choices(user)
         .await
@@ -1766,6 +1788,15 @@ pub async fn get_my_settings(
             continue;
         };
         let choice = choices.get(&type_id);
+        let on_request = is_asked_for(&type_id);
+        let enabled = if on_request {
+            library
+                .patron_asked_for(user, &type_id)
+                .await
+                .map_err(|err| store_error("get_my_settings", err))?
+        } else {
+            choice.is_none_or(|c| c.enabled)
+        };
         types.push(PatronTypeJson {
             id: type_id.clone(),
             title: known.title.clone(),
@@ -1780,7 +1811,8 @@ pub async fn get_my_settings(
                 })
                 .collect(),
             chosen: choice.is_some(),
-            enabled: choice.is_none_or(|c| c.enabled),
+            on_request,
+            enabled,
             destination_ids: choice
                 .map(|c| c.destination_ids.clone())
                 .unwrap_or_default(),
@@ -1808,12 +1840,14 @@ pub async fn get_my_settings(
 #[serde(deny_unknown_fields)]
 #[doc(hidden)]
 pub struct ChoiceBody {
-    /// `false` keeps the type in the inbox only.
+    /// `false` keeps the type in the inbox only; one raised on request
+    /// (`on_request`) is then not raised at all.
     #[schema(example = true)]
     pub enabled: bool,
     /// The caller's own destinations it goes to; at most 32. Left out or
     /// empty, the type goes to no destination outside the inbox, even
-    /// with `enabled: true`; delete the choice to return to the defaults.
+    /// with `enabled: true`, which still asks for a type raised on request;
+    /// delete the choice to return to the defaults.
     #[serde(default)]
     #[schema(max_items = 32, example = json!(["8a7b6c5d-4e3f-4a2b-9c1d-0e9f8a7b6c5d"]))]
     pub destination_ids: Vec<String>,

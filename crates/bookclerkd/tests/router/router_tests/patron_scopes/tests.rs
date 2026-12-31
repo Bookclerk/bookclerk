@@ -690,6 +690,116 @@ async fn discover_answers_drop_prices_for_a_patron_who_may_not_see_them() {
 }
 
 #[tokio::test]
+async fn a_patron_sets_the_price_their_own_wish_waits_for() {
+    let (_state, app, library) = phase2_harness("op-token-target-price").await;
+    let member_cookie = portal_cookie_for(&library, "test", "member-ext").await;
+    let admin = portal_cookie_for(&library, "test", "administrator-ext").await;
+    let wish = r#"{"title":"The Left Hand of Darkness","isbn":"9780441478125"}"#;
+    let (status, wish) = send(&app, "POST", "/api/wishlist", &member_cookie, Some(wish)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{wish}");
+    let uuid = wish["uuid"].as_str().expect("wish uuid");
+    let path = format!("/api/wishlist/{uuid}/target-price");
+    let price = r#"{"price_cents":500,"currency":"USD"}"#;
+    let waits_for = || async {
+        let (status, body) = send(&app, "GET", "/api/wishlist", &member_cookie, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body[0]["target_price"].clone()
+    };
+    assert!(waits_for().await.is_null());
+    for (cookie, body, wanted) in [
+        (&admin, price, StatusCode::FORBIDDEN),
+        (
+            &member_cookie,
+            r#"{"price_cents":-1,"currency":"USD"}"#,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            &member_cookie,
+            r#"{"price_cents":500,"currency":"usd"}"#,
+            StatusCode::BAD_REQUEST,
+        ),
+        (&member_cookie, r#"[500,"USD"]"#, StatusCode::BAD_REQUEST),
+        (
+            &member_cookie,
+            r#"{"price_cents":1,"price_cents":500,"currency":"USD"}"#,
+            StatusCode::BAD_REQUEST,
+        ),
+        (&member_cookie, price, StatusCode::NO_CONTENT),
+    ] {
+        let (status, answer) = send(&app, "PUT", &path, cookie, Some(body)).await;
+        assert_eq!(status, wanted, "{body}: {answer}");
+    }
+    assert_eq!(
+        waits_for().await,
+        serde_json::json!({ "price_cents": 500, "currency": "USD" })
+    );
+    let (status, _) = send(&app, "DELETE", &path, &member_cookie, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(waits_for().await.is_null());
+
+    // Nobody waits for a price they may not see, or on a wish that is gone.
+    let member = library
+        .get_portal_identity("test", "member-ext")
+        .await
+        .unwrap()
+        .and_then(|identity| identity.user_id)
+        .expect("the member");
+    let see_prices = |see: bool| {
+        let (library, member) = (library.clone(), member);
+        async move {
+            bookclerk_control_plane::set_member_control_overrides(
+                &library,
+                member,
+                bookclerk_control_plane::ControlOverrides {
+                    see_prices: Some(see),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+    };
+    see_prices(false).await;
+    let (status, _) = send(&app, "PUT", &path, &member_cookie, Some(price)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    see_prices(true).await;
+    let gone = "/api/wishlist/0b7e4c1d-2a3f-4e5d-9c8b-7a6f5e4d3c2b/target-price";
+    let (status, _) = send(&app, "PUT", gone, &member_cookie, Some(price)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let removed = format!("/api/wishlist/{uuid}");
+    let (status, _) = send(&app, "DELETE", &removed, &member_cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(&app, "PUT", &path, &member_cookie, Some(price)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The operator has no inbox to be told in.
+    let own = library
+        .create_title_request(&bookclerk_library::NewTitleRequest {
+            uuid: None,
+            identity_id: None,
+            title: "The Dispossessed".into(),
+            authors: None,
+            asin: None,
+            isbn: None,
+            notes: None,
+            status: bookclerk_library::RequestStatus::Open,
+            resolved_edition_id: None,
+            cover_url: None,
+        })
+        .await
+        .unwrap();
+    let request = Request::builder()
+        .method("PUT")
+        .uri(format!("/api/wishlist/{}/target-price", own.uuid))
+        .header(header::AUTHORIZATION, "Bearer op-token-target-price")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(price))
+        .expect("request");
+    let answer = app.clone().oneshot(request).await.expect("response");
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn a_wish_shows_its_book_once_the_library_holds_what_the_patron_may_see() {
     let (_state, app, library) = phase2_harness("op-token-wished-works").await;
     let member_cookie = portal_cookie_for(&library, "test", "member-ext").await;
