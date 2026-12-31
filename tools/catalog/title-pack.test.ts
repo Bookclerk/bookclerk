@@ -69,26 +69,45 @@ it("joins an author and work, reuses unaffected shards across contributions and 
     ]);
     const bucket = memoryBucket(objects);
     const writes: string[] = [];
+    const temporary: string[] = [];
+    const otherRun = "titles/scratch/v2/other/keep";
+    objects.set(otherRun, Buffer.from("private"));
     const remote = {
       ...bucket,
       put: async (key: string, data: Uint8Array) => {
-        writes.push(key);
+        if (key.startsWith("titles/scratch/")) temporary.push(key);
+        else writes.push(key);
         await bucket.put(key, data);
       },
     };
     const scratch = join(folder, "remote");
+    const broken = {
+      ...remote,
+      get: async (key: string) =>
+        key.startsWith("titles/scratch/") ? Buffer.from("damaged") : bucket.get(key),
+    };
+    await assert.rejects(buildTitles(broken, scratch), /invalid title scratch chunk/);
+    assert.equal(writes.length, 0);
+    assert.ok(temporary.length > 0 && temporary.every((key) => !objects.has(key)));
+    temporary.length = 0;
     const uploaded = await buildTitles(remote, scratch);
+    assert.ok(temporary.length > 0 && temporary.every((key) => !objects.has(key)));
+    assert.ok(objects.has(otherRun));
+    temporary.length = 0;
     assert.equal(uploaded.rebuilt, 1);
     assert.equal(writes.length, 2);
     assert.match(writes[0] ?? "", /^titles\/objects\/v2\/[0-9a-f]{64}\.bin$/);
     assert.equal(writes[1], uploaded.root + "/shards.bin");
     assert.equal((await buildTitles(remote, scratch)).unchanged, true);
     assert.equal(writes.length, 2);
+    assert.equal(temporary.length, 0);
     assert.equal(objects.get(MANIFEST_KEY), manifest);
     assert.equal(Buffer.from(objects.get("vectors/manifest.json") ?? []).toString(), "untouched");
     const out = join(folder, "side");
     const result = await buildTitles(folder, out);
     assert.equal(result.packed, 1);
+    for (const key of writes)
+      assert.deepEqual(Buffer.from(objects.get(key) ?? []), readFileSync(join(out, key)));
     const prefix = recordKey(row.key).slice(0, 5);
     const page = await readTitles(result.root, prefix, generation, async (key, offset, length) =>
       readFileSync(join(out, key)).subarray(offset, offset + length),

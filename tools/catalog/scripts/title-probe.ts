@@ -11,6 +11,7 @@ import { b2Bucket, bucketConfig, type CatalogBucket } from "../bucket.ts";
 import type { RecordAnswer } from "../records.ts";
 import { TITLE_MAP_BYTES, readTitles, TitleMapCache } from "../title-index.ts";
 import { packShard, pageBytes, summary, titlePlan, type TitleRow } from "./title-pack.ts";
+import { remoteJoin } from "./title-scratch.ts";
 import { memoryBucket } from "../test-support/memory-bucket.ts";
 
 /** Never use a request, caller's data or a workflow parameter to choose a key. */
@@ -20,12 +21,7 @@ const PROBE = "titles/probes/v2/";
 let stage = "initialization";
 
 /** Compare complete plugin answers. Use the shipped build so no plugin SDK install is needed. */
-async function measure(
-  bucket: Pick<CatalogBucket, "get" | "put">,
-  title: string,
-  author: string,
-  root?: string,
-) {
+async function measure(bucket: CatalogBucket, title: string, author: string, root?: string) {
   const modulePath = "../../../crates/bookclerk-plugins/optional/metadata-catalog/modules/books.js";
   const { search } = (await import(modulePath)) as {
     search: (
@@ -110,6 +106,25 @@ async function measure(
     stage = "packing";
     const page = pageBytes("v2", prefix, rows, (id) => docs.get(id));
     assert.ok(page);
+    stage = "scratch join";
+    const number = Number.parseInt(prefix.slice(0, 3), 16);
+    const selected = new Set(rows.map((row) => catalogId("W", row[2])));
+    for (const id of selected) {
+      const data = docs.get(id)?.data;
+      if (data && "authors" in data)
+        for (const author of data.authors.slice(0, 6)) selected.add(author);
+    }
+    const records = [...docs.values()]
+      .filter((doc) => selected.has(doc.id))
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    let checked = 0;
+    for await (const part of remoteJoin(bucket, [[number, rows]], records, 6)) {
+      assert.equal(part.shard, number);
+      assert.deepEqual(pageBytes("v2", prefix, part.rows, part.get), page);
+      checked++;
+    }
+    assert.equal(checked, 1);
+    console.log("Scratch page matches", page.length);
     const shard = packShard(new Map([[Number.parseInt(prefix.slice(3), 16), page]]));
     const hash = createHash("sha256").update(shard).digest();
     object = PROBE + hash.toString("hex") + ".bin";

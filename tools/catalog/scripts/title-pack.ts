@@ -36,10 +36,11 @@ import {
   titleRoot,
 } from "../title-index.ts";
 import { FACTS_MANIFEST_KEY, parseFactManifest } from "../wikidata-facts.ts";
+import { remoteJoin } from "./title-scratch.ts";
 import { rowsOf } from "./catalog-source.ts";
 
-/** Local snapshot or a private catalog bucket with no delete permission needed. */
-type Source = string | Pick<CatalogBucket, "get" | "put" | "list">;
+/** Local snapshot or private bucket with temporary object cleanup. */
+type Source = string | CatalogBucket;
 
 /** Load one published object by its manifest key. */
 async function bytesOf(source: Source, key: string) {
@@ -228,9 +229,96 @@ async function existing(bucket: Exclude<Source, string>) {
   return keys;
 }
 
-/** Build immutable objects, using scratch SQLite only for the offline join. */
-export async function buildTitles(snapshot: Source, out: string, expectedRoot?: string) {
-  const { root, base, facts, audio } = await titlePlan(snapshot);
+/** Project sorted records once for either join.
+ * @yields Each work and person summary.
+ */
+async function* documents(snapshot: Source, plan: Awaited<ReturnType<typeof titlePlan>>) {
+  const { base, facts, audio } = plan;
+  const layers = [base.changes, base, facts, audio].map((layer) =>
+    entries(snapshot, layer?.records ?? []),
+  );
+
+  for await (const item of merged(layers))
+    if (item.type === "work" || item.type === "person") yield summary(item);
+}
+
+/** Read each layer in lookup order.
+ * @yields The title rows in one nonempty shard.
+ */
+async function* titleRows(
+  snapshot: Source,
+  base: Awaited<ReturnType<typeof titlePlan>>["base"],
+): AsyncGenerator<[number, TitleRow[]]> {
+  for (let shard = 0; shard < INDEX_SHARDS; shard++) {
+    const entries: TitleRow[] = [];
+    for (const files of generations(base)) {
+      const size = files.indexSizes[shard];
+      if (!size) continue;
+      for (const { key, scheme, cid } of await read(snapshot, {
+        path: indexPath(files.generation, shard),
+        size,
+      })) {
+        if (scheme !== NAME_KINDS.title) continue;
+        if (
+          !(key instanceof Uint8Array) ||
+          key.length !== 16 ||
+          !(cid instanceof Uint8Array) ||
+          cid.length !== 16
+        )
+          throw new Error("invalid title row");
+        const hash = recordKey(key),
+          work = recordKey(cid);
+
+        if (Number.parseInt(hash.slice(0, 3), 16) !== shard) throw new Error("wrong index shard");
+        entries.push([hash, scheme, work]);
+      }
+    }
+    if (entries.length) yield [shard, entries];
+  }
+}
+
+/** Offline snapshots use local SQLite and never require B2 credentials.
+ * @yields Each shard with its record reader.
+ */
+async function* localJoin(
+  dir: string,
+  index: AsyncIterable<[number, TitleRow[]]>,
+  records: AsyncIterable<ReturnType<typeof summary>>,
+) {
+  mkdirSync(dir, { recursive: true });
+
+  const path = join(dir, "scratch.sqlite");
+  if (existsSync(path)) throw new Error("scratch database already exists");
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(
+      "PRAGMA cache_size=-131072; CREATE TABLE docs(id TEXT PRIMARY KEY,body TEXT NOT NULL) WITHOUT ROWID; BEGIN",
+    );
+    const put = db.prepare("INSERT INTO docs VALUES(?,?)");
+
+    for await (const item of records) put.run(item.id, JSON.stringify(item));
+    db.exec("COMMIT; PRAGMA mmap_size=17179869184");
+
+    const query = db.prepare("SELECT body FROM docs WHERE id=?");
+    const get = (id: string) => {
+      const value = query.get(id)?.["body"];
+      return typeof value === "string"
+        ? (JSON.parse(value) as ReturnType<typeof summary>)
+        : undefined;
+    };
+
+    for await (const [shard, rows] of index) yield { shard, rows, get };
+  } finally {
+    db.close();
+    unlinkSync(path);
+  }
+}
+
+/** Build immutable objects and publish a verified completion map last. */
+export async function buildTitles(snapshot: Source, out = "", expectedRoot?: string) {
+  if (typeof snapshot === "string" && !out) throw new Error("missing local output folder");
+  const plan = await titlePlan(snapshot);
+  const { root } = plan;
   if (expectedRoot !== undefined && expectedRoot !== root)
     throw new Error("title snapshot changed since sizing");
   const cloud = typeof snapshot === "string" ? undefined : snapshot;
@@ -254,114 +342,70 @@ export async function buildTitles(snapshot: Source, out: string, expectedRoot?: 
     }
     return { root, unchanged: true, rebuilt: 0, reused, bytes: 0 };
   }
-  mkdirSync(dir, { recursive: true });
-  mkdirSync(objects, { recursive: true });
-  const path = join(dir, "scratch.sqlite");
-  if (existsSync(path)) throw new Error("scratch database already exists");
-  const db = new DatabaseSync(path);
+  if (!cloud) mkdirSync(objects, { recursive: true });
+  const index = titleRows(snapshot, plan.base);
+  const records = documents(snapshot, plan);
+  const inputs = cloud
+    ? remoteJoin(cloud, index, records, TITLE_AUTHORS)
+    : localJoin(dir, index, records);
   let rebuilt = 0,
     reused = 0,
     packed = 0,
     skipped = 0,
     bytes = 0;
-  try {
-    db.exec(
-      "PRAGMA cache_size=-131072; CREATE TABLE docs(id TEXT PRIMARY KEY,body TEXT NOT NULL) WITHOUT ROWID; BEGIN",
-    );
-    const put = db.prepare("INSERT INTO docs VALUES(?,?)");
-    const layers = [base.changes, base, facts, audio].map((layer) =>
-      entries(snapshot, layer?.records ?? []),
-    );
-    let joined = 0;
-    for await (const item of merged(layers)) {
-      if (cloud && ++joined % 5000000 === 0) console.log(JSON.stringify({ joined }));
-      if (item.type === "work" || item.type === "person")
-        put.run(item.id, JSON.stringify(summary(item)));
+  for await (const { shard, rows: entries, get } of inputs) {
+    if (cloud && shard % 128 === 0)
+      console.log(JSON.stringify({ shard, rebuilt, reused, bytes, skipped }));
+    const high = shard.toString(16).padStart(3, "0");
+    const groups = new Map<number, Map<string, TitleRow>>();
+    for (const [hash, scheme, work] of entries) {
+      const slot = Number.parseInt(hash.slice(3, 5), 16);
+      const rows = groups.get(slot) ?? new Map<string, TitleRow>();
+      rows.set(hash + work, [hash, scheme, work]);
+      groups.set(slot, rows);
     }
-    db.exec("COMMIT; PRAGMA mmap_size=17179869184");
-    if (cloud) console.log(JSON.stringify({ joined, phase: "packing" }));
-    const query = db.prepare("SELECT body FROM docs WHERE id=?");
-    const get = (id: string) => {
-      const value = query.get(id)?.["body"];
-      return typeof value === "string"
-        ? (JSON.parse(value) as ReturnType<typeof summary>)
-        : undefined;
+    if (!groups.size) continue;
+    // Fingerprint the exact rows and projected records, including absent
+    // dependencies. A changed alias invalidates every shard using that person.
+    const dependencies = new Map<string, ReturnType<typeof summary> | undefined>();
+    const load = (id: string) => {
+      if (!dependencies.has(id)) dependencies.set(id, get(id));
+      return dependencies.get(id);
     };
-    // Each index shard covers exactly the same 256 prefixes as a title shard.
-    for (let shard = 0; shard < INDEX_SHARDS; shard++) {
-      if (cloud && shard % 128 === 0)
-        console.log(JSON.stringify({ shard, rebuilt, reused, bytes, skipped }));
-      const high = shard.toString(16).padStart(3, "0");
-      const groups = new Map<number, Map<string, TitleRow>>();
-      for (const files of generations(base)) {
-        const size = files.indexSizes[shard];
-        if (!size) continue;
-        for (const { key, scheme, cid } of await read(snapshot, {
-          path: indexPath(files.generation, shard),
-          size,
-        })) {
-          if (scheme !== NAME_KINDS.title) continue;
-          if (
-            !(key instanceof Uint8Array) ||
-            key.length !== 16 ||
-            !(cid instanceof Uint8Array) ||
-            cid.length !== 16
-          )
-            throw new Error("invalid title row");
-          const hash = recordKey(key),
-            work = recordKey(cid);
-          const slot = Number.parseInt(hash.slice(3, 5), 16);
-          const rows = groups.get(slot) ?? new Map<string, TitleRow>();
-          rows.set(hash + work, [hash, scheme, work]);
-          groups.set(slot, rows);
-        }
+    const fingerprint = createHash("sha256");
+    for (const rows of groups.values()) {
+      for (const row of rows.values()) {
+        fingerprint.update(JSON.stringify(row));
+        const work = load(formatId({ kind: "work", bytes: Buffer.from(row[2], "hex") }));
+        if (work?.data && "authors" in work.data)
+          for (const author of work.data.authors.slice(0, TITLE_AUTHORS)) load(author);
       }
-      if (!groups.size) continue;
-      // Fingerprint the exact rows and projected records, including absent
-      // dependencies. A changed alias invalidates every shard using that person.
-      const dependencies = new Map<string, ReturnType<typeof summary> | undefined>();
-      const load = (id: string) => {
-        if (!dependencies.has(id)) dependencies.set(id, get(id));
-        return dependencies.get(id);
-      };
-      const fingerprint = createHash("sha256");
-      for (const rows of groups.values()) {
-        for (const row of rows.values()) {
-          fingerprint.update(JSON.stringify(row));
-          const work = load(formatId({ kind: "work", bytes: Buffer.from(row[2], "hex") }));
-          if (work?.data && "authors" in work.data)
-            for (const author of work.data.authors.slice(0, TITLE_AUTHORS)) load(author);
-        }
-      }
-      for (const entry of dependencies) fingerprint.update(JSON.stringify(entry));
-      fingerprint.digest().copy(map, shard * 32);
-      const object = titleObject(map, shard);
-      if (!object) throw new Error("empty title digest");
-      const target = join(out, object);
-      if (present(object)) {
-        reused++;
+    }
+    for (const entry of dependencies) fingerprint.update(JSON.stringify(entry));
+    fingerprint.digest().copy(map, shard * 32);
+    const object = titleObject(map, shard);
+    if (!object) throw new Error("empty title digest");
+    const target = join(out, object);
+    if (present(object)) {
+      reused++;
+      continue;
+    }
+    const pages = new Map<number, Buffer>();
+    for (const [slot, rows] of groups) {
+      const prefix = high + slot.toString(16).padStart(2, "0");
+      const page = pageBytes("v2", prefix, [...rows.values()], load);
+      if (!page) {
+        skipped++;
         continue;
       }
-      const pages = new Map<number, Buffer>();
-      for (const [slot, rows] of groups) {
-        const prefix = high + slot.toString(16).padStart(2, "0");
-        const page = pageBytes("v2", prefix, [...rows.values()], load);
-        if (!page) {
-          skipped++;
-          continue;
-        }
-        pages.set(slot, page);
-        packed++;
-      }
-      const file = packShard(pages);
-      if (cloud) await cloud.put(object, file);
-      else publish(target, file);
-      rebuilt++;
-      bytes += file.length;
+      pages.set(slot, page);
+      packed++;
     }
-  } finally {
-    db.close();
-    unlinkSync(path);
+    const file = packShard(pages);
+    if (cloud) await cloud.put(object, file);
+    else publish(target, file);
+    rebuilt++;
+    bytes += file.length;
   }
   if (!packed && !reused) throw new Error("no title pages produced");
   if (cloud) {

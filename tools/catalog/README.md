@@ -354,16 +354,30 @@ Older clients, other views and batches continue to use the original API.
 ### GitHub Actions build
 
 Run the manual `catalog-deploy` workflow with `title_build` set to
-`plan` to read the live manifests, estimate transfer and report runner
-disk space. Set it to `build` for a private B2 build. Both modes skip
-deployment. The build reads one Parquet file per layer at a time, uses
-runner-local SQLite for the join and uploads only missing title shards.
-It rechecks source versions before publishing the map last. A completed
-snapshot skips the Parquet scan. An interrupted build can reuse uploaded
-shards but must redo the join. Allow for GitHub runner time and B2 egress
-to GitHub. The disk check is an estimate.
+`plan` to read the live manifests and report input sizes. Set it to
+`build` for a private B2 build. Both modes skip deployment. The remote
+builder requires no local scratch disk. It groups work references by
+id, streams the sorted records, routes person summaries to the title
+partitions that requested them and packs 16 shards per partition.
+It buffers up to 2 MiB per active partition in each of two sets of
+256 partitions, plus decoded records for one partition and Parquet
+input. Test peak memory on representative data before sizing a container.
+The build reports compressed scratch bytes and peak process RSS.
 
-Only the build step receives the two existing catalog B2 secrets.
+Temporary chunks under `titles/scratch/v2/<random run id>/` are compressed
+and checked against locally held SHA-256 digests. Cleanup deletes only
+the exact temporary keys issued by this run, including on ordinary
+failure. A hard kill can leave chunks behind. For unattended use consider
+a B2 lifecycle rule limited to that scratch prefix with a retention
+period longer than the maximum build duration. No rule is installed here.
+
+Only missing durable shards are uploaded. The builder rechecks source
+versions before publishing the map last. A completed snapshot skips the
+Parquet scan and all scratch work. An interrupted build can reuse uploaded
+shards but must redo the join. Budget for scratch uploads and reads as
+well as source reads and changed shards. B2 downloads to GitHub are
+outside the Cloudflare transfer arrangement.
+
 The new map becomes eligible for traffic after the release step below.
 Leave `title_build` at `off` and `title_probe` unchecked for a normal
 deployment on main.
@@ -415,8 +429,8 @@ after publication.
 Choose `title_probe` alone in the manual `catalog-deploy` workflow. It skips the
 deployment job. Only the measurement step uses `CATALOG_B2_KEY_ID` and
 `CATALOG_B2_APPLICATION_KEY`. The script obtains two complete public
-title prefixes through ordinary API calls, builds their pages, uploads
-only content-addressed objects under `titles/probes/v2/` and verifies
+title prefixes through ordinary API calls, verifies the B2 scratch join
+produces identical pages, then stores the rehearsal pages under `titles/probes/v2/` and verifies
 identical plugin results. The benchmark does not select a production
 root or touch catalog manifests. Rerunning reuses identical probe files.
 
