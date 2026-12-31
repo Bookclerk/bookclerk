@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { importSecret, signToken, type Tier } from "./access.ts";
+import stage from "./title-stage.ts";
 import { CONTEXT } from "./test-support/context.ts";
 import { INDEX_SHARDS } from "./identifiers.ts";
 import { keyPrefix, prefixShard, writeIndexFile, type IndexRow } from "./parquet-index.ts";
@@ -327,6 +328,29 @@ describe("worker", () => {
     assert.equal(await response.text(), "ok\n");
     assert.equal(response.headers.get("x-content-type-options"), "nosniff");
     assert.equal(response.headers.get("cache-control"), "no-store");
+  });
+
+  it("requires both the preview key and normal catalog authentication", async () => {
+    const preview = {
+      ...env(),
+      STAGE_KEY: "a".repeat(64),
+      STAGE_UNTIL: String(Date.now() + 60000),
+    };
+    const check = async (path: string, key: string, bindings = preview) => {
+      const req = new Request("https://preview.invalid" + path, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-stage-key": key },
+        body: "{}",
+      });
+      return (await stage.fetch(req, bindings, CONTEXT)).status;
+    };
+    assert.equal(await check(LOOKUP_PATH, "b".repeat(64)), 404);
+    assert.equal(await check("/catalog/v1/claims", preview.STAGE_KEY), 404);
+    assert.equal(
+      await check(LOOKUP_PATH, preview.STAGE_KEY, { ...preview, STAGE_UNTIL: String(Date.now()) }),
+      404,
+    );
+    assert.equal(await check(LOOKUP_PATH, preview.STAGE_KEY), 401);
   });
 
   it("builds the B2 bucket only for catalog routes and refuses bad settings", async () => {
