@@ -29,6 +29,7 @@ import {
   SOURCE_CODES,
 } from "./identifiers.ts";
 import { formatId, openLibraryPersonId, openLibraryWorkId, parseId } from "./ids.ts";
+import { LIBRIVOX_MANIFEST_KEY } from "./librivox-records.ts";
 import { MAX_LOOKUPS } from "./lookup-request.ts";
 import { nameFiles, RECORD_LAYOUT, type NameFile } from "./name-files.ts";
 import { nameFilePath } from "./name-import.ts";
@@ -517,6 +518,9 @@ it("serves one authenticated title prefix and falls back as a whole", async () =
   const requests: string[] = [];
   const key = await plugin.titleKey(TITLE);
   assert.ok(key);
+  let now = NOW;
+  let broken = "";
+  let failures = 0;
   const run = async (index: string) => {
     requests.length = 0;
     const client = new CatalogClient({
@@ -529,6 +533,17 @@ it("serves one authenticated title prefix and falls back as a whole", async () =
           { ...env, TITLE_INDEX: index },
           {
             ...deps,
+            now: () => now,
+            bucket: {
+              ...deps.bucket,
+              get: async (path, range) => {
+                if (path === broken) {
+                  failures++;
+                  throw new Error("unavailable optional source");
+                }
+                return deps.bucket.get(path, range);
+              },
+            },
             readRange: async (path, offset, length) => {
               if (path === root + "/shards.bin") return new Uint8Array(TITLE_MAP_BYTES).fill(1);
               assert.equal(path, "titles/objects/v2/" + "01".repeat(32) + ".bin");
@@ -550,6 +565,17 @@ it("serves one authenticated title prefix and falls back as a whole", async () =
   assert.equal(reads, 2);
   assert.deepEqual(requests, [JSON.stringify({ prefixes: [prefix] })]);
   assert.equal(seen.length, 2);
+  // Use the root that would match if a failed read were confused with an absent source.
+  now += 301;
+  broken = FACTS_MANIFEST_KEY;
+  assert.deepEqual(await run(await titleRoot(GENERATION)), old);
+  now += 301;
+  broken = LIBRIVOX_MANIFEST_KEY;
+  assert.deepEqual(await run(root), old);
+  assert.equal(failures, 2);
+  assert.equal(reads, 2);
+  now += 301;
+  broken = "";
   bytes.fill(0);
   assert.deepEqual(await run(root), old);
   directory.fill(0);

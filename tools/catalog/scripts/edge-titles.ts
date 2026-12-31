@@ -51,7 +51,6 @@ function reader(indexed: boolean) {
         headers,
         body,
         redirect: "error",
-        signal: AbortSignal.timeout(45000),
       });
       operation += " " + response.status;
       assert.equal(response.status, 200);

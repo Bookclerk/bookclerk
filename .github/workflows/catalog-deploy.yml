@@ -68,7 +68,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ (inputs.title_build == 'plan' || inputs.title_build == 'build') && 'catalog-titles' || inputs.title_probe && 'catalog-title-rehearsal' || 'catalog-deploy' }}
+  group: ${{ (inputs.title_build == 'plan' || inputs.title_build == 'build') && 'catalog-titles' || (inputs.title_build == 'stage' || inputs.title_build == 'verify') && 'catalog-title-validation' || inputs.title_probe && 'catalog-title-rehearsal' || 'catalog-deploy' }}
   cancel-in-progress: false
 
 # No job here may restore or save a cache

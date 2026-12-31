@@ -737,15 +737,16 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
     env.TITLE_INDEX
       ? parsed.request.prefixes[0]
       : undefined;
+  // An absent source is a valid snapshot input. A failed read (null) must bypass the view.
   const [manifest, wikidata, librivox, claims, shows] = await Promise.all([
     liveManifest(deps.bucket, now),
-    prefix === undefined ? undefined : liveFactManifest(deps.bucket, now),
-    prefix === undefined ? undefined : liveLibrivoxManifest(deps.bucket, now),
+    prefix === undefined ? undefined : liveFactManifest(deps.bucket, now).catch(() => null),
+    prefix === undefined ? undefined : liveLibrivoxManifest(deps.bucket, now).catch(() => null),
     prefix === undefined ? liveClaimManifest(deps.bucket, now) : undefined,
     prefix === undefined ? livePodcastManifest(deps.bucket, now) : undefined,
   ]);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
-  if (prefix !== undefined) {
+  if (prefix !== undefined && wikidata !== null && librivox !== null) {
     const generation = manifestVersion(manifest);
     const root = await titleRoot(generation, wikidata?.generation, librivox?.generation);
     if (env.TITLE_INDEX === root) {

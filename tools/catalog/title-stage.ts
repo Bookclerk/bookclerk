@@ -9,23 +9,45 @@ interface Stage extends Env {
   STAGE_UNTIL: string;
 }
 
+/** Authorize the temporary preview before handing off to catalog authentication. */
+export function stageAllowed(
+  method: string,
+  path: string,
+  value: string | null,
+  key: string,
+  until: string,
+  now: number,
+): boolean {
+  if (
+    method !== "POST" ||
+    ![SESSION_PATH, LOOKUP_PATH, RECORDS_PATH].includes(path) ||
+    !/^[1-9][0-9]{12}$/.test(until) ||
+    !(now < Number(until)) ||
+    !value ||
+    !/^[a-f0-9]{64}$/.test(value) ||
+    !/^[a-f0-9]{64}$/.test(key)
+  )
+    return false;
+  const encoder = new TextEncoder();
+  return crypto.subtle.timingSafeEqual(encoder.encode(value), encoder.encode(key));
+}
+
 export default {
   /** Delegate only authenticated benchmark traffic to the normal catalog handler. */
   async fetch(request: Request, env: Stage, ctx: ExecutionContext): Promise<Response> {
-    const value = request.headers.get("x-stage-key");
-    const encode = new TextEncoder();
+    const url = new URL(request.url);
     if (
-      !(Date.now() < Number(env.STAGE_UNTIL)) ||
-      !value ||
-      !env.STAGE_KEY ||
-      !/^[a-f0-9]{64}$/.test(value) ||
-      !crypto.subtle.timingSafeEqual(encode.encode(value), encode.encode(env.STAGE_KEY)) ||
-      request.method !== "POST" ||
-      ![SESSION_PATH, LOOKUP_PATH, RECORDS_PATH].includes(new URL(request.url).pathname)
+      !stageAllowed(
+        request.method,
+        url.pathname,
+        request.headers.get("x-stage-key"),
+        env.STAGE_KEY,
+        env.STAGE_UNTIL,
+        Date.now(),
+      )
     )
       return new Response(null, { status: 404 });
     // Wrangler proxies through a transient host. Both ends sign a fixed staging origin.
-    const url = new URL(request.url);
     return worker.fetch(new Request("https://stage.invalid" + url.pathname, request), env, ctx);
   },
 };
