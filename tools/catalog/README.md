@@ -568,15 +568,22 @@ Use the existing catalog B2 credentials only in a trusted build job.
 Passing `--b2` in place of `"$out"` for a build or verification uses
 private B2 objects, including the builder's scratch. To stage just the
 serving graph from a verified local build, run the following in the
-authorized staging job.
+authorized staging job. The job can use `B2_KEY_ID` and
+`B2_APPLICATION_KEY`. On the build workstation, use Node's
+`--env-file` flag before the script path with a private file containing
+`KEY_ID`, `APP_KEY` and `BUCKET_ID`. The client checks the bucket
+name and supplied id at sign-in. Keep secret values out of arguments.
 
 ```sh
 node scripts/build-routed.ts stage "$out" "$pin"
 node scripts/build-routed.ts verify --b2 "$pin"
 ```
 
-Staging checks every immutable payload under `search/routed/v1/`
-and writes the manifest last. It leaves dependencies and queues
+Staging verifies each digest and byte count under `search/routed/v1/`,
+checks center coverage and samples rows and term pages with the
+production readers. It runs up to four transfers at a time and writes
+the manifest last. Rerunning safely reads back existing objects and
+uploads only missing ones. It leaves dependencies and queues
 on the builder. Select the verified `SEARCH_ROUTING` pin in the
 isolated preview first. After validation, deploy that single pin
 through the normal GitHub Actions release. It takes precedence over

@@ -18,6 +18,7 @@ import {
   type Dictionary,
   type Routing,
 } from "../search-routing.ts";
+import { releaseChecks } from "./routed-check.ts";
 import { Scratch } from "./title-scratch.ts";
 
 /** Embedding contract of all shards and incremental additions. */
@@ -54,17 +55,43 @@ async function seal(bucket: CatalogBucket, data: Uint8Array): Promise<Block> {
   return block;
 }
 
+/** Number of graph references examined, total and sum of their verified bytes. */
+type Progress = (completed: number, total: number, bytes: number) => void;
+
+/** At most four independent transfers at once. Always settle outstanding writes before failing. */
+async function checkedGraph(
+  source: CatalogBucket,
+  manifest: Routing,
+  progress?: Progress,
+  target?: CatalogBucket,
+) {
+  const checks = releaseChecks(manifest);
+  const transferred = new Set<string>();
+  let bytes = 0;
+  for (let i = 0; i < checks.length; i += 4) {
+    const batch = checks.slice(i, i + 4);
+    const results = await Promise.allSettled(
+      batch.map(async ({ block, inspect }) => {
+        const data = await verified(source, block);
+        inspect(data);
+        if (target && !transferred.has(block.id)) {
+          transferred.add(block.id);
+          await seal(target, data);
+        }
+        bytes += block.bytes;
+      }),
+    );
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+    progress?.(i + batch.length, checks.length, bytes);
+  }
+  return bytes;
+}
+
 /** The staged manifest and all referenced objects pass a complete readback before promotion. */
-export async function verifyGeneration(bucket: CatalogBucket, pin: string) {
+export async function verifyGeneration(bucket: CatalogBucket, pin: string, progress?: Progress) {
   const manifest = parseRouting(await verified(bucket, selection(pin)));
   if (!manifest) throw new Error("invalid search manifest");
-  let bytes = 0;
-  for (const { rows, terms, router } of manifest.layers) {
-    for (const block of [...rows, ...terms, ...(router ? [router.root, router.leaves] : [])]) {
-      await verified(bucket, block);
-      bytes += block.bytes;
-    }
-  }
+  const bytes = await checkedGraph(bucket, manifest, progress);
   return { manifest, bytes };
 }
 
@@ -429,17 +456,16 @@ export async function finishRouted(
 }
 
 /** Transfer only the serving graph to private staging, verifying every digest and the manifest last. */
-export async function stageRouted(from: CatalogBucket, to: CatalogBucket, pin: string) {
+export async function stageRouted(
+  from: CatalogBucket,
+  to: CatalogBucket,
+  pin: string,
+  progress?: Progress,
+) {
   const data = await verified(from, selection(pin));
   const manifest = parseRouting(data);
   if (!manifest) throw new Error("invalid routing pin");
-  let bytes = 0;
-  for (const { rows, terms, router } of manifest.layers) {
-    for (const block of [...rows, ...terms, ...(router ? [router.leaves, router.root] : [])]) {
-      await seal(to, await verified(from, block));
-      bytes += block.bytes;
-    }
-  }
+  const bytes = await checkedGraph(from, manifest, progress, to);
   await seal(to, data);
   return { pin, bytes };
 }

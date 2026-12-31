@@ -1,4 +1,5 @@
 /** End-to-end builds, reads, interrupted publication and rollbacks over private test buckets. */
+import { hash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { writeNameFile } from "./name-files.ts";
 import { RECORD_KINDS, recordKey } from "./records.ts";
@@ -14,7 +15,7 @@ import { routingKey, selection, MAX_CHANGES } from "./search-routing.ts";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import { vectorOf } from "./test-support/search-set.ts";
 import { quantize, writeVectorFile, VECTOR_MANIFEST_KEY } from "./vector-files.ts";
-import { routedFolder } from "./scripts/routed-folder.ts";
+import { routedFolder, stagingConfig } from "./scripts/routed-folder.ts";
 import {
   packRouted,
   restoreShard,
@@ -191,7 +192,31 @@ it("resumes shards after an interrupted build and stages only verified serving o
   await stageRouted(bucket, memoryBucket(restored), pin);
   assert.equal([...restored.keys()].at(-1), key);
   assert.ok([...restored.keys()].every((key) => key.startsWith("search/routed/v1/")));
-  await verifyGeneration(memoryBucket(restored), pin);
+  const { manifest } = await verifyGeneration(memoryBucket(restored), pin);
+  await stageRouted(
+    bucket,
+    { ...memoryBucket(restored), put: async () => assert.fail("must not overwrite staged blocks") },
+    pin,
+  );
+  // A well-hashed but incomplete centroid directory still fails staging.
+  const base = manifest.layers[0]!;
+  const root = Buffer.alloc(base.router!.root.bytes);
+  const id = hash("sha256", root);
+  const invalid = Buffer.from(
+    JSON.stringify({
+      ...manifest,
+      layers: [{ ...base, router: { ...base.router, root: { id, bytes: root.length } } }],
+    }),
+  );
+  const digest = hash("sha256", invalid);
+  const bad = new Map(restored);
+  bad.set(routingKey(id), root);
+  bad.set(routingKey(digest), invalid);
+  await assert.rejects(
+    stageRouted(memoryBucket(bad), memoryBucket(restored), digest + "." + invalid.length),
+    /root centers/,
+  );
+  assert.ok(!restored.has(routingKey(digest)));
   restored.get(key)![0] = 0;
   await assert.rejects(
     routedSearch("act", 10, vector, pin, memoryRanges(restored), new RoutingCache()),
@@ -472,5 +497,28 @@ it("validates private dependency checkpoints independently before accepting any 
   for (let i = 0; i < 1000; i++)
     check(
       mutate(random, choose(random, corpus)[1], ["../", "1", "00", "7I", "4Y", "0".repeat(64)]),
+    );
+});
+
+it("uses a complete credentials pair, rejects mixed keys and never reports their values", () => {
+  const workstation = { KEY_ID: "test-id", APP_KEY: "private-secret", BUCKET_ID: "test-bucket" };
+  assert.deepEqual(stagingConfig(workstation), {
+    keyId: "test-id",
+    key: "private-secret",
+    bucket: "bookclerk-catalog",
+    bucketId: "test-bucket",
+  });
+  assert.equal(
+    stagingConfig({ B2_KEY_ID: "test-id", B2_APPLICATION_KEY: "worker-secret" }).key,
+    "worker-secret",
+  );
+  for (const env of [
+    { ...workstation, B2_KEY_ID: "test-id" },
+    { ...workstation, BUCKET_ID: "" },
+    { ...workstation, KEY_ID: "" },
+  ])
+    assert.throws(
+      () => stagingConfig(env),
+      (error: Error) => !error.message.includes("private-secret"),
     );
 });

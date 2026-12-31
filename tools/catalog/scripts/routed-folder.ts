@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, resolve, sep } from "node:path";
-import type { CatalogBucket } from "../bucket.ts";
+import { bucketConfig, type CatalogBucket } from "../bucket.ts";
 
 /** Only builder-generated search keys in the dedicated output directory. */
 export function routedFolder(folder: string): CatalogBucket {
@@ -63,5 +63,22 @@ export function routedFolder(folder: string): CatalogBucket {
         if (existsSync(file)) unlinkSync(file);
       }
     },
+  };
+}
+
+/** Resolve one complete credential pair without combining partial environments.
+ * The workstation key must match both the catalog bucket name and its id.
+ */
+export function stagingConfig(env: Readonly<Record<string, string | undefined>>) {
+  const native = env["B2_KEY_ID"] !== undefined || env["B2_APPLICATION_KEY"] !== undefined;
+  const id = env["BUCKET_ID"];
+  if (!native && !id) throw new Error("missing private catalog bucket id");
+  return {
+    ...bucketConfig({
+      B2_BUCKET: "bookclerk-catalog",
+      B2_KEY_ID: env[native ? "B2_KEY_ID" : "KEY_ID"] ?? "",
+      B2_APPLICATION_KEY: env[native ? "B2_APPLICATION_KEY" : "APP_KEY"] ?? "",
+    }),
+    ...(id ? { bucketId: id } : {}),
   };
 }

@@ -1,22 +1,22 @@
 /** Offline only. Build from a published snapshot, verify, or stage a complete immutable selection. */
 import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { b2Bucket, bucketConfig } from "../bucket.ts";
+import { b2Bucket } from "../bucket.ts";
 import { Dependencies, dependencyIndex } from "./routed-deps.ts";
 import { deltaSource, snapshot } from "./routed-delta.ts";
 import { joinedBooks } from "./search-source.ts";
-import { routedFolder } from "./routed-folder.ts";
+import { routedFolder, stagingConfig } from "./routed-folder.ts";
 import { packRouted, stageRouted, verifyGeneration } from "./routed-pack.ts";
 import { inputs, packedSource, workKey } from "./routed-source.ts";
 
 /** Existing catalog credentials, looked up only for explicitly requested private B2 operations. */
 function cloud() {
-  return b2Bucket(
-    bucketConfig({
-      B2_BUCKET: "bookclerk-catalog",
-      B2_KEY_ID: process.env["B2_KEY_ID"] ?? "",
-      B2_APPLICATION_KEY: process.env["B2_APPLICATION_KEY"] ?? "",
-    }),
-  );
+  return b2Bucket(stagingConfig(process.env));
+}
+
+/** Report aggregate progress without logging credentials, internal paths or query material. */
+function progress(objects: number, total: number, bytes: number) {
+  if (objects % 32 === 0 || objects === total)
+    console.error(JSON.stringify({ objects, total, bytes, seconds: Math.round(process.uptime()) }));
 }
 
 /** Build one complete layer or one dependency-closed update. Nothing activates it. */
@@ -24,10 +24,10 @@ async function main() {
   const [mode, output, source, model, queue, old, pin, changed, ...rest] = process.argv.slice(2);
   if (!output || !source || rest.length) throw new Error("arguments");
   if (mode === "stage" && !model && output !== "--b2")
-    return stageRouted(routedFolder(output), cloud(), source);
+    return stageRouted(routedFolder(output), cloud(), source, progress);
   const bucket = output === "--b2" ? cloud() : routedFolder(output);
   if (mode === "verify" && !model) {
-    const { bytes, manifest } = await verifyGeneration(bucket, source);
+    const { bytes, manifest } = await verifyGeneration(bucket, source, progress);
     return { bytes, layers: manifest.layers.length, verified: source };
   }
   if (

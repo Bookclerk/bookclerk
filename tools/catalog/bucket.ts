@@ -62,6 +62,8 @@ export interface BucketEnv {
 
 /** A checked bucket configuration. */
 export interface BucketConfig {
+  /** Optional expected bucket id for a workstation release job. */
+  readonly bucketId?: string;
   /** The bucket name. */
   readonly bucket: string;
   /** The application key id. */
@@ -320,7 +322,10 @@ export function b2Bucket(
     if (current === undefined || fresh || now - current.at >= SESSION_MS) {
       const signing = raw.authorizeAccount(config.keyId, config.key).then((reply) => {
         const parsed = parseSession(reply, config.bucket);
-        if (parsed === undefined)
+        if (
+          parsed === undefined ||
+          (config.bucketId !== undefined && parsed.bucketId !== config.bucketId)
+        )
           throw new Error(
             `B2 sign-in reply is malformed or the key is not limited to ${config.bucket}`,
           );
