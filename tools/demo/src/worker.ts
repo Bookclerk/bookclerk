@@ -13,7 +13,7 @@ export default {
    *
    * @param request - The request.
    * @param env - Worker env.
-   * @param ctx - Lets the new-session alert be sent after the response.
+   * @param ctx - Lets the daily count and the new-session alert finish after the response.
    * @returns The response.
    */
   fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {

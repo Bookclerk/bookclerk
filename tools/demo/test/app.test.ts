@@ -17,7 +17,7 @@ import { CACHE_CONTROL, cacheClassOf } from "../src/cache-control.ts";
 import type { Env, PortalHandoff, SessionApi } from "../src/env.ts";
 import { finish, limitsFrom, MAX_SESSION_MINUTES, recordStartup } from "../src/limits.ts";
 import type { LiveStatus } from "../src/live.ts";
-import type { RunEvent } from "../src/usage.ts";
+import type { DemoVisit, RunEvent } from "../src/usage.ts";
 import { createD1 } from "../test-support/d1.ts";
 import { SECURITY_HEADERS } from "../src/pages.ts";
 
@@ -386,7 +386,17 @@ describe("launch and admission", () => {
 
   it("sends one Discord alert per admitted session after the response, naming no visitor", async () => {
     const hook = "https://discord.com/api/webhooks/1/tok";
-    const env = makeEnv({ DISCORD_WEBHOOK_URL: hook });
+    const visits: DemoVisit[] = [];
+    const env = makeEnv({
+      DISCORD_WEBHOOK_URL: hook,
+      USAGE: {
+        record: async () => true,
+        visit: async (visit) => {
+          visits.push(visit);
+          return true;
+        },
+      },
+    });
     const base = makeDeps();
     const posts: string[] = [];
     const later: Array<Promise<unknown>> = [];
@@ -414,12 +424,13 @@ describe("launch and admission", () => {
       deps,
     );
     assert.equal(res.status, 303);
-    assert.equal(later.length, 1, "the alert waits for after the response");
+    assert.equal(later.length, 1, "the count and the alert wait for after the response");
     await Promise.all(later);
     assert.equal(posts.length, 1);
     const text = (JSON.parse(posts[0]!) as { content: string }).content;
     assert.match(text, /pt-BR/);
     assert.match(text, /Running now: 1 of 20/);
+    assert.deepEqual(visits, [{ site: "demo", country: null, language: "pt-BR" }]);
     assert.doesNotMatch(text, /203\.0\.113\.7/);
     // A second session counts toward the hour's alerts too.
     await startSession(env, deps, "198.51.100.1");
@@ -1016,6 +1027,7 @@ describe("live usage reports", () => {
           events.push(event);
           return true;
         },
+        visit: async () => true,
       },
     });
     const deps = makeDeps();
@@ -1043,6 +1055,9 @@ describe("live usage reports", () => {
     const env = makeEnv({
       USAGE: {
         record: async () => {
+          throw new Error("collector down");
+        },
+        visit: async () => {
           throw new Error("collector down");
         },
       },

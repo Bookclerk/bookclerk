@@ -1,13 +1,13 @@
 # Privacy
 
-Last changed 29 December 2026
+Last changed 30 December 2026
 
 Bookclerk is free software you run on your own computer. This page explains what information reaches the Bookclerk project when you visit this website{{#demo}}, try the live demo{{/demo}}, use our Discord bot or choose to share problem reports or usage check-ins from the app, what we do with it, and how long we keep it. We do not sell or share it for advertising, and nothing here tracks you from one site to another.
 
 ## The short version
 
 - This website sets no cookies. The documentation pages remember display preferences, such as the language of a code sample, in your browser only; nothing identifying is stored or sent.
-- We count visits with Cloudflare Web Analytics, which uses no cookies and does not identify you.
+- We count visits with Cloudflare Web Analytics, which uses no cookies and does not identify you. We also keep daily totals of visits by country and by browser language.
 {{#demo}}- The live demo uses cookies only to keep your own private copy running, sends us problem reports so we can fix its bugs, and deletes that copy when you leave.
 {{/demo}}- The Bookclerk app sends us nothing unless you turn on problem reports or weekly usage check-ins.
 - The Discord bot keeps which Discord account or server belongs to which library, and the reading list of a server that runs a book club. `/forget` deletes what it keeps about you.
@@ -20,6 +20,12 @@ When you open a page, your browser connects to Cloudflare, which hosts the site.
 To see which pages people read and how fast they load, the site uses [Cloudflare Web Analytics](https://www.cloudflare.com/web-analytics/). Cloudflare adds a small script to each page that reports the page address, where you came from, your type of browser and device, your country and how long the page took to load. Cloudflare says it uses no cookies or browser storage for this and does not fingerprint visitors, so we see totals, not people.
 
 The site loads its fonts and images from itself, and makes no requests to anyone else apart from the analytics script above. It has no forms, accounts, comments or advertising. The documentation pages keep a few display choices in your browser's storage, such as the language you picked for a code sample. These stay on your device, are never sent to us and you can clear them in your browser's settings.
+
+## Countries and languages
+
+To decide which languages to translate Bookclerk into first, we count how many visits come each day from each country and in each browser language. We count when someone arrives at this website from elsewhere{{#demo}}, starts a demo{{/demo}}, opens the page where a report's sender looks it up, or opens the page that connects a library to another service, such as Hardcover.
+
+The country is the one Cloudflare works out from your connection, and the language is the first one your browser asks for. These are two separate sets of daily totals for each site: they do not say which country went with which language, which page was opened or who opened it. Counting sets no cookie, and we do not store your IP address or browser type for it. We keep the totals for 400 days.
 
 ## Cookies, and why there is no cookie banner
 
@@ -50,6 +56,7 @@ The [live demo]({{demoUrl}}) starts a private copy of Bookclerk just for you, on
 - **Problem reports.** Your copy sends problem reports, the same ones the app sends when you turn them on (described below), so we hear about bugs in the demo. They have your passwords, sign-in tokens, book titles and account IDs removed, and never your IP address.
 - **What we keep.** For each demo we keep a record of when it started and ended, why it ended, how many store sign-ins were started and signed out, and the daily code above. The records name no one. We delete them after 30 days, and the daily counts after two days.
 - **Usage figures.** So we can see how much the demo is used, each demo also sends our diagnostics dashboard when it started, how long it took to start, and when and why it ended, under a random number made for that demo alone. It does not include your IP address, the daily code or your cookie. We keep these figures for 400 days.
+- **New demo messages.** When a demo starts, we may also get a message on Discord, a chat service, with the country, the first three languages your browser asks for, how many demos are running and when this one ends. It has no IP address, cookie or anything else that names you, but it stays on Discord until we delete it.
 {{/demo}}
 ## Problem reports from the app
 
@@ -119,7 +126,7 @@ Members can also connect an AI agent of their choosing to the dashboard, so it r
 
 - **Cloudflare** hosts this website{{#demo}}, the demo{{/demo}}, the report collector and the Discord bot, runs the visit counter{{#demo}} and the demo's bot check{{/demo}}, and processes requests in many countries. See the [Cloudflare privacy policy](https://www.cloudflare.com/privacypolicy/).
 - **Backblaze** stores problem reports.
-- **Discord** delivers what you type to the bot and shows its answers.
+- **Discord** delivers what you type to the bot and shows its answers{{#demo}}, and carries the new demo messages described above{{/demo}}. See the [Discord privacy policy](https://discord.com/privacy).
 - **GitHub** handles sign-in to the dashboard and hosts our code and public issues, and runs the job that groups problem reports. See the [GitHub privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
 - The **stores** you sign in to in the app{{#demo}} or the demo{{/demo}} see that sign-in under their own privacy policies. Bookclerk is not affiliated with them.
 

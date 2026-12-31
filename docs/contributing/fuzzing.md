@@ -3448,6 +3448,16 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     six hours later, a whole startup of 0 to 600 seconds, a stop between
     the start and a day after the hard stop, and one of the demo's six end
     reasons.
+- **Visit to a public site** (`parseVisit` and `countedLanguage` in
+  `visits.ts`). It is what the other Workers pass to the `visit` method of
+  the same entrypoint. The country and language come from visitors'
+  requests, and the result decides which `visits` rows grow.
+  - Test and corpus: `visits.fuzz.test.ts`, `corpus/visit/`.
+  - Oracle: a visit exactly when the value is an object with exactly its
+    three keys and a counted site. The country is the one sent when it is an
+    uppercase letter and an uppercase letter or digit, else `XX`. The
+    language is `und`, a two- or three-letter code, `zh-Hans`, `zh-Hant`,
+    `pt-BR` or `pt-PT`, and agrees with the canonical tag's first subtag.
 
 ### Global catalog Worker
 

@@ -16,6 +16,7 @@ provider. The design is in the
 | ----------------------- | -------------------------------------------------------------------------------- |
 | `worker.ts`             | The routes, security headers, rate limits and browser cookie                      |
 | `client-network.ts`     | The network the rate limits count: an IPv4 address, or an IPv6 address's `/64`   |
+| `arrivals.ts`           | Which page views count toward the [daily totals by country and language](../../docs/server/diagnostics.md#visits-by-country-and-language) |
 | `requests.ts`           | Sans-IO parsers for registrations, callbacks, finish codes and pickup secrets    |
 | `session.ts`            | The `LinkSession` Durable Object: one sign-in, ended by its finish code, five wrong ones or ten minutes |
 | `seal.ts`               | ECDH P-384, HKDF-SHA256 and AES-256-GCM sealing of a callback for pickup         |
@@ -34,6 +35,12 @@ provider. The design is in the
 | `GET /v1/hardcover`                  | A browser    | Hardcover's callback: seals the code and shows the finish code |
 | `POST /v1/sessions/<id>/pickup`      | A library    | Trades the finish code for the sealed callback (`200`); `409` before there is one, `422` for a wrong code |
 | `GET /robots.txt`                    | Crawlers     | Disallows everything                                                |
+
+The confirm screen counts toward daily totals of visits by country and by
+browser language, which the diagnostics Worker keeps (the `VISITS` binding).
+Nothing about the sign-in, its provider or its library is sent, and the
+callback isn't counted. `arrivals.ts` is the same file as in `tools/site`
+and `tools/diagnostics-collector`; change all three together.
 
 ## Pages
 

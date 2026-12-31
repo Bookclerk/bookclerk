@@ -50,7 +50,7 @@ import {
 } from "./pages.ts";
 import { LIVE_PATH, liveRequest, NO_SESSION, siteUrl } from "./live.ts";
 import { timed } from "./timing.ts";
-import { reportRun, stopEvent } from "./usage.ts";
+import { reportRun, reportVisit, stopEvent } from "./usage.ts";
 import { acceptedLanguages, requestCountry, sendAlert } from "./alerts.ts";
 
 /** Turnstile's server-side check. */
@@ -458,21 +458,27 @@ async function start(request: Request, url: URL, env: Env, deps: Deps): Promise<
     ends_at: admitted.endsAt,
     version: version.slice(0, 64),
   });
-  // One Discord alert per admitted session, sent after the redirect.
+  // One visit in the daily totals and one Discord alert per admitted
+  // session, after the redirect.
+  const country = requestCountry((request as { cf?: unknown }).cf);
+  const languages = acceptedLanguages(request.headers.get("Accept-Language"));
   await afterResponse(
     deps,
-    sendAlert(
-      env,
-      {
-        country: requestCountry((request as { cf?: unknown }).cf),
-        languages: acceptedLanguages(request.headers.get("Accept-Language")),
-        endsAt: admitted.endsAt,
-        live: admitted.live,
-        maxLive: limitsFrom(env).maxLive,
-        version,
-      },
-      { fetch: deps.fetch, countAlert: () => countAlert(env.DB, now) },
-    ),
+    Promise.all([
+      reportVisit(env, { site: "demo", country, language: languages[0] ?? null }),
+      sendAlert(
+        env,
+        {
+          country,
+          languages,
+          endsAt: admitted.endsAt,
+          live: admitted.live,
+          maxLive: limitsFrom(env).maxLive,
+          version,
+        },
+        { fetch: deps.fetch, countAlert: () => countAlert(env.DB, now) },
+      ),
+    ]),
   );
   const maxAge = admitted.endsAt - now;
   return redirect("/_demo/wait", [

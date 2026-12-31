@@ -97,6 +97,7 @@ import {
 import { applyMute, getMute, setTriageState, signatureInstalls } from "./triage-state.ts";
 import { usageStats } from "../checkin.ts";
 import { demoStats } from "../demo-runs.ts";
+import { visitStats } from "../visits.ts";
 import { dashboardOrigin, renderSummary } from "./summary.ts";
 import { announceChange, closeAllLive, connectLive } from "./live.ts";
 import { fmtDay, html, htmlResponse, redirect } from "./html.ts";
@@ -112,6 +113,8 @@ import {
   reportPage,
   reportsPage,
   signInPage,
+  VISIT_RANGES,
+  visitsPage,
   type ProposalView,
   type ReportFix,
 } from "./pages.ts";
@@ -139,6 +142,7 @@ const PATHS = new Set([
   "/issues",
   "/issues/link",
   "/demo",
+  "/visits",
   "/admin/reindex",
   "/admin/sync",
   "/admin/sign-out-all",
@@ -881,6 +885,13 @@ export async function dashboardFetch(
     const days = (DEMO_RANGES as readonly number[]).includes(asked) ? asked : DEMO_RANGES[0];
     const stats = await demoStats(db, Math.floor(now / 1000), days);
     return htmlResponse(demoPage({ member, now, days, stats }));
+  }
+
+  if (path === "/visits") {
+    const asked = Number(q.get("days"));
+    const days = (VISIT_RANGES as readonly number[]).includes(asked) ? asked : VISIT_RANGES[0];
+    const stats = await visitStats(db, now, days);
+    return htmlResponse(visitsPage({ member, now, days, stats }));
   }
 
   if (path === "/issues") {

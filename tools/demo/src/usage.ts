@@ -39,7 +39,28 @@ export interface UsageService {
    * @returns Whether the collector stored it.
    */
   record(event: RunEvent): Promise<boolean>;
+  /**
+   * Adds one started demo to the daily totals of visits.
+   *
+   * @param visit - The visit.
+   * @returns Whether the collector counted it.
+   */
+  visit(visit: DemoVisit): Promise<boolean>;
 }
+
+/**
+ * What is sent to count a started demo: its country and first language,
+ * without the run they belong to. The collector adds one to each of two
+ * separate daily totals and keeps nothing else.
+ */
+export type DemoVisit = {
+  /** The site's name in the totals. */
+  site: "demo";
+  /** The country from `requestCountry`, or null. */
+  country: string | null;
+  /** The first tag from `acceptedLanguages`, or null. */
+  language: string | null;
+};
 
 /** Longest a report may hold up its caller. */
 export const REPORT_TIMEOUT_MS = 2000;
@@ -108,6 +129,24 @@ export async function reportRun(env: Pick<Env, "USAGE">, event: RunEvent | null)
     console.error(`demo ${event.kind} report failed: ${String(err)}`);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * Sends one started demo to be counted by country and language. Demos are
+ * counted, not people: telling somebody's second demo from their first
+ * would mean using the address hash for statistics.
+ *
+ * @param env - Worker env (`USAGE`).
+ * @param visit - The country and language.
+ * @returns Resolves when counted, refused or failed (logged without the
+ *   visit); never rejects.
+ */
+export async function reportVisit(env: Pick<Env, "USAGE">, visit: DemoVisit): Promise<void> {
+  try {
+    await env.USAGE?.visit(visit);
+  } catch (err) {
+    console.error(`demo visit not counted: ${err instanceof Error ? err.name : "error"}`);
   }
 }
 

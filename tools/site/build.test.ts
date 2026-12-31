@@ -685,6 +685,37 @@ test("the privacy page names every cookie the demo and the dashboard set", () =>
   }
 });
 
+/**
+ * The words of a privacy page, without its markup: tags, Markdown marks,
+ * link addresses, table rules and spacing are dropped.
+ *
+ * @param source - A page's source under src/, from its title on.
+ * @returns The words, in order.
+ */
+function wordsOf(source: string): string[] {
+  return source
+    .slice(source.search(/<h1>|^# /m))
+    .replace(/\{\{> footer\}\}[^]*$/, "")
+    .replace(/\]\([^)]*\)/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/^\| ---.*$/gm, " ")
+    .replace(/^(\{\{[#/]demo\}\})?(?:#+|-) /gm, "$1 ")
+    .replace(/\{\{[#/]demo\}\}/g, " $& ")
+    .replace(/[*`|[]/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+([.,;:)])/g, "$1")
+    .split(/\s+/)
+    .filter((word) => word !== "");
+}
+
+test("the HTML and Markdown privacy pages say the same", () => {
+  const read = (name: string): string =>
+    wordsOf(readFileSync(new URL(`src/${name}`, import.meta.url), "utf8")).join(" ");
+  const html = read("privacy.html");
+  assert.ok(html.length > 5000, "the page's text was read");
+  assert.equal(html, read("privacy.md"));
+});
+
 test("the security page is SECURITY.md from the repository root, with links kept on the site", () => {
   const source = readFileSync(new URL("../../SECURITY.md", import.meta.url), "utf8");
   const site = built(PRE);

@@ -282,6 +282,12 @@ it (`docs/contributing/ui/visual-testing.md`). Run it alone with
   the shell's `<!--source-->` marker and publishes as `/security.md`, so the
   site and GitHub show the same policy. Edit `SECURITY.md`, not the page;
   links to it from the docs point at `/security`.
+- `arrivals.ts` – which page views count toward the
+  [daily totals of visits by country and language](../../docs/server/diagnostics.md#visits-by-country-and-language).
+  `entry.ts` sends each one to the diagnostics Worker over the `VISITS`
+  binding after the page is answered. Files served without the Worker are
+  never counted. It is the same file as in `tools/link` and
+  `tools/diagnostics-collector`; change all three together.
 - `cross-origin.ts` – the files other origins may embed and read, and the
   `_headers` rules that open them (see [Cross-origin policy](#cross-origin-policy)).
 - `worker.ts` – the docs route, the sitemap, content negotiation and the

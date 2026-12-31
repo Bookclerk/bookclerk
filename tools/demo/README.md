@@ -224,7 +224,7 @@ every content signal to `no` (`use=immediate`).
      and everything it forwards carry `SECURITY_HEADERS` (`src/pages.ts`):
      `Cross-Origin-Resource-Policy`, `Cross-Origin-Opener-Policy` and
      `X-Frame-Options` that refuse other sites, `Cross-Origin-Embedder-Policy:
-     require-corp` (Turnstile and the Web Analytics beacon opt in), and no
+require-corp` (Turnstile and the Web Analytics beacon opt in), and no
      `Access-Control-Allow-Origin`. `public/_headers` gives the files under
      `/_demo/` the same set, and `test/pages.test.ts` keeps the two equal.
 
@@ -237,6 +237,7 @@ every content signal to `no` (`use=immediate`).
    visitor has more than eight tabs open, the pages poll `/_demo/session`
    instead. The countdown is display only;
    the Durable Object's own timer ends the session.
+
 4. The session ends when its time is up, after 10 idle minutes, or on
    **Start over**. The Durable Object revokes every linked store account
    with a second Owner session that no browser ever held (the visitor sees
@@ -280,14 +281,14 @@ no cgroup and each start would otherwise warn about it.
 
 Set in `wrangler.toml` `[vars]`:
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `MAX_LIVE_SESSIONS` | 20 | Sessions running at once (also the container `max_instances`); 0 admits none |
-| `DAILY_BUDGET_HOURS` | 40 | Visitor-hours reserved per UTC day; unused time is refunded; 0 admits none |
-| `SESSION_MINUTES` | 30 | Length of one session, at most 1440 (one day) |
-| `SESSIONS_PER_HOUR` | 3 | Sessions one IP may start per hour |
-| `SIGNINS_PER_SESSION` | 5 | Store sign-in starts per session |
-| `SIGNINS_PER_DAY` | 10 | Store sign-in starts per IP per day |
+| Variable              | Default | Meaning                                                                      |
+| --------------------- | ------- | ---------------------------------------------------------------------------- |
+| `MAX_LIVE_SESSIONS`   | 20      | Sessions running at once (also the container `max_instances`); 0 admits none |
+| `DAILY_BUDGET_HOURS`  | 40      | Visitor-hours reserved per UTC day; unused time is refunded; 0 admits none   |
+| `SESSION_MINUTES`     | 30      | Length of one session, at most 1440 (one day)                                |
+| `SESSIONS_PER_HOUR`   | 3       | Sessions one IP may start per hour                                           |
+| `SIGNINS_PER_SESSION` | 5       | Store sign-in starts per session                                             |
+| `SIGNINS_PER_DAY`     | 10      | Store sign-in starts per IP per day                                          |
 
 One IP is an IPv4 address or the `/64` network of an IPv6 address, since one
 visitor can use any address in their `/64`. IPs are stored only as a keyed
@@ -307,6 +308,17 @@ A report never holds a visitor up: a failure, or an answer slower than two
 seconds, is logged and dropped. The dashboard's Demo page shows live runs
 and the daily trends (see
 [`docs/server/diagnostics.md`](../../docs/server/diagnostics.md#hosted-demo-runs)).
+
+## Visitor totals
+
+To show which translations would help most, each started demo also adds one
+to the collector's daily totals of visits by country and, separately, by
+browser language (`reportVisit` in `src/usage.ts`, over the same `USAGE`
+binding). It sends the country and the first language only, not the run they
+belong to. Demos are counted, not people: somebody who starts three counts
+three times, because telling them apart would mean using the address hash
+for statistics. A failure is logged and dropped. See
+[Visits by country and language](../../docs/server/diagnostics.md#visits-by-country-and-language).
 
 ## Discord alerts
 
@@ -381,10 +393,10 @@ permissions are listed in
 [`docs/contributing/automation.md`](../../docs/contributing/automation.md#cloudflare-worker-deploys). The workflow makes
 the Worker secrets itself:
 
-| Secret | Source |
-| --- | --- |
+| Secret                                   | Source                                                                                           |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET` | The `bookclerk-demo` Turnstile widget, created on the first deploy (`scripts/worker-secrets.ts`) |
-| `SESSION_KEY` | Random, generated once; keyed hashes of session tokens and IPs |
+| `SESSION_KEY`                            | Random, generated once; keyed hashes of session tokens and IPs                                   |
 
 With the `DOMAIN` variable set the demo is served on `demo.<DOMAIN>` and the
 banner links to `https://<DOMAIN>`. Without it (a fork) the demo is served on
