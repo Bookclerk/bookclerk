@@ -316,6 +316,17 @@ export class SearchRows {
     );
   }
 
+  /** A zero vector has no norm and contributes only lexical evidence. */
+  hasVector(row: number) {
+    if (row < 0 || row >= this.count) return false;
+    return (
+      new DataView(this.bytes.buffer, this.bytes.byteOffset, this.bytes.length).getFloat32(
+        row * this.size + ID_BYTES,
+        true,
+      ) > 0
+    );
+  }
+
   /**
    * How close each work is to a search, from -1 to 1.
    *
@@ -442,6 +453,8 @@ function dot(query: Float32Array, vectors: Int8Array, at: number, dims: number):
 
 /** What `centers.bin` holds. */
 export interface Centers {
+  /** Exclusive ends when a routed subset skips disjoint clusters. Never serialized. */
+  readonly ends?: Uint32Array;
   /** First row of each cluster, then the number of works. */
   readonly starts: Uint32Array;
   /** Each cluster's center, one after another. */
@@ -483,7 +496,10 @@ export function writeCenters(centers: Centers): Uint8Array {
  * @returns What it holds, or undefined when its size is wrong, a scale is
  *   no number, or the clusters do not cover the works in order.
  */
-export function readCenters(bytes: Uint8Array, manifest: SearchManifest): Centers | undefined {
+export function readCenters(
+  bytes: Uint8Array,
+  manifest: Pick<SearchManifest, "clusters" | "sample" | "dims" | "works">,
+): Centers | undefined {
   const { clusters, sample, dims, works } = manifest;
   if (bytes.length !== centersBytes(manifest)) return undefined;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
@@ -696,16 +712,21 @@ function readPostings(list: Uint8Array, each: (row: number, weight: number) => b
  * @param totals - One total per work, added to here. A list that runs past
  *   its end or past the works stops there.
  * @param least - The least weight that counts.
+ * @param touched - Record each new nonzero row for sparse top-k selection.
  */
 export function addPostings(
   list: Uint8Array,
   worth: number,
   totals: Float32Array,
   least = 0,
+  touched?: number[],
 ): void {
   readPostings(list, (row, weight) => {
     if (row >= totals.length) return false;
-    if (weight >= least) totals[row]! += (worth * weight) / 255;
+    if (weight >= least && weight && worth > 0) {
+      if (totals[row] === 0) touched?.push(row);
+      totals[row]! += (worth * weight) / 255;
+    }
     return true;
   });
 }

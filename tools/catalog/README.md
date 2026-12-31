@@ -581,6 +581,95 @@ other facts return 503. Malformed filters return 400. Per query the
 planner caps extra metadata reads at 320 requests and 8 MiB with six
 reads in flight. It never caches response bodies, search text or filters.
 
+### Building and selecting sharded book search
+
+Run these offline from `tools/catalog`. The input is a read-only, private
+snapshot of the published bucket, including its record layers and
+`vectors/manifest.json`. For the first base, use the original record
+snapshot that produced the seed. Seed vectors lack individual text
+hashes. Retain that snapshot and the previous release until rollback
+is no longer needed. Keep the output directory separate from the input.
+
+```sh
+node --max-old-space-size=6400 scripts/build-routed.ts base "$out" "$seed" bookclerk-a8m-1 "$queue"
+node scripts/build-routed.ts verify "$out" "$pin"
+node scripts/routed-replay.ts "$out" "$pin" "$reference"
+```
+
+The build prints a pin with a SHA-256 and the manifest length. Verify
+the entire referenced graph before using that pin. For replay,
+`$reference` holds the unchanged generation d `search/manifest.json`,
+`queries.json` and `queries.f32`. It reports old first results retained,
+candidate range counts, bytes, response sizes, process CPU time and
+elapsed p50, p95 and p99 for the 56 public queries. These are local
+reader timings. Repeat the staged API benchmark through a remote
+Cloudflare preview to include inference, cache and B2 latency.
+
+The initial build joins public person names and direct edition links,
+then partitions works by stable id before clustering and indexing.
+Reserve space for the serving files, scratch and checkpoints. Size the
+job against one partition and the source manifests first. The full
+seed alone has 42,132,697 vectors and 384 signed bytes per vector.
+Each invocation uses a new, private embedding queue file. An interrupted
+run can use the same output location and a fresh queue path. Completed
+shards are reused only for identical source projections, vectors and
+model settings. Preserve the `search/scratch/shards/v1/` checkpoints
+and `search/scratch/dependencies/v1/` links for future builds.
+
+Batch validated, published changes. Write all changed public ids, one
+per line, to `$changes`, including removals, newly linked records and
+works with refreshed embeddings. Supply the snapshot of the selected
+pin as `$old` and the new complete snapshot as `$next`.
+
+```sh
+node scripts/build-routed.ts delta "$out" "$next" bookclerk-a8m-1 "$queue" "$old" "$pin" "$changes"
+node --max-old-space-size=6400 scripts/build-routed.ts compact "$out" "$next" bookclerk-a8m-1 "$queue" "$old" "$pin"
+```
+
+Use one of these commands per batch. Delta reads only the relevant
+dependency partitions, record and vector ranges. It projects both
+owners of moved editions and suppresses old rows for replacements
+and deletions. If the command reports `unchanged`, keep the last pin
+and its source snapshot. Compact after two overlays, for more than
+16,384 affected works, or sooner when replacement reads grow. Compaction
+walks the complete current snapshot, reuses unchanged shards and
+rebuilds the global directories. A changed vector seed requires a
+fresh matched base.
+
+The queue contains JSON lines with the 32-hex-digit work `id` and
+canonical format-4 `text` for missing or stale embeddings. Keep it
+private. Use the compatible embedding job only for those texts.
+A newer vector must carry the text hash used by `embed-changes.ts`.
+Until it does, each affected work remains searchable by words. No
+build command invokes inference or starts a scheduled job.
+
+Use the existing catalog B2 credentials only in a trusted build job.
+Passing `--b2` in place of `"$out"` for a build or verification uses
+private B2 objects, including the builder's scratch. To stage just the
+serving graph from a verified local build, run the following in the
+authorized staging job. The job can use `B2_KEY_ID` and
+`B2_APPLICATION_KEY`. On the build workstation, use Node's
+`--env-file` flag before the script path with a private file containing
+`KEY_ID`, `APP_KEY` and `BUCKET_ID`. The client checks the bucket
+name and supplied id at sign-in. Keep secret values out of arguments.
+
+```sh
+node scripts/build-routed.ts stage "$out" "$pin"
+node scripts/build-routed.ts verify --b2 "$pin"
+```
+
+Staging verifies each digest and byte count under `search/routed/v1/`,
+checks center coverage and samples rows and term pages with the
+production readers. It runs up to four transfers at a time and writes
+the manifest last. Rerunning safely reads back existing objects and
+uploads only missing ones. It leaves dependencies and queues
+on the builder. Select the verified `SEARCH_ROUTING` pin in the
+isolated preview first. After validation, deploy that single pin
+through the normal GitHub Actions release. It takes precedence over
+`BOOK_SEARCH`. Invalid pins fail closed. To roll back, redeploy the
+prior pin or remove the routed override to use the existing book
+selection. Retain the prior objects during this window.
+
 ## Public metadata filters
 
 Authenticated clients can explicitly POST JSON to `/catalog/v1/fields` with

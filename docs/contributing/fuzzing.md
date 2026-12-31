@@ -3728,6 +3728,15 @@ The tests and corpora live in `tools/catalog/` (see the
     `corpus/search_manifest/`.
   - Oracle: an independent validator of the names, the counts' bounds and the
     file sizes that follow from them accepts exactly the same documents.
+- **Sharded search** (`parseRouting`, `splitLists` and `leafLocations`
+  in `search-routing.ts`, `decodeDependencies` in `scripts/routed-deps.ts`).
+  - Test and corpus: `search-routing.fuzz.test.ts`, `routed-pack.test.ts`,
+    `corpus/search_routing/` and `corpus/search_dependencies/`.
+  - Oracle: accepted manifests have bounded allocations, digest-only
+    paths and consistent row, page and center sizes. Independent
+    little-endian readers check group order, list lengths and cluster
+    bounds. A character-by-character check validates the private
+    dependency directory. Mutating a shard checkpoint invalidates it.
 - **Search files** (`readCenters`, `findTerm`, `addPostings` and `SearchRows`
   in `search-files.ts`). They read the bytes of that build's files.
   - Test and corpus: `search-files.fuzz.test.ts`, `corpus/search_files/`

@@ -819,6 +819,36 @@ copy of the catalog at a monthly price, where these files cost cents. How
 many people rated a book (Open Library publishes the counts) could break
 ties later.
 
+**Sharded book search** extends the same ranking path to works with
+only titles, credits or other limited metadata. A deploy can select
+`SEARCH_ROUTING`, a manifest digest and byte count under
+`search/routed/v1/`. The Worker verifies the selection before any
+directory reads. The manifest and coarse centers can remain in the
+isolate. Shared range cache keys contain only immutable object ids
+and byte windows. Search text, users and responses stay out of them.
+
+- Stable work id partitions hold up to 65,536 rows each. The global
+  word directory resolves a stem or title to ordered shard-local
+  postings. Each search shares 4 MiB of postings across all layers.
+  It accumulates scores one physical shard at a time.
+- A coarse centroid directory chooses up to 16 groups of fine centers
+  across the generation. Their addresses point to work clusters.
+  At most 2 MiB of fine centers and 8,192 candidate rows in 24 clusters
+  enter semantic ranking. Lexical hits outside them share the same
+  reranker. Six reads can run together, within a request ceiling
+  of 24 MiB and 900 ranges.
+- The offline builder reads public, vested records and reuses signed
+  int8 vectors. Private dependency links track affected works, people,
+  series and editions, including previous ownership. Replacements
+  and removals mask older rows in both retrieval paths. New or changed
+  embedding texts can be queued while the works answer by words.
+- A base plus at most two small overlays share one manifest. The next
+  compaction walks the current snapshot and reuses completed shards
+  by input digest. Publication verifies each content object before the
+  manifest. A deploy selects one verified pin atomically. The previous
+  pin remains a rollback option. See the
+  [build and replay instructions](../../tools/catalog/README.md#building-and-selecting-sharded-book-search).
+
 ### Keeping the catalog current
 
 The catalog must stay current whether or not libraries contribute, for a

@@ -26,6 +26,7 @@ subrequests = 200_000
 # learns the bucket's id. The bucket keeps only the last version of each
 # file (lifecycle rule), since manifests are rewritten in place.
 [vars]
+# SEARCH_ROUTING = "<verified digest>.<manifest bytes>"
 # ALIGN_BOOK_CLUSTERS = "on"
 # FIELD_GENERATIONS = { edition = "edition-snapshot-1" }
 B2_BUCKET = "bookclerk-catalog"

@@ -12,6 +12,7 @@ import { readTitles, titleRoot, TitleMapCache } from "./title-index.ts";
 import type { FieldRelease } from "./field-updates.ts";
 import { parseBookRequest } from "./book-query.ts";
 import { unifiedSearch } from "./unified-search.ts";
+import { routedSearch } from "./routed-search.ts";
 import { FieldMaps, parseFields, searchFields, type Collection } from "./field-search.ts";
 import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
 import {
@@ -326,6 +327,8 @@ export interface Env extends BucketEnv {
   readonly LIMIT_STEWARD: RateLimiter;
   /** Makes a search's vector; without it a search compares words only. */
   readonly SEARCH_WORDS?: SearchWordsService;
+  /** Verified routing manifest pin. Absent keeps the existing single-generation path. */
+  readonly SEARCH_ROUTING?: string;
   /** Opt into bounded whole-cluster cache fills for book search. */
   readonly ALIGN_BOOK_CLUSTERS?: string;
   /** The Wikidata import's object, bound where the import is deployed. */
@@ -996,13 +999,19 @@ async function searchVector(
 async function searchLive(
   text: string,
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH" | "FIELD_GENERATIONS">,
+  env: Pick<
+    Env,
+    "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH" | "FIELD_GENERATIONS" | "SEARCH_ROUTING"
+  >,
   deps: Deps,
   filters: readonly string[] = [],
 ): Promise<Found | undefined> {
   const started = Date.now();
   try {
-    const live = await liveSearchManifest(deps.bucket, deps.now(), env.BOOK_SEARCH, deps.times);
+    const pin = env.SEARCH_ROUTING;
+    const live = pin
+      ? undefined
+      : await liveSearchManifest(deps.bucket, deps.now(), env.BOOK_SEARCH, deps.times);
     const manifest = live?.manifest;
     return await unifiedSearch(text, limit, filters, {
       fields: env.FIELD_GENERATIONS?.work,
@@ -1014,8 +1023,18 @@ async function searchLive(
           if (deps.times) deps.times.embedding = Date.now() - then;
         });
       },
-      retrieve:
-        manifest && live
+      retrieve: pin
+        ? (words, wanted, vector) =>
+            routedSearch(
+              words,
+              wanted,
+              vector,
+              pin,
+              deps.readRange,
+              undefined,
+              env.ALIGN_BOOK_CLUSTERS === "on",
+            )
+        : manifest && live
           ? (words, wanted, vector) =>
               searchBooks(words, wanted, vector, {
                 manifest,
@@ -2239,7 +2258,10 @@ export async function withBookFiles<T>(
 export async function searchForWorker(
   text: string,
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH" | "FIELD_GENERATIONS">,
+  env: Pick<
+    Env,
+    "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH" | "FIELD_GENERATIONS" | "SEARCH_ROUTING"
+  >,
   deps: Deps,
 ): Promise<BookReply<Found>> {
   const wanted = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), MAX_FOUND) : undefined;
