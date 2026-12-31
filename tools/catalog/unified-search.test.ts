@@ -1,0 +1,299 @@
+/** Round-trip publication, filtering, evidence updates and the cross-language conformance corpus. */
+import type { RecordAnswer } from "./records.ts";
+import { reverseLinks } from "./scripts/field-links.ts";
+import assert from "node:assert/strict";
+import { URL } from "node:url";
+import { readFileSync } from "node:fs";
+import { it } from "vitest";
+import { formatId } from "./ids.ts";
+import { FieldMaps, parseFields } from "./field-search.ts";
+import { buildFields, updateFields } from "./scripts/field-pack.ts";
+import { FieldDocument, workDocument } from "./scripts/field-documents.ts";
+import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
+import { unifiedSearch, type BookSources } from "./unified-search.ts";
+import { REVISION, searchSet, vectorOf } from "./test-support/search-set.ts";
+import { searchBooks, CenterCache } from "./search.ts";
+
+/** Stable ids identical to the binary fixture's row keys. */
+function id(n: number, kind: "edition" | "work" = "work") {
+  const bytes = new Uint8Array(16);
+  new DataView(bytes.buffer).setUint32(12, n);
+  return formatId({ kind, bytes });
+}
+
+/** Basic public name projection. */
+function doc(n: number, title: string, author: string) {
+  const d = new FieldDocument("work", id(n), title);
+  d.add("title", title);
+  d.add("author", author);
+  d.add("identifier", id(n));
+  return d;
+}
+
+/** The same small collection as the Rust library fixture. */
+function shelf() {
+  const dune = doc(1, "Dune", "Frank Herbert");
+  dune.add("isbn", "9780441172719");
+  dune.add("subject", "Ecology");
+  dune.add("genre", "Science fiction");
+  dune.add("language", "eng");
+  dune.add("description", "a desert planet");
+  const eye = doc(2, "The Eye of the World", "Robert Jordan");
+  eye.add("narrator", "Michael Kramer");
+  eye.add("series", "The Wheel of Time");
+  eye.add("position", "1");
+  eye.add("publisher", "Orbit");
+  eye.add("media", "audio");
+  const hobbit = doc(3, "The Hobbit", "J.R.R. Tolkien");
+  hobbit.add("genre", "Fantasy");
+  return [
+    dune,
+    eye,
+    hobbit,
+    doc(4, "Small Gods", "Terry Pratchett"),
+    doc(5, "Small Town Gods", "Ann"),
+    doc(6, "Fantasy Abridged", "Ann"),
+    doc(7, "Foundation", "Isaac Asimov"),
+    doc(8, "Dragons", "Ann"),
+    doc(9, "Les Misérables", "Victor Hugo"),
+    doc(10, "東京旅行", "Ann"),
+    doc(11, "旅程の終わり", "Ann"),
+    doc(12, "Spider-Man", "Ann"),
+    doc(13, "L'Étranger", "Camus"),
+  ];
+}
+
+/** Service without a semantic generation. */
+function source(files: Map<string, Uint8Array>): BookSources {
+  return {
+    fields: "base",
+    maps: new FieldMaps(),
+    read: memoryRanges(files),
+    vector: async () => undefined,
+    retrieve: undefined,
+  };
+}
+
+it("answers the same public fixtures as the local library even without a model", async () => {
+  const files = new Map<string, Uint8Array>();
+  await buildFields(memoryBucket(files), "work", "base", shelf());
+  const sources = source(files);
+  const shared = readFileSync(new URL("corpus/book_query/shared.tsv", import.meta.url), "utf8");
+  for (const line of shared.trim().split("\n")) {
+    const [query, expected] = line.split("\t");
+    const answer = await unifiedSearch(query!, 10, [], sources);
+    const titles = answer?.books.map((b) => b.title).sort();
+    assert.deepEqual(titles, expected === "-" ? [] : expected!.split("|"), query);
+  }
+});
+
+it("enforces predicates before allowing a semantic hit, without crossing editions", async () => {
+  const { files, manifest } = searchSet([
+    { n: 1, title: "Dune", authors: ["Frank Herbert"], near: { 0: 1 } },
+    { n: 2, title: "A Match", authors: ["A. Smith"], near: { 0: 1 } },
+    ...Array.from({ length: 64 }, (_, n) => ({
+      n: 10 + n,
+      title: "Volume " + n,
+      near: { [4 + (n % 10)]: 1 },
+    })),
+  ]);
+  const make = (n: number, audio: string) =>
+    workDocument({
+      work: {
+        type: "work",
+        id: id(n),
+        data: { title: n === 1 ? "Dune" : "A Match", authors: ["P"], subjects: [] },
+        resolved: { genres: [{ source: "openlibrary", value: "science fiction" }] },
+      },
+      names: new Map([["P", n === 1 ? "Frank Herbert" : "A. Smith"]]),
+      editions: [
+        ["audio", audio],
+        ["print", "eng"],
+      ].map(([media, language], i) => ({
+        type: "edition",
+        id: id(n * 10 + i, "edition"),
+        data: {
+          title: "Other title",
+          authors: [],
+          work: id(n),
+          media: media as "audio" | "print",
+          languages: [language!],
+          publishers: [],
+          series: [],
+          inSeries: [],
+          covers: [],
+          identifiers: [["asin", "B00000000" + n]],
+        },
+      })),
+    });
+  const store = memoryBucket(files);
+  await buildFields(store, "work", "base", [make(1, "fre"), make(2, "eng")]);
+  const readRange = memoryRanges(files);
+  const vectors: string[] = [];
+  const sources: BookSources = {
+    ...source(files),
+    vector: async (text) => {
+      vectors.push(text);
+      return { revision: REVISION, vector: vectorOf({ 0: 1 }) };
+    },
+    retrieve: (text, limit, vector) =>
+      searchBooks(text, limit, vector, { manifest, centers: new CenterCache(), readRange }),
+  };
+  const filters = parseFields(
+    JSON.stringify({
+      collection: "work",
+      fields: { media: "audio", genre: "science fiction", language: "English" },
+    }),
+  )!;
+  const found = await unifiedSearch(
+    "political intrigue on another planet",
+    10,
+    filters.terms,
+    sources,
+  );
+  assert.deepEqual(
+    found?.books.map((b) => b.title),
+    ["A Match"],
+  );
+  assert.equal(found?.meaning, true);
+  assert.deepEqual(
+    (await unifiedSearch("mystery -author:herbert", 10, [], sources))?.books.map((b) => b.title),
+    ["A Match"],
+  );
+  assert.deepEqual(
+    (await unifiedSearch("B000000001", 10, [], sources))?.books.map((b) => b.title),
+    ["Dune"],
+  );
+  assert.deepEqual(
+    (await unifiedSearch('title:"Other title" author:Herbert', 10, [], sources))?.books.map(
+      (b) => b.title,
+    ),
+    ["Dune"],
+  );
+  assert.deepEqual(vectors, ["political intrigue on another planet", "mystery"]);
+  const update = await updateFields(store, "work", "base", "next", [id(2), make(1, "eng")]);
+  sources.fields = update;
+  const changed = await unifiedSearch(
+    "political intrigue on another planet",
+    10,
+    filters.terms,
+    sources,
+  );
+  assert.deepEqual(
+    changed?.books.map((b) => b.title),
+    [],
+  );
+  assert.deepEqual(
+    (await unifiedSearch("author:herbert", 10, filters.terms, sources))?.books.map((b) => b.title),
+    ["Dune"],
+  );
+  const correction = [...files.keys()].find((k) => k.includes("corrections/"))!;
+  files.delete(correction);
+  await assert.rejects(unifiedSearch("author:herbert", 10, filters.terms, sources), /missing/);
+});
+
+it("resolves roles and ordinals by public ID and cleans its scratch after each join", async () => {
+  const id = (kind: "person" | "series" | "work" | "edition", n: number) =>
+    formatId({ kind, bytes: Uint8Array.of(n, ...Array<number>(15).fill(0)) });
+  const first = id("person", 1),
+    second = id("person", 2),
+    series = id("series", 3);
+  const edition: RecordAnswer = {
+    type: "edition",
+    id: id("edition", 2),
+    data: {
+      title: "Blue",
+      authors: [first],
+      translators: [second],
+      recording: { seconds: 100, narrators: [{ id: first, name: "Jane" }] },
+      media: "audio",
+      publishers: [],
+      inSeries: [],
+      series: [],
+      identifiers: [],
+      covers: [],
+      languages: ["eng"],
+    },
+  };
+  const work: RecordAnswer = {
+    type: "work",
+    id: id("work", 1),
+    resolved: {
+      series: [{ source: "wikidata", value: { id: series, place: "2.5", name: "Sky" } }],
+    },
+  };
+  const files = new Map<string, Uint8Array>();
+  const store = memoryBucket(files);
+  /** Test rows in snapshot order.
+   * @yields One complete public record.
+   */
+  async function* records(...items: RecordAnswer[]) {
+    yield* items;
+  }
+  /** Collect one ordered stream for comparison. */
+  async function collect(source: AsyncIterable<FieldDocument>) {
+    const values: FieldDocument[] = [];
+    for await (const value of source) values.push(value);
+    return values;
+  }
+  const people = await collect(
+    reverseLinks(
+      "person",
+      records(work, edition),
+      records({ type: "person", id: first }, { type: "person", id: second }),
+      store,
+    ),
+  );
+  assert.ok(people[0]?.keys.has("role\0author"));
+  assert.ok(people[0]?.keys.has("role\0narrator"));
+  assert.ok(!people[0]?.keys.has("role\0translator"));
+  assert.ok(people[1]?.keys.has("role\0translator"));
+  const sets = await collect(
+    reverseLinks(
+      "series",
+      records(work, edition),
+      records({ type: "series", id: series, works: [work.id] }),
+      store,
+    ),
+  );
+  assert.ok(sets[0]?.keys.has("position\0" + "2.5"));
+  assert.ok(sets[0]?.keys.has("related\0" + work.id.toLowerCase()));
+  assert.equal(files.size, 0);
+});
+
+it("does not pair audio identifiers with a different print edition's metadata", async () => {
+  const book = workDocument({
+    work: {
+      type: "work",
+      id: id(1),
+      data: { title: "A Tale", authors: [], subjects: [] },
+      audio: [{ id: id(2, "edition"), identifiers: [["isbn13", "9780441172719"]] }],
+    },
+    editions: [
+      {
+        type: "edition",
+        id: id(1, "edition"),
+        data: {
+          work: id(1),
+          title: "A Tale",
+          media: "print",
+          authors: [],
+          publishers: [],
+          inSeries: [],
+          series: [],
+          identifiers: [],
+          covers: [],
+          languages: ["eng"],
+        },
+      },
+    ],
+    names: new Map(),
+  });
+  const files = new Map<string, Uint8Array>();
+  await buildFields(memoryBucket(files), "work", "base", [book]);
+  const sources = source(files);
+  const filtered = async (media: string) =>
+    (await unifiedSearch("978-0-441-17271-9", 10, ["media\0" + media], sources))?.books;
+  assert.equal((await filtered("audio"))?.[0]?.id, id(1));
+  assert.deepEqual(await filtered("print"), []);
+});

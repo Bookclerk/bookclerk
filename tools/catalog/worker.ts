@@ -10,6 +10,8 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 
 import { readTitles, titleRoot, TitleMapCache } from "./title-index.ts";
 import type { FieldRelease } from "./field-updates.ts";
+import { parseBookRequest } from "./book-query.ts";
+import { unifiedSearch } from "./unified-search.ts";
 import { FieldMaps, parseFields, searchFields, type Collection } from "./field-search.ts";
 import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
 import {
@@ -961,18 +963,31 @@ async function searchVector(
 async function searchLive(
   text: string,
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS">,
+  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "FIELD_GENERATIONS">,
   deps: Deps,
+  filters: readonly string[] = [],
 ): Promise<Found | undefined> {
   const manifest = await liveSearchManifest(deps.bucket, deps.now());
-  if (manifest === undefined) return undefined;
-  const set = {
-    manifest,
-    readRange: deps.readRange,
-    centers,
-    alignClusters: env.ALIGN_BOOK_CLUSTERS === "on",
-  };
-  return searchBooks(text, limit, searchVector(text, env.SEARCH_WORDS), set);
+  try {
+    return await unifiedSearch(text, limit, filters, {
+      fields: env.FIELD_GENERATIONS?.work,
+      read: deps.readRange,
+      maps: fieldMaps,
+      vector: (words) => searchVector(words, env.SEARCH_WORDS),
+      retrieve: manifest
+        ? (words, wanted, vector) =>
+            searchBooks(words, wanted, vector, {
+              manifest,
+              readRange: deps.readRange,
+              centers,
+              alignClusters: env.ALIGN_BOOK_CLUSTERS === "on",
+            })
+        : undefined,
+    });
+  } catch {
+    // Missing or damaged evidence must never silently remove a filter.
+    return undefined;
+  }
 }
 
 /**
@@ -986,9 +1001,15 @@ async function searchLive(
 async function search(request: Request, env: Env, deps: Deps): Promise<Response> {
   const body = await authorizedBody(request, env, deps.now(), MAX_SEARCH_BODY);
   if (body instanceof Response) return body;
-  const parsed = parseSearchRequest(body);
+  const parsed = parseBookRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
-  const found = await searchLive(parsed.request.text, parsed.request.limit, env, deps);
+  const found = await searchLive(
+    parsed.request.text,
+    parsed.request.limit,
+    env,
+    deps,
+    parsed.filters,
+  );
   return found === undefined ? reply("search not loaded\n", 503) : json({ ...found }, 200);
 }
 
@@ -2130,7 +2151,7 @@ export async function withBookFiles<T>(
 export async function searchForWorker(
   text: string,
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS">,
+  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "FIELD_GENERATIONS">,
   deps: Deps,
 ): Promise<BookReply<Found>> {
   const wanted = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), MAX_FOUND) : undefined;

@@ -3714,6 +3714,13 @@ The tests and corpora live in `tools/catalog/` (see the
     most 1,600 characters with a word in it, a whole limit from 1 to 50)
     accepts exactly the same bodies, as a REST body and as a tool's
     arguments, and yields the same search.
+- **Ranked queries and work projections** (`book-query.ts` and
+  `book-evidence.ts`). The book REST route extends the basic search body
+  with optional public fields. `book-query.fuzz.test.ts` replays and
+  mutates `corpus/book_query/` and `corpus/book_evidence/`. It independently
+  bounds query words, alternatives, field names, proof keys, range offsets,
+  byte counts, part counts and collection identity. The library and catalog
+  also replay the same expected hits in `corpus/book_query/shared.tsv`.
 - **Search manifests** (`parseSearchManifest` in `search-files.ts`). It reads
   `search/manifest.json`, which an operator publishes from a build that ran
   outside Cloudflare.

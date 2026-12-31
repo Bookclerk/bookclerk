@@ -329,6 +329,7 @@ export async function searchFields(
   release: string | FieldRelease,
   read: RangeReader,
   maps = new FieldMaps(),
+  capture?: (id: string, row: Uint8Array) => void,
 ) {
   const { terms, collection, cursor } = query;
   const generation = typeof release === "string" ? release : release.base + "~" + release.update;
@@ -356,6 +357,11 @@ export async function searchFields(
       ? changedHits(changed, keys, position, query.limit)
       : undefined;
   const limit = query.limit - (added?.results.length ?? 0);
+  if (capture && changed && added)
+    for (const item of added.results) {
+      const id = itemKey(item);
+      capture(id, changed.get(id)!.bytes.subarray(0, DISPLAY));
+    }
   if (added && !limit)
     return {
       generation,
@@ -479,6 +485,8 @@ export async function searchFields(
         return offsets.map((i) => {
           const row = displayRow(bytes.subarray(i * DISPLAY, (i + 1) * DISPLAY), collection);
           if (!row) throw new Error("invalid field display");
+          if (capture && !changed?.has(itemKey(row)))
+            capture(itemKey(row), bytes.subarray(i * DISPLAY, (i + 1) * DISPLAY));
           return row;
         });
       }),
