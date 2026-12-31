@@ -5,21 +5,29 @@
 // sets the order of the rows, and WordIndex collects which works hold which
 // words, then writes the posting lists in that order. Sans-IO.
 
+import type { NameCount, WorkNames } from "./edition-names.ts";
 import { keyBytes } from "./records.ts";
 import {
   rowBytes,
+  TermFile,
   vectorUnit,
   writeCenters,
   writePostings,
   writeSearchRow,
-  writeTerms,
   type Centers,
   type Posting,
   type SearchFile,
   type SearchManifest,
-  type TermEntry,
+  type SearchRow,
 } from "./search-files.ts";
-import { searchTerms, termHash, titleTerm, type TermHash } from "./search-terms.ts";
+import {
+  bookTitleTerms,
+  searchTerms,
+  termHash,
+  seriesTitle,
+  titleLevel,
+  type TermHash,
+} from "./search-terms.ts";
 import { plainDescription, type WorkFields } from "./work-texts.ts";
 
 /** Works per cluster the build aims for. */
@@ -254,37 +262,116 @@ export function groupVectors(
   };
 }
 
+/** Whole numbers of 8, 16 or 32 bits, stored one after another. */
+type NumberArray = Uint8Array | Uint16Array | Uint32Array;
+
+/** Numbers of one piece of a growing list. */
+const PIECE = 1 << 20;
+
 /** Growing list of whole numbers, kept in pieces so it never moves. */
 class Numbers {
-  /** Finished pieces. */
-  private readonly pieces: Uint32Array[] = [];
-  /** The piece being filled. */
-  private piece = new Uint32Array(1 << 20);
-  /** How much of it is filled. */
-  private used = 0;
+  /** The pieces; the last one is being filled. */
+  private readonly pieces: NumberArray[] = [];
+  /** Makes an empty piece. */
+  private readonly make: () => NumberArray;
+  /** How many numbers it holds. */
+  length = 0;
+
+  /**
+   * Starts an empty list.
+   *
+   * @param kind - The array its pieces are, wide enough for every number.
+   */
+  constructor(kind: new (length: number) => NumberArray) {
+    this.make = () => new kind(PIECE);
+  }
 
   /**
    * Adds a number.
    *
-   * @param value - A 32-bit whole number.
+   * @param value - A whole number that fits.
    */
   push(value: number): void {
-    if (this.used === this.piece.length) {
-      this.pieces.push(this.piece);
-      this.piece = new Uint32Array(this.piece.length);
-      this.used = 0;
-    }
-    this.piece[this.used++] = value;
+    if (this.length === this.pieces.length * PIECE) this.pieces.push(this.make());
+    this.set(this.length++, value);
   }
 
   /**
-   * Every number in the order added.
+   * A number.
    *
-   * @yields Each number.
+   * @param at - Its place, below `length`.
+   * @returns It.
    */
-  *all(): Generator<number> {
-    for (const piece of this.pieces) yield* piece;
-    yield* this.piece.subarray(0, this.used);
+  get(at: number): number {
+    // Past 2^31 a shift would turn negative.
+    return this.pieces[Math.floor(at / PIECE)]?.[at % PIECE] as number;
+  }
+
+  /**
+   * Changes a number.
+   *
+   * @param at - Its place, below `length`.
+   * @param value - A whole number that fits.
+   */
+  set(at: number, value: number): void {
+    (this.pieces[Math.floor(at / PIECE)] as NumberArray)[at % PIECE] = value;
+  }
+}
+
+/**
+ * The numbers of terms by their hashes. A big set has tens of millions of
+ * terms, which take some 20 bytes each here and over 100 in a Map of texts.
+ */
+class TermNumbers {
+  /** Each term's hash, its first half. */
+  readonly high = new Numbers(Uint32Array);
+  /** The second half. */
+  readonly low = new Numbers(Uint32Array);
+  /** An open-addressed table of numbers plus one; its length is a power of two. */
+  private slots = new Uint32Array(1 << 16);
+
+  /** How many terms there are. */
+  get length(): number {
+    return this.high.length;
+  }
+
+  /**
+   * The slot a term is in, or the free one it would take.
+   *
+   * @param high - Its hash's first half.
+   * @param low - The second half.
+   * @returns The slot.
+   */
+  private slotOf(high: number, low: number): number {
+    const last = this.slots.length - 1;
+    let slot = low & last;
+    for (;;) {
+      const held = this.slots[slot] as number;
+      if (held === 0 || (this.low.get(held - 1) === low && this.high.get(held - 1) === high))
+        return slot;
+      slot = (slot + 1) & last;
+    }
+  }
+
+  /**
+   * A term's number: the next one for a new term.
+   *
+   * @param hash - Its hash.
+   * @returns The number, from 0.
+   */
+  of([high, low]: TermHash): number {
+    const slot = this.slotOf(high, low);
+    const held = this.slots[slot] as number;
+    if (held > 0) return held - 1;
+    this.high.push(high);
+    this.low.push(low);
+    this.slots[slot] = this.length;
+    if (this.length * 3 > this.slots.length * 2) {
+      this.slots = new Uint32Array(this.slots.length * 2);
+      for (let i = 0; i < this.length; i++)
+        this.slots[this.slotOf(this.high.get(i), this.low.get(i))] = i + 1;
+    }
+    return this.length - 1;
   }
 }
 
@@ -297,89 +384,150 @@ const K1 = 1.2;
 /** How much a text's length weighs against its repeats (BM25's b). */
 const B = 0.75;
 
+/** How many times as much a word counts in a work's names as in the rest of its text (BM25F). */
+const NAMES_WEIGHT = 4;
+
+/** Postings whose lists are made at a time; each takes five bytes. */
+const LISTS_AT_ONCE = 1 << 26;
+
+/** What a search may find a work by. */
+export interface WorkTerms {
+  /** The terms of all its text, repeats kept. */
+  readonly terms: readonly string[];
+  /** Those of its names, such as its title and its author, which count more. They are in `terms` too. */
+  readonly names?: readonly string[];
+  /**
+   * Terms it has or has not, which count in full: a whole title (titleTerm),
+   * pairs of words (wordPairs).
+   */
+  readonly whole?: readonly string[];
+  /** More terms like those, each with what it counts for, 1 to 255. */
+  readonly weighed?: ReadonlyMap<string, number>;
+}
+
 /** Which works hold which words. */
 export class WordIndex {
-  /** Each stem's number. */
-  private readonly terms = new Map<string, number>();
-  /** The numbers of the terms that stand for a whole title. */
-  private readonly titles = new Set<number>();
-  /** How many works hold each stem. */
-  private readonly held: number[] = [];
-  /** A stem's number and its repeats, for each word of each work. */
-  private readonly words = new Numbers();
-  /** Each work's distinct stems and its length in words, in input order. */
-  private readonly works: { readonly stems: number; readonly length: number }[] = [];
+  /** The terms. */
+  private readonly terms = new TermNumbers();
+  /** How many works hold each. */
+  private readonly held = new Numbers(Uint32Array);
+  /** A term's number, for each term of each work. */
+  private readonly words = new Numbers(Uint32Array);
+  /** How often it is in the text and, in the high byte, in the names. One of `whole` is 0 times in the text, and its high byte is its weight. */
+  private readonly repeats = new Numbers(Uint16Array);
+  /** Each work's terms in `words`, their terms in the text, and those in the names. */
+  private readonly works: {
+    /** How many distinct ones, with those that count in full. */
+    readonly distinct: Numbers;
+    /** How many in the text. */
+    readonly text: Numbers;
+    /** How many in the names. */
+    readonly names: Numbers;
+  } = {
+    distinct: new Numbers(Uint32Array),
+    text: new Numbers(Uint32Array),
+    names: new Numbers(Uint32Array),
+  };
 
   /**
    * Adds the next work.
    *
-   * @param text - Everything a search may find it by.
-   * @param title - Its title, when a search for exactly that is to find it
-   *   first (titleTerm).
+   * @param work - What a search may find it by.
    */
-  add(text: string, title = ""): void {
+  add({ terms, names = [], whole = [], weighed = new Map() }: WorkTerms): void {
     const repeats = new Map<string, number>();
-    const words = searchTerms(text);
-    for (const word of words) repeats.set(word, (repeats.get(word) ?? 0) + 1);
-    const whole = titleTerm(title);
-    if (whole !== undefined) repeats.set(whole, 1);
-    for (const [word, count] of repeats) {
-      let term = this.terms.get(word);
-      if (term === undefined) {
-        term = this.terms.size;
-        this.terms.set(word, term);
-        if (word === whole) this.titles.add(term);
-      }
-      this.held[term] = (this.held[term] ?? 0) + 1;
-      this.words.push(term);
-      this.words.push(Math.min(count, MAX_REPEATS));
+    const count = (term: string, one: number, most: number): void => {
+      const own = repeats.get(term) ?? 0;
+      if ((own & most) < most) repeats.set(term, own + one);
+    };
+    for (const term of terms) count(term, 1, MAX_REPEATS);
+    for (const term of names) count(term, 1 << 8, MAX_REPEATS << 8);
+    for (const term of whole) repeats.set(term, MAX_REPEATS << 8);
+    for (const [term, weight] of weighed) repeats.set(term, weight << 8);
+    for (const [term, own] of repeats) {
+      const number = this.terms.of(termHash(term));
+      if (number === this.held.length) this.held.push(0);
+      this.held.set(number, this.held.get(number) + 1);
+      this.words.push(number);
+      this.repeats.push(own);
     }
-    this.works.push({ stems: repeats.size, length: words.length });
+    this.works.distinct.push(repeats.size);
+    this.works.text.push(terms.length);
+    this.works.names.push(names.length);
   }
 
   /**
-   * Writes every stem's posting list.
+   * Writes every term's posting list.
    *
    * @param order - The input number of the work on each row.
    * @param commonShare - Share of the works past which a word is common.
-   * @yields Each stem's hash, how many works hold it, and its list: empty
+   * @yields Each term's hash, how many works hold it, and its list: empty
    *   for a common word.
    */
   *lists(
     order: Uint32Array,
     commonShare: number = COMMON_SHARE,
   ): Generator<{ hash: TermHash; works: number; list: number[] }> {
-    const rowOf = new Uint32Array(order.length);
-    order.forEach((work, row) => (rowOf[work] = row));
-    const common = this.works.length * commonShare;
-    const kept = this.held.map((works) => (works > common ? 0 : works));
-    const starts = new Uint32Array(kept.length + 1);
-    kept.forEach((n, i) => (starts[i + 1] = (starts[i] as number) + n));
-    const next = starts.slice(0, kept.length);
-    const rows = new Uint32Array(starts[kept.length] as number);
-    const weights = new Uint8Array(rows.length);
-    const average = this.works.reduce((sum, w) => sum + w.length, 0) / this.works.length;
-    const words = this.words.all();
-    this.works.forEach(({ stems, length }, work) => {
-      const k = K1 * (1 - B + (B * length) / average);
-      for (let i = 0; i < stems; i++) {
-        const term = words.next().value as number;
-        const repeats = words.next().value as number;
-        if (kept[term] === 0) continue;
-        const at = next[term]!++;
-        rows[at] = rowOf[work] as number;
-        // A title is the search or it is not, however long the text.
-        weights[at] = this.titles.has(term)
-          ? 255
-          : Math.max(1, Math.round((repeats / (repeats + k)) * 255));
+    const { distinct, text, names } = this.works;
+    const works = distinct.length;
+    const starts = new Float64Array(works + 1);
+    const sums = { text: 0, names: 0 };
+    for (let work = 0; work < works; work++) {
+      starts[work + 1] = (starts[work] as number) + distinct.get(work);
+      sums.text += text.get(work);
+      sums.names += names.get(work);
+    }
+    /** What a work's length takes from each repeat. */
+    const norm = (length: number, sum: number): number =>
+      sum === 0 ? 1 : 1 - B + (B * length * works) / sum;
+    const common = works * commonShare;
+    const kept = (term: number): number => {
+      const own = this.held.get(term);
+      return own > common ? 0 : own;
+    };
+    // A share of the terms at a time: all lists at once would take as much
+    // memory again as the words.
+    for (let first = 0; first < this.terms.length;) {
+      let next = first;
+      let size = 0;
+      const at: number[] = [];
+      while (next < this.terms.length && (next === first || size + kept(next) <= LISTS_AT_ONCE)) {
+        at.push(size);
+        size += kept(next++);
       }
-    });
-    for (const [word, term] of this.terms) {
-      const list: Posting[] = [];
-      for (let i = starts[term] as number; i < (starts[term + 1] as number); i++)
-        list.push({ row: rows[i] as number, weight: weights[i] as number });
-      list.sort((a, b) => a.row - b.row);
-      yield { hash: termHash(word), works: this.held[term] ?? 0, list: writePostings(list) };
+      const ends = Uint32Array.from(at);
+      const rows = new Uint32Array(size);
+      const weights = new Uint8Array(size);
+      // By row, so that every list's rows rise.
+      order.forEach((work, row) => {
+        const inText = norm(text.get(work), sums.text);
+        const inNames = norm(names.get(work), sums.names);
+        for (let i = starts[work] as number; i < (starts[work + 1] as number); i++) {
+          const term = this.words.get(i);
+          if (term < first || term >= next || kept(term) === 0) continue;
+          const repeats = this.repeats.get(i);
+          const share =
+            (repeats & MAX_REPEATS) / inText + (NAMES_WEIGHT * (repeats >> 8)) / inNames;
+          const to = ends[term - first]!++;
+          rows[to] = row;
+          // A title is the search or it is not, however long the text.
+          weights[to] =
+            (repeats & MAX_REPEATS) === 0
+              ? repeats >> 8
+              : Math.max(1, Math.round((share / (share + K1)) * 255));
+        }
+      });
+      for (let term = first; term < next; term++) {
+        const list: Posting[] = [];
+        for (let i = at[term - first] as number; i < (ends[term - first] as number); i++)
+          list.push({ row: rows[i] as number, weight: weights[i] as number });
+        yield {
+          hash: [this.terms.high.get(term), this.terms.low.get(term)],
+          works: this.held.get(term),
+          list: writePostings(list),
+        };
+      }
+      first = next;
     }
   }
 }
@@ -391,6 +539,28 @@ const KEY_PATTERN = /^[0-9a-f]{32}$/;
 export interface SearchWork extends WorkFields {
   /** The work's id, 32 hex digits. */
   readonly key: string;
+  /** What its editions call it, and how many there are. */
+  readonly names: WorkNames;
+}
+
+/**
+ * Whether a value is a list of names with how many editions carry each.
+ *
+ * @param value - The value.
+ * @returns True when every entry is a name and a whole number above 0.
+ */
+function isNameCounts(value: unknown): value is NameCount[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (v) =>
+        Array.isArray(v) &&
+        v.length === 2 &&
+        typeof v[0] === "string" &&
+        Number.isSafeInteger(v[1]) &&
+        v[1] > 0,
+    )
+  );
 }
 
 /**
@@ -401,7 +571,16 @@ export interface SearchWork extends WorkFields {
  * @throws SyntaxError when the line is anything else.
  */
 export function parseSearchLine(line: string): SearchWork {
-  const { id, title, authors, series, genres, description } = JSON.parse(line) as Record<
+  const { id, title, authors, series, genres, description, names } = JSON.parse(line) as Record<
+    string,
+    unknown
+  >;
+  // Exports predating edition joins still have the work's own title.
+  const {
+    editions,
+    titles,
+    series: named,
+  } = (names === undefined ? { editions: 0, titles: [], series: [] } : (names ?? {})) as Record<
     string,
     unknown
   >;
@@ -412,12 +591,25 @@ export function parseSearchLine(line: string): SearchWork {
     !KEY_PATTERN.test(id) ||
     typeof title !== "string" ||
     typeof description !== "string" ||
+    typeof editions !== "number" ||
+    !Number.isSafeInteger(editions) ||
+    editions < 0 ||
     !strings(authors) ||
     !strings(series) ||
-    !strings(genres)
+    !strings(genres) ||
+    !isNameCounts(titles) ||
+    !isNameCounts(named)
   )
     throw new SyntaxError("not a search line");
-  return { key: id, title, authors, series, genres, description };
+  return {
+    key: id,
+    title,
+    authors,
+    series,
+    genres,
+    description,
+    names: { editions, titles, series: named },
+  };
 }
 
 /**
@@ -431,10 +623,54 @@ export function wordText(work: WorkFields): string {
   return [title, ...authors, ...series, ...genres, plainDescription(description)].join("\n");
 }
 
+/** Share of a work's editions that must have a title of which there is only one. */
+const LONE_TITLE_SHARE = 0.2;
+
+/**
+ * What a search may find a book by.
+ *
+ * Its own title counts for all its editions, another for the editions that
+ * have it; a single edition's among many is left out, since it is as likely
+ * another book filed under the work. A series counts for half of the
+ * editions that name it, so that a book of that very title comes first, and
+ * for half of all when the record names it.
+ *
+ * @param work - The work.
+ * @returns Its words, and its titles and series weighed by how well known
+ *   it is under each.
+ */
+export function bookTerms(work: Omit<SearchWork, "key">): WorkTerms {
+  const { title, authors, names } = work;
+  const known = new Map<string, number>();
+  for (const [other, editions] of names.titles)
+    for (const term of bookTitleTerms(other, authors))
+      known.set(term, (known.get(term) ?? 0) + editions);
+  for (const [term, editions] of known)
+    if (editions < 2 && editions < names.editions * LONE_TITLE_SHARE) known.delete(term);
+  const atLeast = (term: string, editions: number): void => {
+    known.set(term, Math.max(known.get(term) ?? 0, editions));
+  };
+  for (const [name, editions] of [
+    ...names.series,
+    ...work.series.map((name): NameCount => [name, names.editions]),
+  ])
+    for (const term of bookTitleTerms(seriesTitle(name) ?? "", authors))
+      atLeast(term, editions / 2);
+  for (const term of bookTitleTerms(title, authors)) atLeast(term, names.editions);
+  return {
+    terms: searchTerms(wordText(work)),
+    weighed: new Map([...known].map(([term, editions]) => [term, titleLevel(editions)])),
+  };
+}
+
+/** Bytes of posting lists handed on together. */
+const POSTINGS_PIECE = 1 << 20;
+
 /** Everything a search set is written from. */
 export interface SetInput {
-  /** Each work's id (32 hex digits), title and authors. */
-  readonly works: readonly Pick<SearchWork, "key" | "title" | "authors">[];
+  /** Each work's id (32 hex digits), title and authors, and what a podcast's row holds besides. */
+  readonly works: readonly (Pick<SearchWork, "key" | "title" | "authors"> &
+    Pick<SearchRow, "language" | "recommended">)[];
   /** Their vectors, in the same order. */
   readonly vectors: Vectors;
   /** Their words, added in the same order. */
@@ -468,19 +704,33 @@ export function* writeSearchSet(
     return { file, bytes };
   };
   for (const work of order) {
-    const { key, title, authors } = works[work] as (typeof works)[number];
+    const { key, ...rest } = works[work] as (typeof works)[number];
     const vector = all.subarray(work * dims, (work + 1) * dims);
     const row = new Uint8Array(rowBytes(dims));
-    writeSearchRow({ id: keyBytes(key), vector, title, authors }, row);
+    writeSearchRow({ id: keyBytes(key), vector, ...rest }, row);
     yield piece("works", row);
   }
   yield piece("centers", writeCenters(centers));
-  const terms: [TermHash, TermEntry][] = [];
+  const terms = new TermFile();
+  // Most lists are a few bytes, so they are handed on many at a time.
+  let lists = new Uint8Array(POSTINGS_PIECE);
+  let used = 0;
   for (const { hash, works: holding, list } of words.lists(order, commonShare)) {
-    terms.push([hash, { works: holding, offset: sizes.postings, length: list.length }]);
-    yield piece("postings", Uint8Array.from(list));
+    terms.add(hash, {
+      works: holding,
+      offset: sizes.postings + used,
+      length: list.length,
+    });
+    if (used + list.length > lists.length) {
+      yield piece("postings", lists.subarray(0, used));
+      lists = new Uint8Array(Math.max(POSTINGS_PIECE, list.length));
+      used = 0;
+    }
+    lists.set(list, used);
+    used += list.length;
   }
-  yield piece("terms", writeTerms(terms));
+  yield piece("postings", lists.subarray(0, used));
+  yield piece("terms", terms.bytes());
   return {
     version: 1,
     generation,

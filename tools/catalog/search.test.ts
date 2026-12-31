@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
+import { EditionNames } from "./edition-names.ts";
 import { formatId } from "./ids.ts";
 import { keyBytes } from "./records.ts";
 import {
@@ -35,7 +36,7 @@ import {
   writeCenters,
   writePostings,
   writeSearchRow,
-  writeTerms,
+  TermFile,
   type TermEntry,
 } from "./search-files.ts";
 import { searchTerms, termHash, type TermHash } from "./search-terms.ts";
@@ -309,7 +310,9 @@ describe("search files", () => {
       [i % 3 === 0 ? i * 5 : i, i],
       { works: i + 1, offset: i * 10, length: 10 },
     ]);
-    const file = writeTerms(terms);
+    const table = new TermFile();
+    for (const [hash, entry] of terms) table.add(hash, entry);
+    const file = table.bytes();
     const size = terms.length * 10;
     for (const [hash, entry] of terms) {
       const page = termPage(hash, file.length / TERM_PAGE) * TERM_PAGE;
@@ -392,9 +395,10 @@ describe("the build", () => {
 
   it("weighs a word by its repeats and the text's length, and leaves out common ones", () => {
     const words = new WordIndex();
-    words.add("whale whale whale ship");
-    words.add(`whale ${"filler ".repeat(300)}`);
-    for (let i = 0; i < 20; i++) words.add(`ship ${i}`);
+    const add = (text: string): void => words.add({ terms: searchTerms(text) });
+    add("whale whale whale ship");
+    add(`whale ${"filler ".repeat(300)}`);
+    for (let i = 0; i < 20; i++) add(`ship ${i}`);
     const order = Uint32Array.from({ length: 22 }, (_, i) => 21 - i);
     const lists = [...words.lists(order)];
     const of = (word: string): (typeof lists)[number] | undefined =>
@@ -491,4 +495,34 @@ it("reuses one final cluster range without scoring its tail or exceeding the ext
     WORKS.length * stride,
     100 * stride,
   ]);
+});
+
+it("ranks edition names, author forms and series above incidental mentions", async () => {
+  const names = new EditionNames();
+  const work = idOf(1);
+  names.want(work);
+  for (let i = 0; i < 12; i++)
+    names.add({
+      work,
+      title: i === 0 ? "Unrelated" : "The English Name",
+      series: ["Moon Cycle #2"],
+    });
+  names.add({ work: idOf(3), title: "Other", series: [] });
+  assert.equal(names.of(work).editions, 12);
+  const set = live([
+    { n: 1, title: "El nombre", authors: ["J. R. Green"], names: names.of(work) },
+    { n: 2, title: "The English Name", names: names.of(idOf(2)) },
+    { n: 3, title: "Review", description: "English name Green Moon Cycle" },
+    ...Array.from({ length: 50 }, (_, i) => ({ n: 10 + i, title: "Volume", near: { 3: 1 } })),
+  ]);
+  for (const text of [
+    "English Name",
+    "English Name by JR Green",
+    "Moon Cycle series",
+    "El nombre Green",
+  ]) {
+    for (const vector of [undefined, { 3: 1 }])
+      assert.equal((await find(text, vector, set)).books[0]?.id, work, text);
+  }
+  assert.deepEqual((await find("Unrelated", undefined, set)).books, []);
 });
