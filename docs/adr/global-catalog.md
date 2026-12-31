@@ -1915,7 +1915,9 @@ from that half, measured with a prototype of this code.
   is told from a text that has an Ann and a Lee. Titles and names give all
   their pairs, and other text only those between words with capitals. A pair
   adds to a score and takes nothing from a text without it. A middle initial
-  may be left out.
+  may be left out. When an episode query contains several pairs and its
+  language is recognizable, pairs with common words in that language do
+  not earn this bonus. A two-word query and a search for a show keep every pair.
 - **Names.** A word in a title, an author's or a host's name counts as
   four more in the description or notes, and each part is measured against
   its own usual length (BM25F).

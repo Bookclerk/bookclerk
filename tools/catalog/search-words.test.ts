@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { guessLanguages, languageByte, votedLanguage } from "./search-languages.ts";
+import { guessLanguages, languageByte, tellingPairs, votedLanguage } from "./search-languages.ts";
 import { namePairs, podcastTerms, searchTerms, wordPairs } from "./search-terms.ts";
 
 describe("the terms of podcasts", () => {
@@ -33,6 +33,20 @@ describe("the terms of podcasts", () => {
       "+luc picard",
     ]);
     assert.deepEqual(namePairs("no names here, iPhone Case"), []);
+  });
+
+  it("keeps names over common pairs in a longer episode request", () => {
+    assert.deepEqual(tellingPairs("the life of Jane Austen"), ["+jane austen"]);
+    assert.deepEqual(tellingPairs("the first and the last"), []);
+    assert.deepEqual(tellingPairs("The Daily"), ["+the daily"]);
+    assert.deepEqual(tellingPairs("Ann B. Lee"), wordPairs("Ann B. Lee"));
+    // Show titles still take every pair. The phrase remains in the index.
+    assert.deepEqual(wordPairs("the life of Jane Austen"), [
+      "+the life",
+      "+life of",
+      "+of jane",
+      "+jane austen",
+    ]);
   });
 
   it("are cut from any text in time that grows with its length", () => {

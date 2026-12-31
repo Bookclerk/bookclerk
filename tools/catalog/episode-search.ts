@@ -20,7 +20,7 @@ import {
   type Weighing,
 } from "./search.ts";
 import { readCenters, rowBytes, SearchRows, type Centers } from "./search-files.ts";
-import { guessLanguages } from "./search-languages.ts";
+import { guessLanguages, tellingPairs } from "./search-languages.ts";
 import { podcastTerms, wordPairs } from "./search-terms.ts";
 
 /**
@@ -40,13 +40,13 @@ const LONG_SEARCH = 6;
 /** How episodes are weighed: a few words mostly by those words, a long text mostly by its meaning. */
 const EPISODE_WEIGHING: Weighing = {
   terms: podcastTerms,
-  pairs: wordPairs,
+  pairs: tellingPairs,
   wordShare: (terms) => (terms >= LONG_SEARCH ? 0.4 : 0.65),
   languages: guessLanguages,
 };
 
 /** How shows are weighed: like episodes, those that others recommend a little ahead. */
-const SHOW_WEIGHING: Weighing = { ...EPISODE_WEIGHING, recommended: 0.05 };
+const SHOW_WEIGHING: Weighing = { ...EPISODE_WEIGHING, pairs: wordPairs, recommended: 0.05 };
 
 /** How shows are compared with a vector: by meaning alone. */
 const ALIKE_WEIGHING: Weighing = { terms: podcastTerms, wordShare: () => 0 };
