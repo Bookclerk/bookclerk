@@ -1130,6 +1130,13 @@ likewise deploys nothing until `DOMAIN` and its own Backblaze secrets,
 `CATALOG_B2_KEY_ID` and `CATALOG_B2_APPLICATION_KEY`, are set (see
 [`tools/catalog/README.md`](../../tools/catalog/README.md#deploy)).
 
+The catalog workflow's `stage-search` and `verify-search` choices test a
+temporary preview and the live API respectively. Neither deploys. After a
+successful rehearsal, set `CATALOG_BOOK_SEARCH` to the staged manifest digest
+and run the normal deploy from main. Restore its previous value or set
+`off` and redeploy to roll back. See the
+[verification steps](../../tools/catalog/README.md#book-search-verification).
+
 The Discord bot needs `DOMAIN` and the secrets `DISCORD_BOT_ID`,
 `DISCORD_BOT_KEY` and `DISCORD_BOT_TOKEN`, and does the same without them.
 Its deploy also registers the bot's commands and address with Discord and

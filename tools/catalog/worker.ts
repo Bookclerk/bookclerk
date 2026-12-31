@@ -296,6 +296,8 @@ export interface SearchWordsService {
 
 /** The Worker's bindings. */
 export interface Env extends BucketEnv {
+  /** An immutable book set pinned by manifest SHA-256. Unset uses the legacy path. */
+  readonly BOOK_SEARCH?: string;
   /** Selected public metadata releases, one per collection. */
   readonly FIELD_GENERATIONS?: Partial<Record<Collection, string | FieldRelease>>;
   /** Selected private title index. */
@@ -365,6 +367,8 @@ export function wikidataGeneration(time: number): string {
 
 /** What a request handler needs besides the bindings; tests replace it. */
 export interface Deps {
+  /** Timings for one HTTP response. Never retained across requests. */
+  readonly times?: ReadTimes;
   /** The catalog bucket, for manifests. */
   readonly bucket: CatalogBucket;
   /** Reads file blocks. */
@@ -531,10 +535,14 @@ async function liveVectorManifest(
 }
 
 /** The search manifest last read, and when. */
-let searchCache: { manifest: SearchManifest | undefined; at: number } | undefined;
+let searchCache:
+  | { root: string; centers: CenterCache; manifest: SearchManifest | undefined; at: number }
+  | undefined;
 
 /**
  * The live search manifest, read again after MANIFEST_TTL seconds.
+ *
+ * @param digest - Optional deployment pin. Clients cannot choose the root.
  *
  * @param bucket - The catalog bucket.
  * @param now - Current time in seconds.
@@ -543,19 +551,31 @@ let searchCache: { manifest: SearchManifest | undefined; at: number } | undefine
 async function liveSearchManifest(
   bucket: CatalogBucket,
   now: number,
-): Promise<SearchManifest | undefined> {
-  if (searchCache !== undefined && now - searchCache.at < MANIFEST_TTL) return searchCache.manifest;
+  digest: string | undefined,
+  times?: ReadTimes,
+) {
+  if (digest && !/^[0-9a-f]{64}$/.test(digest)) return undefined;
+  const root = digest ? "book-search/v1/" + digest + "/" : "";
+  if (searchCache?.root === root && now - searchCache.at < MANIFEST_TTL) return searchCache;
+  const started = Date.now();
+  const bytes = await bucket.get(root + SEARCH_MANIFEST_KEY);
+  times?.addBucketRead(Date.now() - started, bytes?.byteLength);
   let manifest: SearchManifest | undefined;
-  const bytes = await bucket.get(SEARCH_MANIFEST_KEY);
-  if (bytes !== undefined) {
+  if (bytes !== undefined && bytes.length <= 16384) {
+    if (digest) {
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes)));
+      if (Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("") !== digest)
+        return undefined;
+    }
     try {
       manifest = parseSearchManifest(JSON.parse(new TextDecoder().decode(bytes)));
     } catch {
       manifest = undefined;
     }
   }
-  searchCache = { manifest, at: now };
-  return manifest;
+  const centers = searchCache?.root === root ? searchCache.centers : new CenterCache();
+  searchCache = { root, manifest, centers, at: now };
+  return searchCache;
 }
 
 /** The facts manifest last read, and when. */
@@ -920,9 +940,6 @@ async function vectors(request: Request, env: Env, deps: Deps): Promise<Response
   );
 }
 
-/** The search set's centers, kept by this isolate. */
-const centers = new CenterCache();
-
 /** Longest a search waits for its vector, in milliseconds, before it goes by words alone. */
 const VECTOR_MS = 1500;
 
@@ -961,18 +978,26 @@ async function searchVector(
 async function searchLive(
   text: string,
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS">,
+  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH">,
   deps: Deps,
 ): Promise<Found | undefined> {
-  const manifest = await liveSearchManifest(deps.bucket, deps.now());
-  if (manifest === undefined) return undefined;
+  const live = await liveSearchManifest(deps.bucket, deps.now(), env.BOOK_SEARCH, deps.times);
+  if (!live?.manifest) return undefined;
+  const { manifest, root, centers } = live;
   const set = {
     manifest,
-    readRange: deps.readRange,
+    readRange: (path: string, offset: number, length: number, size?: number) =>
+      deps.readRange(root + path, offset, length, size),
     centers,
     alignClusters: env.ALIGN_BOOK_CLUSTERS === "on",
   };
-  return searchBooks(text, limit, searchVector(text, env.SEARCH_WORDS), set);
+  const started = Date.now();
+  const vector = searchVector(text, env.SEARCH_WORDS).finally(() => {
+    if (deps.times) deps.times.embedding = Date.now() - started;
+  });
+  const found = await searchBooks(text, limit, vector, set);
+  if (deps.times) deps.times.retrieval = Date.now() - started;
+  return found;
 }
 
 /**
@@ -1809,6 +1834,7 @@ function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, times?
   const { bucket } = deployed;
   return {
     bucket,
+    ...(times ? { times } : {}),
     readBlock: bucketBlocks(bucket, caches.default, (work) => ctx.waitUntil(work), times),
     readRange: bucketRanges(bucket, caches.default, (work) => ctx.waitUntil(work), times),
     now: () => Math.floor(Date.now() / 1000),
@@ -2130,7 +2156,7 @@ export async function withBookFiles<T>(
 export async function searchForWorker(
   text: string,
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS">,
+  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH">,
   deps: Deps,
 ): Promise<BookReply<Found>> {
   const wanted = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), MAX_FOUND) : undefined;

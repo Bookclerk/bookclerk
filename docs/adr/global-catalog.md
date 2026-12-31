@@ -737,7 +737,11 @@ Copies of one book (same title and first author) are answered once. A row may
 cut a long title, so it also holds a hash of the whole one to compare.
 
 **The files** are a set of their own under `search/<generation>/`, with
-`search/manifest.json` naming the live one:
+`search/manifest.json` naming the live one. When the deploy pins
+`BOOK_SEARCH` to a manifest SHA-256, the Worker reads both paths under
+`book-search/v1/<digest>/`, checks the manifest digest, and keeps that
+generation's centers and cached ranges separate. A missing or invalid
+pinned release fails closed.
 
 | File | Holds |
 | --- | --- |
