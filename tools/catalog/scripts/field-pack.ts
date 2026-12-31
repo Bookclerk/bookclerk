@@ -84,7 +84,7 @@ class PostingBuffers {
 }
 
 /** Keep complete UTF-8 code points, including when the label contains JSON escapes. */
-function label(doc: FieldDocument, ref?: Buffer) {
+export function label(doc: FieldDocument, ref?: Buffer) {
   const chars = Array.from(doc.title.slice(0, DISPLAY));
   for (;;) {
     const bytes = Buffer.from(JSON.stringify([doc.id, chars.join("")]));
@@ -101,7 +101,7 @@ function label(doc: FieldDocument, ref?: Buffer) {
 }
 
 /** Preserve edition boundaries. Extremely prolific works keep the largest complete prefix that fits. */
-function evidence(doc: FieldDocument) {
+export function evidence(doc: FieldDocument) {
   let high = Math.min(4096, doc.parts.length);
   const encode = (count: number) =>
     Buffer.from(JSON.stringify([doc.id, count < doc.parts.length, doc.parts.slice(0, count)]));
@@ -119,7 +119,7 @@ function evidence(doc: FieldDocument) {
 }
 
 /** Reserve a NUL-terminated display label and a private fixed-width trailer. */
-function reference(kind: 1 | 2, bytes: Buffer): Buffer {
+export function reference(kind: 1 | 2, bytes: Buffer): Buffer {
   const ref = Buffer.alloc(REF_BYTES);
   ref[0] = kind;
   ref.writeUInt32BE(bytes.length, 1);
@@ -127,7 +127,7 @@ function reference(kind: 1 | 2, bytes: Buffer): Buffer {
 }
 
 /** Write a single shard. Very frequent terms get several ordered blocks. */
-async function pack(
+export async function pack(
   part: number,
   hits: AsyncIterable<Hit>,
   sizes: Buffer,
