@@ -3662,6 +3662,8 @@ The tests and corpora live in `tools/catalog/` (see the
   Test and corpus are `title-pack.test.ts` and `corpus/title_checkpoint/`.
   Mutations receive a fresh checksum. Check namespace confinement, partition
   bounds, path components and rejection under a different snapshot.
+  The packing test builds a two-part checkpoint, flips each byte of a
+  completed partition marker and rejects missing final objects before reuse.
 - **Vector bodies** (`parseVectorRequest` in `vector-request.ts`). It
   reads the body of a vector request: one model's name and the first 20
   bits of work ids.

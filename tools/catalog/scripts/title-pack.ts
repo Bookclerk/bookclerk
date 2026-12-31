@@ -345,8 +345,9 @@ export async function buildTitles(snapshot: Source, out = "", expectedRoot?: str
   if (!cloud) mkdirSync(objects, { recursive: true });
   const index = titleRows(snapshot, plan.base);
   const records = documents(snapshot, plan);
+  const packing = { map, present, restored: 0 };
   const inputs = cloud
-    ? remoteJoin(cloud, index, records, TITLE_AUTHORS, root)
+    ? remoteJoin(cloud, index, records, TITLE_AUTHORS, root, packing)
     : localJoin(dir, index, records);
   let rebuilt = 0,
     reused = 0,
@@ -355,7 +356,9 @@ export async function buildTitles(snapshot: Source, out = "", expectedRoot?: str
     bytes = 0;
   for await (const { shard, rows: entries, get } of inputs) {
     if (cloud && shard % 128 === 0)
-      console.log(JSON.stringify({ shard, rebuilt, reused, bytes, skipped }));
+      console.log(
+        JSON.stringify({ shard, rebuilt, reused: reused + packing.restored, bytes, skipped }),
+      );
     const high = shard.toString(16).padStart(3, "0");
     const groups = new Map<number, Map<string, TitleRow>>();
     for (const [hash, scheme, work] of entries) {
@@ -407,6 +410,7 @@ export async function buildTitles(snapshot: Source, out = "", expectedRoot?: str
     rebuilt++;
     bytes += file.length;
   }
+  reused += packing.restored;
   if (!packed && !reused) throw new Error("no title pages produced");
   if (cloud) {
     if ((await titlePlan(cloud)).root !== root) throw new Error("sources changed during build");

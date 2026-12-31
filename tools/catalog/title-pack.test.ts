@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { createHash } from "node:crypto";
-import { restoreJoin } from "./scripts/title-scratch.ts";
+import { remoteJoin, restoreJoin, restorePacked } from "./scripts/title-scratch.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 import { it } from "vitest";
 import { INDEX_SHARDS, indexShard } from "./identifiers.ts";
@@ -267,4 +267,44 @@ it("restores checkpoint keys only in the exact build namespace", () => {
         }
       }
   }
+});
+
+it("resumes only completed title partitions whose final objects still exist", async () => {
+  const objects = new Map<string, Uint8Array>();
+  const bucket = memoryBucket(objects);
+  const state = () => ({ map: Buffer.alloc(4096 * 32), present: () => true, restored: 0 });
+  const first = state();
+  const source: [number, [string, number, string][]][] = [0, 16].map((shard) => [
+    shard,
+    [[shard.toString(16).padStart(3, "0") + "0".repeat(29), NAME_KINDS.title, "0".repeat(32)]],
+  ]);
+  for await (const { shard } of remoteJoin(bucket, source, [], 6, "trial", first)) {
+    if (shard === 16) break;
+    first.map.fill(1, 0, 32);
+  }
+  const [path, marker] = [...objects.entries()].find(([key]) => key.includes("/packed-"))!;
+  const replay = state();
+  assert.equal(restorePacked(path, marker, 0, { ...replay, present: () => false }), false);
+  assert.equal(restorePacked(path + "wrong", marker, 0, replay), false);
+  for (let i = 0; i < marker.length; i++) {
+    const changed = Uint8Array.from(marker);
+    changed[i] = changed[i]! ^ 1;
+    assert.equal(restorePacked(path, changed, 0, replay), false);
+  }
+  assert.equal(replay.restored, 0);
+  let chunks = 0;
+  const reads = {
+    ...bucket,
+    get: async (key: string) => {
+      if (!key.endsWith(".bin")) chunks++;
+      return bucket.get(key);
+    },
+  };
+  const pending = [];
+  for await (const { shard } of remoteJoin(reads, [], [], 6, "trial", replay)) pending.push(shard);
+  assert.deepEqual(pending, [16]);
+  assert.equal(chunks, 1);
+  assert.equal(replay.restored, 1);
+  assert.deepEqual(replay.map, first.map);
+  assert.equal(objects.size, 0);
 });
