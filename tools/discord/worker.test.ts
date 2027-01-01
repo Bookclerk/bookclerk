@@ -222,7 +222,8 @@ describe("registration", () => {
     const headers = { Authorization: library.authorization };
     assert.equal((await call("/v1/libraries", { method: "DELETE", headers })).status, 204);
     await vi.waitFor(() => assert.equal(library.closed?.reason, "library removed"));
-    assert.equal((await type("search", { query: "dune" })).data?.content, TEXT.noLink);
+    await type("search", { query: "dune", scope: "library" });
+    assert.equal((await sent()).body.content, TEXT.noLink);
     assert.equal((await call("/v1/libraries", { method: "DELETE", headers })).status, 401);
   });
 

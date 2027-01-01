@@ -238,6 +238,12 @@ API coverage notes:
 
 ## Discord
 
+Anyone who adds the Bookclerk bot to Discord can use `/search`. Without a
+linked library it searches the global catalog. Try a title, author, series,
+theme, ISBN or ASIN. Only you see the results. You can also use `/recommend`
+with a theme without linking a library. In a book club's server everyone
+sees those recommendations.
+
 The Discord plugin connects your library to the Bookclerk bot. Patrons can
 search the library and see their recommendations in Discord, and a server can
 hear of new books. It is a TypeScript plugin that runs in `workerd`, in
@@ -280,12 +286,16 @@ Each patron links their own Discord account:
    direct message.
 3. Check that the bot names the right library, and confirm.
 
-`/search` then finds books and `/recommend` shows recommendations, both as
+`/search` then finds books and `/recommend` without a theme shows recommendations, both as
 that patron would see them in Bookclerk. The answers are shown to them only.
 In a direct message with the bot they stay in the conversation; anywhere else
 Discord removes them after a while. The bot answers commands, not plain
 messages.
-Someone who uses two libraries links both and picks a default.
+Someone who uses two libraries links both and picks a default. A server's
+paired library takes precedence if you linked it. Choose **Global catalog**
+under `scope` to search outside your library once, or **My library only**
+to require a link. If a library is offline, the bot tells you and keeps
+the search out of the catalog.
 
 Under the books of `/recommend` with a theme, a menu shows how one of them
 suits you: how well it matches your taste, whether your library has it, the

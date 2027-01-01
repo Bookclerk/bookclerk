@@ -2,7 +2,8 @@
 // at once: either the whole answer, when the routing database has it, or a
 // note that the bot is working, which the library's object later replaces.
 
-import { replace, RESPONSE, say, type Context, type FirstAnswer } from "./answers.ts";
+import { inTime, replace, RESPONSE, say, type Context, type FirstAnswer } from "./answers.ts";
+import { searchCatalog } from "./catalog.ts";
 import { onClubButton, onClubCommand } from "./club.ts";
 import { editAnswer } from "./discord.ts";
 import { recommendTheme } from "./recommend.ts";
@@ -14,6 +15,7 @@ import { sha256 } from "./library-key.ts";
 import type { Asked, LibrarySocket } from "./library.ts";
 import {
   addBotMessage,
+  catalogMessage,
   confirmMessage,
   EPHEMERAL,
   librariesMessage,
@@ -21,6 +23,12 @@ import {
   TEXT,
 } from "./render.ts";
 import { MAX_SERVERS, type LibraryRow, type Routing } from "./routing.ts";
+
+/** Time to choose a library or hand a question to its object, in milliseconds. */
+const ROUTE_MS = 4000;
+
+/** Deadline in milliseconds for all global reads, leaving time to edit the reply. */
+const CATALOG_MS = 14_000;
 
 /**
  * The object of a library.
@@ -51,13 +59,16 @@ async function ask(
   request?: string,
 ): Promise<void> {
   const { application, token, user } = origin;
-  const result = await objectOf(context.env, library).ask({
-    application,
-    token,
-    user: user.id,
-    question,
-    ...(request === undefined ? {} : { request }),
-  });
+  const result = await inTime(
+    objectOf(context.env, library).ask({
+      application,
+      token,
+      user: user.id,
+      question,
+      ...(request === undefined ? {} : { request }),
+    }),
+    ROUTE_MS,
+  ).catch(() => "offline");
   if (result === "sent") return;
   await editAnswer(application, token, message(result === "busy" ? TEXT.busy : TEXT.offline));
 }
@@ -71,13 +82,40 @@ async function ask(
  * @returns The library, or undefined when they linked none.
  */
 async function route(routing: Routing, origin: Origin): Promise<LibraryRow | undefined> {
-  const libraries = await routing.librariesOf(origin.user.id);
-  if (libraries.length > 1 && origin.server !== undefined) {
-    const paired = (await routing.pairing(origin.server.guild))?.library;
-    const here = libraries.find((library) => library.id === paired);
-    if (here !== undefined) return here;
+  const linked = await routing.destination(origin.user.id, origin.server?.guild);
+  return linked === "pending" ? undefined : linked;
+}
+
+/**
+ * Routes a deferred, private search. Only an explicit choice or a confirmed
+ * absence of links can send words to the catalog. Once a library is chosen
+ * its object owns the answer, even on a miss, refusal or timeout.
+ *
+ * @param context - Bindings and database.
+ * @param origin - Who asks, and where.
+ * @param command - The query and optional scope.
+ */
+async function search(
+  context: Context,
+  origin: Origin,
+  { query, scope }: Extract<Command, { name: "search" }>,
+): Promise<void> {
+  const { user, server, application, token } = origin;
+  const { env, clubs, routing } = context;
+  if (scope !== "global") {
+    const linked = await inTime(routing.destination(user.id, server?.guild), ROUTE_MS);
+    if (linked === "pending") {
+      await editAnswer(application, token, message(TEXT.linkPending));
+      return;
+    }
+    if (linked !== undefined) return ask(context, origin, linked.id, { kind: "search", query });
+    if (scope === "library") {
+      await editAnswer(application, token, message(TEXT.noLink));
+      return;
+    }
   }
-  return libraries[0];
+  const result = await inTime(searchCatalog(env, clubs, user.id, server?.guild, query), CATALOG_MS);
+  await editAnswer(application, token, catalogMessage(result));
 }
 
 /**
@@ -278,17 +316,19 @@ export async function onCommand(
     case "picks":
     case "clearclub":
       return onClubCommand(context, origin, command);
-    case "search":
+    case "search": {
+      context.later(
+        search(context, origin, command).catch(() =>
+          editAnswer(origin.application, origin.token, message(TEXT.searchUnavailable)),
+        ),
+      );
+      return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
+    }
     case "recommend": {
-      if (command.name === "recommend" && command.theme !== undefined)
-        return recommendTheme(context, origin, command.theme);
+      if (command.theme !== undefined) return recommendTheme(context, origin, command.theme);
       const library = await route(routing, origin);
       if (library === undefined) return say(TEXT.noLink);
-      const question: Asked["question"] =
-        command.name === "search"
-          ? { kind: "search", query: command.query }
-          : { kind: "recommend" };
-      context.later(ask(context, origin, library.id, question));
+      context.later(ask(context, origin, library.id, { kind: "recommend" }));
       return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
     }
   }

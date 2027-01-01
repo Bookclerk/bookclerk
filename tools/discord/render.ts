@@ -2,7 +2,7 @@
 // through `plain`, so it can only ever show up as plain text: no links, no
 // mentions, no formatting, no second line.
 
-import { MAX_DESCRIPTION, type BookDetails } from "./catalog.ts";
+import { MAX_DESCRIPTION, type BookDetails, type SearchResult } from "./catalog.ts";
 import { MAX_NOMINATIONS, MAX_PER_PERSON, MAX_POLL, MIN_POLL } from "./clubs.ts";
 import type { ClubBook, Nomination, PastPick, Round } from "./clubs.ts";
 import type { Tally } from "./discord.ts";
@@ -243,6 +243,34 @@ export function booksMessage(
   );
 }
 
+/**
+ * A private search of the catalog in its own order, without club buttons.
+ *
+ * @param result - Books, or why they could not be fetched.
+ * @returns The replacement for the deferred message.
+ */
+export function catalogMessage(result: SearchResult): Message {
+  switch (result) {
+    case "limited":
+      return message(TEXT.searchLimited);
+    case "invalid":
+      return message(TEXT.invalidSearch);
+    case "unavailable":
+      return message(TEXT.searchUnavailable);
+    default: {
+      const books = result.books.map(({ title, authors }) => ({
+        title,
+        authors: authors === "" ? [] : [authors],
+      }));
+      return booksMessage(
+        "search",
+        result.titlesOnly ? "Global catalog (titles only)" : "Global catalog",
+        { books, more: 0 },
+      );
+    }
+  }
+}
+
 /** Colour of the bot's cards. */
 const COLOR = 0xb4_53_09;
 
@@ -396,6 +424,11 @@ export const TEXT = {
   serverCode: "That code pairs a server. Use it with `/pair` in the channel for new books.",
   patronCode: "That code links a person. Use it with `/link`.",
   tooManyTries: "Too many tries. Wait a minute, then try again.",
+  linkPending:
+    "Your library link is still being confirmed. Try again shortly, or choose Global catalog.",
+  searchUnavailable: "I couldn't complete that search right now. Try again later.",
+  searchLimited: "The catalog search limit has been reached. Try again later.",
+  invalidSearch: "Check the search words or book identifier and try again.",
   serverOnly: "Use this in the server channel where new books should be posted.",
   managersOnly: "Only someone with the Manage Server permission can do that.",
   cannotPost:
@@ -422,9 +455,9 @@ export const TEXT = {
     "Add Bookclerk to a server you manage, or to your own account to use it anywhere on Discord.",
   help:
     [
-      "Bookclerk brings your audiobook library to Discord.",
+      "Search for books with or without a Bookclerk library.",
       "`/link` links your account with a code from Bookclerk",
-      "`/search` finds books in your library",
+      "`/search` looks in your linked library, or the global catalog if you have none. Choose `scope:global` to search the catalog anytime",
       "`/recommend` shows books picked for you, or books for a theme such as `cozy mystery`",
       "`/libraries` and `/default` list your libraries and choose one",
       "`/taste` chooses whether your taste helps clubs choose books",

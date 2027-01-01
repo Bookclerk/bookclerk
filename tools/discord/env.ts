@@ -39,7 +39,7 @@ export interface Env {
   readonly LIMIT_COMMANDS: RateLimiter;
   /** Suggestions per Discord user. */
   readonly LIMIT_SUGGEST: RateLimiter;
-  /** Searches by theme per Discord user. */
+  /** Global searches and theme recommendations per Discord user. */
   readonly LIMIT_THEMES: RateLimiter;
   /** Questions to the global catalog per Discord server. */
   readonly LIMIT_CLUB: RateLimiter;

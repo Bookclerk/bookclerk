@@ -2,6 +2,7 @@
 // no limit of its own there, so the limits are here: per person, per server
 // and per day.
 
+import { inTime } from "./answers.ts";
 import { allowed, type Env } from "./env.ts";
 import { type ClubBook, type Clubs } from "./clubs.ts";
 import { isWorkId } from "./interactions.ts";
@@ -12,7 +13,7 @@ import { oneLine } from "./render.ts";
 export const DAILY_CALLS = 50_000;
 
 /**
- * How many of them suggestions and themes may use, so that a book someone
+ * How many of them suggestions, searches and themes may use, so that a book someone
  * chose can still be nominated after.
  */
 export const DAILY_BROWSING = 40_000;
@@ -44,7 +45,7 @@ export const MAX_BOOKS = 25;
  */
 const WAIT_MS = 2000;
 
-/** How long a search by theme may take. Discord is told to wait. */
+/** How long a catalog search may take, in milliseconds. Discord is told to wait. */
 const SEARCH_WAIT_MS = 8000;
 
 /** As how many questions a search counts, for all it reads. */
@@ -53,7 +54,7 @@ const SEARCH_COST = 5;
 /** The catalog Worker's `CatalogBooks` entrypoint, as far as it is used. */
 export interface CatalogBooks {
   /**
-   * Books whose title, author or series starts like a text.
+   * Books whose title starts like a text.
    *
    * @param text - What was typed.
    * @param limit - Most books.
@@ -84,7 +85,7 @@ export interface CatalogBooks {
   search(text: string, limit: number): Promise<unknown>;
 }
 
-/** A book that a search by theme found. */
+/** A book that a search by words and meaning found. */
 export type FoundBook = CatalogBook & {
   /** How well it fits, from 0 to 1. */
   readonly score: number;
@@ -267,16 +268,10 @@ async function within<T>(
   read: (reply: unknown) => T | undefined,
   wait = WAIT_MS,
 ): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const late = new Promise<undefined>((done) => {
-    timer = setTimeout(() => done(undefined), wait);
-  });
   try {
-    return read(await Promise.race([answer, late]));
+    return read(await inTime(answer, wait));
   } catch {
     return undefined;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -334,6 +329,90 @@ export async function findBook(
   return books === undefined ? "away" : (books[0] ?? "none");
 }
 
+/** What to show for a global search. A prefix match is a partial answer. */
+export type SearchResult =
+  | "limited"
+  | "invalid"
+  | "unavailable"
+  | {
+      /** Books in catalog order, including authors when available. */
+      readonly books: readonly CatalogBook[];
+      /** Whether only the title index could be searched. */
+      readonly titlesOnly: boolean;
+    };
+
+/**
+ * Reserves the server and daily allowance before each catalog read.
+ *
+ * @param env - Bindings.
+ * @param clubs - Counts the day's questions.
+ * @param guild - The server in which the command was used, if any.
+ * @param cost - Daily units for this read.
+ * @returns Whether to go ahead.
+ */
+async function canBrowse(
+  env: Env,
+  clubs: Clubs,
+  guild: string | undefined,
+  cost: number,
+): Promise<boolean> {
+  if (guild !== undefined && !(await allowed(env.LIMIT_CLUB, guild))) return false;
+  return clubs.countCall(DAILY_BROWSING, cost);
+}
+
+/**
+ * Looks up pasted identifiers first, then asks the ranked search for words.
+ * The catalog validates ISBN checksums, ASINs and catalog ids. An ordinary
+ * ten-letter word looks like an ASIN too, so a miss there still gets a search.
+ *
+ * @param env - Bindings.
+ * @param clubs - Counts the day's questions.
+ * @param user - Who asks, used for the limit only.
+ * @param guild - Where they ask, used for the limit only.
+ * @param text - What to find.
+ * @returns The books or why the search couldn't run.
+ */
+export async function searchCatalog(
+  env: Env,
+  clubs: Clubs,
+  user: string,
+  guild: string | undefined,
+  text: string,
+): Promise<SearchResult> {
+  const catalog = env.CATALOG;
+  if (catalog === undefined) return "unavailable";
+  if (!(await allowed(env.LIMIT_THEMES, user))) return "limited";
+  const isbn = /^(?:\d{9}[\dX]|97[89]\d{10})$/i.test(text.replaceAll(/[\s-]/g, ""));
+  const asin = /^[a-z0-9]{10}$/i.test(text);
+  if (isbn || asin || /^[WE][a-z0-9]{26}$/i.test(text)) {
+    if (!(await canBrowse(env, clubs, guild, 1))) return "limited";
+    const reply = await inTime(catalog.find(text), SEARCH_WAIT_MS);
+    if (isObject(reply) && reply["ok"] === false && reply["reason"] === "invalid") return "invalid";
+    const books = readBooks(reply);
+    if (books === undefined) return "unavailable";
+    if (books.length > 0 || !asin || /\d/.test(text)) return { books, titlesOnly: false };
+  }
+  if (!(await canBrowse(env, clubs, guild, SEARCH_COST))) return "limited";
+  const reply = await inTime(catalog.search(text, SUGGESTIONS), SEARCH_WAIT_MS);
+  if (isObject(reply) && reply["ok"] === false) {
+    if (reply["reason"] === "invalid") return "invalid";
+    // During publication or rollback the base title index may still work.
+    // Never discard a field, exclusion or expression to obtain a match.
+    if (
+      reply["reason"] === "not_loaded" &&
+      /^[\p{L}\p{N}\p{M} '’]+$/u.test(text) &&
+      !/\b(?:AND|OR|NOT)\b/.test(text)
+    ) {
+      if (!(await canBrowse(env, clubs, guild, 1))) return "limited";
+      const books = await within(catalog.suggest(text, SUGGESTIONS), readBooks);
+      if (books !== undefined && books.length > 0) return { books, titlesOnly: true };
+    }
+    return "unavailable";
+  }
+  const books = readFound(reply);
+  return books === undefined ? "unavailable" : { books, titlesOnly: false };
+}
+
 /**
  * Books about something.
  *
@@ -354,8 +433,7 @@ export async function searchTheme(
 ): Promise<readonly FoundBook[] | undefined> {
   if (env.CATALOG === undefined) return undefined;
   if (!(await allowed(env.LIMIT_THEMES, user))) return undefined;
-  if (guild !== undefined && !(await allowed(env.LIMIT_CLUB, guild))) return undefined;
-  if (!(await clubs.countCall(DAILY_BROWSING, SEARCH_COST))) return undefined;
+  if (!(await canBrowse(env, clubs, guild, SEARCH_COST))) return undefined;
   return within(env.CATALOG.search(text, MAX_BOOKS), readFound, SEARCH_WAIT_MS);
 }
 

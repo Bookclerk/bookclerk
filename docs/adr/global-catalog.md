@@ -647,7 +647,7 @@ way a person names them, in four methods:
   take more than 1.2 seconds to read, the titles are answered without them,
   since Discord drops an answer to typing after 3 seconds.
 - `find(text)`: the books a pasted ISBN, ASIN or catalog id names.
-- `search(text, limit)`: up to 50 works that fit a theme
+- `search(text, limit)`: up to 50 works matching a title, author, series or theme
   ([Search](#search)), title and authors each, with a score.
 - `books(ids)`: up to 25 works by id.
 
