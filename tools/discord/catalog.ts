@@ -27,8 +27,8 @@ const MIN_TEXT = 2;
 /** Longest title or list of authors kept, in characters. */
 export const MAX_BOOK_TEXT = 200;
 
-/** Most authors named. */
-const MAX_AUTHORS = 3;
+/** Most authors displayed in the abbreviated byline. */
+const MAX_DISPLAY_AUTHORS = 3;
 
 /** Longest description kept, in characters. */
 export const MAX_DESCRIPTION = 3000;
@@ -185,12 +185,12 @@ function readBook(entry: unknown): CatalogBook | undefined {
   if (!isObject(entry) || !isWorkId(entry["id"])) return undefined;
   const title = textOf(entry["title"], MAX_BOOK_TEXT);
   if (title === "") return undefined;
-  const authorNames = textsOf(entry["authors"]).slice(0, MAX_AUTHORS);
+  const authorNames = textsOf(entry["authors"]);
   return {
     work: entry["id"],
     title,
     authorNames,
-    authors: oneLine(authorNames.join(", "), MAX_BOOK_TEXT),
+    authors: oneLine(authorNames.slice(0, MAX_DISPLAY_AUTHORS).join(", "), MAX_BOOK_TEXT),
   };
 }
 

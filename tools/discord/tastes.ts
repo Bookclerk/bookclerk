@@ -179,7 +179,8 @@ async function resolvePrice(context: Context, origin: Origin, key: string, deadl
   );
   if (typeof found !== "object") return undefined;
   for (const book of found.books) {
-    if ((await priceKey(book.title, book.authors)) !== key) continue;
+    const credit = book.authorNames?.join(", ") ?? book.authors;
+    if ((await priceKey(book.title, credit)) !== key) continue;
     const metadata = await bookDetails(env, clubs, [book.work], deadline);
     return { book, details: metadata?.get(book.work) };
   }

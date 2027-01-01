@@ -161,7 +161,19 @@ describe("discovery controls", () => {
     const library = await (await FakeLibrary.register()).connect();
     for (const user of [ID.user, ID.other]) await link(routing, user, library.id);
     const from = { permissions: "0" };
-    const first = await type("book", { query: "North" }, from, env);
+    const authors = ["Alice", "Bob", "Carol", "Dan"];
+    const catalogWith = (credits: string[]) =>
+      testEnv({
+        CATALOG: {
+          ...env.CATALOG!,
+          search: async () => ({
+            ok: true,
+            value: { books: [{ ...book, authors: credits, score: 1 }], meaning: true },
+          }),
+        },
+      });
+    const joint = catalogWith(authors);
+    const first = await type("book", { query: "North" }, from, joint);
     assert.deepEqual(first, { type: 5, data: { flags: 0 } });
     const asked = await library.answer({
       kind: "books",
@@ -169,7 +181,7 @@ describe("discovery controls", () => {
       books: [
         {
           title: "North",
-          authors: ["Alice"],
+          authors,
           workId: handle,
           description: "A polar adventure.",
           held: true,
@@ -205,7 +217,7 @@ describe("discovery controls", () => {
               ],
             },
       );
-      const pressed = await interact(3, { custom_id }, { ...from, user, message: post }, env);
+      const pressed = await interact(3, { custom_id }, { ...from, user, message: post }, joint);
       assert.deepEqual(pressed, deferred);
       const got = await answer;
       assert.equal(got.user, user);
@@ -218,15 +230,7 @@ describe("discovery controls", () => {
         assert.doesNotMatch(last(), /books\.example/);
       }
     }
-    const other = testEnv({
-      CATALOG: {
-        ...env.CATALOG!,
-        search: async () => ({
-          ok: true,
-          value: { books: [{ ...book, authors: ["A different author"], score: 1 }], meaning: true },
-        }),
-      },
-    });
+    const other = catalogWith(["Alice", "Bob", "Carol", "Someone Else"]);
     assert.deepEqual(await interact(3, { custom_id }, from, other), deferred);
     assert.equal(calls.at(-1)?.body.content, CLUB_TEXT.noDetails);
   });
@@ -245,6 +249,30 @@ describe("discovery controls", () => {
     assert.equal(await routing.destination(ID.user, ID.guild), undefined);
     await type("recommend", { private: true }, from, env);
     assert.equal(calls.at(-1)?.body.content, TEXT.noLink);
+  });
+
+  it("keeps authorless shared recommendations readable without Embed Links", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await link(routing, ID.user, library.id);
+    await type("recommend", {}, { permissions: "0", bot: "0" }, env);
+    await library.answer({
+      kind: "books",
+      books: [
+        {
+          title: "Winter Birds",
+          authors: [],
+          description: "A field guide.",
+          workId: handle,
+          held: true,
+          libraryUrl,
+        },
+      ],
+      more: 0,
+    });
+    await vi.waitFor(() =>
+      assert.match(calls.at(-1)?.body.content ?? "", /Winter Birds.*\nA field guide/),
+    );
+    assert.doesNotMatch(last(), /Maple Street|books\.example|ld:|k{30}|price:/);
   });
 
   it("shares linked recommendations without exposing the originator’s private selection controls", async () => {

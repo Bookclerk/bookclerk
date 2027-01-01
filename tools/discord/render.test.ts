@@ -276,6 +276,15 @@ describe("private editions and prices", () => {
     );
   });
 
+  it("preserves dialogue in short previews when there is no clear shift to narration", () => {
+    const description =
+      "“Come back!”\n  “Not yet.”\t “Why?”    “I need time.”  " +
+      "the conversation continues without a narrative introduction. ".repeat(8);
+    const view = detailMessage({ book: BOOK, details: { ...DETAILS, description } });
+    valid(view);
+    assert.match(JSON.stringify(view), /Come back.*Not yet.*Why.*I need time/);
+  });
+
   it("keeps long reading and edition imprints expandable without pushing links below the synopsis", () => {
     const description =
       '"We want to live free," she says. "What comes next?" Darrow mines beneath Mars. ' +

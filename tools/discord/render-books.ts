@@ -134,6 +134,27 @@ function localListing(book: Book): Listing {
 }
 
 /**
+ * Skip at most eight lines of opening dialogue when narration follows.
+ * Fail back to the whole passage if no narrative sentence is evident.
+ *
+ * @param prose - Short-preview text with whitespace already collapsed.
+ * @returns The passage starting at the first narrative sentence.
+ */
+function narrativeStart(prose: string): string {
+  let rest = prose;
+  for (let i = 0; i < 8; i++) {
+    const quote = /^["“][^"”]{1,500}["”]/u.exec(rest);
+    if (!quote) break;
+    const after = rest.slice(quote[0].length);
+    const attribution = /^[^"“]{0,90}? (?=["“]|\p{Lu}[^"“”]{60})/u.exec(after);
+    if (!attribution) break;
+    rest = after.slice(attribution[0].length);
+    if (!/^["“]/u.test(rest)) return rest;
+  }
+  return prose;
+}
+
+/**
  * Trims a synopsis at a useful break and escapes it within a final wire budget.
  *
  * @param value - Untrusted synopsis.
@@ -158,10 +179,13 @@ function synopsis(value: string, limit: number, budget: number): string {
   // full synopsis and prefer the first narrative sentence in short previews.
   const narrative =
     limit <= 300
-      ? prose
-          .replace(/^["“]?With (?:shades|echoes) of [^.]{30,300}\. (?=\p{Lu}.{60})/u, "")
-          .replace(/^["“]([^"“”]{40,3000})["”](?:--)?$/u, "$1")
-          .replace(/^(?:["“][^"”]{1,500}["”][^"“]{0,90}?\s+){1,8}(?=\p{Lu}[^"“”]{60})/u, "")
+      ? narrativeStart(
+          prose
+            .replace(/\s+/gu, " ")
+            .trim()
+            .replace(/^["“]?With (?:shades|echoes) of [^.]{30,300}\. (?=\p{Lu}.{60})/u, "")
+            .replace(/^["“]([^"“”]{40,3000})["”](?:--)?$/u, "$1"),
+        )
       : prose;
   let short = oneLine(narrative, limit);
   if (limit <= 200 && short.endsWith("…")) {
@@ -285,7 +309,12 @@ function results(
   const local = source === "shared" ? "shared" : source === "personal";
   const shown = CLUB_SIZE;
   const components = controls(entries, local, shown, club);
-  if (!cards) {
+  const selector = components.at(-1)?.components[0];
+  const menu =
+    selector?.type === 3 && selector.options.length === entries.length ? selector : undefined;
+  // Shared recommendations can use native sections without Embed Links.
+  // If a missing or duplicate credit prevents that, keep every title in text.
+  if (!cards && !(source === "shared" && menu)) {
     const lines = entries.map(({ title, authors }, i) => {
       const by = authors ? ` by ${plain(authors, 30)}` : "";
       return `${String(i + 1)}. **${plain(title, 46)}**${by}`;
@@ -322,9 +351,7 @@ function results(
     embeds: visible.map(previewCard),
     components,
   };
-  const menu = components.at(-1)?.components[0];
-  if (menu?.type !== 3 || menu.options.length !== entries.length || visible.length > shown)
-    return legacy;
+  if (!menu || visible.length > shown) return legacy;
   return layout(legacy, visible, {
     title: heading ?? "## " + header + "\n-# Private",
     menu,
@@ -577,11 +604,13 @@ export function linkedBook(
  *
  * @param kind - A single match or library suggestions.
  * @param list - The authorized reply from the selected library.
+ * @param cards - Whether the channel allows fallback embeds.
  * @returns Cards with public title keys for private pricing lookups.
  */
 export async function sharedLibraryBooks(
   kind: "search" | "recommend",
   list: BookList,
+  cards: boolean,
 ): Promise<Message> {
   const books = list.books.slice(0, kind === "search" ? 1 : CLUB_SIZE);
   const first = books[0];
@@ -599,7 +628,7 @@ export async function sharedLibraryBooks(
   return results(
     "Book recommendations",
     entries,
-    true,
+    cards,
     "shared",
     false,
     "## Recommendations\n-# Details open privately",

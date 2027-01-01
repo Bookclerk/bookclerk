@@ -1169,11 +1169,9 @@ function checkCredits(book: CatalogBook, source: Json | undefined) {
     );
   };
   const raw = at(source, "authors");
-  const names = Array.isArray(raw)
-    ? raw.slice(0, MAX_LIST).map(line).filter(Boolean).slice(0, 3)
-    : [];
+  const names = Array.isArray(raw) ? raw.slice(0, MAX_LIST).map(line).filter(Boolean) : [];
   assert.deepEqual(book.authorNames, names);
-  assert.equal(book.authors, line(names.join(", ")));
+  assert.equal(book.authors, line(names.slice(0, 3).join(", ")));
 }
 
 describe("the catalog's books", () => {

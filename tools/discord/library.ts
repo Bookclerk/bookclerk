@@ -486,7 +486,7 @@ export class LibrarySocket extends DurableObject<Env> {
       case "detail":
         if (waiting.shared && question.kind !== "detail")
           return answer.kind === "books"
-            ? sharedLibraryBooks(question.kind, answer)
+            ? sharedLibraryBooks(question.kind, answer, waiting.cards !== false)
             : message(TEXT.sharedUnavailable);
         return answer.kind === "books"
           ? booksMessage(question.kind, name, answer, waiting.cards !== false)
