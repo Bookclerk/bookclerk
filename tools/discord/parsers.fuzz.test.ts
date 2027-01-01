@@ -497,7 +497,7 @@ describe("interaction", () => {
         at(item, "type") !== 3 ||
         !Array.isArray(raw) ||
         raw.length < 1 ||
-        raw.length > 10
+        raw.length > 25
       )
         continue;
       const values = raw.map((x) => at(x, "value"));

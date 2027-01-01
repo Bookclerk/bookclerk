@@ -4376,7 +4376,8 @@ The tests and corpora live in `tools/discord/` (see the
   private recommendation button and club nomination form. Apple episode keys
   are accepted only in a show menu. A component interaction can carry the message
   that offered those controls.
-  - Corpus: `corpus/interaction/`.
+  - Corpus: `corpus/interaction/`. `series_menu.json` covers selection of
+    the final work from a full 25-book series menu.
   - Oracle: an independent reading that says who did what and where, with
     the permission bits taken by division. Check the form fields, selected
     IDs and page offsets. Reconstruct the source application's public menu

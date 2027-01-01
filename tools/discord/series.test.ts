@@ -241,6 +241,43 @@ describe("one public series and private work details", () => {
     assert.match(edited().content, /couldn’t find/);
   });
 
+  it("retains the full 25-book selector on a private detail but rejects larger menus", async () => {
+    const list = Array.from({ length: 25 }, (_, i) =>
+      work(i + 1, "Volume " + String(i + 1), "Archives", String(i + 1)),
+    );
+    const { env } = catalog([list[0]!], list);
+    await type("series", { query: "Archives" }, { permissions: "0" }, env);
+    const reply = edited();
+    const menu = reply.components[0]?.components[0];
+    assert.ok(menu?.type === 3 && menu.options.length === 25);
+    for (const options of [
+      menu.options,
+      [...menu.options, { label: "More", value: work(26, "More").id }],
+    ]) {
+      const message = {
+        ...reply,
+        application_id: ID.application,
+        components: [{ type: 1, components: [{ ...menu, options }] }],
+      };
+      const response = await interact(
+        3,
+        { custom_id: "suits", values: [list[24]!.id] },
+        { permissions: "0", user: ID.other, message },
+        env,
+      );
+      assert.deepEqual(response, { type: 5, data: { flags: 64 } });
+      const details = edited();
+      assert.match(JSON.stringify(details), /Volume 25/);
+      const another = details.components
+        .flatMap((row) => row.components)
+        .find((item) => item.type === 3);
+      if (options.length === 25) {
+        assert.equal(another?.placeholder, "View another book");
+        assert.deepEqual(another?.options, menu.options);
+      } else assert.equal(another, undefined);
+    }
+  });
+
   it("bounds and escapes long labels and rejects operators in generated field clauses", async () => {
     const name = 'Stars" OR title:"something';
     const list = Array.from({ length: MAX_BOOKS }, (_, i) =>

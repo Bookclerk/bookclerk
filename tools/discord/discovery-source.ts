@@ -19,7 +19,9 @@ export interface Source {
 function choices(value: unknown): MenuComponent | undefined {
   if (!isObject(value) || value["type"] !== 3 || value["custom_id"] !== "suits") return undefined;
   const raw = value["options"];
-  if (!Array.isArray(raw) || !raw.length || raw.length > 10) return undefined;
+  // Series can use all 25 choices of a string select, even though a
+  // private catalog search returns at most ten.
+  if (!Array.isArray(raw) || !raw.length || raw.length > 25) return undefined;
   const options: MenuComponent["options"][number][] = [];
   for (const entry of raw as unknown[]) {
     if (!isObject(entry)) return undefined;
