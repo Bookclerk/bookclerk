@@ -24,7 +24,6 @@ import {
   EPHEMERAL,
   message,
   oneLine,
-  refusedMessage,
   detailMessage,
   TEXT,
   type Message,
@@ -253,37 +252,28 @@ export async function onSuits(
   )
     return say(TEXT.tooManyTries);
   const menu = source?.menu;
-  const repeat =
-    origin.server?.canPost !== false &&
-    source?.personal === true &&
-    !source.layout &&
-    (format !== undefined || menu?.options.some((o) => o.value === work) === true);
+  // Each selection has its own private reply. A late catalog read or
+  // delivery retry cannot overwrite a different choice on the same menu.
   context.later(
     before(deadline, () => selected(context, origin, work, format, deadline))
-      .catch(() => refusedMessage("failed"))
+      .catch(() => message(CLUB_TEXT.noDetails))
       .then((shown) => {
         const another =
           menu &&
           menu.options.length > 1 &&
           menu.options.some((o) => o.value === work) &&
           shown.components.length < 5 &&
-          (shown.embeds?.length || shown.components.length);
+          (shown.embeds?.length ||
+            shown.components.length ||
+            shown.content === CLUB_TEXT.noDetails);
         const response = another
           ? {
               ...shown,
               components: [...shown.components, { type: 1 as const, components: [menu] }],
             }
           : shown;
-        return editAnswer(
-          origin.application,
-          origin.token,
-          response,
-          GLOBAL_EDIT_ATTEMPT_MS,
-          repeat,
-        );
+        return editAnswer(origin.application, origin.token, response, GLOBAL_EDIT_ATTEMPT_MS);
       }),
   );
-  return repeat
-    ? { type: RESPONSE.deferredUpdate }
-    : { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
+  return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
 }

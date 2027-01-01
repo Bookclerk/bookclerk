@@ -550,6 +550,57 @@ describe("getBooks", () => {
     }
   });
 
+  it("puts a story's numbered subtitle before a separate publisher collection", async () => {
+    const title = "Red Rising";
+    const extra = edition(21, {
+      title,
+      subtitle: "Book I of the Red Rising Trilogy",
+      inSeries: [{ name: "Publisher Collection", position: "46" }],
+    });
+    assert.deepEqual((await oneBook(title, [extra])).series, [
+      { name: "Red Rising Trilogy", place: "1" },
+      { name: "Publisher Collection", place: "46" },
+    ]);
+    const structured = edition(22, {
+      title,
+      inSeries: [{ name: "Red Rising Trilogy", position: "2" }],
+    });
+    assert.deepEqual((await oneBook(title, [extra, structured])).series, [
+      { name: "Red Rising Trilogy", place: "2" },
+      { name: "Publisher Collection", place: "46" },
+    ]);
+  });
+
+  it("fills only matching missing positions on an existing work, keeping explicit positions", async () => {
+    const title = "Voyage";
+    const work = record(1, RECORD_KINDS.workFacts, {
+      qid: "Q1",
+      authors: [],
+      genres: [],
+      awards: [],
+      series: [
+        { qid: "Q2", label: "North Trilogy" },
+        { qid: "Q3", label: "Other Series", ordinal: "7" },
+        { qid: "Q4", label: "Other Saga" },
+      ],
+    });
+    for (const source of [
+      { subtitle: "Volume 2 of the North Trilogy" },
+      { inSeries: [{ name: "NORTH TRILOGY", position: "2" }] },
+    ]) {
+      const got = await oneBook(title, [
+        work,
+        edition(21, { title, ...source }),
+        edition(22, { title, inSeries: [{ name: "Other Series", position: "4" }] }),
+      ]);
+      assert.deepEqual(got.series, [
+        { name: "North Trilogy", place: "2" },
+        { name: "Other Series", place: "7" },
+        { name: "Other Saga" },
+      ]);
+    }
+  });
+
   it("keeps an untyped edition separate from audio, print and ebook IDs", async () => {
     const title = "Red Rising";
     const row = edition(21, {

@@ -675,7 +675,9 @@ prefer editions matching its title and original language, using the
 languages of matching untranslated editions when the original language
 is unknown. A conflicting translation can establish a format without
 supplying its cover, series number or store identifiers. A publisher subtitle
-can fill in a position when it names the series and number together. Audio
+can fill in a position when it names the series and number together.
+Only a matching series name fills a position missing on a work. An
+unrelated publisher collection keeps its own number. Audio
 imprints omit placeholder page counts. With no typed editions, a confirmed
 ISBN can accompany the imprint in `unspecified` for a manual search. It
 stays separate from the identifiers of recordings. A missing work

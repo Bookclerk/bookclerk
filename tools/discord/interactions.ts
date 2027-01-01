@@ -639,7 +639,7 @@ export function parseInteraction(body: string): Interaction | undefined {
   }
   if (json["type"] === 3) {
     const button = parseButton(data);
-    const source = sourceOf(json["message"], origin.application, origin.user.id, origin.direct);
+    const source = sourceOf(json["message"], origin.application);
     return button === undefined
       ? undefined
       : { kind: "button", origin, button, ...(source ? { source } : {}) };

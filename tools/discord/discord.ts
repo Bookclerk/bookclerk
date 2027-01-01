@@ -332,7 +332,6 @@ export async function withCovers(
  * @param token - The interaction's token.
  * @param message - The new message.
  * @param attemptMs - Limit for each try, in milliseconds.
- * @param replaceDetail - Clear old private files and embeds when switching editions or works.
  * @returns How it ended.
  */
 export async function editAnswer(
@@ -340,11 +339,9 @@ export async function editAnswer(
   token: string,
   message: Message,
   attemptMs?: number,
-  replaceDetail = false,
 ): Promise<Outcome> {
-  const upload = await withCovers(replaceDetail ? { embeds: [], ...message } : message);
-  const wire = wireMessage(upload.fallback);
-  const fallback = replaceDetail ? { ...wire, attachments: [] } : wire;
+  const upload = await withCovers(message);
+  const fallback = wireMessage(upload.fallback);
   let body = upload.body instanceof FormData ? upload.body : fallback;
   const path = answerPath(application, token);
   let outcome = await call("PATCH", path, body, undefined, attemptMs);
@@ -359,7 +356,11 @@ export async function editAnswer(
       // A guild may allow embeds but refuse files. Use a remaining attempt
       // immediately, including when a retry was the first to report this.
       body = fallback;
-    } else if (!classic && wire.flags === V2 && (outcome === "forbidden" || outcome === "failed")) {
+    } else if (
+      !classic &&
+      fallback.flags === V2 &&
+      (outcome === "forbidden" || outcome === "failed")
+    ) {
       // A rejected layout didn't set the permanent V2 flag. Retain the
       // same private destination and controls with plain Markdown.
       body = readable(upload.fallback);

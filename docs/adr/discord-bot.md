@@ -207,9 +207,10 @@ learn it, and posting it in a server must be the patron's own choice.
     bot's own message in the signed interaction and fetch only that page.
     This costs one catalog read and keeps the original order even if the
     index changes. Never recover a query or a private library selection
-    from the message. Pages open privately, even from a club list. An
-    in-place detail change requires the same reader's private message
-    and a compatible layout. When a club member chooses **Nominate…**, the
+    from the message. Pages open privately, even from a club list. Each
+    selection or format change gets its own private response, so an
+    older lookup cannot overwrite a newer choice. If details are late,
+    the reader can select another book. When a club member chooses **Nominate…**, the
     form offers the original list. Submitting it runs the usual nomination
     checks. Browsing alone makes no change to the club.
 26. **Keep the controls when presentation fails.** The initial deferred

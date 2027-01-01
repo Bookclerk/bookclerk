@@ -448,11 +448,6 @@ describe("interaction", () => {
       rows.length > 40
     )
       return undefined;
-    const dm = at(json, "guild_id") == null;
-    const actor = at(at(dm ? json : at(json, "member"), "user"), "id");
-    const owner = at(at(at(source, "interaction_metadata"), "user"), "id");
-    const personal =
-      (Math.floor(flags / 64) % 2 === 1 || (dm && at(json, "context") === 1)) && actor === owner;
     const children = rows
       .filter((row) => at(row, "type") === 1)
       .flatMap((row) => {
@@ -462,7 +457,7 @@ describe("interaction", () => {
     const club = children
       .flat()
       .some((item) => at(item, "type") === 2 && at(item, "custom_id") === "propose");
-    const result = { layout: Math.floor(flags / 32768) % 2 === 1, personal, club };
+    const result = { layout: Math.floor(flags / 32768) % 2 === 1, club };
     const trim = (v: string) => v.replaceAll(/[\p{Cc}\p{Cf}\p{Cs}\p{Z}]+/gu, " ").trim();
     for (const items of children) {
       const item = items[0];

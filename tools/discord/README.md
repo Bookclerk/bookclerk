@@ -97,8 +97,8 @@ The bot reads those work IDs from the original menu without repeating
 the search. The catalog samples editions, so a missing format can mean
 the bot hasn't seen it yet.
 
-Opening a book or changing format asks about the person pressing the
-control. A linked library can return prices for connected stores on an
+Opening a book or changing format starts a separate private reply for
+the person pressing the control. Slow replies cannot replace newer ones. A linked library can return prices for connected stores on an
 exact audiobook match. For a book the reader owns, the bot shows a link
 only if the library supplies a public HTTPS book page with sign-in.
 Private library results carry short-lived selections bound to that

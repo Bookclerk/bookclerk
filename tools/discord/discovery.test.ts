@@ -365,7 +365,7 @@ describe("mobile discovery", () => {
     assert.equal(calls.at(-1)?.body.content, TEXT.searchLimited);
   });
 
-  it("edits only the same reader's private legacy detail, clearing stale attachments on refusal", async () => {
+  it("gives every selection its own private reply and leaves the original detail intact", async () => {
     const member = { permissions: "2048" };
     await type("search", { query: "Compass" }, member, publicEnv);
     const list = source(32768 + 64);
@@ -385,16 +385,37 @@ describe("mobile discovery", () => {
       { ...member, message: detail },
       { direct: true, message: { ...detail, flags: 0 } },
     ]) {
-      assert.deepEqual(await interact(3, select, from, publicEnv), { type: 6 });
-      assert.deepEqual(await interact(3, { custom_id: "format:print:" + work }, from, publicEnv), {
-        type: 6,
-      });
+      // A direct bot conversation is already private. Discord persists DM replies.
+      const fresh = "direct" in from ? { type: 5, data: { flags: 0 } } : deferred;
+      assert.deepEqual(await interact(3, select, from, publicEnv), fresh);
+      assert.deepEqual(
+        await interact(3, { custom_id: "format:print:" + work }, from, publicEnv),
+        fresh,
+      );
       const response = calls.at(-1)!.body;
       assert.equal(response.content, CLUB_TEXT.noDetails);
-      assert.deepEqual(response["embeds"], []);
-      assert.deepEqual(response["attachments"], []);
-      assert.deepEqual(response["components"], []);
+      assert.equal(response["embeds"], undefined);
+      assert.equal(response["attachments"], undefined);
+      assert.match(last(), /View another book/);
     }
+  });
+
+  it("allows another selection on a catalog miss but strips controls on access refusal", async () => {
+    await type("search", { query: "Compass" }, {}, publicEnv);
+    const initial = source(32768 + 64);
+    const select = { custom_id: "suits", values: [work] };
+    const missing = testEnv({
+      CATALOG: { ...publicEnv.CATALOG!, books: async () => ({ ok: true, value: [] }) },
+    });
+    assert.deepEqual(await interact(3, select, { message: initial }, missing), deferred);
+    assert.equal(calls.at(-1)?.body.content, CLUB_TEXT.noDetails);
+    assert.match(last(), /View another book/);
+    const retry = source(64);
+    const library = await (await FakeLibrary.register()).connect();
+    await routing.reserveLink(ID.user, library.id);
+    assert.deepEqual(await interact(3, select, { message: retry }, publicEnv), deferred);
+    assert.equal(calls.at(-1)?.body.content, TEXT.linkPending);
+    assert.doesNotMatch(last(), /View another book|Compass/);
   });
 
   it("honors the selected search scope and podcast type in help forms", async () => {

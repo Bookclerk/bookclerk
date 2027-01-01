@@ -4369,8 +4369,8 @@ The tests and corpora live in `tools/discord/` (see the
   - Oracle: an independent reading that says who did what and where, with
     the permission bits taken by division. Check the form fields, selected
     IDs and page offsets. Reconstruct the source application's public menu
-    and nomination control separately. Check the message's visibility and
-    original reader before permitting a private edit.
+    and nomination control separately. Read the source layout flag independently
+    to distinguish a new private response from a podcast page update.
 - **Poll votes** (`parseTally` in `discord.ts`). It reads the message of a
   club's poll.
   - Corpus: `corpus/tally/`.

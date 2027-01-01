@@ -54,6 +54,17 @@ describe("short reader themes", () => {
       assert.equal(describeTheme(prompt), undefined, prompt);
   });
 
+  it("keeps a new story ahead of eight spelling and punctuation variants", () => {
+    const variants = ["Moon", "Moon!", "Moon?", "MOON", "Ｍｏｏｎ", "(Moon)", "Moon.", "Moon…"].map(
+      (title, i) => book(i, title),
+    );
+    const orbit = book(9, "Orbit");
+    const chosen = shortlist([...variants, orbit], []);
+    assert.equal(chosen.length, 8);
+    assert.equal(chosen[1], orbit);
+    assert.equal(rank(chosen, new Map(), [])[1], orbit);
+  });
+
   it("defers duplicate and uncredited works and keeps picked books off the shortlist", () => {
     const hits = [
       book(0, "Gone"),

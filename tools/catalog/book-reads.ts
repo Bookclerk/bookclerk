@@ -590,6 +590,21 @@ function editionSeries(entry: RecordAnswer): Book["series"] {
   );
 }
 
+/** Match the same series name without merging a trilogy with its publisher or a wider saga. */
+function seriesKey(name: string) {
+  return name.normalize("NFKC").trim().toLowerCase().replaceAll(/\s+/gu, " ");
+}
+
+/** Preserve the work's spelling, order and any positions already supplied. */
+function workSeries(record: RecordAnswer): Book["series"] {
+  return (
+    record.resolved?.series?.map(({ value }) => ({
+      name: value.name,
+      ...(value.place === undefined ? {} : { place: value.place }),
+    })) ?? []
+  );
+}
+
 /**
  * Use only confirmed edition links, never a title match or a possible edition.
  * The legacy ASIN and ISBN can describe two different audio editions. Keep
@@ -618,6 +633,7 @@ function presentation(
   };
   let coverId: number | undefined;
   let series: Book["series"] = [];
+  const positions = new Map<string, string>();
   let blurb: string | undefined;
   let subtitle: string | undefined;
   let numbered: ReturnType<typeof subtitleNumber>;
@@ -632,6 +648,10 @@ function presentation(
       continue;
     }
     const parts = editionSeries(entry);
+    for (const part of parts) {
+      const key = seriesKey(part.name);
+      if (part.place && !positions.has(key)) positions.set(key, part.place);
+    }
     if (!series.length || (!series.some((s) => s.place) && parts.some((s) => s.place)))
       series = parts;
     blurb ||= entry.description?.text;
@@ -668,11 +688,24 @@ function presentation(
       record.audio.find((a) => a.identifiers.some(([k]) => k === "asin")) ?? record.audio[0]!;
     put("audio", audio.identifiers);
   }
-  if (numbered && !series.some((s) => s.place)) series = [numbered];
+  if (numbered) {
+    const key = seriesKey(numbered.name);
+    const matching = positions.get(key);
+    const first = matching ? { name: numbered.name, place: matching } : numbered;
+    if (!matching) positions.set(key, numbered.place);
+    series = [first, ...series.filter((part) => part.place && seriesKey(part.name) !== key)];
+  }
+  const original = workSeries(record);
+  if (original.length) {
+    series = original.map((part) => {
+      const place = positions.get(seriesKey(part.name));
+      return !part.place && place ? { ...part, place } : part;
+    });
+  }
   const description = blurb || (subtitle && !subtitleNumber(subtitle) ? subtitle : undefined);
   return {
     ...(!record.description?.text && description ? { description } : {}),
-    ...(!record.resolved?.series?.length && series.length ? { series } : {}),
+    ...(series.length ? { series } : {}),
     ...(formats.size ? { editions: [...formats.values()] } : unspecified ? { unspecified } : {}),
     ...(coverId ? { coverId } : {}),
     ...(minutes ? { minutes } : {}),
@@ -734,11 +767,7 @@ async function readBooks(
       ...bookLine(id, data, names),
       ...(record.description === undefined ? {} : { description: record.description.text }),
       genres: resolved?.genres?.map((g) => g.value) ?? data.subjects,
-      series:
-        resolved?.series?.map(({ value }) => ({
-          name: value.name,
-          ...(value.place === undefined ? {} : { place: value.place }),
-        })) ?? [],
+      series: workSeries(record),
       ...(resolved?.published === undefined ? {} : { published: resolved.published.value }),
       audio: (record.audio?.length ?? 0) > 0,
       ...audioIdentifiers(record),

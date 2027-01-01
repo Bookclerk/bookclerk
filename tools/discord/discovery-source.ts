@@ -7,8 +7,6 @@ import { oneLine, type MenuComponent } from "./render-parts.ts";
 export interface Source {
   /** Components V2 cannot be replaced with an embed. */
   readonly layout: boolean;
-  /** A private edit is safe only for this same participant. */
-  readonly personal: boolean;
   /** The public works displayed on the source message. */
   readonly menu?: MenuComponent;
   /** A proposal control was present on the club's original list. */
@@ -44,15 +42,10 @@ function choices(value: unknown): MenuComponent | undefined {
   };
 }
 
-/** Check application and viewer before offering any in-place change. */
-export function sourceOf(
-  message: unknown,
-  application: string,
-  user: string,
-  direct: boolean,
-): Source | undefined {
+/** Recover only the layout and public controls provided by this application. */
+export function sourceOf(message: unknown, application: string): Source | undefined {
   if (!isObject(message) || message["application_id"] !== application) return undefined;
-  const { flags, components, interaction_metadata: meta } = message;
+  const { flags, components } = message;
   if (
     typeof flags !== "number" ||
     !Number.isSafeInteger(flags) ||
@@ -62,8 +55,6 @@ export function sourceOf(
     components.length > 40
   )
     return undefined;
-  const actor = isObject(meta) ? meta["user"] : undefined;
-  const personal = (direct || (flags & 64) !== 0) && isObject(actor) && actor["id"] === user;
   let menu: MenuComponent | undefined;
   let club = false;
   for (const row of components as unknown[]) {
@@ -78,5 +69,5 @@ export function sourceOf(
     )
       club = true;
   }
-  return { personal, layout: (flags & 32768) !== 0, club, ...(menu ? { menu } : {}) };
+  return { layout: (flags & 32768) !== 0, club, ...(menu ? { menu } : {}) };
 }

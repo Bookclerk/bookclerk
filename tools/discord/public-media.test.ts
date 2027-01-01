@@ -307,10 +307,12 @@ describe("Discord multipart delivery", () => {
     assert.ok(typeof payload === "string");
     const cards = sections(JSON.parse(payload) as Record<string, unknown>);
     assert.match(cards.text, /journey north/);
-    assert.match(payload, /attachment:\/\/cover-12.jpg/);
+    assert.match(payload, /attachment:\/\/cover-12\.jpg/);
     const without = calls[2]?.init.body;
     assert.ok(typeof without === "string");
-    assert.match(without, /https:\/\/covers.openlibrary.org\/b\/id\/12-M.jpg/);
+    assert.ok(
+      without.includes('"url":"https://covers.openlibrary.org/b/id/12-M.jpg?default=false"'),
+    );
     assert.doesNotMatch(without, /attachment:|files\[/);
     assert.deepEqual(sections(JSON.parse(without) as Record<string, unknown>), cards);
   });
@@ -322,7 +324,10 @@ describe("Discord multipart delivery", () => {
     assert.ok(typeof compact === "string");
     assert.match(compact, /journey north/);
     assert.match(compact, /"suits"/);
-    assert.doesNotMatch(compact, /attachment:|thumb|embeds|covers.openlibrary.org|32768|Details 1/);
+    assert.doesNotMatch(
+      compact,
+      /attachment:|thumb|embeds|covers\.openlibrary\.org|32768|Details 1/,
+    );
   });
   it("leaves normal JSON and direct trusted cover URLs untouched", async () => {
     const original = {

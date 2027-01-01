@@ -72,6 +72,16 @@ export function describeTheme(theme: string): Theme | undefined {
 const PAPER =
   /\b(?:graph paper|(?:lined|blank|ruled|dotted|grid) (?:notebooks?|journals?|planners?)|gag gift for)\b/i;
 
+/** Shared title key for shortlisting and final diversity, including width and punctuation variants. */
+export function titleKey(raw: string) {
+  const words =
+    raw
+      .normalize("NFKC")
+      .toLowerCase()
+      .match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+  return { words, title: words.join(" ") || raw };
+}
+
 /**
  * Spend a single enrichment batch on distinct named candidates. Prefer
  * a credited work to a duplicate title without an author. Keep uncredited
@@ -83,7 +93,7 @@ export function shortlist(found: readonly FoundBook[], club: readonly string[]):
   const reserve: FoundBook[] = [];
   for (const book of found) {
     if (club.includes(book.work)) continue;
-    const name = book.title.toLowerCase();
+    const { title: name } = titleKey(book.title);
     if (!book.authors || names.has(name) || name === "notebook" || PAPER.test(name))
       reserve.push(book);
     else {
