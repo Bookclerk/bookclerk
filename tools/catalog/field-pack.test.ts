@@ -477,3 +477,27 @@ it("resumes a non-book projection without writing edition evidence", async () =>
     rmSync(path, { recursive: true, force: true });
   }
 });
+
+it("accepts only unambiguous release pins and never emits configuration supplied as text", async () => {
+  const { configureIndex } = await import("./scripts/select-index.ts");
+  const original = '[vars]\nB2_BUCKET = "catalog"\n';
+  const pin = "a".repeat(64) + ".1500";
+  assert.equal(configureIndex(original, "off", "off"), original);
+  const checked = configureIndex(original, "work=books~overlay-1~1024,show=show-1", pin);
+  assert.ok(checked.includes('work = { base = "books", update = "overlay-1", bytes = 1024 }'));
+  assert.ok(checked.includes('show = "show-1"'));
+  assert.ok(checked.includes('SEARCH_ROUTING = "' + pin + '"'));
+  for (const bad of [
+    "foo=1",
+    "work=one,work=two",
+    "work=../keys",
+    "work=1~abc~2",
+    "work=a\n[vars]",
+    "work=a~b~9999999",
+    "episode=abc,",
+    "series=a #",
+  ])
+    assert.throws(() => configureIndex(original, bad, pin));
+  assert.throws(() => configureIndex(original, "", pin + "\nother="));
+  assert.throws(() => configureIndex(checked, "work=second", pin));
+});
