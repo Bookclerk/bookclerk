@@ -95,6 +95,14 @@ export async function verifyGeneration(bucket: CatalogBucket, pin: string, progr
   return { manifest, bytes };
 }
 
+/** Seal a validated graph after a build or an advance of its private source checkpoint. */
+export async function sealRouting(bucket: CatalogBucket, graph: Routing) {
+  const bytes = Buffer.from(JSON.stringify(graph));
+  if (!parseRouting(bytes)) throw new Error("invalid generated routing manifest");
+  const manifest = await seal(bucket, bytes);
+  return manifest.id + "." + manifest.bytes;
+}
+
 /** Immutable material from one input partition. */
 export interface Finished {
   /** Ordered public work rows. */
@@ -435,19 +443,15 @@ export async function finishRouted(
     replaces: [...changed].sort(),
     router: count ? await semantic(bucket, shards, dims) : null,
   };
-  const bytes = Buffer.from(
-    JSON.stringify({
-      version: 1,
-      model,
-      revision,
-      dims,
-      layers: [...(previous?.layers ?? []), layer],
-    }),
-  );
-  if (!parseRouting(bytes)) throw new Error("invalid generated routing manifest");
-  const manifest = await seal(bucket, bytes);
+  const pin = await sealRouting(bucket, {
+    version: 1,
+    model,
+    revision,
+    dims,
+    layers: [...(previous?.layers ?? []), layer],
+  });
   return {
-    pin: manifest.id + "." + manifest.bytes,
+    pin,
     count,
     shards: shards.length,
     reused,

@@ -347,6 +347,9 @@ it("publishes incremental generations from real Parquet, checking old owners and
   const output = join(tmp, "artifacts");
   const author = await openLibraryPersonId("OL2A");
   const edition = await openLibraryEditionId("OL4M");
+  const translated = await openLibraryEditionId("OL5M");
+  const writer = await openLibraryPersonId("OL8A");
+  const translator = await openLibraryPersonId("OL9A");
   const first = await openLibraryWorkId("OL11W");
   const second = await openLibraryWorkId("OL27W");
   const documents = (generation: string, updated: boolean, includeFresh: boolean) => {
@@ -374,6 +377,29 @@ it("publishes incremental generations from real Parquet, checking old owners and
         kind: RECORD_KINDS.person,
         name: JSON.stringify({ name: updated ? "Corrected" : "Original", alternateNames: [] }),
       },
+      ...[writer, translator].map((person) => ({
+        key: recordKey(person.bytes),
+        cid: person.bytes,
+        kind: RECORD_KINDS.person,
+        name: JSON.stringify({ name: person === writer ? "Ada" : "Bo", alternateNames: [] }),
+      })),
+      {
+        key: recordKey(translated.bytes),
+        cid: translated.bytes,
+        kind: RECORD_KINDS.edition,
+        name: JSON.stringify({
+          title: "Jardín",
+          work: formatId(second),
+          authors: [formatId(writer)],
+          translators: [formatId(translator)],
+          series: [],
+          languages: [],
+          publishers: [],
+          identifiers: [],
+          covers: [],
+          inSeries: [],
+        }),
+      },
       {
         key: recordKey(edition.bytes),
         cid: edition.bytes,
@@ -394,6 +420,33 @@ it("publishes incremental generations from real Parquet, checking old owners and
     const bytes = new Uint8Array(writeNameFile(docs));
     const path = "records/" + generation + "/000-000.parquet";
     write(path, bytes);
+    const linked = new Uint8Array(
+      writeNameFile([
+        {
+          key: recordKey(second.bytes),
+          cid: second.bytes,
+          kind: RECORD_KINDS.workFacts,
+          name: JSON.stringify({
+            qid: "Q3",
+            authors: [],
+            series: [{ qid: "Q4", label: "Harvest" }],
+            genres: [],
+            awards: [],
+          }),
+        },
+      ]),
+    );
+    const factsPath = "wikidata/tiny/records/000-000.parquet";
+    write(factsPath, linked);
+    write(
+      "wikidata/manifest.json",
+      JSON.stringify({
+        version: 1,
+        generation: "tiny",
+        files: [],
+        records: [{ path: factsPath, size: linked.length, first: recordKey(second.bytes) }],
+      }),
+    );
     write(
       "manifest.json",
       JSON.stringify({
@@ -464,45 +517,49 @@ it("publishes incremental generations from real Parquet, checking old owners and
         ],
         { encoding: "utf8", stdio: "pipe" },
       ),
-    ) as { pin: string; count: number; missing: number };
+    ) as { pin: string; count: number; missing: number; metadata?: boolean };
   try {
     const start = documents("start", false, false);
     const updated = documents("updated", true, false);
     const fresh = documents("fresh", true, true);
     const base = build("base", start, "q0");
+    const bucket = routedFolder(output);
     // Only the vested contribution files differ. No D1 intake rows or manually
     // prepared work lists take part in this build.
-    const claimed = join(tmp, "claimed");
-    cpSync(start, claimed, { recursive: true });
-    mkdirSync(join(claimed, "contributed"));
     const claim = await openLibraryEditionId("OL700M");
-    const key = recordKey(claim.bytes);
-    const path = "contributed/r-" + key.slice(0, 2) + "-1.parquet";
     const facts = {
       facts: { title: "Orchard voices", media: "audio" },
       identifiers: [],
       sources: [],
-      work: formatId(first),
     };
-    const bytes = new Uint8Array(
-      writeNameFile([
-        {
-          key,
-          cid: claim.bytes,
-          kind: RECORD_KINDS.contributedEdition,
-          name: JSON.stringify(facts),
-        },
-      ]),
-    );
-    writeFileSync(join(claimed, path), bytes);
-    const manifest = {
-      version: 1,
-      sequence: 1,
-      retired: [],
-      index: [],
-      records: [{ path, first: key, size: bytes.length }],
+    const manifest = { version: 1, sequence: 1, retired: [], index: [] };
+    const contribution = (name: string, target: typeof translated, owner?: string) => {
+      const folder = join(tmp, name);
+      cpSync(start, folder, { recursive: true });
+      mkdirSync(join(folder, "contributed"));
+      const key = recordKey(target.bytes);
+      const path = "contributed/r-" + key.slice(0, 2) + "-1.parquet";
+      const data = new Uint8Array(
+        writeNameFile([
+          {
+            key,
+            cid: target.bytes,
+            kind: RECORD_KINDS.contributedEdition,
+            name: JSON.stringify({ ...facts, work: owner }),
+          },
+        ]),
+      );
+      writeFileSync(join(folder, path), data);
+      writeFileSync(
+        join(folder, "contributed/manifest.json"),
+        JSON.stringify({
+          ...manifest,
+          records: [{ path, first: key, size: data.length }],
+        }),
+      );
+      return folder;
     };
-    writeFileSync(join(claimed, "contributed/manifest.json"), JSON.stringify(manifest));
+    const claimed = contribution("claimed", claim, formatId(first));
     const result = build("claims", claimed, "vested", start, base.pin);
     assert.equal(result.count, 1);
     assert.equal(result.missing, 0);
@@ -528,6 +585,41 @@ it("publishes incremental generations from real Parquet, checking old owners and
     const restored = JSON.parse(readFileSync(join(tmp, "withdrawn-queue.work.jsonl"), "utf8"));
     assert.equal(restored.editions.length, 1);
     assert.equal(restored.editions[0].id, formatId(edition));
+    // Both work and edition rows must retain the imported credits after a claim.
+    const correction = contribution("correction", translated, formatId(second));
+    build("claims", correction, "credited", start, base.pin);
+    const corrected = JSON.parse(readFileSync(join(tmp, "credited.edition.jsonl"), "utf8"));
+    assert.deepEqual(corrected.names.authors, ["Ada"]);
+    assert.deepEqual(corrected.names.translators, ["Bo"]);
+    assert.deepEqual(corrected.names.series, ["Harvest"]);
+    const joined = JSON.parse(readFileSync(join(tmp, "credited.work.jsonl"), "utf8"));
+    assert.deepEqual(joined.people, { [formatId(writer)]: "Ada", [formatId(translator)]: "Bo" });
+    // Unlinked editions still advance the snapshot. A later withdrawal must
+    // produce a deletion even though neither snapshot changes a work row.
+    const detached = contribution("detached", claim);
+    const added = build("claims", detached, "detached-in", start, base.pin);
+    assert.equal(added.metadata, true);
+    assert.equal(added.count, 0);
+    assert.notEqual(added.pin, base.pin);
+    assert.equal(
+      JSON.parse(readFileSync(join(tmp, "detached-in.edition.jsonl"), "utf8")).record.id,
+      formatId(claim),
+    );
+    assert.throws(() => build("claims", withdrawn, "wrong-parent", start, added.pin));
+    const deleted = build("claims", withdrawn, "detached-out", detached, added.pin);
+    assert.equal(deleted.metadata, true);
+    assert.deepEqual(JSON.parse(readFileSync(join(tmp, "detached-out.edition.jsonl"), "utf8")), {
+      remove: formatId(claim),
+    });
+    const initial = (await verifyGeneration(bucket, base.pin)).manifest.layers[0]!;
+    for (const { pin } of [added, deleted]) {
+      const { manifest } = await verifyGeneration(bucket, pin);
+      assert.equal(manifest.layers.length, 1);
+      assert.deepEqual(manifest.layers[0], {
+        ...initial,
+        dependencies: manifest.layers[0]!.dependencies,
+      });
+    }
     const changes = join(tmp, "published.txt");
     writeFileSync(changes, formatId(edition) + "\n" + formatId(author) + "\n");
     const delta = build("delta", updated, "q1", start, base.pin, changes);
@@ -537,7 +629,6 @@ it("publishes incremental generations from real Parquet, checking old owners and
       id: recordKey(first.bytes),
       text: "Orchard\nCorrected",
     });
-    const bucket = routedFolder(output);
     const answer = async (pin: string, text: string) =>
       (
         await routedSearch(

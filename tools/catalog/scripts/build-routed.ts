@@ -71,20 +71,24 @@ async function main() {
   try {
     // Reuse the confirmed projection for metadata updates. Open fresh, private
     // files only. A caller must discard all outputs from a failed build.
-    if (mode === "claims" && changes && updates) {
+    if (mode === "claims" && changes && updates && index) {
       editions = openSync(queue + ".edition.jsonl", "wx", 0o600);
       for (const id of [...changes].sort())
-        if (id.startsWith("E")) {
-          const record = await updates.record(id);
-          writeFileSync(editions, JSON.stringify(record ? { record } : { remove: id }) + "\n");
-        }
+        if (id.startsWith("E"))
+          writeFileSync(editions, JSON.stringify(await updates.edition(id)) + "\n");
       if (!updates.ids.length) {
         check();
-        return { unchanged: true, metadata: true };
+        return {
+          pin: await index.advance(before),
+          source: before,
+          count: 0,
+          missing: 0,
+          metadata: true,
+        };
       }
       works = openSync(queue + ".work.jsonl", "wx", 0o600);
     }
-    const records = updates ? updates.books() : joinedBooks(source, bucket);
+    const records = updates ? updates.books(works !== undefined) : joinedBooks(source, bucket);
     /** Stream matched records once, then append tombstones for vanished owners.
      * @yields Each work and its confirmed public edition links.
      */

@@ -23,9 +23,11 @@ import { joinedBooks } from "./search-source.ts";
 import { personName } from "../work-texts.ts";
 import { COLLECTIONS, type Collection } from "../field-search.ts";
 import {
+  credits,
   recordDocument,
   episodeDocument,
   workDocument,
+  workSeries,
   type PublicNames,
 } from "./field-documents.ts";
 import { batchFields } from "./field-batches.ts";
@@ -202,7 +204,6 @@ async function* fromSnapshot(folder: string, kind: Collection) {
       }
     }
   }
-  const resolve = (ids: readonly string[]) => ids.flatMap((id) => people.get(id) ?? []);
   const series = new Map<string, string[]>();
   if (kind === "edition") {
     for await (const work of snapshotRecords(folder, "seriesBooks")) {
@@ -215,17 +216,9 @@ async function* fromSnapshot(folder: string, kind: Collection) {
     const data = record.data;
     yield recordDocument(record, {
       series: data && "work" in data && data.work ? (series.get(data.work) ?? []) : [],
-      authors: data && "authors" in data ? resolve(data.authors) : [],
-      translators: data && "translators" in data ? resolve(data.translators ?? []) : [],
+      ...credits(record, people),
     });
   }
-}
-/** Series names from explicit work statements. */
-function workSeries(work: RecordAnswer) {
-  const names = work.resolved?.series?.map((item) => item.value.name) ?? [];
-  if (work.wikidata && "series" in work.wikidata)
-    for (const entry of work.wikidata.series) if (entry.label) names.push(entry.label);
-  return names;
 }
 const [kind, generation, input, output, update, previous, ...extra] = process.argv.slice(2);
 const collection = COLLECTIONS.find((c) => c === kind);

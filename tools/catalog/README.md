@@ -742,9 +742,15 @@ Keep the new queue and its adjacent files private. On success, pass
 each nonempty `$queue.work.jsonl` and `$queue.edition.jsonl` to the
 [metadata update builder](#apply-incremental-metadata-changes) for its
 collection. They contain complete replacements and removal markers.
+Work and edition replacements carry the credits of the current
+records. Edition rows also carry the linked work's series names.
 Discard partial outputs after an error and retry with a fresh queue path.
-Unlinked editions can change only the edition collection. If the result
-says `unchanged`, retain the previous routing pin and its source snapshot.
+For a change affecting only unlinked editions, `metadata: true` comes
+with a new routing pin. It advances the source snapshot without adding
+a work overlay. Select that pin with the edition update and use
+`$next` as the next comparison's old snapshot, so a later withdrawal
+can remove the edition. Only a result with `unchanged: true` keeps
+the previous pin and snapshot.
 Verify the generated releases in one preview before selecting them
 together. New releases remain operator-controlled.
 

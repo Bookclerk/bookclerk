@@ -233,17 +233,29 @@ export function recordDocument(record: RecordAnswer, names: PublicNames = {}) {
   return doc;
 }
 
-/** Project the same public join as semantic search, without treating tentative links as facts. */
-export function workDocument({ work, editions, names }: JoinedBook) {
+/** Series names from explicit work statements. */
+export function workSeries(work: RecordAnswer) {
+  const names = work.resolved?.series?.map((item) => item.value.name) ?? [];
+  if (work.wikidata && "series" in work.wikidata)
+    for (const entry of work.wikidata.series) if (entry.label) names.push(entry.label);
+  return [...new Set(names)];
+}
+
+/** Resolve credits identically for base and replacement rows of works and editions. */
+export function credits(record: RecordAnswer, names: ReadonlyMap<string, string>) {
   const resolve = (ids: readonly string[]) => ids.flatMap((id) => names.get(id) ?? []);
-  const people = (record: RecordAnswer) => ({
+  return {
     authors: record.data && "authors" in record.data ? resolve(record.data.authors) : [],
     translators:
       record.data && "translators" in record.data ? resolve(record.data.translators ?? []) : [],
-  });
+  };
+}
+
+/** Project the same public join as semantic search, without treating tentative links as facts. */
+export function workDocument({ work, editions, names }: JoinedBook) {
   if (work.type !== "work") throw new Error("expected a work");
   const { audio, ...record } = work;
-  const doc = recordDocument(record, people(work));
+  const doc = recordDocument(record, credits(work, names));
   const recordings = new Map(audio?.map((a) => [a.id, a.identifiers]));
   for (const id of recordings.keys()) doc.add("related", id);
   const recording = (id: string) => {
@@ -261,7 +273,7 @@ export function workDocument({ work, editions, names }: JoinedBook) {
       ((data && "work" in data ? data.work : undefined) ?? edition.contributed?.work) !== work.id
     )
       throw new Error("unconfirmed edition link");
-    const added = recordDocument(edition, people(edition));
+    const added = recordDocument(edition, credits(edition, names));
     doc.parts.push({});
     for (const [field, values] of Object.entries(added.parts[0]!))
       doc.add(field === "title" ? "editionTitle" : (field as PublicField), ...values);

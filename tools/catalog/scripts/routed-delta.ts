@@ -19,6 +19,7 @@ import { parseId } from "../ids.ts";
 import { personName } from "../work-texts.ts";
 import { overlayRecords } from "../changes.ts";
 import { titlePlan } from "./title-pack.ts";
+import { credits, workSeries } from "./field-documents.ts";
 import { affected } from "./routed-deps.ts";
 import { workKey } from "./routed-source.ts";
 import type { JoinedBook } from "./search-source.ts";
@@ -104,10 +105,37 @@ export async function deltaSource(
     const data = (await record(id))?.data;
     return data && "work" in data ? data.work : undefined;
   });
+  /** Resolve just the credited people of one projected row. */
+  const people = async (rows: readonly RecordAnswer[]) => {
+    const wanted = new Set<string>();
+    for (const { data } of rows) {
+      if (!data || !("authors" in data)) continue;
+      for (const id of data.authors) wanted.add(id);
+      if ("translators" in data) for (const id of data.translators ?? []) wanted.add(id);
+    }
+    const names = new Map<string, string>();
+    for (const id of wanted) {
+      const person = (await record(id))?.data;
+      const name = person && "alternateNames" in person && personName(person);
+      if (name) names.set(id, name);
+    }
+    return names;
+  };
+  /** Replace all fields of a changed edition, including its resolved credits and work series. */
+  const edition = async (id: string) => {
+    const row = await record(id);
+    if (!row) return { remove: id };
+    const owner = row.data && "work" in row.data ? row.data.work : undefined;
+    const work = owner ? await record(owner) : undefined;
+    return {
+      record: row,
+      names: { ...credits(row, await people([row])), series: work ? workSeries(work) : [] },
+    };
+  };
   /** Re-read current editions so an old owner cannot retain aliases after relinking.
    * @yields A work and only its current direct links.
    */
-  async function* books(): AsyncGenerator<JoinedBook> {
+  async function* books(includeEditionCredits: boolean): AsyncGenerator<JoinedBook> {
     for (const id of ids) {
       const work = await record(id);
       if (!work) continue;
@@ -117,13 +145,7 @@ export async function deltaSource(
         if (edition?.data && "work" in edition.data && edition.data.work === id)
           linked.push(edition);
       }
-      const names = new Map<string, string>();
-      if (work.data && "authors" in work.data)
-        for (const author of work.data.authors) {
-          const person = (await record(author))?.data;
-          const name = person && "alternateNames" in person && personName(person);
-          if (name) names.set(author, name);
-        }
+      const names = await people(includeEditionCredits ? [work, ...linked] : [work]);
       yield { work, editions: linked, names };
     }
   }
@@ -152,5 +174,5 @@ export async function deltaSource(
       }
     }
   }
-  return { ids, books, vectors, record };
+  return { ids, books, vectors, edition };
 }

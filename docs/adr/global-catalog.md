@@ -869,7 +869,10 @@ and byte windows. Search text, users and responses stay out of them.
   embedding texts can be queued while the works answer by words.
   For the edition claim fold, the builder identifies changed public
   ids from successive record shards and emits the matching work and
-  edition metadata updates. Unchanged rows in rewritten shards are
+  edition metadata updates, including resolved credits and linked
+  series. An unlinked edition still advances the source checkpoint
+  under a new pin, so a later withdrawal produces a deletion without
+  consuming a work overlay. Unchanged rows in rewritten shards are
   skipped. These builds have no access to unvested intake statements.
 - A base plus at most two small overlays share one manifest. The next
   compaction walks the current snapshot and reuses completed shards

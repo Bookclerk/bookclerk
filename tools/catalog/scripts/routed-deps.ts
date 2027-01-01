@@ -5,7 +5,7 @@ import { formatId, parseId } from "../ids.ts";
 import { recordText } from "../work-texts.ts";
 import { MAX_CHANGES, OBJECT_ID, parseRouting, selection, type Layer } from "../search-routing.ts";
 import { dependencies, fingerprint } from "./routed-source.ts";
-import { verified } from "./routed-pack.ts";
+import { sealRouting, verified } from "./routed-pack.ts";
 import type { JoinedBook } from "./search-source.ts";
 
 /** A pair of canonical catalog ids or one work id with a seed embedding text digest. */
@@ -185,7 +185,24 @@ export async function dependencyIndex(bucket: CatalogBucket, pin: string, seed: 
       for await (const { from, to } of part.links(prefixes, ids))
         if (!to.startsWith("#")) emit(from, to);
   };
-  return { source: parts.at(-1)!.source, original, lookup };
+  /** An unlinked edition changes only metadata. Carry the new snapshot forward
+   * so the next claim diff can see its withdrawal, without spending a work overlay.
+   */
+  const advance = async (source: string) => {
+    const latest = manifest.layers.at(-1)!;
+    if (!latest.dependencies || !OBJECT_ID.test(source)) throw new Error("bad dependency source");
+    // The layer's directory was validated on open. Keep its seed and every edge.
+    const prior = await read(bucket, latest.dependencies);
+    const dependencies = await save(
+      bucket,
+      Buffer.concat([Buffer.from(source), prior.subarray(64)]),
+    );
+    return sealRouting(bucket, {
+      ...manifest,
+      layers: [...manifest.layers.slice(0, -1), { ...latest, dependencies }],
+    });
+  };
+  return { source: parts.at(-1)!.source, original, lookup, advance };
 }
 
 /** Changed published records determine a complete work set and all editions needed to project it. */
