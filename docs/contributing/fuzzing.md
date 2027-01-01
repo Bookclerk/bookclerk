@@ -4275,6 +4275,11 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/credential/`.
   - Oracle: fixed offsets into the text, with base64url checked by counting
     bits.
+- **Discord preview gate** (`replayCase` in `preview.ts`). Only the named
+  synthetic interactions are reachable with a valid, unexpired run key.
+  - Corpus: `corpus/replay_gate/`.
+  - Oracle: compare the method, path and credential directly and check
+    the expiry by its individual digits and the clock.
 - **Discord's signature** (`isFromDiscord` in `signature.ts`). It decides
   from two headers and the raw body whether Discord sent a request.
   - Corpus: `corpus/signature/`. A seed's name says whether it is accepted.

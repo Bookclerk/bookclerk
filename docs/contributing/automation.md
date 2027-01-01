@@ -1130,6 +1130,12 @@ likewise deploys nothing until `DOMAIN` and its own Backblaze secrets,
 `CATALOG_B2_KEY_ID` and `CATALOG_B2_APPLICATION_KEY`, are set (see
 [`tools/catalog/README.md`](../../tools/catalog/README.md#deploy)).
 
+The manual [Discord search replay](../../tools/discord/README.md#replay-catalog-search)
+uses `discord-deploy.yml` with `replay` selected. It uses only the Cloudflare
+secrets, starts an ephemeral preview with a read-only catalog binding and
+skips deployment and Discord registration. Preview-only edits also skip
+automatic deployment.
+
 The Discord bot needs `DOMAIN` and the secrets `DISCORD_BOT_ID`,
 `DISCORD_BOT_KEY` and `DISCORD_BOT_TOKEN`, and does the same without them.
 Its deploy also registers the bot's commands and address with Discord and

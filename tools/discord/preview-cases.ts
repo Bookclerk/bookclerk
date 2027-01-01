@@ -1,0 +1,49 @@
+/** Public catalog reads made in each round. */
+export const PUBLIC_CASES = [
+  "title",
+  "author",
+  "series",
+  "theme",
+  "recommend",
+  "autocomplete",
+  "isbn",
+  "asin",
+  "explicit",
+] as const;
+
+/** Synthetic private cases, identifier controls and failures. */
+export const CONTROLS = [
+  "linked",
+  "offline",
+  "pending",
+  "library",
+  "routing-error",
+  "catalog-error",
+  "timeout",
+  "suggest-timeout",
+  "asin-control",
+  "isbn-control",
+  "unsigned",
+] as const;
+
+/** The only requests accepted by a remote replay. */
+export const CASES = [...PUBLIC_CASES, ...CONTROLS] as const;
+
+/** One fixed synthetic interaction. */
+export type ReplayCase = (typeof CASES)[number];
+
+/** Numeric observations returned to the runner, never responses or identities. */
+export interface Observation {
+  /** Whether the expected route, privacy checks and rendered answer matched. */
+  readonly ok: boolean;
+  /** Whether the global identifier resulted in a well-formed empty lookup. */
+  readonly miss: boolean;
+  /** Number of attempted catalog calls. */
+  readonly calls: number;
+  /** Time awaiting the catalog service, milliseconds. */
+  readonly catalogMs: number;
+  /** Time to produce the initial reply in the preview isolate. */
+  readonly ackMs: number;
+  /** End-to-end time in that isolate, including deferred work. */
+  readonly totalMs: number;
+}

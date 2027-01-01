@@ -133,6 +133,29 @@ npm run coverage    # the same, with V8 coverage under coverage/
 The tests run a stand-in for Discord and a stand-in for a library over a
 real WebSocket. They reach no other host.
 
+## Replay catalog search
+
+Run the `discord-deploy` workflow manually with the **replay** input to
+test a reviewed revision through a temporary Wrangler remote session.
+The only service binding is `bookclerk-catalog#CatalogBooks`. No Discord
+credentials, real users, routing data or WebSockets are involved. The
+preview signs fixed synthetic interactions and replaces the entire Discord
+transport with local mailboxes. The deployment job is skipped.
+
+The runner sends only fixed case names to Wrangler on loopback. A random
+run credential expires in 15 minutes. Five rounds cover global title,
+author, series, theme, recommendation, nomination autocomplete, ISBN, ASIN
+and explicit global scope. Separate cases exercise linked and unavailable
+libraries, pending and failed lookups, timeouts and invalid signatures.
+An empty ISBN or ASIN response is reported under `misses`. Positive
+identifier controls use synthetic answers to check the rendering path.
+
+The log reports aggregate counts and first, p50, p95 and p99 timings in
+milliseconds. `ackMs` and `totalMs` measure elapsed time in the Worker,
+`catalogMs` covers service calls, and `firstLineMs` and `wallMs` include
+the development proxy. The proxy can buffer the first line. These figures
+exclude Discord delivery, production D1, rate limits and library round trips.
+
 ## Deploy
 
 [`discord-deploy.yml`](../../.github/workflows/discord-deploy.yml) deploys on
