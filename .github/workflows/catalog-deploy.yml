@@ -123,7 +123,7 @@ jobs:
           unset B2_KEY_ID B2_APPLICATION_KEY TOKEN_SECRET
           node_modules/.bin/wrangler dev --remote -c title-stage.toml --ip 127.0.0.1 --port 8787 \
             --var "STAGE_UNTIL:$(( ($(date +%s) + 900) * 1000 ))" \
-            --var BOOK_SEARCH:ed28e7b53f64d9917392cd5baacb8c994dffad59f143f38119fd2a6306087983 \
+            --var BOOK_SEARCH:737dcc0b7d5dc742cc81d751de789534a959a616274419e22b139b23c733a0ab \
             --var TITLE_INDEX:titles/v2/7d00301aa9b6ca606f68dfd906d0bc20368beab51f05420701f281a63621339a > "$log" 2>&1 &
           pid=$!
           unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
