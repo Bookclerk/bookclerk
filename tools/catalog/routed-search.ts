@@ -43,6 +43,8 @@ import {
 const FINE_BYTES = 2 * 1024 * 1024;
 /** Limit fanout even when few fine centers are populated. */
 const PROBES = 16;
+/** For short pages with strong name evidence, still score two semantic neighborhoods. */
+const NAME_PROBES = 2;
 
 /** Keep only completed routing data across calls. No query material or in-flight promises. */
 export class RoutingCache {
@@ -131,13 +133,18 @@ function directory(layer: Layer, dims: number, read: RangeReader): WordDirectory
 }
 
 /** Decode global posting groups into shard-local lists without more object reads. */
-async function postings(text: string, { layers, dims }: Routing, read: RangeReader) {
+async function postings(
+  text: string,
+  { layers, dims }: Routing,
+  read: RangeReader,
+  selected: (hasTitle: boolean, matched: number, words: number) => void,
+) {
   const global = await wordLists(
     text.slice(0, MAX_SEARCH),
     layers.map((l) => directory(l, dims, read)),
     BOOK_READS.postingBytes,
     BOOK_WEIGHING,
-    { distinct: 5, coverage: 0.75 },
+    { distinct: 5, coverage: 0.75, selected },
   );
   if (!global) return undefined;
   return layers.flatMap((layer, i) => {
@@ -170,6 +177,7 @@ async function semantic(
   read: RangeReader,
   roots: Map<string, Centers>,
   vector: Promise<SearchVector | undefined>,
+  probes: Promise<number>,
 ) {
   const made = await vector;
   if (!made || made.revision !== revision || made.vector.length !== dims) return [];
@@ -199,7 +207,7 @@ async function semantic(
     start += rows.length;
   }
   let left = Math.floor(FINE_BYTES / stride) * stride;
-  const groups = choices.sort((a, b) => b.score - a.score).slice(0, PROBES);
+  const groups = choices.sort((a, b) => b.score - a.score).slice(0, await probes);
   await Promise.all(
     groups.map(async ({ file, base, rows, offset, length }) => {
       const size = Math.min(left, length);
@@ -240,6 +248,22 @@ export async function routedSearch(
   const read = budgeted(readRange);
   const { manifest, roots } = await isolated.get(pin, read);
   const { layers, dims, revision } = manifest;
+  const wanted = wantedOf(limit);
+  const reads = { ...BOOK_READS };
+  // Embedding, root centers and term pages run together. Only the fine centers
+  // wait for term selection, never for the postings themselves. A title in an
+  // older layer could have been removed, so leave those searches at full width.
+  let select!: (count: number) => void;
+  const probes = new Promise<number>((resolve) => {
+    select = resolve;
+  });
+  const adaptive = wanted <= 10 && !layers.some((layer) => layer.replaces.length);
+  if (!adaptive) select(PROBES);
+  const lists = postings(text, manifest, read, (hasTitle, matched, words) => {
+    const narrow = adaptive && hasTitle && matched > 0 && matched * 2 >= words;
+    if (narrow) reads.nearClusters = NAME_PROBES;
+    select(narrow ? NAME_PROBES : PROBES);
+  }).finally(() => select(0)); // Unblock a waiting root on directory failure.
   let centers: ReturnType<typeof semantic> | undefined;
   let ordinal = 0;
   const sets = layers.flatMap(({ rows }, i) => {
@@ -252,7 +276,8 @@ export async function routedSearch(
           if (file !== "works") throw new Error("unrouted search read");
           return read(routingKey(block.id), offset, length, block.bytes);
         },
-        centers: async () => (await (centers ??= semantic(manifest, read, roots, vector)))[slot],
+        centers: async () =>
+          (await (centers ??= semantic(manifest, read, roots, vector, probes)))[slot],
         ...(hidden.size ? { gone: async () => (id: string) => hidden.has(id) } : {}),
         titles: "ranked",
         alignClusters,
@@ -260,15 +285,14 @@ export async function routedSearch(
       };
     });
   });
-  const wanted = wantedOf(limit);
   const { candidates, meaning } = await weighRows(
     text,
     wanted,
     vector,
     sets,
-    BOOK_READS,
+    reads,
     BOOK_WEIGHING,
-    postings(text, manifest, read),
+    lists,
   );
   return foundBooks(candidates, wanted, meaning);
 }

@@ -859,7 +859,12 @@ and byte windows. Search text, users and responses stay out of them.
 - A coarse centroid directory chooses up to 16 groups of fine centers
   across the generation. Their addresses point to work clusters.
   At most 2 MiB of fine centers and 8,192 candidate rows in 24 clusters
-  enter semantic ranking. Lexical hits outside them share the same
+  enter semantic ranking. For pages of up to ten books, a matching
+  indexed name and ordinary postings for at least half the distinct
+  stems reduce this to two groups and two clusters. The decision uses
+  the term directory while the posting bodies load. Searches without
+  ordinary postings and generations with removals or replacements
+  keep the full budget. Lexical hits outside the clusters share the same
   reranker. Six reads can run together, within a request ceiling
   of 24 MiB and 900 ranges.
 - The offline builder reads public, vested records and reuses signed

@@ -30,20 +30,23 @@ it("reaches the last of 1,024 logical files with 42,132,697 works under one Work
     starts: Uint32Array.from({ length: shards + 1 }, (_, i) => i * clusters),
     centers,
     centerUnits: Float32Array.from({ length: shards }, () => 1 / 127),
-    sample: unrelated,
-    sampleUnits: Float32Array.of(1 / 127),
+    // A nonzero spread lets a semantic-only query score the target.
+    sample: Int8Array.from([...target, ...unrelated, ...unrelated]),
+    sampleUnits: Float32Array.of(1 / 127, 1 / 127, 1 / 127),
   });
   const file = new TermFile();
-  file.add(termHash("=atlas"), { works: 1, length: 8, offset: 0 });
+  // Atlas has only an indexed name. Its aliases have one ordinary stem too.
+  const keys = ["=atlas", "=globe", "=globe sky", "=globe sky ocean", "globe"];
+  keys.forEach((key, i) => file.add(termHash(key), { works: 1, length: 8, offset: i * 8 }));
   const pages = file.bytes();
-  const dictionary = new Uint8Array(pages.length + 8);
+  const dictionary = new Uint8Array(pages.length + keys.length * 8);
   dictionary.set(pages);
-  dictionary.set([255, 3, 2, 0, 0, 0, 0, 255], pages.length);
+  keys.forEach((_, i) => dictionary.set([255, 3, 2, 0, 0, 0, 0, 255], pages.length + i * 8));
   const router = {
     root: { id: "a".repeat(64), bytes: root.length },
     leaves: { id: "b".repeat(64), bytes: shards * clusters * stride },
     clusters: shards,
-    sample: 1,
+    sample: 3,
     works: shards * clusters,
   };
   const terms = [{ id: "c".repeat(64), bytes: dictionary.length, pages: pages.length }];
@@ -60,21 +63,31 @@ it("reaches the last of 1,024 logical files with 42,132,697 works under one Work
   const id = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
   const pin = id + "." + manifest.length;
   const cache = new RoutingCache();
-  const run = async (meaning: boolean) => {
+  const run = async (meaning: boolean, text = "Atlas", limit = 10, narrow = false) => {
     let requests = 0,
       bytes = 0,
       workReads = 0,
       probes = 0;
+    let release!: () => void;
+    const probing = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    if (!narrow) release();
     const read: RangeReader = async (path, offset, length, size) => {
       requests++;
       bytes += length;
       assert.ok(size && offset >= 0 && length > 0 && offset + length <= size);
       if (path === routingKey(id)) return manifest;
       if (path === routingKey(router.root.id)) return root;
-      if (path === routingKey(terms[0]!.id)) return dictionary.slice(offset, offset + length);
+      if (path === routingKey(terms[0]!.id)) {
+        // Hold the two posting bodies until the first fine center read starts.
+        if (offset >= pages.length) await probing;
+        return dictionary.slice(offset, offset + length);
+      }
       const data = new Uint8Array(length);
       if (path === routingKey(router.leaves.id)) {
         probes++;
+        release();
         const slot = offset / (clusters * stride);
         const n = rows[slot]!.bytes / width;
         const view = new DataView(data.buffer);
@@ -101,17 +114,17 @@ it("reaches the last of 1,024 logical files with 42,132,697 works under one Work
       return data;
     };
     const answer = await routedSearch(
-      "Atlas",
-      10,
+      text,
+      limit,
       Promise.resolve(meaning ? { revision, vector: query } : undefined),
       pin,
       read,
       cache,
     );
-    assert.equal(answer.books[0]?.title, "Atlas");
+    assert.equal(answer.books[0]?.title, "Atlas", text);
     assert.equal(answer.meaning, meaning);
-    assert.equal(probes, meaning ? 16 : 0);
-    assert.ok(workReads <= (meaning ? 24 : 1));
+    assert.equal(probes, narrow ? 2 : meaning ? 16 : 0);
+    assert.ok(workReads <= (narrow ? 2 : meaning ? 24 : 1));
     assert.ok(requests < 50 && bytes < 7 * 1024 * 1024);
     return requests;
   };
@@ -119,4 +132,28 @@ it("reaches the last of 1,024 logical files with 42,132,697 works under one Work
   const cold = await run(true);
   const parallel = await Promise.all([run(true), run(true), run(true)]);
   assert.ok(parallel.every((requests) => requests === cold - 1));
+  // A name and at least half of the ordinary terms trigger the short-page budget.
+  // Interleave with larger pages and low evidence to catch leaking per-query caps.
+  await Promise.all([
+    run(true, "Globe", 1, true),
+    run(true, "Globe Sky", 10, true),
+    run(true, "Globe Sky Ocean"),
+    run(true, "Globe", 11),
+  ]);
+  await run(true, "Globe Ocean");
+  await run(true, "Missing");
+  await assert.rejects(
+    routedSearch(
+      "Globe",
+      10,
+      Promise.resolve({ revision, vector: query }),
+      pin,
+      async (path) => {
+        assert.equal(path, routingKey(terms[0]!.id));
+        throw new Error("directory unavailable");
+      },
+      cache,
+    ),
+    /directory unavailable/,
+  );
 });

@@ -351,6 +351,8 @@ export async function wordLists(
     distinct: number;
     /** Share of each matching stem's worth independent of repeats and text length. */
     coverage: number;
+    /** Report the directory selection before reading any posting bodies. */
+    selected?: (hasTitle: boolean, matched: number, words: number) => void;
   },
 ): Promise<WordLists[] | undefined> {
   const words = [...new Set(how.terms(text))].slice(0, MAX_LOOKUPS);
@@ -393,16 +395,17 @@ export async function wordLists(
     // Rarest first, so one list too many ends it.
     .filter((term) => (bytes += term.length) <= most)
     .map((term) => ({ ...term, worth: wordWorth(works, Math.min(term.works, works)) }));
-  if (![...kept, ...titled.flat()].some(({ length }) => length > 0)) return undefined;
+  const hasTitle = titled.some((list) => list.some((entry) => entry.length));
+  routing?.selected?.(
+    hasTitle,
+    kept.filter(({ length, pair }) => length && !pair).length,
+    words.length,
+  );
+  if (!hasTitle && !kept.some(({ length }) => length > 0)) return undefined;
   // An indexed name (including a title with its author) keeps the usual ranking.
   // Otherwise a synopsis covering many different words can beat a short title
   // that repeats just one. Each list contains a work at most once per stem.
-  const coverage =
-    routing &&
-    words.length >= routing.distinct &&
-    !titled.some((list) => list.some((e) => e.length))
-      ? routing.coverage
-      : 0;
+  const coverage = routing && words.length >= routing.distinct && !hasTitle ? routing.coverage : 0;
   const totalOf = (pair: boolean): number =>
     kept.reduce((sum, term) => sum + (term.pair === pair ? term.worth : 0), 0);
   const [total, paired] = [totalOf(false), totalOf(true)];
