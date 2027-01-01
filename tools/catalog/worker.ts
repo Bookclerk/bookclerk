@@ -11,10 +11,12 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { readTitles, titleChecks, titleRoot, TitleMapCache } from "./title-index.ts";
 import type { FieldRelease } from "./field-updates.ts";
 import { parseBookRequest } from "./book-query.ts";
-import { unifiedSearch, verifiedFields } from "./unified-search.ts";
+import type { BookSearchOptions } from "./recommendation.ts";
+import { unifiedSearch, verifiedFields, type BookSources } from "./unified-search.ts";
 import { routedSearch } from "./routed-search.ts";
 import { FieldMaps, parseFields, type Collection } from "./field-search.ts";
 import { capacityGrant, SearchCapacity } from "./capacity.ts";
+import { displayRecord } from "./book-display.ts";
 import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
 import {
   DEFAULT_SUGGESTIONS,
@@ -69,6 +71,7 @@ import {
   type PodcastHits,
   type PodcastReply,
 } from "./podcast-reads.ts";
+import { artworkLookup, type ArtworkLookup } from "./podcast-artwork.ts";
 import { pinPodcasts, type PodcastPair } from "./podcast-release.ts";
 import { MalformedSets, publishedSets } from "./episode-job.ts";
 import { MOMENTS_KEY, parseMomentManifest, searchMoments } from "./moment-search.ts";
@@ -407,6 +410,8 @@ export function wikidataGeneration(time: number): string {
 
 /** What a request handler needs besides the bindings; tests replace it. */
 export interface Deps {
+  /** On-demand public artwork recovery, enabled only on the private podcast reads. */
+  readonly artwork?: ArtworkLookup;
   /** Recent title source validations in the private, per-location cache. */
   readonly titles?: ReturnType<typeof titleChecks>;
   /** Both podcast manifests verified together for this request. */
@@ -933,7 +938,7 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
   const out: Record<string, RecordAnswer[]> = {};
   const truncated: string[] = [];
   for (const [prefix, found] of results) {
-    out[formatPrefix(prefix)] = found.records;
+    out[formatPrefix(prefix)] = found.records.map(displayRecord);
     if (found.truncated) truncated.push(formatPrefix(prefix));
   }
   return json(
@@ -1060,6 +1065,8 @@ async function searchVector(
  * @param limit - Most works wanted.
  * @param env - Bindings.
  * @param deps - Bucket, range reader and clock.
+ * @param filters - Required field terms, if any.
+ * @param options - Optional intent supplied by a service binding.
  * @returns The works found, or undefined while no search set is published.
  */
 async function searchLive(
@@ -1071,6 +1078,7 @@ async function searchLive(
   >,
   deps: Deps,
   filters: readonly string[] = [],
+  options?: BookSearchOptions,
 ): Promise<Found | undefined> {
   const started = Date.now();
   try {
@@ -1079,7 +1087,7 @@ async function searchLive(
       ? undefined
       : await liveSearchManifest(deps.bucket, deps.now(), env.BOOK_SEARCH);
     const manifest = live?.manifest;
-    return await unifiedSearch(text, limit, filters, {
+    const sources: BookSources = {
       fields: env.FIELD_GENERATIONS?.work,
       read: deps.readRange,
       maps: fieldMaps,
@@ -1112,7 +1120,8 @@ async function searchLive(
                 alignClusters: env.ALIGN_BOOK_CLUSTERS === "on",
               })
           : undefined,
-    });
+    };
+    return await unifiedSearch(text, limit, filters, sources, options);
   } catch {
     // Missing or damaged evidence must never silently remove a filter.
     return undefined;
@@ -2432,6 +2441,7 @@ export async function withBookFiles<T>(
  * @param limit - Most works wanted, held within 1 to MAX_FOUND.
  * @param env - Bindings.
  * @param deps - Bucket, range reader and clock.
+ * @param options - The caller's optional recommendation intent.
  * @returns The works found, `invalid` for a text without a letter or digit, or
  *   `not_loaded` while no search set is published.
  */
@@ -2443,11 +2453,19 @@ export async function searchForWorker(
     "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH" | "FIELD_GENERATIONS" | "SEARCH_ROUTING"
   >,
   deps: Deps,
+  options?: BookSearchOptions,
 ): Promise<BookReply<Found>> {
   const wanted = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), MAX_FOUND) : undefined;
   const checked = checkSearch(text.slice(0, MAX_SEARCH), wanted);
   if (!checked.ok) return { ok: false, reason: "invalid" };
-  const found = await searchLive(checked.request.text, checked.request.limit, env, deps);
+  const found = await searchLive(
+    checked.request.text,
+    checked.request.limit,
+    env,
+    deps,
+    [],
+    options,
+  );
   return found === undefined ? { ok: false, reason: "not_loaded" } : { ok: true, value: found };
 }
 
@@ -2478,18 +2496,26 @@ export async function searchPodcastsForWorker(
         pair,
       );
       if (found) {
-        const value =
-          pair && env.PODCAST_RELEASE
-            ? await podcastPreviews(
-                found,
-                pair.catalog,
-                footers,
-                deps,
-                env.PODCAST_DETAILS,
-                env.PODCAST_RELEASE,
-                deadline,
-              )
-            : found;
+        // Live imports have no pinned manifest pair. Allow the private binding
+        // to read the live show record under the same optional preview budget.
+        const wait = Math.min(1500, deadline - Date.now());
+        const until = Date.now() + wait;
+        let catalog = pair?.catalog;
+        if (env.PODCAST_RELEASE === undefined && deps.artwork && wait > 0)
+          catalog = await inTime(livePodcastManifest(deps, deps.now()), wait).catch(
+            () => undefined,
+          );
+        const value = catalog
+          ? await podcastPreviews(
+              found,
+              catalog,
+              footers,
+              deps,
+              env.PODCAST_DETAILS,
+              env.PODCAST_RELEASE,
+              until,
+            )
+          : found;
         return { ok: true, value };
       }
     }
@@ -2541,12 +2567,18 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
     kind: "show" | "episode",
     limit: number,
   ): Promise<BookReply<PodcastHits>> {
-    return searchPodcastsForWorker(text, kind, limit, this.env, deployedDeps(this.env, this.ctx));
+    return searchPodcastsForWorker(text, kind, limit, this.env, {
+      ...deployedDeps(this.env, this.ctx),
+      artwork: artworkLookup(this.env, this.ctx),
+    });
   }
 
   /** Show listing and one page or one selected episode, with private feed fields omitted. */
   podcast(show: number, episode?: string, after?: string): Promise<PodcastReply<PodcastCard>> {
-    return podcastForWorker(show, episode, after, this.env, deployedDeps(this.env, this.ctx));
+    return podcastForWorker(show, episode, after, this.env, {
+      ...deployedDeps(this.env, this.ctx),
+      artwork: artworkLookup(this.env, this.ctx),
+    });
   }
 
   /**
@@ -2577,10 +2609,15 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
    *
    * @param text - The theme.
    * @param limit - Most books wanted, at most 50.
+   * @param options - Set recommend for suggested reading. Omit for a catalog lookup.
    * @returns The books, best first, title and authors each.
    */
-  search(text: string, limit: number = DEFAULT_FOUND): Promise<BookReply<Found>> {
-    return searchForWorker(text, limit, this.env, deployedDeps(this.env, this.ctx));
+  search(
+    text: string,
+    limit: number = DEFAULT_FOUND,
+    options?: BookSearchOptions,
+  ): Promise<BookReply<Found>> {
+    return searchForWorker(text, limit, this.env, deployedDeps(this.env, this.ctx), options);
   }
 
   /**

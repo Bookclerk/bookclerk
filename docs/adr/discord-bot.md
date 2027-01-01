@@ -1,7 +1,8 @@
 # ADR: Discord bot
 
-- **Status:** Accepted; the Worker and the plugin are built, and the Worker
-  has a deploy workflow
+- **Status:** Accepted. [Sharing catalog results in Discord](discord-catalog-results.md)
+  supersedes the audience and receipt rules in decisions 16 and 18
+  and the discovery rules in decisions 21, 23 and 25–27.
 - **Date:** 2026-12-26
 - **Related:** [Event delivery model](event-delivery-model.md),
   [Plugin activity bindings](plugin-activity-bindings.md),

@@ -115,13 +115,24 @@ impl LibraryServices for FakeHost {
         _scope: Option<WorkScope>,
         query: &MatchQuery,
     ) -> Result<BookMatches> {
-        let book = BookMatch {
+        let mut book = BookMatch {
             known: true,
             percent: 83,
-            held: true,
-            library_url: self.public_book_url("held").await,
             ..BookMatch::default()
         };
+        if query.with_offers {
+            book.discover_url = Some("https://books.example.org/books/shop/1234".into());
+        } else {
+            book.held = true;
+            book.library_url = self.public_book_url("held").await;
+        }
+        if query.radar_limit.is_some() {
+            book.radar.push(bookclerk_plugin_abi::BookRadarAxis {
+                name: "Fantasy".into(),
+                share: 900,
+                book_share: 500,
+            });
+        }
         let extra = usize::from(self.greedy);
         Ok(BookMatches {
             books: vec![book; query.books.len() + extra],
@@ -213,6 +224,7 @@ fn matched(patron: i64) -> MatchQuery {
             ..MatchBook::default()
         }],
         with_offers: false,
+        radar_limit: None,
     }
 }
 
@@ -553,6 +565,29 @@ async fn a_page_with_more_than_asked_never_reaches_the_plugin() {
         Discover::search(&host, stores()).await.err(),
     ] {
         assert_eq!(err.unwrap().code, PluginErrorCode::Internal);
+    }
+}
+
+#[tokio::test]
+async fn a_discover_link_needs_the_same_books_approval_as_a_holding() {
+    for (scopes, expected) in [
+        (vec!["discover.matches:read"], None),
+        (
+            vec!["discover.matches:read", "library.books:read"],
+            Some("https://books.example.org/books/shop/1234"),
+        ),
+    ] {
+        let (patron, host) = bindings(&scopes).await;
+        let mut ask = matched(patron);
+        ask.with_offers = true;
+        ask.radar_limit = Some(1);
+        let answer = host.matches(ask).await.unwrap();
+        assert!(!answer.books[0].held);
+        assert_eq!(answer.books[0].library_url, None);
+        assert_eq!(answer.books[0].discover_url.as_deref(), expected);
+        assert_eq!(answer.books[0].radar.len(), usize::from(expected.is_some()));
+        let ordinary = host.matches(matched(patron)).await.unwrap();
+        assert!(ordinary.books[0].radar.is_empty());
     }
 }
 

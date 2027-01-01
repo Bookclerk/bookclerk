@@ -902,6 +902,27 @@ fn library_route_seeds_are_current() {
             "listings_too_many.bin",
             route_seed(11, r#"{"cursor":"c","limit":201}"#),
         ),
+        (
+            "matches_radar.bin",
+            route_seed(
+                12,
+                r#"{"patronId":"7","books":[{"title":"Tide"}],"radarLimit":6}"#,
+            ),
+        ),
+        (
+            "matches_radar_over_limit.bin",
+            route_seed(
+                12,
+                r#"{"patronId":"7","books":[{"title":"Tide"}],"radarLimit":7}"#,
+            ),
+        ),
+        (
+            "matches_radar_batch.bin",
+            route_seed(
+                12,
+                r#"{"patronId":"7","books":[{"title":"A"},{"title":"B"}],"radarLimit":2}"#,
+            ),
+        ),
         ("unknown_path.bin", route_seed(255, r#"{}"#)),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/library_route");

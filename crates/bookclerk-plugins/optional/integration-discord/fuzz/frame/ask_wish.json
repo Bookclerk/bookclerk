@@ -1,0 +1,9 @@
+{
+  "type": "ask",
+  "nonce": "n2",
+  "user": "100000000000000001",
+  "question": {
+    "kind": "wish",
+    "wishlistId": "bvxPkX1iP3crij5vprNxTt2y7b14CePCb5o6_xDProRqR8qXonRfUItIHjV5v2o9QGvFzqdPfkM"
+  }
+}

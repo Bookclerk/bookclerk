@@ -127,6 +127,28 @@ describe("interactions", () => {
     assert.equal((await type("help", {}, {}, env)).data?.content, TEXT.unknown);
   });
 
+  it("requires the caller's identity but no member permission bits on a signed command", async () => {
+    const body = JSON.stringify({
+      type: 2,
+      application_id: ID.application,
+      token: "t",
+      guild_id: ID.guild,
+      channel_id: ID.channel,
+      member: { user: { id: ID.user, username: "reader" } },
+      authorizing_integration_owners: { 0: ID.guild },
+      data: { name: "unpair" },
+    });
+    const response = await call("/v1/interactions", {
+      method: "POST",
+      body,
+      headers: await sign(body),
+    });
+    assert.equal(response.status, 200);
+    const answer = await response.json<{ data: { content: string } }>();
+    assert.equal(answer.data.content, TEXT.notPaired);
+    assert.equal(parseInteraction(body.replace(ID.user, "missing")), undefined);
+  });
+
   it("limits how fast one person can use it", async () => {
     const slow = testEnv({ LIMIT_COMMANDS: SHUT });
     assert.equal((await type("help", {}, {}, slow)).data?.content, TEXT.tooManyTries);
@@ -145,7 +167,7 @@ describe("interactions", () => {
         },
       },
     });
-    const answer = await type("search", { query: "private" }, {}, env);
+    const answer = await type("book", { private: true, query: "private" }, {}, env);
     assert.equal(answer.type, 4);
     assert.equal(answer.data?.flags, EPHEMERAL | SUPPRESS_EMBEDS);
     assert.equal(answer.data?.content, TEXT.commandUnavailable);
@@ -157,7 +179,7 @@ describe("interactions", () => {
       const options = (command.options ?? []).map(({ type: kind, name, choices }) => ({
         type: kind,
         name,
-        value: kind === 4 ? 2 : (choices?.[0]?.value ?? "abc"),
+        value: kind === 5 ? true : kind === 4 ? 2 : (choices?.[0]?.value ?? "abc"),
       }));
       const parsed = parseInteraction(
         JSON.stringify({
@@ -235,13 +257,13 @@ describe("registration", () => {
 
   it("deletes a library with its links and closes its socket", async () => {
     const library = await linked();
-    await type("search", { query: "private" });
+    await type("book", { private: true, query: "private" });
     await library.next();
     const headers = { Authorization: library.authorization };
     assert.equal((await call("/v1/libraries", { method: "DELETE", headers })).status, 204);
     await vi.waitFor(() => assert.equal(library.closed?.reason, "library removed"));
     assert.equal((await sent()).body.content, TEXT.offline);
-    await type("search", { query: "dune", scope: "library" });
+    await type("book", { private: true, query: "dune", scope: "library" });
     assert.equal((await sent()).body.content, TEXT.noLink);
     assert.equal((await call("/v1/libraries", { method: "DELETE", headers })).status, 401);
   });
@@ -450,9 +472,9 @@ describe("asking a library", () => {
       "offline",
     );
     assert.equal(await runDurableObjectAlarm(stub), false);
-    await type("search", { query: "current" });
+    await type("book", { private: true, query: "current" });
     const next = await library.answer({ kind: "books", books: [], more: 0 });
-    assert.deepEqual(next.question, { kind: "search", query: "current" });
+    assert.deepEqual(next.question, { kind: "search", query: "current", withAccess: true });
     await sent();
     assert.equal(discord.length, 0);
   });
@@ -462,7 +484,7 @@ describe("asking a library", () => {
     const stub = bindings.LIBRARIES.getByName(library.id);
     library.close();
     await vi.waitFor(async () => assert.equal(await stub.connected(), false));
-    await type("search", { query: "private" });
+    await type("book", { private: true, query: "private" });
     assert.equal((await sent()).body.content, TEXT.offline);
     assert.equal(await runDurableObjectAlarm(stub), false);
     assert.equal(discord.length, 0);
@@ -470,15 +492,18 @@ describe("asking a library", () => {
 
   it("defers a personal recommendation before looking up the library and fails privately", async () => {
     vi.spyOn(Routing.prototype, "destination").mockRejectedValueOnce(new Error("private details"));
-    assert.deepEqual(await type("recommend", {}, MEMBER), { type: 5, data: { flags: EPHEMERAL } });
+    assert.deepEqual(await interact(3, { custom_id: "personal" }, MEMBER), {
+      type: 5,
+      data: { flags: EPHEMERAL },
+    });
     assert.equal((await sent()).body.content, TEXT.searchUnavailable);
-    await type("recommend", {}, MEMBER);
+    await interact(3, { custom_id: "personal" }, MEMBER);
     assert.equal((await sent()).body.content, TEXT.noLink);
   });
 
   it("hides books from an answer arriving after /forget", async () => {
     const library = await linked();
-    await type("search", { query: "private" }, MEMBER);
+    await type("book", { private: true, query: "private" }, MEMBER);
     const ask = await library.next();
     await type("forget");
     assert.deepEqual(await library.next(), { type: "unlinked", user: ID.user });
@@ -502,14 +527,14 @@ describe("asking a library", () => {
       await link(routing, ID.user, library.id);
       return original;
     });
-    const first = await type("search", { query: "before relink" }, MEMBER);
+    const first = await type("book", { private: true, query: "before relink" }, MEMBER);
     assert.deepEqual(first, { type: 5, data: { flags: EPHEMERAL } });
     assert.equal((await sent()).body.content, TEXT.linkChanged);
     assert.equal(await runDurableObjectAlarm(bindings.LIBRARIES.getByName(library.id)), false);
     // Only the new request reached the library, without the routing UUID.
-    await type("search", { query: "after relink" }, MEMBER);
+    await type("book", { private: true, query: "after relink" }, MEMBER);
     const ask = await library.next();
-    assert.deepEqual(ask["question"], { kind: "search", query: "after relink" });
+    assert.deepEqual(ask["question"], { kind: "search", query: "after relink", withAccess: true });
     assert.ok(!("agreement" in ask));
     library.send({
       type: "answer",
@@ -526,7 +551,7 @@ describe("asking a library", () => {
     const library = await linked();
     const stub = bindings.LIBRARIES.getByName(library.id);
     for (const action of ["replace", "upgrade"] as const) {
-      await type("recommend", {}, MEMBER);
+      await interact(3, { custom_id: "personal" }, MEMBER);
       if (action === "replace") {
         await routing.unlink(ID.user, library.id);
         await link(routing, ID.user, library.id);
@@ -551,11 +576,11 @@ describe("asking a library", () => {
     const library = await linked();
     const failed = refusedMessage("failed").content;
     const stub = bindings.LIBRARIES.getByName(library.id);
-    await type("search", { query: "private" });
+    await type("book", { private: true, query: "private" });
     vi.spyOn(Routing.prototype, "linkedName").mockRejectedValueOnce(new Error("secret"));
     await library.answer({ kind: "books", books: [{ title: "Private", authors: [] }], more: 0 });
     assert.equal((await sent()).body.content, failed);
-    await type("recommend");
+    await type("recommend", { private: true });
     vi.spyOn(Routing.prototype, "dropLink").mockRejectedValueOnce(new Error("secret"));
     await library.answer({ kind: "refused", reason: "not_linked" });
     assert.equal((await sent()).body.content, failed);
@@ -592,8 +617,8 @@ describe("asking a library", () => {
   it("discards a late link check without replacing the timeout or losing the next alarm", async () => {
     const library = await linked();
     const stub = bindings.LIBRARIES.getByName(library.id);
-    await type("search", { query: "one" });
-    await type("search", { query: "two" });
+    await type("book", { private: true, query: "one" });
+    await type("book", { private: true, query: "two" });
     let finish!: (name: string) => void;
     vi.spyOn(Routing.prototype, "linkedName").mockReturnValueOnce(
       new Promise((resolve) => {
@@ -617,7 +642,7 @@ describe("asking a library", () => {
   it("keeps its answers in a direct message with the bot, and nowhere else", async () => {
     await linked();
     const flags = async (from: { direct?: boolean; permissions?: string }) => [
-      (await type("search", { query: "dune" }, from)).data?.flags,
+      (await type("book", { private: true, query: "dune" }, from)).data?.flags,
       (await type("libraries", {}, from)).data?.flags,
     ];
     assert.deepEqual(await flags({ direct: true }), [0, 4]);
@@ -625,27 +650,32 @@ describe("asking a library", () => {
     assert.deepEqual(await flags({ permissions: "0" }), [64, 64 | 4]);
   });
 
-  it("shows what the library found, as plain text", async () => {
+  it("shows only the strongest library result with escaped mentions", async () => {
     const library = await linked();
-    const first = await type("search", { query: "dune" });
+    const first = await type("book", { private: true, query: "dune" });
     assert.deepEqual(first, { type: 5, data: { flags: 64 } });
     const books = [{ title: "Dune @everyone", authors: ["Frank Herbert"] }];
     const ask = await library.answer({ kind: "books", books, more: 3 });
-    assert.deepEqual(ask.question, { kind: "search", query: "dune" });
-    assert.equal(
-      (await sent()).body.content,
-      "Found in **Maple Street**\n- **Dune \\@everyone** by Frank Herbert\nand 3 more",
-    );
-    await type("recommend");
+    assert.deepEqual(ask.question, { kind: "search", query: "dune", withAccess: true });
+    const wire = JSON.stringify((await sent()).body);
+    assert.match(wire, /Dune .*everyone/);
+    assert.match(wire, /Frank Herbert/);
+    assert.match(wire, /Maple Street/);
+    assert.doesNotMatch(wire, /and 3 more/);
+    await type("recommend", { private: true });
     await library.answer({ kind: "books", books: [], more: 0 });
     assert.match((await sent()).body.content, /no recommendations/);
   });
 
   it("never stores what was searched for", async () => {
     const library = await linked();
-    await type("search", { query: "a private wish" });
+    await type("book", { private: true, query: "a private wish" });
     const ask = await library.next();
-    assert.deepEqual(ask["question"], { kind: "search", query: "a private wish" });
+    assert.deepEqual(ask["question"], {
+      kind: "search",
+      query: "a private wish",
+      withAccess: true,
+    });
     await runInDurableObject(bindings.LIBRARIES.getByName(library.id), async (_object, state) => {
       const kept = JSON.stringify([...(await state.storage.list())]);
       assert.match(kept, /"kind":"search"/);
@@ -660,7 +690,7 @@ describe("asking a library", () => {
       tries += 1;
       return new Response('{"code":10008}', { status: tries < 3 ? 404 : 200 });
     });
-    await type("recommend");
+    await type("recommend", { private: true });
     await library.answer({ kind: "books", books: [], more: 0 });
     await vi.waitFor(() => assert.equal(tries, 3), { timeout: 5000 });
     assert.equal(new Set(discord.map((one) => one.body.content)).size, 1);
@@ -668,7 +698,7 @@ describe("asking a library", () => {
 
   it("drops a link the library no longer has", async () => {
     const library = await linked();
-    await type("recommend");
+    await type("recommend", { private: true });
     await library.answer({ kind: "refused", reason: "not_linked" });
     assert.equal((await sent()).body.content, TEXT.noLink);
     assert.deepEqual(await routing.librariesOf(ID.user), []);
@@ -679,7 +709,7 @@ describe("asking a library", () => {
     await new Promise((done) => setTimeout(done, 2));
     const two = await linked("Two");
     await pair(routing, ID.guild, two.id, ID.channel);
-    await type("recommend", {}, MEMBER);
+    await interact(3, { custom_id: "personal" }, MEMBER);
     await two.answer({ kind: "refused", reason: "not_allowed" });
     assert.match((await sent()).body.content, /may not do this/);
   });
@@ -687,7 +717,7 @@ describe("asking a library", () => {
   it("says when the library is offline, busy or silent", async () => {
     const library = await linked();
     const stub = bindings.LIBRARIES.getByName(library.id);
-    await type("recommend");
+    await type("recommend", { private: true });
     const ask = await library.next();
     // Not yet: the alarm only gives up on what has run out.
     assert.equal(await runDurableObjectAlarm(stub), true);
@@ -701,14 +731,14 @@ describe("asking a library", () => {
     library.send({ type: "answer", nonce: ask["nonce"], answer: { kind: "done" } });
     assert.deepEqual(await library.next(), { type: "late", nonce: ask["nonce"] });
 
-    for (let i = 0; i < MAX_WAITING; i++) await type("recommend");
-    await type("recommend");
+    for (let i = 0; i < MAX_WAITING; i++) await type("recommend", { private: true });
+    await type("recommend", { private: true });
     assert.equal((await sent()).body.content, TEXT.busy);
     await runInDurableObject(stub, (_object, state) => state.storage.deleteAll());
 
     library.close();
     await vi.waitFor(async () => assert.equal(await stub.connected(), false));
-    await type("recommend");
+    await type("recommend", { private: true });
     assert.equal((await sent()).body.content, TEXT.offline);
   });
 
@@ -740,7 +770,7 @@ describe("asking a library", () => {
     assert.equal(nodes[1]?.closed, undefined);
     // The newest one is asked.
     await link(routing, ID.user, library.id);
-    await type("recommend");
+    await type("recommend", { private: true });
     await nodes.at(-1)?.answer({ kind: "books", books: [], more: 0 });
     await sent();
   });
@@ -764,20 +794,21 @@ describe("a paired server", () => {
     more: 2,
   };
 
-  it("is paired by someone who manages it", async () => {
+  it("honors Discord's pairing permissions while still requiring the server install and library code", async () => {
     const library = await (await FakeLibrary.register()).connect();
-    assert.equal((await type("pair", { code: "x" })).data?.content, TEXT.serverOnly);
-    assert.equal((await type("pair", { code: "x" }, MEMBER)).data?.content, TEXT.managersOnly);
     // View Channel, Send Messages and Embed Links suffice without Attach Files.
-    const minimum = { ...MANAGER, bot: "19456" };
+    const minimum = { ...MEMBER, bot: "19456" };
     const button = await typeCode(library, "pair", minimum);
+    for (const outside of [{}, { ...MANAGER, personal: true }]) {
+      assert.equal((await type("pair", { code: "x" }, outside)).data?.content, TEXT.serverOnly);
+      const denied = await interact(3, { custom_id: button }, outside);
+      assert.equal(denied.data?.content, TEXT.serverOnly);
+    }
     // Cards would be left out of the posts without a word.
-    const mute = { ...MANAGER, bot: "3072" };
+    const mute = { ...MEMBER, bot: "3072" };
     assert.equal((await type("pair", { code: "x" }, mute)).data?.content, TEXT.cannotPost);
     const muted = await interact(3, { custom_id: button }, mute);
     assert.equal(muted.data?.content, TEXT.cannotPost);
-    const sneaky = await interact(3, { custom_id: button }, MEMBER);
-    assert.equal(sneaky.data?.content, TEXT.managersOnly);
     assert.equal((await interact(3, { custom_id: button }, minimum)).data?.content, TEXT.asking);
     const { question } = await library.answer({ kind: "done" });
     assert.equal(question.kind === "pair" && question.guild, ID.guild);
@@ -792,8 +823,9 @@ describe("a paired server", () => {
     const taken = await interact(3, { custom_id: theirs }, MANAGER);
     assert.equal(taken.data?.content, TEXT.alreadyPaired);
 
-    assert.equal((await type("unpair", {}, MEMBER)).data?.content, TEXT.managersOnly);
-    assert.equal((await type("unpair", {}, MANAGER)).data?.content, TEXT.unpaired);
+    for (const outside of [{}, { ...MANAGER, personal: true }])
+      assert.equal((await type("unpair", {}, outside)).data?.content, TEXT.serverOnly);
+    assert.equal((await type("unpair", {}, MEMBER)).data?.content, TEXT.unpaired);
     assert.deepEqual(await library.next(), { type: "unpaired", guild: ID.guild });
     assert.equal((await type("unpair", {}, MANAGER)).data?.content, TEXT.notPaired);
   });

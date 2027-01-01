@@ -11452,14 +11452,20 @@ def _write_match_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     for item, elem in zip(items, v["books"], strict=True):
         _match_book_codec.write(item, elem, caps)
     s.set_bool(0, v["withOffers"])
+    if v.get("radarLimit") is not None:
+        s.set_u32(1, v["radarLimit"])
 
 
 def _read_match_query(s: _StructReader, caps: _CapTable) -> Any:
-    return {
+    out: dict[str, Any] = {
         "patronId": s.get_text(0),
         "books": [_match_book_codec.read(item, caps) for item in s.get_struct_list(1, 0, 8)],
         "withOffers": s.get_bool(0),
     }
+    radar_limit = s.get_u32(1)
+    if not (radar_limit == 0):
+        out["radarLimit"] = radar_limit
+    return out
 
 
 _match_query_codec = _Codec(1, 2, _write_match_query, _read_match_query)
@@ -11516,6 +11522,11 @@ def _write_book_match(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_text(1, v["sampleUrl"])
     if v.get("libraryUrl") is not None:
         s.set_text(2, v["libraryUrl"])
+    if v.get("discoverUrl") is not None:
+        s.set_text(3, v["discoverUrl"])
+    items = s.init_struct_list(4, len(v["radar"]), 1, 1)
+    for item, elem in zip(items, v["radar"], strict=True):
+        _book_radar_axis_codec.write(item, elem, caps)
 
 
 def _read_book_match(s: _StructReader, caps: _CapTable) -> Any:
@@ -11524,6 +11535,7 @@ def _read_book_match(s: _StructReader, caps: _CapTable) -> Any:
         "percent": s.get_u32(1),
         "held": s.get_bool(1),
         "offers": [_book_offer_codec.read(item, caps) for item in s.get_struct_list(0, 1, 5)],
+        "radar": [_book_radar_axis_codec.read(item, caps) for item in s.get_struct_list(4, 1, 1)],
     }
     sample_url = s.get_text(1)
     if not (sample_url == ""):
@@ -11531,22 +11543,25 @@ def _read_book_match(s: _StructReader, caps: _CapTable) -> Any:
     library_url = s.get_text(2)
     if not (library_url == ""):
         out["libraryUrl"] = library_url
+    discover_url = s.get_text(3)
+    if not (discover_url == ""):
+        out["discoverUrl"] = discover_url
     return out
 
 
-_book_match_codec = _Codec(1, 3, _write_book_match, _read_book_match)
-"""Wire codec for ``BookMatch`` (1 data words, 3 pointers)."""
+_book_match_codec = _Codec(1, 5, _write_book_match, _read_book_match)
+"""Wire codec for ``BookMatch`` (1 data words, 5 pointers)."""
 
 
 def _write_book_matches(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    items = s.init_struct_list(0, len(v["books"]), 1, 3)
+    items = s.init_struct_list(0, len(v["books"]), 1, 5)
     for item, elem in zip(items, v["books"], strict=True):
         _book_match_codec.write(item, elem, caps)
 
 
 def _read_book_matches(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "books": [_book_match_codec.read(item, caps) for item in s.get_struct_list(0, 1, 3)],
+        "books": [_book_match_codec.read(item, caps) for item in s.get_struct_list(0, 1, 5)],
     }
 
 
@@ -11577,6 +11592,24 @@ def _read_book_matches_reply(s: _StructReader, caps: _CapTable) -> Any:
 
 _book_matches_reply_codec = _Codec(1, 1, _write_book_matches_reply, _read_book_matches_reply)
 """Wire codec for ``BookMatchesReply`` (1 data words, 1 pointers)."""
+
+
+def _write_book_radar_axis(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["name"])
+    s.set_u32(0, v["share"])
+    s.set_u32(1, v["bookShare"])
+
+
+def _read_book_radar_axis(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "name": s.get_text(0),
+        "share": s.get_u32(0),
+        "bookShare": s.get_u32(1),
+    }
+
+
+_book_radar_axis_codec = _Codec(1, 1, _write_book_radar_axis, _read_book_radar_axis)
+"""Wire codec for ``BookRadarAxis`` (1 data words, 1 pointers)."""
 
 
 def _write_fetched_stream(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

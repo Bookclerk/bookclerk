@@ -641,11 +641,13 @@ describe("podcasts through the Worker", () => {
     );
     assert.deepEqual(await podcastForWorker(5, undefined, undefined, env, deps), missing);
     const page = "https://open.spotify.com/episode/" + "a".repeat(22);
+    const art = "https://f.prxu.org/7057/images/18744d5d-8091-4bb8-b41a-1ed06efcd508/";
     const rows = Array.from({ length: 11 }, (_, i) =>
       JSON.stringify({
         id: (i + 1).toString(16).padStart(16, "0"),
         at: 100 - i,
         title: "Story " + String(i),
+        ...(i === 1 ? { cover: art + "pinned.png?private" } : {}),
         notes: "News @private https://private.test/",
         season: 1,
         number: 2,
@@ -710,6 +712,94 @@ describe("podcasts through the Worker", () => {
     assert.equal(preview.value.previews?.[0]?.selected?.notes, "News");
     assert.equal(preview.value.previews?.[0]?.selected?.seconds, 90);
     assert.doesNotMatch(JSON.stringify(preview.value), /private|guid|transcripts|feed|tags/i);
+    const lookups: [number, string][] = [];
+    const enriched: Deps = {
+      ...deps,
+      artwork: async (show, feed) => {
+        lookups.push([show, feed]);
+        return {
+          cover: art + "channel.jpg?private",
+          episodes: {
+            [first]: art + "story.jpg?private",
+            "0000000000000002": art + "wrong.jpg",
+            "0000000000000003": "https://private.test/path.jpg",
+          },
+        };
+      },
+    };
+    const pinned = { ...env, PODCAST_DETAILS: pin };
+    const enrichedShow = await searchPodcastsForWorker(
+      "Tudor history",
+      "show",
+      1,
+      pinned,
+      enriched,
+    );
+    assert.ok(enrichedShow.ok);
+    assert.equal(enrichedShow.value.previews?.[0]?.cover, art + "channel.jpg");
+    const enrichedHit = await searchPodcastsForWorker(
+      "Tudor history",
+      "episode",
+      1,
+      pinned,
+      enriched,
+    );
+    assert.ok(enrichedHit.ok);
+    assert.equal(enrichedHit.value.previews?.[0]?.cover, art + "channel.jpg");
+    assert.equal(enrichedHit.value.previews?.[0]?.selected?.cover, art + "story.jpg");
+    const enrichedPage = await podcastForWorker(1, undefined, undefined, pinned, enriched);
+    assert.ok(enrichedPage.ok);
+    assert.equal(enrichedPage.value.cover, art + "channel.jpg");
+    assert.equal(enrichedPage.value.episodes?.[0]?.cover, art + "story.jpg");
+    assert.equal(enrichedPage.value.episodes?.[1]?.cover, art + "pinned.png");
+    assert.equal(enrichedPage.value.episodes?.[2]?.cover, undefined);
+    const enrichedDetail = await podcastForWorker(1, first, undefined, pinned, enriched);
+    assert.ok(enrichedDetail.ok);
+    assert.equal(enrichedDetail.value.selected?.cover, art + "story.jpg");
+    assert.doesNotMatch(
+      JSON.stringify([enrichedPage, enrichedShow, enrichedHit, enrichedDetail]),
+      /private|wrong|guid|transcripts|feed|tags/i,
+    );
+    // Existing artwork and invalid selections never trigger a recovery read.
+    const existing = await podcastForWorker(1, "0000000000000002", undefined, pinned, enriched);
+    assert.ok(existing.ok);
+    assert.equal(existing.value.selected?.cover, art + "pinned.png");
+    assert.deepEqual(await podcastForWorker(2, undefined, undefined, pinned, enriched), other);
+    assert.deepEqual(
+      await podcastForWorker(1, "f".repeat(16), undefined, pinned, enriched),
+      missing,
+    );
+    assert.deepEqual(
+      lookups,
+      Array.from({ length: 4 }, () => [1, "https://feeds.example.com/1.xml"]),
+    );
+    const liveRanges = memoryRanges(files);
+    const liveShow = await searchPodcastsForWorker(
+      "Tudor history",
+      "show",
+      1,
+      {},
+      {
+        ...enriched,
+        bucket: memoryBucket(files),
+        readRange: liveRanges,
+        // Keep the live cache outside the other fixtures' TTL.
+        now: () => NOW - 86_400_000,
+        readBlock: (path, index, size, count) =>
+          liveRanges(path, index * 65536, Math.min(count * 65536, size - index * 65536), size),
+      },
+    );
+    assert.ok(liveShow.ok);
+    assert.equal(liveShow.value.previews?.[0]?.cover, art + "channel.jpg");
+    assert.deepEqual(
+      await searchPodcastsForWorker("Tudor history", "episode", 1, pinned, {
+        ...deps,
+        artwork: async () => {
+          throw new Error("store unavailable");
+        },
+      }),
+      preview,
+    );
     const failedPage = await searchPodcastsForWorker(
       "Tudor history",
       "episode",

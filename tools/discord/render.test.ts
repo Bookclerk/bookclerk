@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import type { BookDetails } from "./catalog.ts";
+import { readable, wireMessage } from "./discovery-layout.ts";
+import { readDetails, type BookDetails } from "./catalog.ts";
 import type { Book, Offer } from "./frames.ts";
 import {
   addedMessage,
@@ -139,7 +140,9 @@ describe("help cards", () => {
       assert.deepEqual(rich.components, text.components);
       assert.deepEqual(
         rich.components[0]?.components.map((c) => ("custom_id" in c ? c.custom_id : undefined)),
-        ["form:search", "form:podcasts", "form:recommend"],
+        topic === "account"
+          ? ["form:book", "form:series", "form:podcasts", "personal"]
+          : ["form:book", "form:series", "form:podcasts", "form:recommend"],
       );
       const menu = rich.components[1]?.components[0];
       assert.ok(menu?.type === 3 && menu.custom_id === "help");
@@ -163,17 +166,17 @@ describe("help cards", () => {
       ],
     );
     const text = helpMessage("books", false).content;
-    assert.match(text, /scope:global/);
-    assert.match(text, /Only you see results/);
-    assert.match(text, /\/link.*private suggestions/);
-    assert.match(text, /everyone sees the theme/);
+    assert.match(text, /\/series/);
+    assert.match(text, /\/book.*shares one match/);
+    assert.match(text, /\/link.*without a query/);
+    assert.match(text, /channel sees your query/);
     assert.match(text, /\/podcasts/);
-    assert.match(helpMessage("account", false).content, /\/recommend.*without a theme/);
+    assert.match(helpMessage("account", false).content, /\/recommend private:true/);
   });
 });
 
 describe("ranked books", () => {
-  it("keeps all ten choices with author and position behind three compact cards", () => {
+  it("shows a single work with its own facts and pricing action", () => {
     const books = Array.from({ length: 10 }, (_, i) => ({
       ...BOOK,
       work: "W" + String(i).repeat(26),
@@ -183,33 +186,24 @@ describe("ranked books", () => {
       new Map(books.map((book) => [book.work, DETAILS])),
     );
     valid(reply);
-    assert.equal(reply.embeds?.length, 3);
-    assert.match(reply.content, /Showing 3 of 10/);
+    assert.equal(reply.embeds?.length, 1);
     assert.equal(reply.embeds[0]?.thumbnail?.url, DETAILS.cover);
-    assert.match(
-      reply.embeds[0]?.description ?? "",
-      /Pierce Brown.*\nRed Rising \\#1 · Audiobook · Ebook · Print\nDarrow/,
-    );
-    assert.equal(reply.components[0]?.components.length, 3);
     const first = reply.components[0]?.components[0];
-    assert.ok(first && "custom_id" in first && first.custom_id === "details:" + books[0]?.work);
-    const menu = reply.components.at(-1)?.components[0];
-    assert.ok(menu?.type === 3 && menu.custom_id === "suits");
-    assert.deepEqual(
-      menu.options.map((o) => o.value),
-      books.map((book) => book.work),
+    assert.ok(first && "custom_id" in first && first.custom_id === "check:" + books[0]?.work);
+    assert.match(
+      JSON.stringify(reply),
+      /Pierce Brown.*Red Rising.*Book 1.*Audiobook · Ebook · Print.*Darrow/,
     );
-    assert.match(menu.options[0]?.description ?? "", /Pierce Brown · Red Rising #1/);
-    assert.doesNotMatch(JSON.stringify(reply), /nominate|\.apple\.com|\.google\.com|11\.99/);
+    assert.doesNotMatch(JSON.stringify(reply), /nominate|View another book|"type":3,/);
   });
 
   it("retains detail routes if embeds or optional enrichment are missing", () => {
     for (const cards of [true, false]) {
       const payload = catalogMessage({ books: [BOOK], titlesOnly: true }, new Map(), cards);
       valid(payload);
-      assert.match(payload.content, /titles only/);
-      if (!cards) assert.match(payload.content, /Red Rising.*Pierce Brown/);
-      assert.match(JSON.stringify(payload), /details:W/);
+      assert.match(payload.content, /titles only/i);
+      assert.match(JSON.stringify(payload), /Red Rising.*Pierce Brown/);
+      assert.match(JSON.stringify(payload), /check:W/);
       assert.doesNotMatch(JSON.stringify(payload), /Audiobook|Formats|undefined|thumbnail/);
     }
   });
@@ -224,7 +218,7 @@ describe("ranked books", () => {
         const answer = themeMessage("funny @everyone", entries, { cards, buttons });
         valid(answer);
         assert.match(answer.content, /funny \\@everyone/);
-        assert.equal(answer.embeds?.length ?? 0, cards ? 3 : 0);
+        assert.equal(answer.embeds?.length ?? 0, cards ? 5 : 0);
         assert.equal(JSON.stringify(answer).includes("nominate:"), buttons);
         assert.equal(urls(answer).length, 0);
         assert.doesNotMatch(JSON.stringify(answer), /11\.99|3\.99|member/i);
@@ -233,25 +227,86 @@ describe("ranked books", () => {
 });
 
 describe("private editions and prices", () => {
-  it("shows only the current format’s price, runtime, narrator and trusted attachment", () => {
-    const audio = detailMessage(ENTRY);
-    valid(audio);
-    assert.deepEqual(urls(audio), [APPLE]);
-    assert.equal(audio.embeds?.[0]?.thumbnail?.url, DETAILS.cover);
-    assert.match(
-      audio.embeds?.[0]?.description ?? "",
-      /16 h 12 min.*2014\nNarrated by Tim Gerard Reynolds/,
+  const print = "https://www.thriftbooks.com/browse/?b.search=9780441172719";
+  it("groups all confirmed formats and their price buttons on one work card", () => {
+    for (const rich of [false, true]) {
+      const card = detailMessage(ENTRY, rich);
+      valid(card);
+      assert.deepEqual(urls(card), [APPLE, GOOGLE, print]);
+      if (rich) assert.equal(card.embeds?.[0]?.thumbnail?.url, DETAILS.cover);
+      const text = JSON.stringify(wireMessage(card));
+      assert.match(text, /16 h 12 min.*Narrated by Tim Gerard Reynolds/);
+      assert.match(text, /Published.*2014/);
+      assert.match(text, /Audiobook · Ebook · Print/);
+      assert.doesNotMatch(text, /format:/);
+      assert.match(text, /Audio · Apple Books · \$11\.99/);
+      assert.match(text, /Ebook · Google Play · \$3\.99/);
+    }
+  });
+
+  it("uses canonical labels in lists, choices and work details while retaining ranking inputs", () => {
+    const genres = ["genre:science fiction", "science fiction", "Fantasy"];
+    const details = readDetails({
+      ok: true,
+      value: [
+        {
+          id: BOOK.work,
+          genres,
+          series: [
+            { name: "Red Rising Saga", place: "1" },
+            { name: "Red Rising Trilogy", place: "1" },
+          ],
+          display: {
+            genres: ["Science Fiction", "Fantasy"],
+            series: [{ name: "Red Rising Saga", place: "1" }],
+          },
+        },
+      ],
+    })!.get(BOOK.work)!;
+    assert.deepEqual(details.genres, genres);
+    assert.match(details.series, /Trilogy/);
+    const entry = { book: BOOK, details };
+    const list = wireMessage(themeMessage("red rising", [entry], { cards: true, buttons: false }));
+    const view = detailMessage(entry);
+    assert.doesNotMatch(JSON.stringify([list, view]), /Trilogy|genre:/);
+    assert.match(JSON.stringify(list), /Red Rising Saga #1/);
+    assert.equal(
+      view.embeds?.[0]?.fields?.find((f) => f.name === "Genres")?.value,
+      "Science Fiction\\, Fantasy",
     );
-    assert.match(JSON.stringify(audio), /format:ebook:W/);
-    assert.match(JSON.stringify(audio), /Apple Books · \$11\.99/);
-    const ebook = detailMessage(ENTRY, true, undefined, "ebook");
-    valid(ebook);
-    assert.deepEqual(urls(ebook), [GOOGLE]);
-    assert.doesNotMatch(JSON.stringify(ebook), /16 h|Narrated by|11\.99/);
-    const print = detailMessage(ENTRY, false, undefined, "print");
-    valid(print);
-    assert.deepEqual(urls(print), ["https://www.thriftbooks.com/browse/?b.search=9780441172719"]);
-    assert.doesNotMatch(JSON.stringify(print), /B00I2VWW5U|11\.99|3\.99/);
+  });
+
+  it("preserves dialogue in short previews when there is no clear shift to narration", () => {
+    const description =
+      "“Come back!”\n  “Not yet.”\t “Why?”    “I need time.”  " +
+      "the conversation continues without a narrative introduction. ".repeat(8);
+    const view = detailMessage({ book: BOOK, details: { ...DETAILS, description } });
+    valid(view);
+    assert.match(JSON.stringify(view), /Come back.*Not yet.*Why.*I need time/);
+  });
+
+  it("keeps long reading and edition imprints expandable without pushing links below the synopsis", () => {
+    const description =
+      '"We want to live free," she says. "What comes next?" Darrow mines beneath Mars. ' +
+      "The rebellion has begun. ".repeat(70) +
+      "Last sentence.";
+    const details = {
+      ...DETAILS,
+      description,
+      editions: DETAILS.editions!.map((e) => ({ ...e, imprint: "Publisher · 2026" })),
+    };
+    const entry = { book: BOOK, details };
+    const view = detailMessage(entry);
+    valid(view);
+    assert.doesNotMatch(JSON.stringify(view), /Last sentence|live free/);
+    const wire = wireMessage(view);
+    assert.equal(wire.flags, 32768);
+    assert.match(
+      JSON.stringify(wire),
+      /Darrow mines.*Full synopsis.*Last sentence.*Edition details.*Publisher/,
+    );
+    assert.deepEqual(urls(readable(view)), [APPLE, GOOGLE, print]);
+    assert.match(readable(view).content, /Audiobook · Ebook · Print/);
   });
 
   it("does not infer availability from an identifier alone or render stale choices", () => {
@@ -260,11 +315,13 @@ describe("private editions and prices", () => {
       details: { audio: false, series: "", genres: [], description: "", asin: "B00I2VWW5U" },
     };
     assert.deepEqual(urls(detailMessage(entry)), []);
-    assert.deepEqual(urls(detailMessage(entry, true, undefined, "ebook")), []);
+    assert.doesNotMatch(JSON.stringify(detailMessage(entry)), /format:|Audible/);
     const lookups = detailMessage({ book: BOOK, details: { ...DETAILS, offers: [] } });
     assert.deepEqual(urls(lookups), [
       MEMBER.url,
-      "https://www.thriftbooks.com/browse/?b.search=9781470380281",
+      "https://downpour.com/search?q=9781470380281",
+      "https://play.google.com/store/search?q=9780316069359&c=books",
+      print,
     ]);
   });
 
@@ -278,7 +335,7 @@ describe("private editions and prices", () => {
     };
     const reply = detailMessage({ book: BOOK, details });
     valid(reply);
-    const text = reply.embeds?.[0]?.description ?? "";
+    const text = JSON.stringify(reply.embeds?.[0]);
     assert.match(text, /science fiction/);
     assert.doesNotMatch(text, /series:|genre:|franchise:|Audiobook|Print|Ebook/);
     assert.match(text, /Format not listed.*2014.*9781473642409/);
@@ -288,16 +345,24 @@ describe("private editions and prices", () => {
   it("confines a legacy price and audio sample to the audiobook", () => {
     const sample = "https://store.example.org/clip.mp3";
     const legacy = { library: "Shelf", suits: { held: false, price: MEMBER, sample } };
-    const audio = detailMessage(ENTRY, true, legacy, "audio");
-    assert.deepEqual(urls(audio), [sample, MEMBER.url, APPLE]);
-    assert.match(audio.content, /Lowest price/);
-    for (const format of ["ebook", "print"] as const) {
-      const selected = detailMessage(ENTRY, true, legacy, format);
-      assert.doesNotMatch(JSON.stringify(selected), /Lowest price|clip\.mp3|audible\.com|4\.99/);
-      assert.deepEqual(urls(selected), [
-        format === "ebook" ? GOOGLE : "https://www.thriftbooks.com/browse/?b.search=9780441172719",
-      ]);
-    }
+    const audio = detailMessage(ENTRY, true, legacy);
+    assert.deepEqual(urls(audio), [sample, MEMBER.url, GOOGLE]);
+    assert.match(audio.content, /Audio.*Lowest price/);
+    const reading = detailMessage(
+      {
+        book: BOOK,
+        details: {
+          ...DETAILS,
+          audio: false,
+          formats: ["ebook", "print"],
+          editions: DETAILS.editions!.slice(1),
+        },
+      },
+      true,
+      legacy,
+    );
+    assert.doesNotMatch(JSON.stringify(reading), /Lowest price|clip\.mp3|audible\.com|4\.99/);
+    assert.deepEqual(urls(reading), [GOOGLE]);
   });
 
   it("puts the reader’s price first, keeps credit costs separate and shows observation time", () => {
@@ -316,7 +381,7 @@ describe("private editions and prices", () => {
     assert.ok(answer.content.indexOf("Member") < answer.content.indexOf("Public"));
     assert.match(answer.content, /USD or 1 credit · <t:[0-9]+:R>/);
     assert.equal(answer.content.match(/credit/g)?.length, 1);
-    assert.deepEqual(urls(answer), ["https://store.example.org/sample.mp3", MEMBER.url, APPLE]);
+    assert.deepEqual(urls(answer), ["https://store.example.org/sample.mp3", MEMBER.url, GOOGLE]);
     assert.match(JSON.stringify(answer), /audible\.com · \$4\.99/);
   });
 
@@ -335,7 +400,7 @@ describe("private editions and prices", () => {
       assert.match(response.content, /In your library/);
       assert.deepEqual(urls(response), libraryUrl === LIBRARY ? [LIBRARY] : []);
       assert.doesNotMatch(JSON.stringify(response), /Audible|11\.99|Member|secret|localhost/);
-      assert.match(JSON.stringify(response), /format:ebook:W/);
+      assert.doesNotMatch(JSON.stringify(response), /format:/);
     }
     const offline = detailMessage(ENTRY, true, { library: "My library" });
     assert.match(offline.content, /couldn’t confirm/);
@@ -364,7 +429,6 @@ describe("private editions and prices", () => {
           sample: "https://private.local/sample",
         },
       },
-      "ebook",
     );
     valid(reply);
     assert.doesNotMatch(
@@ -390,9 +454,9 @@ describe("library messages", () => {
     const list = { books: [book], more: 0 };
     const reply = booksMessage("search", "Home", list);
     valid(reply);
-    assert.match(reply.embeds?.[0]?.description ?? "", /Saga · Book 2\\\.5 · Ebook/);
-    assert.match(JSON.stringify(reply), /ld:X{91}/);
-    assert.deepEqual(urls(reply), []);
+    assert.match(JSON.stringify(reply.embeds), /Saga · Book 2.*5.*Ebook/);
+    assert.doesNotMatch(JSON.stringify(reply), /X{91}|Check pricing/);
+    assert.deepEqual(urls(reply), [LIBRARY]);
     assert.deepEqual(urls(booksMessage("detail", "Home", list)), [LIBRARY]);
     const shared = addedMessage("Home", list);
     assert.doesNotMatch(JSON.stringify(shared), /X{91}|wrk_1|private blurb/);
@@ -417,6 +481,24 @@ describe("library messages", () => {
       ...book,
       work: "W" + String(i).repeat(26),
     }));
+    const shelf = themeMessage(
+      value,
+      entries.map((book) => ({ book, details: full })),
+      { cards: true, buttons: true },
+    );
+    const wire = wireMessage(shelf);
+    assert.equal(wire.flags, 32768);
+    let components = 0;
+    let size = 0;
+    JSON.stringify(wire, (key, value: unknown) => {
+      if (key === "type") components++;
+      if (key === "content" && typeof value === "string") size += value.length;
+      return value;
+    });
+    assert.equal(components, 40);
+    assert.ok(size <= 4000);
+    assert.ok(readable(shelf).content.includes("5. "));
+    assert.ok(readable(shelf).content.length <= MAX_CONTENT);
     const list = {
       books: entries.map((item) => ({
         title: item.title,

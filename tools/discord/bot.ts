@@ -4,22 +4,26 @@
 
 import {
   GLOBAL_EDIT_ATTEMPT_MS,
+  before,
   GLOBAL_MS,
   inTime,
   replace,
   RESPONSE,
   say,
+  show,
   type Context,
   type FirstAnswer,
 } from "./answers.ts";
 import type { Source } from "./discovery-source.ts";
-import { nextBooks } from "./render-books.ts";
+import { seriesResults } from "./render-books.ts";
 import { bookDetails, bookPage, searchCatalog } from "./catalog.ts";
+import { SERIES_PAGE } from "./render-parts.ts";
 import { podcastDetail, podcastSearch } from "./podcasts.ts";
+import { seriesSearch } from "./series.ts";
 import { onClubButton, onClubCommand } from "./club.ts";
 import { editAnswer } from "./discord.ts";
 import { recommendTheme } from "./recommend.ts";
-import { onSuits } from "./tastes.ts";
+import { onSuits, privateBook } from "./tastes.ts";
 import { allowed, type Env } from "./env.ts";
 import type { CodeKind } from "./frames.ts";
 import { MAX_QUERY, type Button, type Command, type Origin } from "./interactions.ts";
@@ -33,6 +37,7 @@ import {
   helpMessage,
   librariesMessage,
   message,
+  type Message,
   TEXT,
 } from "./render.ts";
 import { MAX_SERVERS, type LibraryRow } from "./routing.ts";
@@ -69,7 +74,7 @@ async function ask(
   origin: Origin,
   library: string,
   question: Asked["question"],
-  link: Pick<Asked, "request" | "agreement">,
+  link: Pick<Asked, "request" | "agreement" | "shared" | "pricing">,
 ): Promise<void> {
   const { application, token, user } = origin;
   const result = await inTime(
@@ -90,12 +95,24 @@ async function ask(
   await editAnswer(
     application,
     token,
-    message(result === "changed" ? TEXT.linkChanged : result === "busy" ? TEXT.busy : TEXT.offline),
+    message(
+      link.shared
+        ? TEXT.sharedUnavailable
+        : result === "changed"
+          ? TEXT.linkChanged
+          : result === "busy"
+            ? TEXT.busy
+            : TEXT.offline,
+    ),
   );
 }
 
 /** Route an opaque result handle through its patron's current agreement. */
-async function libraryDetail(context: Context, origin: Origin, workId: string): Promise<void> {
+async function librarySelection(
+  context: Context,
+  origin: Origin,
+  button: Extract<Button, { name: "detail" | "wish" }>,
+): Promise<void> {
   const linked = await inTime(
     context.routing.destination(origin.user.id, origin.server?.guild),
     ROUTE_MS,
@@ -112,15 +129,33 @@ async function libraryDetail(context: Context, origin: Origin, workId: string): 
     context,
     origin,
     linked.id,
-    { kind: "detail", workId },
-    { agreement: linked.agreement },
+    button.name === "wish"
+      ? { kind: "wish", wishlistId: button.wishlistId }
+      : { kind: "detail", workId: button.workId },
+    {
+      agreement: linked.agreement,
+      ...(button.name === "detail" && button.pricing ? { pricing: true } : {}),
+    },
   );
 }
 
+/** Only static instructions and the generic invite can be shared this way. */
+function guide(origin: Origin, page: Message): FirstAnswer {
+  return {
+    type: RESPONSE.message,
+    data: origin.server ? { ...page, flags: page.flags & ~EPHEMERAL } : page,
+  };
+}
+
+/** Shared messages stay intact. Only the reader's own panels can change in place. */
+function canNavigate(origin: Origin, source?: Source): boolean {
+  return origin.direct || source?.ephemeral === true;
+}
+
 /** Fresh modal input uses the same routes and visibility as a slash command. */
-function prompt(form: "search" | "podcasts" | "recommend"): FirstAnswer {
+function prompt(form: Extract<Button, { name: "form" }>["form"]): FirstAnswer {
   const options =
-    form === "recommend"
+    form !== "book" && form !== "podcasts"
       ? []
       : form === "podcasts"
         ? [
@@ -134,9 +169,10 @@ function prompt(form: "search" | "podcasts" | "recommend"): FirstAnswer {
           ];
   const [title, label] = (
     {
-      search: ["Find a book", "Title, author, series, ISBN or ASIN"],
-      podcasts: ["Find a podcast", "Show, episode, host or topic"],
-      recommend: ["Recommend books", "Theme (shared in a book club)"],
+      book: ["Share a book", "Title, author or identifier (public)"],
+      series: ["Share a series", "Series name or book (public)"],
+      podcasts: ["Find a podcast", "Show or topic (shared in servers)"],
+      recommend: ["Recommend books", "Catalog query (public in a server)"],
     } as const
   )[form];
   return {
@@ -179,60 +215,98 @@ function prompt(form: "search" | "podcasts" | "recommend"): FirstAnswer {
 }
 
 /**
- * Routes a deferred, private search or a personal recommendation.
- * Only an explicit choice or a confirmed absence of links can send words
- * to the catalog. Once a library is chosen
- * its object owns the answer, even on a miss, refusal or timeout.
+ * Routes a deferred book lookup or a request for library picks.
+ * Only an explicit global scope or a confirmed absence of links permits a catalog search.
+ * Once a library is chosen, its object owns the answer, even on a miss,
+ * refusal or timeout.
  *
  * @param context - Bindings and database.
  * @param origin - Who asks, and where.
  * @param command - The query and optional scope, or a personal recommendation.
  */
-async function privateAnswer(
+async function routedAnswer(
   context: Context,
   origin: Origin,
-  command: Extract<Command, { name: "search" | "recommend" }>,
+  command: Extract<Command, { name: "book" | "recommend" }>,
 ): Promise<void> {
   const { user, server, application, token } = origin;
-  const { env, clubs, routing } = context;
   const deadline = Date.now() + GLOBAL_MS;
-  if (command.name === "recommend" || command.scope !== "global") {
-    const linked = await inTime(routing.destination(user.id, server?.guild), ROUTE_MS);
-    if (linked === "pending") {
-      await editAnswer(application, token, message(TEXT.linkPending));
-      return;
-    }
-    if (linked !== undefined)
-      return ask(
-        context,
-        origin,
-        linked.id,
-        command.name === "recommend"
-          ? { kind: "recommend" }
-          : { kind: "search", query: command.query },
-        { agreement: linked.agreement },
-      );
-    if (command.name === "recommend" || command.scope === "library") {
-      await editAnswer(application, token, message(TEXT.noLink));
-      return;
-    }
+  if (command.name === "book" && command.scope === "global")
+    return globalAnswer(context, origin, command, deadline);
+  const linked = await inTime(context.routing.destination(user.id, server?.guild), ROUTE_MS);
+  if (linked === "pending") {
+    await editAnswer(
+      application,
+      token,
+      message(command.private ? TEXT.linkPending : TEXT.sharedUnavailable),
+    );
+    return;
   }
-  const result = await searchCatalog(env, clubs, user.id, server?.guild, command.query, deadline);
-  const details =
-    typeof result === "object"
-      ? await bookDetails(
-          env,
-          clubs,
-          result.books.map((b) => b.work),
-          deadline,
-        ).catch(() => undefined)
-      : undefined;
-  await editAnswer(
-    application,
-    token,
-    catalogMessage(result, details, true, command.query),
-    GLOBAL_EDIT_ATTEMPT_MS,
+  if (linked !== undefined)
+    return ask(
+      context,
+      origin,
+      linked.id,
+      command.name === "recommend"
+        ? { kind: "recommend" }
+        : {
+            kind: "search",
+            query: command.query,
+            ...(command.private ? { withAccess: true as const } : {}),
+          },
+      { agreement: linked.agreement, shared: !command.private },
+    );
+  if (command.name === "recommend" || command.scope === "library") {
+    await editAnswer(
+      application,
+      token,
+      message(command.private ? TEXT.noLink : TEXT.sharedUnavailable),
+    );
+    return;
+  }
+  return globalAnswer(context, origin, command, deadline);
+}
+
+/** Charge catalog and link resolution time to the same interaction deadline. */
+async function globalAnswer(
+  context: Context,
+  origin: Origin,
+  command: Extract<Command, { name: "book" }>,
+  deadline: number,
+): Promise<void> {
+  const { env, clubs } = context;
+  const result = await searchCatalog(
+    env,
+    clubs,
+    origin.user.id,
+    origin.server?.guild,
+    command.query,
+    deadline,
   );
+  const reply = (data: Message) =>
+    editAnswer(origin.application, origin.token, data, GLOBAL_EDIT_ATTEMPT_MS);
+  if (typeof result !== "object" || !result.books.length) {
+    await reply(catalogMessage(result));
+    return;
+  }
+  const book = result.books[0]!;
+  const facts = await bookDetails(env, clubs, [book.work], deadline).catch(() => undefined);
+  if (!command.private) {
+    await reply(catalogMessage(result, facts, origin.server?.canPost !== false));
+    return;
+  }
+  const full = await before(deadline, () =>
+    // Automatic routing already established there was no linked library.
+    privateBook(
+      context,
+      origin,
+      { book, details: facts?.get(book.work) },
+      deadline,
+      false,
+      command.scope === "global" ? undefined : null,
+    ),
+  ).catch(() => message(TEXT.searchUnavailable));
+  await reply(result.titlesOnly ? { ...full, content: "Titles only · " + full.content } : full);
 }
 
 /**
@@ -252,17 +326,6 @@ export function pickLibrary(
 }
 
 /**
- * Why a person may not pair or unpair here, if so.
- *
- * @param origin - Who asked, and where.
- * @returns The sentence to show, or undefined when they may.
- */
-function pairingRefusal(origin: Origin): string | undefined {
-  if (origin.server === undefined) return TEXT.serverOnly;
-  return origin.server.canManage ? undefined : TEXT.managersOnly;
-}
-
-/**
  * `/link` and `/pair`: shows whose code it is and asks to confirm.
  *
  * @param context - Bindings and database.
@@ -277,9 +340,10 @@ async function preview(
   kind: CodeKind,
   code: string | undefined,
 ): Promise<FirstAnswer> {
-  const refusal = kind === "server" ? pairingRefusal(origin) : undefined;
-  if (refusal !== undefined) return say(refusal);
-  if (kind === "server" && origin.server?.canPost === false) return say(TEXT.cannotPost);
+  if (kind === "server") {
+    if (!origin.server?.installed) return say(TEXT.serverOnly);
+    if (!origin.server.canPost) return say(TEXT.cannotPost);
+  }
   if (!(await allowed(context.env.LIMIT_CODES, origin.user.id))) return say(TEXT.tooManyTries);
   if (code === undefined) return say(TEXT.badCode);
   const hash = await sha256(code);
@@ -306,10 +370,10 @@ async function confirm(
   if (!(await allowed(context.env.LIMIT_CODES, origin.user.id))) return replace(TEXT.tooManyTries);
   const { codeHash } = button;
   const kind: CodeKind = button.name === "link" ? "patron" : "server";
-  // The permission may have changed since the command, so it counts again.
-  const refusal = kind === "server" ? pairingRefusal(origin) : undefined;
-  if (refusal !== undefined) return replace(refusal);
-  if (kind === "server" && origin.server?.canPost === false) return replace(TEXT.cannotPost);
+  if (kind === "server") {
+    if (!origin.server?.installed) return replace(TEXT.serverOnly);
+    if (!origin.server.canPost) return replace(TEXT.cannotPost);
+  }
   const code = await routing.peekCode(codeHash);
   if (code?.kind !== kind) return replace(TEXT.badCode);
   let question: Asked["question"];
@@ -371,14 +435,20 @@ async function unlink(
  *
  * @param env - Bindings.
  * @param user - Discord user id.
- * @returns A private refusal, or undefined to continue.
+ * @param shared - Whether to share even a generic rate-limit message.
+ * @returns A refusal, or undefined to continue.
  */
-async function commandRefusal(env: Env, user: string): Promise<FirstAnswer | undefined> {
+async function commandRefusal(
+  env: Env,
+  user: string,
+  shared = false,
+): Promise<FirstAnswer | undefined> {
   const permitted = await inTime(allowed(env.LIMIT_COMMANDS, user), COMMAND_LIMIT_MS).catch(
     () => undefined,
   );
-  if (permitted === undefined) return say(TEXT.commandUnavailable);
-  return permitted ? undefined : say(TEXT.tooManyTries);
+  if (permitted) return undefined;
+  const text = permitted === undefined ? TEXT.commandUnavailable : TEXT.tooManyTries;
+  return shared ? show(message(text)) : say(text);
 }
 
 /**
@@ -396,21 +466,30 @@ export async function onCommand(
 ): Promise<FirstAnswer> {
   const { env, routing } = context;
   const user = origin.user.id;
-  const denied = await commandRefusal(env, user);
+  const denied = await commandRefusal(
+    env,
+    user,
+    (command.name === "book" ||
+      command.name === "series" ||
+      command.name === "recommend" ||
+      command.name === "podcasts") &&
+      !command.private,
+  );
   if (denied) return denied;
   // Discord tells the bot of no other way who belongs to a club.
   if (origin.server?.installed === true && command.name !== "forget" && command.name !== "taste")
     context.later(routing.seeMember(origin.server.guild, user));
   switch (command.name) {
     case "help":
-      return {
-        type: RESPONSE.message,
-        data: helpMessage("books", origin.server?.canPost !== false),
-      };
+      return guide(origin, helpMessage("books", origin.server?.canPost !== false));
+    case "book":
+      return deferBooks(context, origin, command);
+    case "series":
+      return seriesSearch(context, origin, command.query, command.private);
     case "podcasts":
-      return podcastSearch(context, origin, command.kind, command.query);
+      return podcastSearch(context, origin, command.kind, command.query, command.private);
     case "addbot":
-      return { type: RESPONSE.message, data: addBotMessage(origin.application) };
+      return guide(origin, addBotMessage(origin.application));
     case "link":
       return preview(context, origin, "patron", command.code);
     case "pair":
@@ -434,9 +513,7 @@ export async function onCommand(
         context.later(objectOf(env, id).tell(id, { type: "unlinked", user }));
       return say(TEXT.forgotten);
     case "unpair": {
-      const refusal = pairingRefusal(origin);
-      if (refusal !== undefined || origin.server === undefined)
-        return say(refusal ?? TEXT.serverOnly);
+      if (!origin.server?.installed) return say(TEXT.serverOnly);
       const { guild } = origin.server;
       // Also one that still waits for its library.
       const waited = await routing.endPairRequest(guild);
@@ -454,23 +531,31 @@ export async function onCommand(
     case "picks":
     case "clearclub":
       return onClubCommand(context, origin, command);
-    case "search":
-    case "recommend": {
-      if (command.name === "recommend" && command.theme !== undefined)
-        return recommendTheme(context, origin, command.theme);
-      context.later(
-        privateAnswer(context, origin, command).catch(() =>
-          editAnswer(
-            origin.application,
-            origin.token,
-            message(TEXT.searchUnavailable),
-            GLOBAL_EDIT_ATTEMPT_MS,
-          ),
-        ),
-      );
-      return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
-    }
+    case "recommend":
+      return command.query
+        ? recommendTheme(context, origin, command.query, command.private)
+        : deferBooks(context, origin, command);
   }
+}
+
+/** Set visibility before resolving a linked library or making any catalog calls. */
+function deferBooks(
+  context: Context,
+  origin: Origin,
+  command: Extract<Command, { name: "book" | "recommend" }>,
+): FirstAnswer {
+  const flags = command.private ? EPHEMERAL : 0;
+  context.later(
+    routedAnswer(context, origin, command).catch(() =>
+      editAnswer(
+        origin.application,
+        origin.token,
+        message(TEXT.searchUnavailable),
+        GLOBAL_EDIT_ATTEMPT_MS,
+      ),
+    ),
+  );
+  return { type: RESPONSE.deferred, data: { flags } };
 }
 
 /**
@@ -511,13 +596,12 @@ export async function onButton(
         },
       };
     }
-    case "page": {
+    case "volumes": {
       const menu = source?.menu;
       if (!menu || button.offset >= menu.options.length) return say(TEXT.unknown);
       const denied = await commandRefusal(context.env, origin.user.id);
       if (denied) return denied;
-      const entries = menu.options.slice(button.offset, button.offset + 3);
-      const shared = !!origin.server?.installed && source.club && button.theme;
+      const entries = menu.options.slice(button.offset, button.offset + SERIES_PAGE);
       const page = bookPage(
         context.env,
         context.clubs,
@@ -529,11 +613,15 @@ export async function onButton(
           const results = entries.map(
             ({ value, label }) =>
               books.get(value) ?? {
-                book: { work: value, title: label.replace(/^\d+\. /, ""), authors: "" },
+                book: {
+                  work: value,
+                  title: label.replace(/^Book \d+(?:\.\d+)? · /, ""),
+                  authors: "",
+                },
                 details: undefined,
               },
           );
-          return nextBooks(menu, button.offset, results, button.theme, shared);
+          return seriesResults("Books in this series", menu, button.offset, results);
         })
         .catch(() => message(TEXT.searchUnavailable));
       context.later(
@@ -548,8 +636,12 @@ export async function onButton(
     case "link":
     case "pair":
       return confirm(context, origin, button);
+    case "check":
+      return onSuits(context, origin, button.work, undefined, true);
+    case "price":
+      return onSuits(context, origin, { key: button.key });
     case "suits":
-      return onSuits(context, origin, button.work, button.format, source);
+      return onSuits(context, origin, button.work, source);
     case "podcast": {
       const denied = await commandRefusal(context.env, origin.user.id);
       return (
@@ -560,22 +652,30 @@ export async function onButton(
           button.show,
           button.episode,
           button.after,
-          source?.layout === true,
+          source?.layout === true || !canNavigate(origin, source),
         )
       );
     }
+    case "personal":
+      return (
+        (await commandRefusal(context.env, origin.user.id)) ??
+        deferBooks(context, origin, { name: "recommend", private: true })
+      );
     case "form":
       return prompt(button.form);
-    case "help":
-      return {
-        type: RESPONSE.update,
-        data: { ...helpMessage(button.topic, origin.server?.canPost !== false), flags: 0 },
-      };
+    case "help": {
+      const page = helpMessage(button.topic, origin.server?.canPost !== false);
+      if (!canNavigate(origin, source)) return { type: RESPONSE.message, data: page };
+      return { type: RESPONSE.update, data: { ...page, flags: page.flags & ~EPHEMERAL } };
+    }
+    case "wish":
     case "detail": {
+      if (button.name === "wish" && (!source || !canNavigate(origin, source)))
+        return say(TEXT.unknown);
       const denied = await commandRefusal(context.env, origin.user.id);
       if (denied) return denied;
       context.later(
-        libraryDetail(context, origin, button.workId).catch(() =>
+        librarySelection(context, origin, button).catch(() =>
           editAnswer(origin.application, origin.token, message(TEXT.offline)),
         ),
       );

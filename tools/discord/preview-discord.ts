@@ -42,6 +42,8 @@ function blocked(): never {
 }
 
 export {
+  blocked as recentEpisodes,
+  blocked as announceNomination,
   blocked as answeredMessage,
   blocked as postMessage,
   blocked as readTally,

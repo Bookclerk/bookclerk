@@ -71,7 +71,13 @@ export class HostError extends Error {
 type BookMatch = Awaited<ReturnType<NonNullable<DiscoverBinding["matches"]>>>[number];
 
 /** What the host says of a book it knows nothing about. */
-export const UNKNOWN_MATCH: BookMatch = { known: false, percent: 0, held: false, offers: [] };
+export const UNKNOWN_MATCH: BookMatch = {
+  known: false,
+  percent: 0,
+  held: false,
+  offers: [],
+  radar: [],
+};
 
 /** One socket of the fake bot. */
 export class FakeSocket {

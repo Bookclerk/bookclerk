@@ -1,0 +1,20 @@
+<rss xmlns:pod="http://www.itunes.com/dtds/podcast-1.0.dtd"
+     xmlns:m="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>Evening news</title>
+    <image><url>https://substackcdn.com/feed/podcast/12/rss.png#v</url></image>
+    <pod:image href="https://substackcdn.com/feed/podcast/12/show.jpg?v=2026"/>
+    <item>
+      <title>Roundup</title>
+      <guid>roundup-1</guid>
+      <enclosure type="audio/mpeg" url="https://media.example.com/news.mp3"/>
+      <m:thumbnail url="https://substackcdn.com/feed/podcast/12/story.png?token=secret"/>
+    </item>
+    <item>
+      <title>Updates</title>
+      <guid>update-2</guid>
+      <pod:image href="https://127.0.0.1/private.jpg"/>
+      <enclosure type="audio/mpeg" url="https://media.example.com/updates.mp3"/>
+    </item>
+  </channel>
+</rss>

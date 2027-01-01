@@ -277,6 +277,61 @@ async fn shows_nothing(
 }
 
 #[tokio::test]
+async fn a_private_plugin_radar_uses_the_same_spokes_and_scope_as_the_patron_page() {
+    use crate::taste_match::{patron_matches, MatchBook, PatronRadar};
+    let files = tempfile::tempdir().unwrap();
+    let model = FakeModel::new();
+    let (state, library) = library(&files, Some(&model)).await;
+    embed(&state, &library).await;
+    sign_in_required(&state).await;
+    let reader = reader(&library).await;
+    crate::taste_radar::tests::store_taste_of(&state, &library, &reader.subject).await;
+    let song = work_id(&library, "Dragon Song").await;
+    let ask = async |limit| {
+        let scope = library.plugin_view(Some(reader.id)).await.unwrap();
+        let book = MatchBook {
+            work_id: Some(song.clone()),
+            text: String::new(),
+        };
+        let request = PatronRadar {
+            limit,
+            genres: None,
+        };
+        patron_matches(
+            &state,
+            &library,
+            reader.id,
+            scope.as_ref(),
+            vec![book],
+            Some(request),
+        )
+        .await
+        .remove(0)
+    };
+    let web = radar_of(&state, &library, &reader, "Dragon Song").await;
+    let private = ask(6).await;
+    assert!(private.percent.is_some());
+    assert_eq!(private.radar.len(), web.axes.len());
+    assert!(private.radar.len() >= 3);
+    let rim = web.axes.iter().fold(1.0_f32, |top, axis| {
+        top.max(axis.share).max(axis.book_share)
+    });
+    for (axis, compact) in web.axes.iter().zip(&private.radar) {
+        assert_eq!(axis.name, compact.name);
+        assert_eq!((axis.share / rim * 1000.0).round() as u32, compact.share);
+        assert_eq!(
+            (axis.book_share / rim * 1000.0).round() as u32,
+            compact.book_share
+        );
+    }
+    assert_eq!(ask(2).await.radar, private.radar[..2]);
+    hide_genre(&library, &reader, Some("Cooking")).await;
+    let hidden = ask(6).await;
+    assert_eq!(hidden.percent, None);
+    assert!(hidden.radar.is_empty());
+}
+
+#[tokio::test]
 async fn an_interest_made_of_hidden_books_is_not_shown() {
     let files = tempfile::tempdir().unwrap();
     let model = FakeModel::new();

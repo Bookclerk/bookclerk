@@ -3,7 +3,13 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import { API, editAnswer, withCovers } from "./discord.ts";
-import { boundedBody, coverFile, parseOffer, publicOffers } from "./public-media.ts";
+import {
+  boundedBody,
+  coverFile,
+  parseOffer,
+  publicOffers,
+  publicOffersForWork,
+} from "./public-media.ts";
 import { sections } from "./test-support/sections.ts";
 import { message, themeMessage, type Message } from "./render.ts";
 import { seed } from "./test-support/fuzz.ts";
@@ -155,6 +161,73 @@ describe("Open Library covers", () => {
 });
 
 describe("public store lookups", () => {
+  it("quotes the known digital formats together without forwarding text or print IDs", async () => {
+    const details = {
+      audio: true,
+      description: "PRIVATE",
+      genres: [],
+      series: "PRIVATE",
+      editions: [
+        { format: "print" as const, isbn: "9780345539809" },
+        { format: "ebook" as const, isbn: ISBN },
+        { format: "audio" as const, isbn: AUDIO },
+      ],
+    };
+    replies.push(
+      new Response(seed("media", "apple.json")),
+      new Response(seed("media", "book.json")),
+      new Response(seed("media", "google.json")),
+    );
+    const offers = await publicOffersForWork(details, "example-key");
+    assert.deepEqual(
+      offers.map((o) => [o.format, o.store]),
+      [
+        ["audio", "Apple Books"],
+        ["ebook", "Apple Books"],
+        ["ebook", "Google Play"],
+      ],
+    );
+    assert.deepEqual(
+      calls.map((c) => c.url),
+      [
+        "https://itunes.apple.com/lookup?isbn=" + AUDIO + "&country=us&limit=2",
+        "https://itunes.apple.com/lookup?isbn=" + ISBN + "&country=us&limit=2",
+        "https://www.googleapis.com/books/v1/volumes?q=isbn:" + ISBN + "&country=US&maxResults=2",
+      ],
+    );
+    assert.deepEqual(
+      calls.map((c) => c.init.headers),
+      [undefined, undefined, { "X-Goog-Api-Key": "example-key" }],
+    );
+    assert.doesNotMatch(JSON.stringify(offers), /PRIVATE|example-key/);
+    replies.push(new Error("timeout"), new Response(seed("media", "book.json")));
+    assert.deepEqual(
+      (await publicOffersForWork(details)).map((o) => o.format),
+      ["ebook"],
+    );
+  });
+
+  it("never borrows an ISBN from an unidentified or different edition", async () => {
+    const base = { audio: false, description: "", genres: [], series: "", isbn: AUDIO };
+    for (const details of [
+      undefined,
+      base,
+      { ...base, unspecified: { isbn: AUDIO, imprint: "print" } },
+      { ...base, audio: true, asin: "B00I2VWW5U" },
+      {
+        ...base,
+        audio: true,
+        editions: [{ format: "audio" as const }, { format: "print" as const, isbn: ISBN }],
+      },
+    ])
+      assert.deepEqual(await publicOffersForWork(details, "key"), []);
+    assert.equal(calls.length, 0);
+    replies.push(new Response(seed("media", "apple.json")));
+    const legacy = await publicOffersForWork({ ...base, audio: true });
+    assert.equal(legacy[0]?.format, "audio");
+    assert.equal(calls.length, 1);
+  });
+
   it("asks about valid catalog ISBNs only and keeps Google optional", async () => {
     for (const isbn of [
       undefined,

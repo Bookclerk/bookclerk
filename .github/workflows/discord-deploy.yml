@@ -36,6 +36,8 @@ on:
     branches: [main]
     paths:
       - "tools/discord/**"
+      - "tools/catalog/recommendation.ts"
+      - "tools/catalog/podcast-cover.ts"
       - "!tools/discord/preview*"
       - "!tools/discord/scripts/preview-replay.ts"
       - "!tools/discord/corpus/replay_gate/**"

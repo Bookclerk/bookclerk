@@ -1,6 +1,6 @@
 //! The approved scopes decide what `ACTIVITY` and `PATRONS` do.
 
-use bookclerk_library::models::UserRole;
+use bookclerk_library::models::{JobKind, UserRole};
 use bookclerk_plugin_abi::{
     ActivityChange, ActivityEntry, ActivityKind, ActivityOutcome, BookRef, LinkCodeKind,
     PluginErrorCode, RatingSet, WishAdd,
@@ -100,6 +100,58 @@ async fn each_call_needs_its_own_scope() {
     assert_eq!(page.patrons.len(), 1);
     let err = host.linked("1".into()).await.unwrap_err();
     assert_eq!(err.code, PluginErrorCode::Forbidden);
+}
+
+#[tokio::test]
+async fn adding_an_isbn_twice_saves_one_patron_wish_and_only_queues_catalog_intake() {
+    let (store, patron, host) = bindings(&["activity.wishlist:write"]).await;
+    let edit = ActivityEdit {
+        patron_id: patron.to_string(),
+        change: ActivityChange::AddWish(WishAdd {
+            book: BookRef {
+                isbn: Some("9780441172719".into()),
+                ..BookRef::default()
+            },
+            title: Some("Dune".into()),
+            authors: Some("Frank Herbert".into()),
+        }),
+    };
+    let reader = HostActivity::new(store.clone(), PLUGIN, &["activity.wishlist:read".into()]);
+    let err = reader.change(edit.clone()).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::Forbidden);
+    for expected in [ActivityOutcome::Saved, ActivityOutcome::Unchanged] {
+        let reply = host.change(edit.clone()).await.expect("approved");
+        assert_eq!(reply.outcome, expected);
+    }
+
+    // Check the same identity-scoped view the web app reads.
+    let identity = store
+        .first_portal_identity_for_user(patron)
+        .await
+        .expect("lookup")
+        .expect("patron identity");
+    let list = store.list_wishlist(Some(identity.id)).await.expect("list");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].title, "Dune");
+    assert_eq!(list[0].isbn.as_deref(), Some("9780441172719"));
+    let other = store
+        .create_user(UserRole::Member, Some("Casey"), None)
+        .await
+        .expect("other patron");
+    let other_identity = store
+        .ensure_local_portal_identity(other.id, Some("Casey"))
+        .await
+        .expect("other identity");
+    assert!(store
+        .list_wishlist(Some(other_identity.id))
+        .await
+        .expect("other list")
+        .is_empty());
+    let intake = store.catalog_intake_page(10).await.expect("catalog intake");
+    assert_eq!(intake.len(), 1);
+    let jobs = store.list_jobs(10).await.expect("jobs");
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].kind, JobKind::IntakeDrain);
 }
 
 #[tokio::test]

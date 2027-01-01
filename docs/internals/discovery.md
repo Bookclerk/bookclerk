@@ -1899,6 +1899,21 @@ A book's page shows how well the book fits each part of the viewer's
 taste, as a radar: `POST /api/discover/taste/radar`
 (`crates/bookclerkd-works/src/taste_radar.rs`).
 
+**Private plugin replies.** A plugin with book and taste match access can
+request a chart for one patron and one book through
+[`Discover.matches`](../plugins/abi.md#stores-and-recommendations-envdiscover).
+The daemon checks the patron's scope and uses the same profile, book
+vector and fit as the match percentage.
+
+The book page and the private reply share the code that chooses and
+sizes the spokes. The reply carries up to six labels and two radii on
+each spoke. Both radii are in thousandths of the chart's rim, the
+greater of one and the largest radius across either shape.
+
+The daemon omits examples, work and axis IDs, covers and automatic labels
+based on a single title. An unknown score has no chart. A list request
+or a request without `radarLimit` never includes a chart.
+
 **Axes.** The axes are those of the viewer's stored
 [taste profile](#the-taste-profile): the same ones their shelves are
 ranked against, so the chart explains the shelves. They are the

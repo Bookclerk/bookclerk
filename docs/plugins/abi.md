@@ -3603,20 +3603,32 @@ const [match] = (await env.DISCOVER?.matches?.({ patronId, books: [{ isbn, title
   productId }`. Each of these can name the book in
   `env.ACTIVITY.wishlist.add`. A plugin that also has `library.books:read`
   gets `workId` when the library knows the book.
-- `matches({ patronId, books, withOffers })` says how each of up to 48 books
+- `matches({ patronId, books, withOffers, radarLimit })` says how each of up to 48 books
   goes with the patron's taste, in the order asked. A book needs a `title`;
   its `authors`, `series`, `genres` and `description` make the match better,
   and together the books' text takes at most 32 KiB. The answer is
-  `{ known, percent, held, offers, sampleUrl?, libraryUrl? }` for each:
+  `{ known, percent, held, offers, sampleUrl?, libraryUrl?, discoverUrl?, radar }`
+  for each book.
   - `percent` is the match the web app shows, 0 to 100. `known` is `false`
     while the patron has no taste of their own yet, or the library could not
     read the book's text in time. Asking again later may know it.
+  - For one book, the optional `radarLimit` requests 1 to 6 axes comparing the
+    patron's taste with that book. Each `radar` entry has a display `name`
+    and two strengths on a scale from 0 to 1000, `share` for the patron and
+    `bookShare` for the book. The list is empty without a request, a known
+    score or `library.books:read` approval. Older hosts can omit it.
+    Keep both the score and the comparison private to that patron.
   - `held` says whether the library has the book where that patron may see
     it. It is told by ASIN and ISBN alone, so `false` can also mean another
     edition is here.
   - A visible holding can include a private `libraryUrl` under the same
     rules as `books.get`. The plugin needs `library.books:read` for that link.
     A holding suppresses purchase offers.
+  - When `held` is false and the plugin asks for `withOffers`, the host can
+    return a private `discoverUrl` for the matching store edition. It opens
+    the library’s Discover book page at `/books/{store}/{product}`. The
+    same public address, sign-in and `library.books:read` requirements as
+    for `libraryUrl` apply. Show either link only to the asking patron.
   - With `withOffers` (at most 5 books, up to about 5 seconds), `offers`
     gives the lowest available price for a patron allowed to see prices.
     Supplying `format` on the book requests up to six prices for that

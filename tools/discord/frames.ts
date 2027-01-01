@@ -6,7 +6,7 @@
 // and names people and servers only by Discord id. The Worker writes every
 // message itself (render.ts).
 
-import { isSnowflake } from "./interactions.ts";
+import { isSelection, isSnowflake } from "./interactions.ts";
 import { isBase64Url, isObject, parseLibraryName } from "./library-key.ts";
 
 /** Version of this protocol, and the WebSocket subprotocol that names it. */
@@ -87,6 +87,21 @@ export function isLibraryUrl(value: unknown): value is string {
   if (!isOfferUrl(value)) return false;
   const url = new URL(value);
   return !url.hostname.endsWith(".example") && /^\/books\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname);
+}
+
+/**
+ * Accept only a public, credential-free Discover store and product page.
+ *
+ * @param value - The URL the patron's library supplied for an unheld match.
+ * @returns Whether the address is suitable for this reader's private reply.
+ */
+export function isDiscoverUrl(value: unknown): value is string {
+  if (!isOfferUrl(value)) return false;
+  const url = new URL(value);
+  return (
+    !url.hostname.endsWith(".example") &&
+    /^\/books\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname)
+  );
 }
 
 /** An edition's confirmed media kind. */
@@ -178,8 +193,24 @@ export interface Offer extends Price {
   readonly observedAt?: string;
 }
 
+/** One private radar spoke, scaled by the library to a common rim of 1,000. */
+export interface RadarAxis {
+  /** A scoped display label, never a source work id or profile vector. */
+  readonly name: string;
+  /** Weight of this interest in the reader's taste. */
+  readonly share: number;
+  /** Weight of the same interest in the selected book. */
+  readonly bookShare: number;
+}
+
 /** How one book goes with a patron. */
 export interface Suits {
+  /** Opaque library selection for saving this unheld book to the linked wishlist. */
+  readonly wishlistId?: string;
+  /** Only supplied for one reader with a known match. */
+  readonly radar?: readonly RadarAxis[];
+  /** The library's Discover page for a matched store listing the patron does not hold. */
+  readonly discoverUrl?: string;
   /** The configured public page of a visible holding. */
   readonly libraryUrl?: string;
   /** At most six edition-specific quotes for an unheld work. */
@@ -196,6 +227,8 @@ export interface Suits {
 
 /** What the Worker asks a library. */
 export type Question =
+  /** Add the selected book to the current patron's wishlist. */
+  | { readonly kind: "wish"; readonly wishlistId: string }
   /** Look up a private selection, checking the patron's current access again. */
   | { readonly kind: "detail"; readonly workId: string }
   | {
@@ -213,6 +246,8 @@ export type Question =
   | {
       /** Search the books this patron may see. */
       readonly kind: "search";
+      /** Include fresh ownership for the first work on a private lookup only. */
+      readonly withAccess?: true;
       /** What they typed. */
       readonly query: string;
     }
@@ -229,7 +264,7 @@ export type Question =
       readonly name: string;
     }
   | {
-      /** A server manager confirmed a server code: may it be paired? */
+      /** Someone confirmed a server code. May the server be paired? */
       readonly kind: "pair";
       /** SHA-256 of the code the library registered. */
       readonly code: string;
@@ -465,7 +500,15 @@ function parseBook(value: unknown, personal: boolean): Book | undefined {
   const { title, authors, narrators, series, minutes, cover } = value;
   if (!isText(title) || !isNames(authors, MAX_AUTHORS)) return undefined;
   const { workId, description, formats, seriesPosition, held, libraryUrl, access } = value;
-  const offer = personal && held !== true && isObject(access) ? parseSuits(access) : undefined;
+  const parsed = personal && isObject(access) ? parseSuits(access) : undefined;
+  // Keep the holding as authority. An embedded match may add a score but
+  // cannot introduce a second link or revive offers after acquisition.
+  const offer =
+    held !== true
+      ? parsed
+      : parsed?.held && parsed.percent !== undefined
+        ? { held: true, percent: parsed.percent, ...(parsed.radar ? { radar: parsed.radar } : {}) }
+        : undefined;
   const media =
     Array.isArray(formats) && formats.length <= 3
       ? formats.filter(
@@ -475,9 +518,7 @@ function parseBook(value: unknown, personal: boolean): Book | undefined {
   return {
     title,
     authors,
-    ...(personal && typeof workId === "string" && /^[A-Za-z0-9_-]{44,91}$/.test(workId)
-      ? { workId }
-      : {}),
+    ...(personal && isSelection(workId) ? { workId } : {}),
     ...(personal &&
     typeof description === "string" &&
     description.length <= 3000 &&
@@ -583,6 +624,33 @@ function parseOffer(value: unknown): Offer | undefined {
   };
 }
 
+/** A normalized radar radius in thousandths of the drawing radius. */
+function radius(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1000;
+}
+
+/** Reject the whole shape if a spoke is invalid. Omitting one would rotate the others. */
+function readRadar(raw: unknown): RadarAxis[] | undefined {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 6) return undefined;
+  const axes: RadarAxis[] = [];
+  for (const part of raw as unknown[]) {
+    if (!isObject(part)) return undefined;
+    const { name, share, bookShare } = part;
+    if (
+      typeof name !== "string" ||
+      !name.trim() ||
+      name.length > 64 ||
+      new TextEncoder().encode(name).length > 64 ||
+      /[\p{Cc}\p{Cs}\p{Cf}\p{Zl}\p{Zp}]/u.test(name) ||
+      !radius(share) ||
+      !radius(bookShare)
+    )
+      return undefined;
+    axes.push({ name: name.trim(), share, bookShare });
+  }
+  return axes;
+}
+
 /**
  * Reads how one book goes with a patron. What a library may leave out and
  * gets wrong is dropped, as in {@link parseBook}.
@@ -595,17 +663,21 @@ function parseSuits(json: Record<string, unknown>): Suits | undefined {
   const { percent, held, sample } = json;
   if (typeof held !== "boolean") return undefined;
   const price = held ? undefined : parsePrice(json["price"]);
-  const { libraryUrl } = json;
+  const { libraryUrl, discoverUrl, wishlistId } = json;
   const raw = json["offers"];
   const offers =
     !held && Array.isArray(raw) && raw.length <= 6
       ? raw.map(parseOffer).filter((offer) => offer !== undefined)
       : [];
   const known = Number.isInteger(percent) && Number(percent) >= 0 && Number(percent) <= 100;
+  const radar = known ? readRadar(json["radar"]) : undefined;
   return {
     ...(known ? { percent: Number(percent) } : {}),
+    ...(radar ? { radar } : {}),
     held,
     ...(held && isLibraryUrl(libraryUrl) ? { libraryUrl } : {}),
+    ...(!held && isSelection(wishlistId) ? { wishlistId } : {}),
+    ...(!held && isDiscoverUrl(discoverUrl) ? { discoverUrl } : {}),
     ...(offers.length > 0 ? { offers } : {}),
     ...(price === undefined ? {} : { price }),
     ...(isOfferUrl(sample) ? { sample } : {}),

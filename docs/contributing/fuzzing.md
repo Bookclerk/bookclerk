@@ -124,7 +124,7 @@ boundary extends it.
 | `socket_broker`              | What the socket broker does with a remote WebSocket server's frames and closes and a plugin's socket requests: automatic replies, timed heartbeats and their acknowledgements, deliveries, attachments, the per-instance limit and close reporting                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `bookclerk-workerd::socket_table`                                                                                                                                                                                                                                                                                                                                                                           |
 | `socket_route`               | A workerd plugin's `env.SOCKETS` calls on the granted reverse channel: the `POST /sockets/<op>` JSON body for `connect`, `send`, `close`, `attachment`, `heartbeat` and `list`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `bookclerk-workerd::granted_sockets`                                                                                                                                                                                                                                                                                                                                                                        |
 | `activity_route`             | A workerd plugin's `env.ACTIVITY` and `env.PATRONS` calls on the granted reverse channel: the `POST /activity/<op>` and `POST /patrons/<op>` JSON bodies, and the consent scope each one asks for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-workerd::granted_activity`                                                                                                                                                                                                                                                                                                                                                                       |
-| `library_route`              | A workerd plugin's `env.LIBRARY` and `env.DISCOVER` calls on the granted reverse channel: the `POST /library/<op>` and `POST /discover/<op>` JSON bodies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `bookclerk-workerd::granted_library`                                                                                                                                                                                                                                                                                                                                                                        |
+| `library_route`              | A workerd plugin's `env.LIBRARY` and `env.DISCOVER` calls on the granted reverse channel: the `POST /library/<op>` and `POST /discover/<op>` JSON bodies including the single-book radar limit and invalid batches                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `bookclerk-workerd::granted_library`                                                                                                                                                                                                                                                                                                                                                                        |
 | `webhook_route`              | A workerd plugin's `env.WEBHOOKS` calls on the granted reverse channel: the `POST /webhooks/<op>` JSON body for `url`, `pull` and `ack`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `bookclerk-workerd::granted_webhooks`                                                                                                                                                                                                                                                                                                                                                                       |
 | `webhook_message`            | The Cap'n Proto `Webhooks` messages a native plugin sends the host (pull and ack requests) and its answers to requests (`WebhookResponse`), and the deliveries and requests the host hands out                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `bookclerk-plugin-abi::webhooks`                                                                                                                                                                                                                                                                                                                                                                            |
 | `webhook_request`            | A request on the public webhook route `POST /hooks/<token>/<name>` from anyone on the Internet: its body, headers, HMAC-SHA256 or Ed25519 signature and timestamp                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `bookclerk-workerd::webhook_request`                                                                                                                                                                                                                                                                                                                                                                        |
@@ -3729,6 +3729,10 @@ The tests and corpora live in `tools/catalog/` (see the
   bounds query words, alternatives, field names, proof keys, range offsets,
   byte counts, part counts and collection identity. The library and catalog
   also replay the same expected hits in `corpus/book_query/shared.tsv`.
+  `recommendation.ts` reads an optional binding argument. Mutations of
+  `corpus/book_query/recommendation.tsv` check that only the exact opt-in
+  can expand a recognized query. Other text and filters survive unchanged.
+  `corpus/search_request/recommend.json` keeps that flag off the public route.
 - **Search manifests** (`parseSearchManifest` in `search-files.ts`). It reads
   `search/manifest.json`, which an operator publishes from a build that ran
   outside Cloudflare.
@@ -3829,6 +3833,11 @@ The tests and corpora live in `tools/catalog/` (see the
   `podcast-feed.ts`, and `showTags` and `episodeTags` in
   `podcast-tags.ts`). They read the feeds of the listed shows, which
   anyone can write, for the hourly checks and `scripts/seed-feeds.ts`.
+  The private artwork lookup uses the same parser on a bounded RSS prefix.
+  `podcast-artwork.test.ts` checks the feed address, redirects, image host
+  and path rules and episode IDs with `corpus/podcast_feed/artwork.xml`.
+  `podcast-reads.fuzz.test.ts` covers the public feed field in
+  `corpus/podcast_details/feed.json`.
   - Test and corpus: `podcast-feed.fuzz.test.ts`, `corpus/podcast_feed/`.
   - Oracle: feeds that a separate writer makes from known episodes and
     Podcasting 2.0 tags, with links to a hub and to themselves, in random
@@ -3849,6 +3858,12 @@ The tests and corpora live in `tools/catalog/` (see the
     no file with a repeated or missing id; an accepted file writes back to
     the same. After random rounds of changes a file holds what a plain map of
     the episodes holds, newest first.
+- **Book display metadata** (`bookDisplay` in `book-display.ts`). This
+  projection groups equivalent series names and maps genre labels for readers.
+  - `book-display.fuzz.test.ts` replays `corpus/book_display/` and tests
+    position retention, vocabulary labels and duplicate and parent suppression.
+    Comma-bearing namespaced values are checked separately from combined
+    store genres and ordinary lists.
 - **Podcast display pages** (`episodeSpan`, `validSelection` and `podcastCover` in
   `podcast-reads.ts`). They validate a shard entry or the range of one
   compressed show, and the show number and optional episode or page cursor
@@ -3857,7 +3872,7 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: independent arithmetic checks bound the offset, file size and
     read length. A character scan checks each digest and episode id. At most
     one complete selection is accepted per show. For mutations of
-    `cover.json`, a URL parser checks the HTTPS origin, bare path and
+    `cover.json` and `twit.json`, a URL parser checks the HTTPS origin, bare path and
     image suffix. Query parameters and fragments never survive.
 - **Announcements of changed feeds** (`parseHead`, `parsePodpings`,
   `parseChangeHead` and `parseSignals` in `podcast-signals.ts`, and
@@ -4362,10 +4377,20 @@ The tests and corpora live in `tools/discord/` (see the
     and the signature is the one that signing gives.
 - **Interaction** (`parseInteraction` in `interactions.ts` and `sourceOf` in
   `discovery-source.ts`). They read a body Discord signed, including the
-  search scope, show or episode choice, page and episode buttons, and the
-  club nomination form. A component interaction can carry the message
+  book and series commands and forms, optional private lookups, library
+  scope, recommendation query, show or episode choice, series paging,
+  private pricing and episode buttons and the club nomination form. Apple episode keys
+  are accepted only in a show menu. A component interaction can carry the message
   that offered those controls.
-  - Corpus: `corpus/interaction/`.
+  - Corpus: `corpus/interaction/`. `book_check.json`, `library_check.json`
+    and `price_check.json` distinguish a compact pricing action from
+    full detail selection across all three identifiers. `wish_button.json`
+    requires a button carrying exactly one opaque wishlist selection.
+    `series_menu.json` covers selection of
+    the final work from a full 25-book series menu. `series_page.json`
+    checks the separate five-book offsets for a private continuation.
+    `book_private.json`, `podcasts_private.json` and `recommend_private.json`
+    exercise boolean options. `linked_price.json` checks the public title key.
   - Oracle: an independent reading that says who did what and where, with
     the permission bits taken by division. Check the form fields, selected
     IDs and page offsets. Reconstruct the source application's public menu
@@ -4381,17 +4406,25 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/catalog/`.
   - Oracle: an independent choice of the entries with a work id and a title.
     Every kept text is one line without control characters.
-- **Catalog themes** (`readFound` and `readDetails` in `catalog.ts`). They
-  read what the catalog answers to a search by theme and what it knows about
-  books.
+- **Catalog results** (`readFound` and `readDetails` in `catalog.ts`). They
+  read the ranked results and public metadata for a catalog query.
   - Corpus: `corpus/found/` and `corpus/details/`. `unspecified.json` checks
     that a search-only ISBN stays separate and disappears when the format is known.
+    `display.json` covers the optional paired series and genre lists.
+    Independently check both raw and preferred series names, positions and
+    list lengths. `credits.json` checks complete names with embedded commas
+    and the three-author limit.
   - Oracle: an independent choice of the entries with a work id, a title and
     a score from 0 to 1, in the same order. Every kept text is one bounded
     line.
 - **Library message** (`parseFrame` in `frames.ts`). It reads what a
   library sends over its WebSocket.
-  - Corpus: `corpus/frame/`.
+  - Corpus: `corpus/frame/`. The `answer_discover.json` seed checks
+    a private store and product link on an unheld match. The oracle
+    checks route segments separately from a held book's single work id.
+    `answer_radar.json` and `answer_held_radar.json` cover named interests
+    on known matches. `answer_wishlist.json` and `answer_held_wishlist.json`
+    check that only unheld works retain a wishlist selection.
   - Oracle: an independent reading of each message kind. Nothing the
     protocol doesn't name is kept.
 - **Public podcasts** (`podcastResults` and `podcastPage` in `podcasts.ts`,
@@ -4402,8 +4435,14 @@ The tests and corpora live in `tools/discord/` (see the
     Spotify episode addresses. A character scan checks the ids kept in the
     menu. No feed or transcript reaches the reply. For mutations of
     `cover.json`, check the exact origin, directory segments and image
-    extension of each accepted thumbnail. An extra path, query or
+    extension of each accepted thumbnail, including TWiT album art. An extra path, query or
     fragment cannot reach Discord.
+- **Apple Podcasts episodes** (`parseAppleEpisodes` in `apple-episodes.ts`).
+  `apple-episodes.fuzz.test.ts` mutates `corpus/apple_episodes/` and checks
+  that only distinct episodes from the requested public show survive. The
+  test checks the field bounds and reconstructs each public episode link
+  from numeric IDs. `entities.json` checks a single decoding pass over
+  both titles and notes. No media or publisher URL is used.
 - **Public covers and offers** (`coverRedirect` and `parseOffer` in
   `public-media.ts`). They handle cover redirects and price replies from
   Apple Books and Google Play.
@@ -4417,6 +4456,8 @@ The tests and corpora live in `tools/discord/` (see the
   - Oracle: independent checks require a POST for a complete known path,
     the exact run credential and an unexpired deadline. Replay tests also
     restrict follow-up lookups to work ids from the preceding public reply.
+    Check a single shared work, a series from a book title and a general
+    recommendation query including the exact allowed second searches.
 - **Shown text** (`plain` in `render-parts.ts`). It makes outside text safe
   in a Discord message.
   - Corpus: `corpus/text/`.
@@ -5160,7 +5201,9 @@ direction, what the plugin sends, goes through the bot's own parsers in
 
 - **Bot message** (`parseFrame` in
   `crates/bookclerk-plugins/optional/integration-discord/src/frames.ts`).
-  Corpus `fuzz/frame/`. Oracle: a table with one regular expression per
+  Corpus `fuzz/frame/`. Only literal `true` on a search's `withAccess`
+  field enables a private first result. A `wish` request requires one
+  valid opaque `wishlistId`. Oracle: a table with one regular expression per
   field of each message. The result matches it exactly, so nothing the
   protocol doesn't name is kept.
 - **Registration reply** (`parseRegistered` in `src/connection.ts`). Corpus
@@ -5173,6 +5216,7 @@ direction, what the plugin sends, goes through the bot's own parsers in
   ahead. Tests mutate both authenticated payloads and wire values, reject
   truncated or altered tokens, and check that changing the library,
   registration secret, Discord user, linked patron or purpose prevents reuse.
+  The wishlist purpose cannot open book and shelf selections.
 
 ### Bestseller lists guest
 

@@ -214,6 +214,8 @@ export interface DiscoverBinding {
    *
    * @param ask - Whose taste, and up to `MAX_MATCH_BOOKS` books. With
    * `withOffers`, up to `MAX_OFFER_BOOKS`, and the stores are asked too.
+   * For a single book, `radarLimit` requests 1 to 6 private taste axes
+   * when the score is known and the plugin has `library.books:read`.
    * @returns One match for each book, in the order asked.
    */
   matches?(ask: MatchAsk): Promise<BookMatch[]>;

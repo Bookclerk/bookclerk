@@ -14,7 +14,8 @@ import {
   type BookList,
   type CodeKind,
 } from "./frames.ts";
-import { libraryResults, libraryDetail, catalogResults } from "./render-books.ts";
+import { linkedBook, libraryResults, libraryDetail } from "./render-books.ts";
+import { publicBook } from "./render-public.ts";
 import {
   duration,
   EPHEMERAL,
@@ -124,12 +125,18 @@ export function booksMessage(
         ? `Nothing in **${name}** matches.`
         : `**${name}** has no recommendations for you yet.`,
     );
-  const heading = kind === "search" ? `Found in **${name}**` : `For you, from **${name}**`;
+  if (kind === "search") {
+    const first = list.books[0]!;
+    return first.held || first.access
+      ? libraryDetail(library, first, cards)
+      : linkedBook(first, cards, { library });
+  }
+  const heading = `For you, from **${name}**`;
   return libraryResults(heading, list, cards, bookText(heading, list));
 }
 
 /**
- * A private search of the catalog in its own order, without club buttons.
+ * A search of the catalog in its own order, without club buttons.
  *
  * @param result - Books, or why they could not be fetched.
  * @param details - Optional evidence for each catalog work.
@@ -140,7 +147,6 @@ export function catalogMessage(
   result: SearchResult,
   details: ReadonlyMap<string, BookDetails> = new Map(),
   cards = true,
-  query?: string,
 ): Message {
   switch (result) {
     case "limited":
@@ -152,12 +158,9 @@ export function catalogMessage(
     default: {
       const name = result.titlesOnly ? "Global catalog (titles only)" : "Global catalog";
       if (result.books.length === 0) return message(`Nothing in **${plain(name, 80)}** matches.`);
-      return catalogResults(
-        `Found in **${plain(name, 80)}**`,
-        result.books.map((book) => ({ book, details: details.get(book.work) })),
-        cards,
-        query,
-      );
+      const book = result.books[0]!;
+      const card = publicBook({ book, details: details.get(book.work) }, cards);
+      return result.titlesOnly ? { ...card, content: "Titles only · " + card.content } : card;
     }
   }
 }
@@ -258,7 +261,7 @@ export function linkedMessage(kind: CodeKind, library: string): Message {
   const name = plain(library, 80);
   return message(
     kind === "patron"
-      ? `Your Discord account is linked to **${name}**. Try \`/search\`. \`/unlink\` ends it.`
+      ? `Your Discord account is linked to **${name}**. Use \`/book\` to share a result, or add \`private:true\` to keep it private. \`/unlink\` ends it.`
       : `This server is paired with **${name}**. \`/unpair\` ends it.`,
   );
 }
@@ -305,11 +308,12 @@ export const TEXT = {
   linkPending:
     "Your library link is still being confirmed. Try again shortly, or choose Global catalog.",
   linkChanged: "Your library link changed while I was waiting. Check `/libraries` and try again.",
+  sharedUnavailable:
+    "I couldn't complete this lookup. Try again with `private:true` for more information.",
   searchUnavailable: "I couldn't complete that search right now. Try again later.",
   searchLimited: "The catalog search limit has been reached. Try again later.",
   invalidSearch: "Check the search words or book identifier and try again.",
-  serverOnly: "Use this in the server channel where new books should be posted.",
-  managersOnly: "Only someone with the Manage Server permission can do that.",
+  serverOnly: "Use this in a channel on a server that has added Bookclerk.",
   cannotPost:
     "I can't post new books in this channel. Give me View Channel, Send Messages and Embed Links here, then try again.",
   tooManyServers:
@@ -449,6 +453,11 @@ export function nominatedMessage(book: ClubBook, count: number, pickedAt?: numbe
   return message(`Nominated ${named(book)}. ${list}${before}`);
 }
 
+/** Announce only the book successfully removed from the club's list. */
+export function withdrawnMessage(book: ClubBook): Message {
+  return message(`Withdrew ${named(book)} from the nominations.`);
+}
+
 /**
  * A day, which Discord shows in each reader's own language.
  *
@@ -482,9 +491,10 @@ function listText(heading: string, lines: readonly string[], max = MAX_CONTENT):
  * The books on a server's list.
  *
  * @param round - Where the round stands.
- * @returns The message, for the person who asked.
+ * @param privately - Show the list only to the person who asked.
+ * @returns The club's list, or a private hint if empty.
  */
-export function nominationsMessage(round: Round): Message {
+export function nominationsMessage(round: Round, privately = false): Message {
   if (round.nominations.length === 0) return message(CLUB_TEXT.empty, EPHEMERAL);
   const heading = round.voting
     ? "The vote is on, between these books:"
@@ -492,22 +502,23 @@ export function nominationsMessage(round: Round): Message {
   const lines = round.nominations.map((book) => `- ${named(book)}`);
   if (round.waiting.length > 0)
     lines.push(`${String(round.waiting.length)} more wait for the next round.`);
-  return message(listText(heading, lines), EPHEMERAL);
+  return message(listText(heading, lines), privately ? EPHEMERAL : 0);
 }
 
 /**
  * What a server picked before.
  *
  * @param picks - The picks, newest first.
- * @returns The message, for the person who asked.
+ * @param privately - Show the picks only to the person who asked.
+ * @returns The club's picks, or a private hint if empty.
  */
-export function picksMessage(picks: readonly PastPick[]): Message {
+export function picksMessage(picks: readonly PastPick[], privately = false): Message {
   if (picks.length === 0) return message(CLUB_TEXT.noPicks, EPHEMERAL);
   const heading = picks.length > PICKS_SHOWN ? "This server's latest picks" : "This server's picks";
   const lines = picks
     .slice(0, PICKS_SHOWN)
     .map((book) => `- ${named(book)}, ${date(book.pickedAt)}`);
-  return message(listText(heading, lines), EPHEMERAL);
+  return message(listText(heading, lines), privately ? EPHEMERAL : 0);
 }
 
 /**
@@ -515,7 +526,7 @@ export function picksMessage(picks: readonly PastPick[]): Message {
  *
  * @param books - The list, more than {@link MAX_POLL}.
  * @param days - How long the poll will run.
- * @returns The message, for the manager who asked.
+ * @returns The private message for the person who asked.
  */
 export function voteMessage(books: readonly Nomination[], days: number): Message {
   const content = `A poll holds at most ${String(MAX_POLL)} of the ${String(books.length)} books. Choose which. The others wait for the next round.`;
@@ -569,12 +580,12 @@ function standing(books: readonly Nomination[], tally: Tally): string {
 }
 
 /**
- * Lets a manager settle the round.
+ * Lets the person who used `/pick` settle the round.
  *
  * @param books - The list.
  * @param tally - Its votes, in the same order; undefined when there is no
  *   poll or it could not be read.
- * @returns The message, for the manager who asked.
+ * @returns The private message for the person who asked.
  */
 export function pickMessage(books: readonly Nomination[], tally?: Tally): Message {
   const state = tally === undefined ? CLUB_TEXT.noTally : standing(books, tally);
@@ -628,19 +639,19 @@ export const CLUB_TEXT = {
   catalogAway:
     "The catalog can't be reached right now. Try again later, or give the book's title and its author.",
   unconfirmed: "I couldn't confirm that nomination. Check `/nominations` before trying again.",
+  saved: "Your book is on the list. Check `/nominations` to see it.",
   voting: "The vote is on. Nominations open again once the next read is picked.",
   full: `The list is full, with ${String(MAX_NOMINATIONS)} books. Someone has to withdraw one first.`,
   limit: `You have ${String(MAX_PER_PERSON)} books on the list, which is the most for one person. \`/withdraw\` one first.`,
   again: "That book is already on the list.",
   empty: "Nothing is nominated yet. `/nominate` adds a book.",
-  withdrawn: "The book is off the list.",
   notYours: "No book you can take off the list matches. The books of a running vote stay.",
   running: "A poll is running already. `/pick` shows how it stands and ends the round.",
   tooFew: `A vote needs at least ${String(MIN_POLL)} books. \`/nominate\` adds one.`,
   cannotPoll: "I can't post a poll in this channel. Give me Create Polls here, then try again.",
   changed: "The list has changed since. Use the command again.",
   noTally: "I have no votes to count, so the choice is yours.",
-  noTheme: "I can't look for books by theme right now. Try again later.",
+  noTheme: "I can't recommend books right now. Try again later.",
   noDetails: "I can't look that book up right now. Try again later.",
   nothingFound: "I found no book for that. Try other words, or fewer.",
   noPicks: "This server has picked nothing yet.",

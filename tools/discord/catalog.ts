@@ -7,7 +7,7 @@ import { allowed, type Env } from "./env.ts";
 import { type ClubBook, type Clubs } from "./clubs.ts";
 import { isWorkId, type Origin } from "./interactions.ts";
 import { isObject } from "./library-key.ts";
-import { oneLine } from "./render.ts";
+import { SERIES_PAGE, oneLine } from "./render-parts.ts";
 
 /** Most questions to the catalog a day, over all servers. */
 export const DAILY_CALLS = 50_000;
@@ -27,8 +27,8 @@ const MIN_TEXT = 2;
 /** Longest title or list of authors kept, in characters. */
 export const MAX_BOOK_TEXT = 200;
 
-/** Most authors named. */
-const MAX_AUTHORS = 3;
+/** Most authors displayed in the abbreviated byline. */
+const MAX_DISPLAY_AUTHORS = 3;
 
 /** Longest description kept, in characters. */
 export const MAX_DESCRIPTION = 3000;
@@ -53,6 +53,13 @@ const LOOKUP_MS = 8000;
 
 /** As how many questions a search counts, for all it reads. */
 const SEARCH_COST = 5;
+
+/** Recognize the same identifier forms for one-book and recommendation queries. */
+export function catalogIdentifier(text: string): "isbn" | "asin" | "catalog" | undefined {
+  if (/^(?:\d{9}[\dX]|97[89]\d{10})$/i.test(text.replaceAll(/[\s-]/g, ""))) return "isbn";
+  if (/^[a-z0-9]{10}$/i.test(text)) return "asin";
+  return /^[WE][a-z0-9]{26}$/i.test(text) ? "catalog" : undefined;
+}
 
 /** The catalog Worker's `CatalogBooks` entrypoint, as far as it is used. */
 export interface CatalogBooks {
@@ -90,11 +97,13 @@ export interface CatalogBooks {
    * @param limit - Most books, at most 50.
    * @returns A reply for {@link readFound}.
    */
-  search(text: string, limit: number): Promise<unknown>;
+  search(text: string, limit: number, options?: { readonly recommend: true }): Promise<unknown>;
 }
 
 /** A book that a search by words and meaning found. */
 export type FoundBook = CatalogBook & {
+  /** The catalog resolved the exact identifier, without interpreting it as free text. */
+  readonly identified?: boolean;
   /** How well it fits, from 0 to 1. */
   readonly score: number;
 };
@@ -130,12 +139,28 @@ export interface BookDetails {
   }[];
   /** The start of its description in one line; empty when it has none. */
   readonly description: string;
+  /** Reader-facing metadata. Keep the raw tags below for ranking and club taste. */
+  readonly display?: {
+    /** Series and positions formatted for lists and selects. */
+    readonly series: string;
+    /** Preferred memberships for resolving a displayed label, including cleaned names. */
+    readonly seriesParts?: BookDetails["seriesParts"];
+    /** The catalog's preferred genre labels. */
+    readonly genres: readonly string[];
+  };
   /** Its genres and subjects, each in one line. */
   readonly genres: readonly string[];
   /** Whether an audiobook of it is known. False says nothing. */
   readonly audio: boolean;
   /** The series it is in, comma-separated; empty when none is known. */
   readonly series: string;
+  /** All source memberships, including subsets collapsed by the display projection. */
+  readonly seriesParts?: readonly {
+    /** The entire label, which can itself contain commas or numbers. */
+    readonly name: string;
+    /** The stated position, if the catalog knows one. */
+    readonly place?: string;
+  }[];
   /** An ASIN of an audiobook of it. */
   readonly asin?: string;
   /** An ISBN of an audiobook of it. */
@@ -146,6 +171,8 @@ export interface BookDetails {
 export type CatalogBook = ClubBook & {
   /** Its work id. */
   readonly work: string;
+  /** Individual catalog credits before joining the byline, including commas within names. */
+  readonly authorNames?: readonly string[];
 };
 
 /**
@@ -158,8 +185,13 @@ function readBook(entry: unknown): CatalogBook | undefined {
   if (!isObject(entry) || !isWorkId(entry["id"])) return undefined;
   const title = textOf(entry["title"], MAX_BOOK_TEXT);
   if (title === "") return undefined;
-  const authors = textsOf(entry["authors"]).slice(0, MAX_AUTHORS).join(", ");
-  return { work: entry["id"], title, authors: oneLine(authors, MAX_BOOK_TEXT) };
+  const authorNames = textsOf(entry["authors"]);
+  return {
+    work: entry["id"],
+    title,
+    authorNames,
+    authors: oneLine(authorNames.slice(0, MAX_DISPLAY_AUTHORS).join(", "), MAX_BOOK_TEXT),
+  };
 }
 
 /**
@@ -187,18 +219,23 @@ function textsOf(value: unknown): string[] {
 }
 
 /**
- * The names of a book's series.
+ * Keep each series name paired with its own position.
  *
  * @param value - Candidate: a list of `{ name }`.
- * @returns The names in one line, empty for anything else.
+ * @returns Bounded one-line names and positions.
  */
-function seriesOf(value: unknown): string {
-  const names = (Array.isArray(value) ? (value as unknown[]) : []).slice(0, MAX_LIST).map((one) => {
-    if (!isObject(one)) return undefined;
+function seriesParts(value: unknown): NonNullable<BookDetails["seriesParts"]> {
+  return (Array.isArray(value) ? (value as unknown[]) : []).slice(0, MAX_LIST).flatMap((one) => {
+    if (!isObject(one)) return [];
     const name = textOf(one["name"], MAX_BOOK_TEXT);
-    const place = textOf(one["place"], 32);
-    return name && place ? name + " #" + place.replace(/^#/, "") : name;
+    const place = textOf(one["place"], 32).replace(/^#/, "");
+    return name ? [{ name, ...(place ? { place } : {}) }] : [];
   });
+}
+
+/** Format the same validated memberships for the existing book cards. */
+function seriesOf(parts: NonNullable<BookDetails["seriesParts"]>): string {
+  const names = parts.map(({ name, place }) => (place ? name + " #" + place : name));
   return oneLine(textsOf(names).join(", "), MAX_BOOK_TEXT);
 }
 
@@ -307,6 +344,12 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
       /^97[89][0-9]{10}$/.test(extra["isbn"])
         ? { isbn: extra["isbn"], imprint: textOf(extra["imprint"], 160) }
         : undefined;
+    const display = entry["display"];
+    const raw = seriesParts(entry["series"]);
+    const preferred =
+      isObject(display) && Array.isArray(display["series"]) && Array.isArray(display["genres"])
+        ? { parts: seriesParts(display["series"]), genres: textsOf(display["genres"]) }
+        : undefined;
     const cover = entry["coverId"];
     const minutes = entry["minutes"];
     const published = textOf(entry["published"], 64);
@@ -330,9 +373,19 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
       ...(narrators.length ? { narrators } : {}),
       ...(published ? { published } : {}),
       description: textOf(entry["description"], MAX_DESCRIPTION),
+      ...(preferred
+        ? {
+            display: {
+              series: seriesOf(preferred.parts),
+              seriesParts: preferred.parts,
+              genres: preferred.genres,
+            },
+          }
+        : {}),
+      ...(raw.length ? { seriesParts: raw } : {}),
       genres: textsOf(entry["genres"]),
       audio: entry["audio"] === true,
-      series: seriesOf(entry["series"]),
+      series: seriesOf(raw),
       ...identifier(entry, "asin", /^[0-9A-Z]{10}$/),
       ...identifier(entry, "isbn", /^[0-9]{13}$/),
     });
@@ -493,15 +546,14 @@ export async function searchCatalog(
   const catalog = env.CATALOG;
   if (catalog === undefined) return "unavailable";
   if (!(await before(deadline, () => allowed(env.LIMIT_THEMES, user)))) return "limited";
-  const isbn = /^(?:\d{9}[\dX]|97[89]\d{10})$/i.test(text.replaceAll(/[\s-]/g, ""));
-  const asin = /^[a-z0-9]{10}$/i.test(text);
-  if (isbn || asin || /^[WE][a-z0-9]{26}$/i.test(text)) {
+  const id = catalogIdentifier(text);
+  if (id) {
     if (!(await canBrowse(env, clubs, guild, 1, deadline))) return "limited";
     const reply = await before(deadline, () => catalog.find(text), LOOKUP_MS);
     if (isObject(reply) && reply["ok"] === false && reply["reason"] === "invalid") return "invalid";
     const books = readBooks(reply);
     if (books === undefined) return "unavailable";
-    if (books.length > 0 || !asin || /\d/.test(text)) return { books, titlesOnly: false };
+    if (books.length > 0 || id !== "asin" || /\d/.test(text)) return { books, titlesOnly: false };
   }
   if (!(await canBrowse(env, clubs, guild, SEARCH_COST, deadline))) return "limited";
   const reply = await before(deadline, () => catalog.search(text, SUGGESTIONS), SEARCH_WAIT_MS);
@@ -535,6 +587,7 @@ export async function searchCatalog(
  * @param guild - The server that asks, if one does.
  * @param text - What about.
  * @param deadline - Last instant for all reads, Unix milliseconds.
+ * @param recommend - Whether to request recommendation interpretation of a plain query.
  * @returns The books, the best first, or undefined when the catalog could not
  *   be asked.
  */
@@ -545,12 +598,29 @@ export async function searchTheme(
   guild: string | undefined,
   text: string,
   deadline: number,
+  recommend = true,
 ): Promise<readonly FoundBook[] | undefined> {
   const catalog = env.CATALOG;
   if (catalog === undefined) return undefined;
   if (!(await before(deadline, () => allowed(env.LIMIT_THEMES, user)))) return undefined;
+  const id = catalogIdentifier(text);
+  if (id) {
+    if (!(await canBrowse(env, clubs, guild, 1, deadline))) return undefined;
+    const hits = readBooks(await before(deadline, () => catalog.find(text), LOOKUP_MS));
+    if (!hits || hits.length || id !== "asin" || /\d/.test(text))
+      return hits?.map((book) => ({ ...book, score: 1, identified: true }));
+  }
   if (!(await canBrowse(env, clubs, guild, SEARCH_COST, deadline))) return undefined;
-  return readFound(await before(deadline, () => catalog.search(text, MAX_BOOKS), SEARCH_WAIT_MS));
+  return readFound(
+    await before(
+      deadline,
+      () =>
+        recommend
+          ? catalog.search(text, MAX_BOOKS, { recommend: true })
+          : catalog.search(text, MAX_BOOKS),
+      SEARCH_WAIT_MS,
+    ),
+  );
 }
 
 /**
@@ -582,11 +652,12 @@ export async function bookDetails(
  * @param env - Service bindings.
  * @param clubs - Shared daily quota.
  * @param user - Reader asking for this page.
- * @param works - Public IDs from the signed select.
+ * @param works - Up to five public IDs from the signed select.
  * @returns Names and facts for available books, or undefined at a quota.
  */
 export async function bookPage(env: Env, clubs: Clubs, user: string, works: readonly string[]) {
-  if (!env.CATALOG || !works.length || works.length > 3 || !works.every(isWorkId)) return undefined;
+  if (!env.CATALOG || !works.length || works.length > SERIES_PAGE || !works.every(isWorkId))
+    return undefined;
   if (
     !(await inTime(allowed(env.LIMIT_THEMES, user), WAIT_MS)) ||
     !(await inTime(clubs.countCall(DAILY_BROWSING), WAIT_MS))

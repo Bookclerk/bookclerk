@@ -13181,11 +13181,15 @@ class MatchQuery(TypedDict):
             `withOffers`. Their text takes at most `maxMatchTextBytes` together.
         withOffers: Whether to look up where the patron can buy or hear each book, which
             asks the stores and takes some seconds.
+        radarLimit: For a single book, request 1 to 6 taste axes for this patron alone.
+            Omit for the match score alone. Requires library.books:read. Omitted when
+            absent (wire zero value).
     """
 
     patronId: str
     books: list[MatchBook]
     withOffers: bool
+    radarLimit: NotRequired[int]
 
 
 class BookOffer(TypedDict):
@@ -13234,6 +13238,13 @@ class BookMatch(TypedDict):
         libraryUrl: Public HTTPS book page for a visible holding. Requires
             library.books:read and a public web app. No sign-in token. For the asking
             patron only. Omitted when absent (wire zero value).
+        discoverUrl: Public HTTPS Discover page for a matching store edition the patron
+            does not hold. Requires withOffers, library.books:read and a public web app.
+            No sign-in token. For the asking patron only. Omitted when absent (wire zero
+            value).
+        radar: Up to radarLimit taste axes comparing this book with the patron. Empty
+            unless requested for a known score with library.books:read. Keep private to
+            the asking patron.
     """
 
     known: bool
@@ -13242,6 +13253,8 @@ class BookMatch(TypedDict):
     offers: list[BookOffer]
     sampleUrl: NotRequired[str]
     libraryUrl: NotRequired[str]
+    discoverUrl: NotRequired[str]
+    radar: list[BookRadarAxis]
 
 
 class BookMatches(TypedDict):
@@ -13287,6 +13300,20 @@ BookMatchesReply = Union[
     BookMatchesReplyErr,
 ]
 """Result union of `Discover.matches`."""
+
+
+class BookRadarAxis(TypedDict):
+    """One dimension of a patron's taste compared with the matched book.
+
+    Attributes:
+        name: Display label of 1 to 64 UTF-8 bytes without control characters.
+        share: Patron's strength on this axis, from 0 to 1000.
+        bookShare: Book's strength on this axis, from 0 to 1000.
+    """
+
+    name: str
+    share: int
+    bookShare: int
 
 
 class FetchedStream(TypedDict):
@@ -16068,6 +16095,7 @@ __all__ = [
     "BookMatchesReplyOk",
     "BookMatchesReplyErr",
     "BookMatchesReply",
+    "BookRadarAxis",
     "FetchedStream",
     "PlainFetch",
     "FetchTitleReplyOk",

@@ -4,6 +4,9 @@
 /** Longest message Discord accepts, in characters. */
 export const MAX_CONTENT = 2000;
 
+/** Maximum visible books on a series page, under the message component limit. */
+export const SERIES_PAGE = 5;
+
 /** Message flag: only the person who used the command sees it. */
 export const EPHEMERAL = 64;
 
@@ -84,6 +87,8 @@ export interface Embed {
   readonly fields?: readonly {
     /** Heading, up to 256 UTF-16 code units. */
     readonly name: string;
+    /** Lay short facts out side by side when the client has room. */
+    readonly inline?: boolean;
     /** Body, up to 1,024 UTF-16 code units. */
     readonly value: string;
   }[];

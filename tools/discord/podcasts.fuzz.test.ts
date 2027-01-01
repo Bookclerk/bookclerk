@@ -34,6 +34,7 @@ function permitted(raw: string) {
 
 it("preserves exact public episode ids and never forwards arbitrary destinations", () => {
   const corpus = seeds("podcast");
+  const { cover } = JSON.parse(fixture("podcast", "cover.json")) as { cover: string };
   const fragments = [
     "..",
     "@",
@@ -58,7 +59,7 @@ it("preserves exact public episode ids and never forwards arbitrary destinations
   };
   for (let seed = -corpus.length; seed <= 1000; seed++) {
     const rand = rng(seed);
-    const [, text] = corpus[seed + corpus.length] ?? choose(rand, corpus);
+    const [name, text] = corpus[seed + corpus.length] ?? choose(rand, corpus);
     const input = JSON.parse(text) as { id: string; page: string; title: string };
     const page = seed < 0 ? input.page : mutate(rand, input.page, fragments);
     const id = seed < 0 ? input.id : mutate(rand, input.id, fragments);
@@ -74,7 +75,8 @@ it("preserves exact public episode ids and never forwards arbitrary destinations
       ...(permitted(page) ? [page] : []),
       "https://podcastindex.org/podcast/7",
     ]);
-    assert.doesNotMatch(JSON.stringify(card), /secret|private\.invalid|@everyone|thumbnail/u);
+    assert.equal(card.embeds?.[0]?.thumbnail?.url, name === "cover.json" ? cover : undefined);
+    assert.doesNotMatch(JSON.stringify(card), /secret|private\.invalid|@everyone/u);
     const answer = podcastResults(origin, "episode", {
       ok: true,
       value: { episodes: [{ ...selected, id }] },
@@ -84,11 +86,18 @@ it("preserves exact public episode ids and never forwards arbitrary destinations
       .flatMap((row) => row.components)
       .flatMap((c) => (c.type === 3 ? c.options.map((o) => o.value) : []));
     assert.deepEqual(values, accepted ? ["episode:7:" + id] : []);
+    assert.equal(
+      answer.embeds?.[0]?.thumbnail?.url,
+      accepted && name === "cover.json" ? cover : undefined,
+    );
   }
 });
 
-it("never uses a proxy, extra path or tracking parameter as a show thumbnail", () => {
-  const { cover } = JSON.parse(fixture("podcast", "cover.json")) as { cover: string };
+it("falls back to show art when an episode supplies a proxy, extra path or tracking parameter", () => {
+  const { cover, audio } = JSON.parse(fixture("podcast", "cover.json")) as {
+    cover: string;
+    audio: string;
+  };
   assert.deepEqual(podcastThumbnail(cover), { thumbnail: { url: cover } });
   for (let i = 1; i <= 800; i++) {
     const raw = mutate(rng(i), cover, [
@@ -109,6 +118,7 @@ it("never uses a proxy, extra path or tracking parameter as a show thumbnail", (
       "&",
     ]);
     const image = podcastThumbnail(raw).thumbnail;
+    assert.equal(podcastThumbnail(raw, audio).thumbnail?.url, image?.url ?? audio);
     if (!image) continue;
     const url = new URL(image.url);
     assert.equal(url.origin, "https://f.prxu.org");
@@ -118,5 +128,80 @@ it("never uses a proxy, extra path or tracking parameter as a show thumbnail", (
     assert.equal(folders[1], "images");
     assert.equal(folders[2]?.length, 36);
     assert.ok(["jpg", "jpeg", "png"].includes(folders[3]?.split(".")[1] ?? ""));
+  }
+});
+
+it("confines TWiT thumbnails to static JPEG album art and preserves each show's own cover", () => {
+  const { audio, video } = JSON.parse(fixture("podcast", "cover.json")) as {
+    audio: string;
+    video: string;
+  };
+  const origin = {
+    application: "app",
+    token: "interaction",
+    direct: true,
+    user: { id: "user", name: "reader" },
+  };
+  const previews = [
+    { show: 202764, author: "TWiT", title: "Security Now (Video)", cover: video },
+    { show: 738797, author: "TWiT", title: "Security Now (Audio)", cover: audio },
+  ];
+  const podcasts = previews.map(({ show, title }) => ({ show, title }));
+  const list = podcastResults(
+    origin,
+    "show",
+    { ok: true, value: { podcasts, previews: [...previews].reverse() } },
+    "Security Now",
+  );
+  assert.deepEqual(
+    list.embeds?.map((card) => card.thumbnail?.url),
+    [video, audio],
+  );
+  for (const value of previews) {
+    const page = podcastPage(origin, value.show, undefined, undefined, { ok: true, value });
+    const { cover } = value;
+    assert.equal(page.embeds?.[0]?.thumbnail?.url, cover);
+    for (const raw of [
+      cover + "?itok=private",
+      cover + "#fragment",
+      cover.replace("shows/", "shows/%20"),
+      cover.replace("shows/", "shows/%2e%2e/"),
+      cover.replace("shows/", "shows/%2F"),
+      cover.replace("album_art/", "album_art/extra/"),
+      cover.replace(".jpg", ".xml"),
+      cover.replace("elroy.twit.tv", "elroy.twit.tv@evil.example.org"),
+    ])
+      assert.deepEqual(podcastThumbnail(raw), {});
+    for (let i = 1; i <= 600; i++) {
+      const raw = mutate(rng(i), cover, [
+        "/",
+        "..",
+        "%20",
+        "%2F",
+        "%5C",
+        "?key",
+        "#tag",
+        "@",
+        "x",
+        "-",
+        ".jpg",
+      ]);
+      const kept = podcastThumbnail(raw).thumbnail;
+      if (!kept) continue;
+      const url = new URL(kept.url);
+      assert.equal(url.origin, "https://elroy.twit.tv");
+      assert.equal(raw, url.origin + url.pathname);
+      const parts = url.pathname.split("/");
+      assert.equal(parts.length, 13);
+      assert.equal(
+        parts.slice(0, 9).join("/"),
+        "/sites/default/files/styles/twit_album_art_2048x2048/public/images/shows",
+      );
+      assert.ok(parts[9]?.split("%20").every((word) => word && !/[^a-zA-Z0-9_-]/.test(word)));
+      assert.equal(parts[10], "album_art");
+      assert.ok(parts[11] === "hd" || parts[11] === "audio");
+      assert.ok(parts[12] && parts[12].endsWith(".jpg"));
+      assert.doesNotMatch(parts[12].slice(0, -4), /[^a-zA-Z0-9_-]/);
+    }
   }
 });

@@ -31,20 +31,42 @@ is in the [Discord bot ADR](../../../../docs/adr/discord-bot.md), and setup in
   that is, every time, and looks books up as that patron. It checks the
   link again before replying. Search enriches the first three rows with
   bounded descriptions and known formats when the library responds quickly.
+  For `/book private:true` the bot requests `withAccess: true`. Only the
+  top result can include a full description and a library link, and only
+  after a fresh read confirms the same visible holding. Older bots and
+  public lookups receive previews.
   A detail selection opens only for that linked patron and reads the book
   again. For a personal recommendation the plugin reads the shelves again,
   verifies that the original listing is still present and checks for a
   holding before requesting audiobook prices. The control follows the
   edition if the list changes order. A changed or missing listing expires.
   The plugin stores no search history or results.
-- Only a private detail can include a public library page. The host checks
-  the holding, configured HTTPS origin, public DNS and sign-in setting.
-  Where a public page is unavailable, the holding can still be confirmed.
+- **Check pricing** and private book details use the account of the reader
+  who selects the book. If the reader already has it, the reply links to
+  their copy. Otherwise an exact audiobook match can link to its Discover
+  page in Bookclerk. Both links require a public HTTPS address, public DNS
+  and sign-in. Without a public address the reader can still see their
+  holding or prices. Shared results contain neither link.
 - For a selected audiobook, a private answer can include separate public
   and member prices, with observation times when known. An active store
-  account linked to the reader is required for a member quote. A held
-  work has no purchase offers. The guest waits five seconds for prices,
-  then asks for the match without them.
+  account linked to the reader is required for a member quote. The compact
+  price uses the lowest eligible amount in the first quote's currency.
+  The full list keeps store links and prices in each original currency.
+  A held work has no purchase offers. The guest waits five seconds for
+  prices, then asks for the match without them.
+- For a private match, the library can send the reader's taste score and
+  up to six radar axes comparing their taste with the selected book.
+  The plugin asks for these even if prices time out. It checks a held book
+  against the reader's taste without requesting store offers. A missing
+  score leaves out the chart. Public results and club taste checks never
+  request or receive the reader's radar.
+- **Add to wishlist** is available on private details of a book the reader
+  does not have when the edition has an ASIN or ISBN. The operator must
+  approve both `discover.matches:read` to check holdings and
+  `activity.wishlist:write` to save wishes. The button expires after 15 minutes.
+  The plugin checks the reader's link and holdings again before it saves
+  the wish. Tapping twice keeps one wish. The library's normal wishlist
+  visibility and sync apply. The action makes no purchase.
 - An acquired book is noted, and every 15 minutes the noted books become one
   post per connected server. A post is sent until the Worker confirms it, for
   at most a day. The posts that wait longest for a try go first.

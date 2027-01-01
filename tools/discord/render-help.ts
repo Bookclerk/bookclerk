@@ -25,31 +25,35 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
   {
     books: {
       title: "Books & podcasts",
-      description: "Search with or without a library.",
+      description:
+        "Lookups are public by default. Add `private:true` to a command for a reply only you can see.",
       fields: [
         {
           name: "Find a specific book",
           value:
-            "`/search` by title, author, series or ISBN. Only you see results. Use `scope:global` for the full catalog.",
+            "`/book` shares one match from your linked library or the global catalog. Use `scope:global` to go straight to the catalog. **Check pricing** always opens privately.",
         },
         {
           name: "Find a podcast",
-          value: "Use `/podcasts` for shows and episodes.",
+          value:
+            "Use `/podcasts` for shows and episodes. Servers see the search and results. Details open privately.",
         },
         {
           name: "Get ideas for the club",
           value:
-            "Try **funny sci-fi** with `/recommend`. In a club, everyone sees the theme and picks.",
+            "Use `/recommend` with a title, author or idea like **funny sci-fi**. The channel sees your query and picks. Details open privately.",
         },
         {
           name: "Have a Bookclerk library?",
-          value: "Use `/link` for private suggestions.",
+          value:
+            "Use `/link`, then try `/recommend` without a query to share your library picks. Use `/series` with a series name or book title.",
         },
       ],
     },
     podcasts: {
       title: "Podcasts",
-      description: "Search podcasts separately from books with `/podcasts`.",
+      description:
+        "`/podcasts` shares your search and results unless you set `private:true`. Only you see the details you open.",
       fields: [
         {
           name: "Shows",
@@ -69,7 +73,7 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Choose a library",
           value:
-            "`/libraries` lists your links. Set one with `/default`. For private picks, use `/recommend` without a theme.",
+            "`/libraries` lists your links. Set one with `/default`. Use `/book private:true` for a private lookup or `/recommend private:true` for your own picks.",
         },
         {
           name: "Control your taste",
@@ -84,17 +88,17 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
     club: {
       title: "Choose a book together",
       description:
-        "In a server with Bookclerk, try `/recommend` with a theme. Everyone in the channel sees those suggestions. Book details open privately.",
+        "Try `/recommend` with any catalog query. Suggestions are shared unless you set `private:true`. Book details open privately.",
       fields: [
         {
           name: "Make a shortlist",
           value:
-            "Use `/nominate` to suggest a book, `/nominations` to see the list and `/withdraw` to remove your suggestion.",
+            "`/nominate` and `/withdraw` announce changes in this channel. Post the shortlist with `/nominations`.",
         },
         {
           name: "Pick a winner",
           value:
-            "A manager starts a poll with `/vote` and announces the winner with `/pick`. Look back with `/picks`.",
+            "Use `/vote` to start a poll and `/pick` to announce the winner. Post past choices with `/picks`.",
         },
       ],
     },
@@ -105,7 +109,7 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Share new arrivals",
           value:
-            "With Manage Server, run `/pair` in the channel for new books. The bot needs View Channel, Send Messages and Embed Links. Attach Files is optional for global catalog covers.",
+            "Use Discord’s command permissions to choose who can run setup and voting commands. Run `/pair` in the channel for new books. The bot needs View Channel, Send Messages and Embed Links. Attach Files is optional for global catalog covers.",
         },
         { name: "Stop new arrivals", value: "Run `/unpair` to disconnect the server." },
         {
@@ -149,9 +153,12 @@ export function helpMessage(topic: HelpTopic = "books", cards = true): Message {
       {
         type: 1,
         components: [
-          { type: 2, style: 1, label: "Books", custom_id: "form:search" },
+          { type: 2, style: 1, label: "Book", custom_id: "form:book" },
+          { type: 2, style: 2, label: "Series", custom_id: "form:series" },
           { type: 2, style: 2, label: "Podcasts", custom_id: "form:podcasts" },
-          { type: 2, style: 2, label: "Recommend", custom_id: "form:recommend" },
+          topic === "account"
+            ? { type: 2, style: 1, label: "My private picks", custom_id: "personal" }
+            : { type: 2, style: 2, label: "Recommend", custom_id: "form:recommend" },
         ],
       },
       {

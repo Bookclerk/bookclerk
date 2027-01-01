@@ -12,11 +12,18 @@ import {
   type Context,
   type FirstAnswer,
 } from "./answers.ts";
-import { lookUp, type BookDetails, type CatalogBook } from "./catalog.ts";
+import { priceKey } from "./price-key.ts";
+import {
+  bookDetails,
+  searchCatalog,
+  lookUp,
+  type BookDetails,
+  type CatalogBook,
+} from "./catalog.ts";
 import { PANEL } from "./discovery-layout.ts";
 import { editAnswer } from "./discord.ts";
 import { allowed } from "./env.ts";
-import { MAX_FRAME, type Format, type AskedBook, type Taste } from "./frames.ts";
+import { MAX_FRAME, type AskedBook, type Taste } from "./frames.ts";
 import type { Source } from "./discovery-source.ts";
 import type { Origin } from "./interactions.ts";
 import {
@@ -28,8 +35,8 @@ import {
   TEXT,
   type Message,
 } from "./render.ts";
-import { editionOf } from "./render-offers.ts";
-import { publicOffers } from "./public-media.ts";
+import { editionOf, pricingMessage } from "./render-offers.ts";
+import { publicOffersForWork } from "./public-media.ts";
 
 /**
  * Fewest members who must have an opinion on a book before it counts. With
@@ -159,6 +166,27 @@ export async function clubTaste(
   return new Map(books.map(({ work }, at) => [work, lifts[at] ?? 0]));
 }
 
+/** Look up only a matching public credit, never a handle belonging to the original reader. */
+async function resolvePrice(context: Context, origin: Origin, key: string, deadline: number) {
+  const { env, clubs } = context;
+  const found = await searchCatalog(
+    env,
+    clubs,
+    origin.user.id,
+    origin.server?.guild,
+    key.slice(17),
+    deadline,
+  );
+  if (typeof found !== "object") return undefined;
+  for (const book of found.books) {
+    const credit = book.authorNames?.join(", ") ?? book.authors;
+    if ((await priceKey(book.title, credit)) !== key) continue;
+    const metadata = await bookDetails(env, clubs, [book.work], deadline);
+    return { book, details: metadata?.get(book.work) };
+  }
+  return undefined;
+}
+
 /**
  * A public work is always looked up again. Only the person pressing the
  * control can receive additional information from their linked library.
@@ -166,20 +194,51 @@ export async function clubTaste(
 async function selected(
   context: Context,
   origin: Origin,
-  work: string,
-  format: Format | undefined,
+  work: string | { readonly key: string },
   deadline: number,
+  compact: boolean,
 ): Promise<Message> {
   const { env, clubs, routing } = context;
   const user = origin.user.id;
   const [found, library] = await Promise.all([
-    lookUp(env, clubs, user, work),
+    typeof work === "string"
+      ? lookUp(env, clubs, user, work)
+      : resolvePrice(context, origin, work.key, deadline),
     before(deadline, () => routing.destination(user, origin.server?.guild), 4000),
   ]);
   if (!found) return message(CLUB_TEXT.noDetails);
+  return privateBook(context, origin, found, deadline, compact, library ?? null);
+}
+
+/**
+ * Use the same authorized match for the complete private lookup and
+ * a pricing-only click. Resolve the audience again after a store lookup.
+ *
+ * @param context - Worker bindings and link database.
+ * @param origin - The requesting reader and server.
+ * @param found - The strongest catalog match for the initial query or selection.
+ * @param deadline - End of the interaction budget in Unix milliseconds.
+ * @param compact - Show prices only when the reader already saw the work.
+ * @param resolved - An existing routing decision, including no library.
+ * @returns A private book or a short price reply.
+ */
+export async function privateBook(
+  context: Context,
+  origin: Origin,
+  found: Parameters<typeof detailMessage>[0],
+  deadline: number,
+  compact = false,
+  resolved?: Awaited<ReturnType<Context["routing"]["destination"]>> | null,
+): Promise<Message> {
+  const { env, routing } = context;
+  const user = origin.user.id;
+  const library =
+    resolved === undefined
+      ? await before(deadline, () => routing.destination(user, origin.server?.guild), 4000)
+      : resolved;
   const { book, details } = found;
-  if (format && !details?.formats?.includes(format)) return message(CLUB_TEXT.noDetails);
-  const selectedFormat = format ?? (details?.audio ? "audio" : details?.formats?.[0]);
+  const selectedFormat =
+    details?.audio || details?.formats?.includes("audio") ? "audio" : details?.formats?.[0];
   const edition = editionOf(details, selectedFormat);
   const cards = origin.server?.canPost !== false;
   const render = (
@@ -187,11 +246,12 @@ async function selected(
     offers?: BookDetails["offers"],
   ) => {
     const entry = { book, details: details && offers ? { ...details, offers } : details };
-    const reply = detailMessage(entry, true, personal, selectedFormat);
+    if (compact) return pricingMessage(book.title, entry.details, personal);
+    const reply = detailMessage(entry, true, personal);
     if (cards || !reply.embeds?.length) return reply;
     const panel = {
       ...reply,
-      [PANEL]: detailMessage(entry, false, personal, selectedFormat).content,
+      [PANEL]: detailMessage(entry, false, personal).content,
     };
     return panel;
   };
@@ -199,7 +259,9 @@ async function selected(
   if (!library)
     return render(
       undefined,
-      await publicOffers(selectedFormat, edition.isbn, env.GOOGLE_BOOKS_KEY),
+      env.PUBLIC_STORE_PRICES === "off"
+        ? undefined
+        : await publicOffersForWork(details, env.GOOGLE_BOOKS_KEY),
     );
   const { asin: _asin, isbn: _isbn, ...common } = askedBook(book, details);
   const [asked = { title: book.title }] = fitting([
@@ -217,9 +279,10 @@ async function selected(
     env.LIBRARIES.getByName(library.id).exchange(user, question, wait, library.agreement),
   ).catch(() => "offline" as const);
   if (typeof answer === "string" || answer.kind !== "suits") return render(personal);
-  const offers = answer.held
-    ? undefined
-    : await publicOffers(selectedFormat, edition.isbn, env.GOOGLE_BOOKS_KEY);
+  const offers =
+    answer.held || env.PUBLIC_STORE_PRICES === "off"
+      ? undefined
+      : await publicOffersForWork(details, env.GOOGLE_BOOKS_KEY);
   if (
     (await before(
       deadline,
@@ -231,7 +294,13 @@ async function selected(
   // Older libraries may shop by title alone or ignore the requested format.
   // A quote or sample is usable only for an identified audiobook. Keep the
   // holding, match and independently verified public offers for other formats.
-  const { offers: _quotes, price: _price, sample: _sample, ...status } = answer;
+  const {
+    offers: _quotes,
+    price: _price,
+    sample: _sample,
+    discoverUrl: _discover,
+    ...status
+  } = answer;
   const suits = asked.format === "audio" && (asked.asin || asked.isbn) ? answer : status;
   return render({ ...personal, suits }, offers);
 }
@@ -240,9 +309,9 @@ async function selected(
 export async function onSuits(
   context: Context,
   origin: Origin,
-  work: string,
-  format?: Format,
+  work: string | { readonly key: string },
   source?: Source,
+  compact = false,
 ): Promise<FirstAnswer> {
   const deadline = Date.now() + GLOBAL_MS;
   if (
@@ -255,7 +324,7 @@ export async function onSuits(
   // Each selection has its own private reply. A late catalog read or
   // delivery retry cannot overwrite a different choice on the same menu.
   context.later(
-    before(deadline, () => selected(context, origin, work, format, deadline))
+    before(deadline, () => selected(context, origin, work, deadline, compact))
       .catch(() => message(CLUB_TEXT.noDetails))
       .then((shown) => {
         const another =

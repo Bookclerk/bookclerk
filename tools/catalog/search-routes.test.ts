@@ -369,6 +369,27 @@ describe("search_books", () => {
 });
 
 describe("searchForWorker", () => {
+  it("describes fiction only when a Worker requests recommendations", async () => {
+    const vector = vi.fn(loss.vector);
+    const bindings = env({ vector });
+    const deps = depsOver(files);
+    const text = "cult classic sci-fi";
+    const recommended = await searchForWorker(text, 5, bindings, deps, { recommend: true });
+    assert.ok(recommended.ok && recommended.value.meaning);
+    await searchForWorker(text, 5, bindings, deps);
+    await searchForWorker("Red Rising", 5, bindings, deps, { recommend: true });
+    await searchForWorker("a spaceship lost on Mars", 5, bindings, deps, { recommend: true });
+    const response = await post(SEARCH_PATH, { text }, bindings, deps);
+    assert.equal(response.status, 200);
+    assert.deepEqual(vector.mock.calls, [
+      ["a cult classic science fiction novel exploring alien worlds and dystopian technology"],
+      [text],
+      ["Red Rising"],
+      ["a spaceship lost on Mars"],
+      [text],
+    ]);
+  });
+
   it("bends what it is given to a search it can answer", async () => {
     const deps = depsOver(files);
     const long = `grief ${"tide ".repeat(MAX_SEARCH)}`;

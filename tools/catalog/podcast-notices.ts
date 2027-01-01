@@ -7,6 +7,15 @@
 // without end fills nothing.
 
 import { DurableObject } from "cloudflare:workers";
+import type { PodcastArtwork } from "./podcast-artwork.ts";
+
+/** Result of a refresh claim on a separate artwork partition. */
+interface ArtworkClaim {
+  /** Only the claimant may complete this update. */
+  readonly ticket?: string;
+  /** Static public cover URLs, absent while loading or after an unsuccessful read. */
+  readonly art?: PodcastArtwork;
+}
 
 /** How long a show's hub calls. */
 export interface HubLease {
@@ -45,6 +54,51 @@ export class PodcastNotices extends DurableObject {
         until INTEGER NOT NULL,
         UNIQUE (show, lease)
       )`,
+    );
+    // "artwork-<part>" objects store only this table's rows. The "notices"
+    // object and its import cursor remain independent, even for pinned shows.
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS artwork (
+      show INTEGER PRIMARY KEY,
+      digest TEXT NOT NULL,
+      until INTEGER NOT NULL,
+      ticket TEXT,
+      art TEXT
+    )`);
+  }
+
+  /** Reuse a previous read or grant one caller ten minutes to refresh this show. */
+  async claimArtwork(show: number, digest: string): Promise<ArtworkClaim> {
+    const { sql } = this.ctx.storage;
+    const now = Date.now();
+    // Synchronous SQLite operations run in one turn. No other claimant can
+    // interleave a refresh between the read and the write.
+    for (const entry of sql.exec<{ art: string | null }>(
+      "SELECT art FROM artwork WHERE show = ? AND digest = ? AND until > ?",
+      show,
+      digest,
+      now,
+    ))
+      return entry.art ? { art: JSON.parse(entry.art) as PodcastArtwork } : {};
+    const ticket = crypto.randomUUID();
+    sql.exec(
+      "INSERT OR REPLACE INTO artwork (show, digest, ticket, until) VALUES (?, ?, ?, ?)",
+      show,
+      digest,
+      ticket,
+      now + 600_000,
+    );
+    return { ticket };
+  }
+
+  /** Store recovered covers for a week. A stale response cannot replace a newer feed's data. */
+  async ingestArtwork(show: number, ticket: string, art: PodcastArtwork): Promise<void> {
+    if (!art.cover && !Object.keys(art.episodes).length) return;
+    this.ctx.storage.sql.exec(
+      "UPDATE artwork SET art = ?, until = ?, ticket = NULL WHERE show = ? AND ticket = ?",
+      JSON.stringify(art),
+      Date.now() + 7 * 86_400_000,
+      show,
+      ticket,
     );
   }
 

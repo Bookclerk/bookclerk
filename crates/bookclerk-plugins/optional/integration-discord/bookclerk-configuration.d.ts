@@ -3,6 +3,7 @@
 // [bindings], [[queues.producers]], [work_fs], [[kv_namespaces]], or [oauth].
 import type {
   BookclerkEnv,
+  ActivityBinding,
   DatabaseBinding,
   DiscoverBinding,
   LibraryBinding,
@@ -25,6 +26,8 @@ export interface Env extends BookclerkEnv {
   SECRETS: Record<string, string>;
   /** `[bindings.library]` (books); absent until an Administrator approves a part. */
   LIBRARY?: LibraryBinding;
+  /** `[bindings.activity]` (wishlist); absent until an Administrator approves a part. */
+  ACTIVITY?: ActivityBinding;
   /** `[bindings.discover]` (shelves, matches); absent until an Administrator approves a part. */
   DISCOVER?: DiscoverBinding;
   /** `[bindings.patrons]`; absent until an Administrator approves it. */

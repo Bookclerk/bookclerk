@@ -27,6 +27,7 @@
 // RECORD_BYTES by shortening its lists, so an entry stays far under
 // MAX_ENTRY_TEXT whatever the dump holds. Sans-IO.
 
+import type { BookDisplay } from "./book-display.ts";
 import { formatId, type CatalogId, type CatalogKind } from "./ids.ts";
 import { kindName, seriesPart, type SeriesPart } from "./names.ts";
 import type { AuthorRecord, EditionRecord, MediaKind, WorkRecord } from "./ol-dump.ts";
@@ -743,6 +744,8 @@ export interface AudioEditionAnswer {
 
 /** One record as the records route answers it. */
 export interface RecordAnswer {
+  /** Reader-facing labels, supplied on the records route alongside the raw statements. */
+  readonly display?: BookDisplay;
   /** The record's catalog id. */
   readonly id: string;
   /** What it is. */

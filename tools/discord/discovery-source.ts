@@ -1,12 +1,14 @@
 // Only Discord's signed source message can supply a result set. Reuse public
 // work IDs and plain menu labels. Never copy a query, embed or private handle.
 import { isObject } from "./library-key.ts";
-import { oneLine, type MenuComponent } from "./render-parts.ts";
+import { EPHEMERAL, oneLine, type MenuComponent } from "./render-parts.ts";
 
 /** State recovered for this interaction only. */
 export interface Source {
   /** Components V2 cannot be replaced with an embed. */
   readonly layout: boolean;
+  /** Only the clicker can see this response, so navigation can update it in place. */
+  readonly ephemeral: boolean;
   /** The public works displayed on the source message. */
   readonly menu?: MenuComponent;
   /** A proposal control was present on the club's original list. */
@@ -17,7 +19,9 @@ export interface Source {
 function choices(value: unknown): MenuComponent | undefined {
   if (!isObject(value) || value["type"] !== 3 || value["custom_id"] !== "suits") return undefined;
   const raw = value["options"];
-  if (!Array.isArray(raw) || !raw.length || raw.length > 10) return undefined;
+  // Series can use all 25 choices of a string select, even though a
+  // private catalog search returns at most ten.
+  if (!Array.isArray(raw) || !raw.length || raw.length > 25) return undefined;
   const options: MenuComponent["options"][number][] = [];
   for (const entry of raw as unknown[]) {
     if (!isObject(entry)) return undefined;
@@ -69,5 +73,10 @@ export function sourceOf(message: unknown, application: string): Source | undefi
     )
       club = true;
   }
-  return { layout: (flags & 32768) !== 0, club, ...(menu ? { menu } : {}) };
+  return {
+    layout: (flags & 32768) !== 0,
+    ephemeral: (flags & EPHEMERAL) !== 0,
+    club,
+    ...(menu ? { menu } : {}),
+  };
 }

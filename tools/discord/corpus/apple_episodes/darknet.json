@@ -1,0 +1,37 @@
+{
+  "resultCount": 3,
+  "results": [
+    {
+      "wrapperType": "track",
+      "kind": "podcast",
+      "collectionId": 1296350485,
+      "trackId": 1296350485,
+      "trackName": "Darknet Diaries"
+    },
+    {
+      "wrapperType": "podcastEpisode",
+      "kind": "podcast-episode",
+      "collectionId": 1296350485,
+      "trackId": 1000807172576,
+      "trackName": "NoirNet 2",
+      "releaseDate": "2026-12-15T08:00:00Z",
+      "trackTimeMillis": 2101000,
+      "contentAdvisoryRating": "Clean",
+      "description": "A holiday special: NoirNet 2.\nSponsorsThis episode is sponsored by a company.",
+      "episodeUrl": "https://private.invalid/audio.mp3",
+      "trackViewUrl": "https://private.invalid/?token=private",
+      "feedUrl": "https://private.invalid/feed",
+      "episodeGuid": "private"
+    },
+    {
+      "wrapperType": "podcastEpisode",
+      "kind": "podcast-episode",
+      "collectionId": 1296350485,
+      "trackId": 1000804447724,
+      "trackName": "S1REN",
+      "releaseDate": "2026-12-01T08:00:00Z",
+      "trackTimeMillis": 3886000,
+      "contentAdvisoryRating": "Explicit"
+    }
+  ]
+}

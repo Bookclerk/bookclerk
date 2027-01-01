@@ -161,7 +161,7 @@ const COMMANDS = {
   },
   async suits(env, { patronId, title }) {
     const books = [{ title, genres: "Fantasy" }];
-    const [match] = await env.DISCOVER.matches({ patronId, books, withOffers: true });
+    const [match] = await env.DISCOVER.matches({ patronId, books, withOffers: true, radarLimit: 1 });
     return match;
   },
 };
@@ -259,11 +259,12 @@ impl LibraryServices for EchoHost {
         query: &MatchQuery,
     ) -> Result<BookMatches, PluginError> {
         assert_eq!(query.books[0].genres.as_deref(), Some("Fantasy"));
+        assert_eq!(query.radar_limit, Some(1));
         Ok(BookMatches {
             books: vec![BookMatch {
                 known: true,
                 percent: 83,
-                held: true,
+                held: false,
                 offers: vec![BookOffer {
                     plugin_key: "platform:shop".into(),
                     price_cents: 1499,
@@ -273,6 +274,12 @@ impl LibraryServices for EchoHost {
                 }],
                 sample_url: Some("https://shop.example/a.mp3".into()),
                 library_url: None,
+                discover_url: Some("https://books.example.org/books/shop/tide".into()),
+                radar: vec![bookclerk_plugin_abi::BookRadarAxis {
+                    name: "Fantasy".into(),
+                    share: 800,
+                    book_share: 700,
+                }],
             }],
         })
     }
@@ -469,11 +476,13 @@ async fn a_bot_looks_books_up_and_asks_for_a_download() {
             json!({
                 "known": true,
                 "percent": 83,
-                "held": true,
+                "held": false,
                 "offers": [
                     {"pluginKey": "platform:shop", "priceCents": 1499, "currency": "USD"}
                 ],
                 "sampleUrl": "https://shop.example/a.mp3",
+                "discoverUrl": "https://books.example.org/books/shop/tide",
+                "radar": [{"name": "Fantasy", "share": 800, "bookShare": 700}],
             }),
         ),
     ] {

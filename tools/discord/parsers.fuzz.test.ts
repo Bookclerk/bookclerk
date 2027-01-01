@@ -18,7 +18,15 @@ import {
   COVER_HOSTS,
   MAX_COVER,
 } from "./frames.ts";
-import { MAX_DESCRIPTION, MAX_LIST, readBooks, readDetails, readFound } from "./catalog.ts";
+import {
+  MAX_BOOK_TEXT,
+  MAX_DESCRIPTION,
+  MAX_LIST,
+  type CatalogBook,
+  readBooks,
+  readDetails,
+  readFound,
+} from "./catalog.ts";
 import { CODE_LENGTH, normalizeCode, parseInteraction } from "./interactions.ts";
 import { MAX_LIBRARY_NAME, parseCredential, parseRegistration } from "./library-key.ts";
 import { addedMessage, booksMessage, MAX_CONTENT, plain } from "./render.ts";
@@ -182,10 +190,7 @@ describe("credential", () => {
 
 describe("interaction", () => {
   /** Commands that take no option. */
-  const BARE = [
-    ...["libraries", "unpair", "forget", "addbot", "help"],
-    ...["nominations", "picks", "pick", "clearclub"],
-  ];
+  const BARE = [...["libraries", "unpair", "forget", "addbot", "help"], ...["pick", "clearclub"]];
 
   /**
    * The first option with a name.
@@ -273,15 +278,23 @@ describe("interaction", () => {
     const kind = selected(1, "kind");
     if (rows.length === 2 && typeof kind !== "string") return undefined;
     if (
-      prompt === "prompt:search" &&
+      prompt === "prompt:book" &&
       ((!kind && rows.length === 1) ||
         kind === "default" ||
         kind === "global" ||
         kind === "library")
     )
-      return { command: { name: "search", query, scope: kind === "default" ? undefined : kind } };
+      return {
+        command: {
+          name: "book",
+          query,
+          ...(kind === "global" || kind === "library" ? { scope: kind } : {}),
+        },
+      };
+    if (rows.length === 1 && prompt === "prompt:series")
+      return { command: { name: prompt.slice(7), query } };
     if (prompt === "prompt:recommend" && rows.length === 1)
-      return { command: { name: "recommend", theme: query } };
+      return { command: { name: "recommend", query } };
     if (
       prompt === "prompt:podcasts" &&
       (rows.length === 1 || kind === "show" || kind === "episode")
@@ -300,11 +313,13 @@ describe("interaction", () => {
   function podcastOracle(id: string, chosen: string): object | undefined {
     const menu = id === "podcast";
     const raw = menu ? chosen : id;
-    const match = /^(show|episodes?):([0-9]{1,15})(?::([0-9a-f]{16}))?$/.exec(raw);
+    const match = /^(show|episodes?):([0-9]{1,15})(?::([0-9a-f]{16}|a-[0-9]{1,15}))?$/.exec(raw);
     if (!match) return undefined;
     const [, action, digits, key] = match;
     const show = Number(digits);
     if (show <= 0 || String(show) !== digits) return undefined;
+    if (key?.startsWith("a-") && (!menu || action !== "episode" || key[2] === "0"))
+      return undefined;
     if (action === "show" && !key) return { button: { name: "podcast", show } };
     if (action === "episode" && key) return { button: { name: "podcast", show, episode: key } };
     if (!menu && action === "episodes" && key)
@@ -323,7 +338,8 @@ describe("interaction", () => {
     if (kind === 5) return modalOracle(data);
     if (kind === 3) {
       const id = at(data, "custom_id");
-      if (id === "cancel" || id === "clearclub") return { button: { name: id } };
+      if (id === "cancel" || id === "clearclub" || id === "personal")
+        return { button: { name: id } };
       if (typeof id !== "string" || id.length > 100) return undefined;
       const values = at(data, "values");
       const chosen =
@@ -331,16 +347,27 @@ describe("interaction", () => {
           ? values[0]
           : "";
       if (id === "propose") return { button: { name: "propose" } };
-      for (const offset of [0, 3, 6, 9]) {
-        if (id === "page:" + offset || id === "ideas:" + offset)
-          return { button: { name: "page", offset, theme: id.startsWith("ideas:") } };
+      for (const offset of [0, 5, 10, 15, 20]) {
+        if (id === "volumes:" + offset) return { button: { name: "volumes", offset } };
       }
       if (id === "help")
         return ["books", "podcasts", "account", "club", "server"].includes(chosen)
           ? { button: { name: "help", topic: chosen } }
           : undefined;
-      const form = ["search", "podcasts", "recommend"].find((name) => id === "form:" + name);
+      const form = ["book", "series", "podcasts", "recommend"].find(
+        (name) => id === "form:" + name,
+      );
       if (form) return { button: { name: "form", form } };
+      if (id.startsWith("wish:")) {
+        const wishlistId = id.substring(5);
+        return at(data, "component_type") === 2 &&
+          values === undefined &&
+          wishlistId.length >= 44 &&
+          wishlistId.length <= 91 &&
+          [...wishlistId].every((c) => B64.includes(c))
+          ? { button: { name: "wish", wishlistId } }
+          : undefined;
+      }
       if (id === "ld" || id.startsWith("ld:")) {
         const handle = id === "ld" ? chosen : id.substring(3);
         return handle.length >= 44 &&
@@ -349,15 +376,28 @@ describe("interaction", () => {
           ? { button: { name: "detail", workId: handle } }
           : undefined;
       }
+      const check = id.startsWith("check:");
+      if (check) {
+        const work = id.substring(6);
+        if (workId(id.substring(6))) return { button: { name: "check", work } };
+        if (work.length >= 44 && work.length <= 91 && [...work].every((c) => B64.includes(c)))
+          return { button: { name: "detail", workId: work, pricing: true } };
+      }
+      if (check || id === "price" || id.startsWith("price:")) {
+        const key = id === "price" ? chosen : id.substring(6);
+        return key.length >= 18 &&
+          key.length <= 94 &&
+          key[16] === ":" &&
+          [...key.substring(0, 16)].every((c) => B64.includes(c)) &&
+          !/[^\p{L}\p{M}\p{N} ]/u.test(key.substring(17))
+          ? check
+            ? { button: { name: "check", work: { key } } }
+            : { button: { name: "price", key } }
+          : undefined;
+      }
       if (id === "suits" || id.startsWith("details:")) {
         const work = id === "suits" ? chosen : id.substring(8);
         return workId(work) ? { button: { name: "suits", work } } : undefined;
-      }
-      for (const format of ["audio", "ebook", "print"]) {
-        const prefix = "format:" + format + ":";
-        const work = id.substring(prefix.length);
-        if (id.startsWith(prefix) && workId(work))
-          return { button: { name: "suits", work, format } };
       }
       const podcast = podcastOracle(id, chosen);
       if (podcast) return podcast;
@@ -387,8 +427,6 @@ describe("interaction", () => {
       return { suggest: { name, text: typed.trim().substring(0, 100) } };
     }
     if (kind !== 2 || typeof name !== "string") return undefined;
-    if (name === "recommend")
-      return { command: { name, theme: optionOracle(data, "theme")?.substring(0, 100) } };
     if (name === "vote") {
       const days = at(entryOracle(data, "days"), "value") ?? 3;
       const good = typeof days === "number" && days > 0 && days < 33 && days % 1 === 0;
@@ -413,24 +451,41 @@ describe("interaction", () => {
     }
     if (name === "unlink" || name === "default")
       return { command: { name, library: optionOracle(data, "library")?.substring(0, 100) } };
-    const query = optionOracle(data, "query");
-    if (query === undefined) return undefined;
-    if (name === "podcasts") {
-      const collection = at(entryOracle(data, "kind"), "value") ?? "show";
-      if (collection !== "show" && collection !== "episode") return undefined;
-      return { command: { name, query: query.substring(0, 100), kind: collection } };
-    }
-    if (name !== "search") return undefined;
-    const options = at(data, "options");
+    const onlyList = name === "nominations" || name === "picks";
+    if (!onlyList && !["book", "series", "podcasts", "recommend"].includes(name)) return undefined;
+    const list = at(data, "options");
+    const options = list === undefined ? [] : list;
     if (!Array.isArray(options)) return undefined;
-    const scopes = options.filter((o) => at(o, "name") === "scope");
-    const scope = at(scopes[0], "value");
+    const allowed = ["private", ...(onlyList ? [] : ["query"])];
+    if (name === "book") allowed.push("scope");
+    if (name === "podcasts") allowed.push("kind");
+    const keys = options.map((o) => at(o, "name"));
     if (
-      scopes.length > 0 &&
-      (scopes.length !== 1 || typeof scope !== "string" || !["global", "library"].includes(scope))
+      new Set(keys).size !== keys.length ||
+      keys.some((k) => typeof k !== "string" || !allowed.includes(k))
     )
       return undefined;
-    return { command: { name, query: query.substring(0, 100), scope } };
+    const hidden = entryOracle(data, "private");
+    const flag = at(hidden, "value");
+    if (hidden !== undefined && (at(hidden, "type") !== 5 || typeof flag !== "boolean"))
+      return undefined;
+    const command = { name, ...(flag ? { private: true } : {}) };
+    if (onlyList) return { command };
+    const query = optionOracle(data, "query")?.substring(0, 100);
+    if (!query) return name === "recommend" && !keys.includes("query") ? { command } : undefined;
+    const scope = at(entryOracle(data, "scope"), "value");
+    const collection = at(entryOracle(data, "kind"), "value");
+    if (keys.includes("scope") && scope !== "global" && scope !== "library") return undefined;
+    if (keys.includes("kind") && collection !== "show" && collection !== "episode")
+      return undefined;
+    return {
+      command: {
+        ...command,
+        query,
+        ...(scope ? { scope } : {}),
+        ...(name === "podcasts" ? { kind: collection ?? "show" } : {}),
+      },
+    };
   }
 
   /** Validate only public IDs and plain menu labels from a message sent by this app. */
@@ -457,7 +512,11 @@ describe("interaction", () => {
     const club = children
       .flat()
       .some((item) => at(item, "type") === 2 && at(item, "custom_id") === "propose");
-    const result = { layout: Math.floor(flags / 32768) % 2 === 1, club };
+    const result = {
+      layout: Math.floor(flags / 32768) % 2 === 1,
+      ephemeral: Math.floor(flags / 64) % 2 === 1,
+      club,
+    };
     const trim = (v: string) => v.replaceAll(/[\p{Cc}\p{Cf}\p{Cs}\p{Z}]+/gu, " ").trim();
     for (const items of children) {
       const item = items[0];
@@ -468,7 +527,7 @@ describe("interaction", () => {
         at(item, "type") !== 3 ||
         !Array.isArray(raw) ||
         raw.length < 1 ||
-        raw.length > 10
+        raw.length > 25
       )
         continue;
       const values = raw.map((x) => at(x, "value"));
@@ -523,14 +582,7 @@ describe("interaction", () => {
     const from = { application, token, user: { id, name: name.substring(0, 64) } };
     if (guild === undefined) return { ...from, direct: at(json, "context") === 1 };
     const channel = at(json, "channel_id");
-    const permissions = at(at(json, "member"), "permissions");
-    if (!discordId(guild) || !discordId(channel) || typeof permissions !== "string")
-      return undefined;
-    if (permissions.length < 1 || permissions.length > 30 || /[^0-9]/.test(permissions))
-      return undefined;
-    // Bits 3 and 5, by division instead of a mask.
-    const bits = BigInt(permissions);
-    const canManage = (bits / 8n) % 2n === 1n || (bits / 32n) % 2n === 1n;
+    if (!discordId(guild) || !discordId(channel)) return undefined;
     const own = at(json, "app_permissions");
     let canPost = false;
     let canPoll = false;
@@ -543,7 +595,7 @@ describe("interaction", () => {
     return {
       ...from,
       direct: false,
-      server: { guild, channel, canManage, canPost, canPoll, installed },
+      server: { guild, channel, canPost, canPoll, installed },
     };
   }
 
@@ -559,12 +611,18 @@ describe("interaction", () => {
       '"custom_id":"help",',
       '"custom_id":"prompt:search",',
       '"custom_id":"query",',
+      "personal",
       "form:",
       "ld:",
+      "wish:",
       "format:audio:",
+      "check:",
       "details:",
+      "volumes:",
+      '"custom_id":"volumes:20",',
       "episode:",
       "episodes:",
+      "a-1000809998543",
       "show:",
       '"context":1,',
       '"focused":true,',
@@ -653,13 +711,38 @@ describe("frame", () => {
     return id && id.length <= 128 && [...id].every((c) => B64.includes(c)) ? { libraryUrl } : {};
   }
 
+  /** A Discover page names a store and its product on a public library host. */
+  function discoverPage(book: Json | undefined): object {
+    const discoverUrl = at(book, "discoverUrl");
+    if (at(book, "held") !== false || !linkOracle(discoverUrl)) return {};
+    const url = new URL(discoverUrl);
+    const [root, books, ...parts] = url.pathname.split("/");
+    if (root || books !== "books" || parts.length !== 2 || url.hostname.endsWith(".example"))
+      return {};
+    return parts.every(
+      (part) => part && part.length <= 128 && [...part].every((c) => B64.includes(c)),
+    )
+      ? { discoverUrl }
+      : {};
+  }
+
   /** Personal fields never survive in a shared announcement. */
   function privateFields(book: Json): object {
     const workId = at(book, "workId");
     const description = at(book, "description");
     const seriesPosition = at(book, "seriesPosition");
     const held = at(book, "held");
-    const access = held === true ? undefined : suitsOracle(at(book, "access"));
+    const match = suitsOracle(at(book, "access"));
+    const access =
+      held !== true
+        ? match
+        : match && "held" in match && match.held === true && "percent" in match
+          ? {
+              held: true,
+              percent: match.percent,
+              ...("radar" in match ? { radar: match.radar } : {}),
+            }
+          : undefined;
     const raw = at(book, "formats");
     const formats: string[] = [];
     if (Array.isArray(raw) && raw.length <= 3) {
@@ -844,6 +927,27 @@ describe("frame", () => {
     return out;
   }
 
+  /** Read bounded taste spokes by scalar, separately from the Worker parser. */
+  function radarOracle(source: Json | undefined): object {
+    if (!Array.isArray(source) || !source.length || source.length > 6) return {};
+    const radar = [];
+    for (const part of source) {
+      const name = at(part, "name");
+      const share = at(part, "share"),
+        bookShare = at(part, "bookShare");
+      if (
+        typeof name !== "string" ||
+        !name.trim() ||
+        new TextEncoder().encode(name).byteLength > 64 ||
+        Array.from(name).some((c) => /[\p{Cc}\p{Cs}\p{Cf}\p{Zl}\p{Zp}]/u.test(c)) ||
+        [share, bookShare].some((n) => typeof n !== "number" || n % 1 || n < 0 || n > 1000)
+      )
+        return {};
+      radar.push({ name: name.trim(), share, bookShare });
+    }
+    return { radar };
+  }
+
   /**
    * How one book goes with a patron.
    *
@@ -855,14 +959,23 @@ describe("frame", () => {
       at(json, key),
     );
     if (held !== true && held !== false) return undefined;
+    const wishlistId = at(json, "wishlistId");
     const paid = held ? undefined : priceOracle(price);
     const offers = held ? [] : quotesOracle(at(json, "offers"));
     return {
       ...(typeof percent === "number" && percent % 1 === 0 && percent >= 0 && percent <= 100
-        ? { percent }
+        ? { percent, ...radarOracle(at(json, "radar")) }
         : {}),
       held,
       ...libraryPage(json),
+      ...discoverPage(json),
+      ...(!held &&
+      typeof wishlistId === "string" &&
+      wishlistId.length >= 44 &&
+      wishlistId.length <= 91 &&
+      [...wishlistId].every((c) => B64.includes(c))
+        ? { wishlistId }
+        : {}),
       ...(paid ? { price: paid } : {}),
       ...(offers.length ? { offers } : {}),
       ...(linkOracle(sample) ? { sample } : {}),
@@ -945,6 +1058,7 @@ describe("frame", () => {
       '"credits":1,',
       '"formats":["audio","print","print"],',
       '"libraryUrl":"https://node.local/books/1",',
+      '"discoverUrl":"https://books.example.org/books/audible/B000000001",',
       "https://a:b@shop.example/x",
       "https://shop.example",
       "100001",
@@ -1008,10 +1122,10 @@ describe("shown text", () => {
     const long = { title: "*".repeat(MAX_TEXT), authors: ["_".repeat(MAX_TEXT)] };
     const list = { books: Array.from({ length: MAX_BOOKS }, () => long), more: 2 ** 53 - 1 - 10 };
     const name = "[".repeat(MAX_LIBRARY_NAME);
-    for (const { content } of [
-      booksMessage("search", name, list),
-      booksMessage("recommend", name, list),
-    ]) {
+    const single = booksMessage("search", name, list);
+    assert.equal(single.embeds?.length, 1);
+    assert.ok(single.content.length <= MAX_CONTENT);
+    for (const { content } of [booksMessage("recommend", name, list)]) {
       assert.ok(content.length <= MAX_CONTENT, String(content.length));
       const shown = content.split("\n").filter((line) => line.startsWith("- ")).length;
       assert.ok(shown > 0 && shown < MAX_BOOKS);
@@ -1118,6 +1232,25 @@ describe("a poll's votes", () => {
   });
 });
 
+/** Check catalog names independently before and after the display byline is joined. */
+function checkCredits(book: CatalogBook, source: Json | undefined) {
+  const line = (raw: Json) => {
+    if (typeof raw !== "string") return "";
+    const clean = raw.replaceAll(/[\p{Cc}\p{Cf}\p{Cs}\p{Z}]+/gu, " ").trim();
+    if (clean.length <= MAX_BOOK_TEXT) return clean;
+    return (
+      clean
+        .slice(0, MAX_BOOK_TEXT - 1)
+        .replace(/[\uD800-\uDBFF]$/u, "")
+        .trimEnd() + "…"
+    );
+  };
+  const raw = at(source, "authors");
+  const names = Array.isArray(raw) ? raw.slice(0, MAX_LIST).map(line).filter(Boolean) : [];
+  assert.deepEqual(book.authorNames, names);
+  assert.equal(book.authors, line(names.slice(0, 3).join(", ")));
+}
+
 describe("the catalog's books", () => {
   it("keeps only books with a work id and a title, in one line each", () => {
     const parts = [...JSON_PARTS, '"ok":false,', "W0", "X", "\\n", "\\u202e", "a".repeat(250)];
@@ -1137,12 +1270,14 @@ describe("the catalog's books", () => {
         books?.map((book) => book.work),
         known.map((one) => at(one, "id")),
       );
-      for (const book of books ?? [])
+      for (const [i, book] of (books ?? []).entries()) {
+        checkCredits(book, known[i]);
         for (const shown of [book.title, book.authors]) {
           assert.ok(shown.length <= 200);
           assert.equal(shown, shown.trim());
           assert.doesNotMatch(shown, /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u);
         }
+      }
       return known.length > 0;
     });
   });
@@ -1150,7 +1285,16 @@ describe("the catalog's books", () => {
 
 describe("the catalog's themes", () => {
   it("keeps only found books with a score from 0 to 1, in the catalog's order", () => {
-    const parts = [...JSON_PARTS, '"score":0.5,', '"score":2,', "W0", "\\u202e", "1e400"];
+    const parts = [
+      ...JSON_PARTS,
+      '"score":0.5,',
+      '"score":2,',
+      "W0",
+      "\\u202e",
+      "1e400",
+      '"Smith, Bob",',
+      "a".repeat(250),
+    ];
     fuzz("found", parts, (text) => {
       const json = read(text);
       const books = at(at(json, "value"), "books");
@@ -1176,6 +1320,7 @@ describe("the catalog's themes", () => {
         found?.map((book) => [book.work, book.score]),
         known.map((one) => [at(one, "id"), at(one, "score")]),
       );
+      for (const [i, book] of (found ?? []).entries()) checkCredits(book, known[i]);
       return known.length > 0;
     });
   });
@@ -1280,10 +1425,29 @@ describe("the catalog's themes", () => {
           );
         assert.ok((one.narrators?.length ?? 0) <= 4);
         assert.ok(one.description.length <= MAX_DESCRIPTION && one.genres.length <= MAX_LIST);
+        for (const parts of [one.seriesParts, one.display?.seriesParts]) {
+          assert.ok((parts?.length ?? 0) <= MAX_LIST);
+          for (const part of parts ?? []) {
+            assert.ok(part.name.length >= 1 && part.name.length <= MAX_BOOK_TEXT);
+            assert.ok((part.place?.length ?? 0) <= 32);
+            assert.doesNotMatch(
+              part.name + (part.place ?? ""),
+              /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u,
+            );
+          }
+        }
+        const display = at(from, "display");
+        assert.equal(
+          one.display !== undefined,
+          Array.isArray(at(display, "series")) && Array.isArray(at(display, "genres")),
+        );
+        assert.ok((one.display?.genres.length ?? 0) <= MAX_LIST);
         for (const line of [
           one.description,
           one.series,
           ...one.genres,
+          one.display?.series ?? "",
+          ...(one.display?.genres ?? []),
           ...(one.narrators ?? []),
           one.published ?? "",
         ]) {

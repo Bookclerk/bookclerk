@@ -30,6 +30,7 @@ import {
   type ShowTags,
 } from "./podcast-tags.ts";
 import { withLink, type FeedLinks } from "./podcast-hubs.ts";
+import { podcastCover } from "./podcast-cover.ts";
 import { readXml, unescapeXml, type XmlHandler } from "./xml.ts";
 
 /** Most episodes read from one feed, as feeds list them. */
@@ -64,6 +65,7 @@ const NAMESPACES: ReadonlyMap<string, string> = new Map([
   ["http://purl.org/rss/1.0/modules/syndication", "sy"],
   ["http://purl.org/dc/elements/1.1", "dc"],
   ["http://www.w3.org/2005/atom", "atom"],
+  ["http://search.yahoo.com/mrss", "media"],
 ]);
 
 /** What an episode is to its show. */
@@ -75,6 +77,8 @@ export interface FeedEpisode {
   readonly guid: string;
   /** Its title. */
   readonly title: string;
+  /** Static image for this item alone, only on an artwork read. */
+  readonly cover?: string;
   /** Its notes as plain text; empty when it has none of its own. */
   readonly notes: string;
   /** The same with the lines the show repeats. */
@@ -103,6 +107,8 @@ export interface FeedEpisode {
 export interface Feed {
   /** Its title. */
   readonly title: string;
+  /** Static channel artwork, only on an artwork read. */
+  readonly cover?: string;
   /** Its language tag as written; absent when it names none. */
   readonly language?: string;
   /** Whether it says it has ended. */
@@ -249,6 +255,8 @@ interface DraftEpisode extends Omit<FeedEpisode, "notes" | "written"> {
 
 /** Collects the fields of a channel and of each item as it ends. */
 class FeedReader implements XmlHandler {
+  /** The private artwork read can keep images without changing published episode rows. */
+  artwork = false;
   /** The channel's text by element; the first of each name wins. */
   readonly channel = new Map<string, string>();
   /** Whether the document has a channel. */
@@ -322,8 +330,23 @@ class FeedReader implements XmlHandler {
     } else if (this.#live !== undefined) {
       if (depth === this.#live.depth + 1 && name === "title")
         this.#kept = { depth, name, text: "" };
+    } else if (
+      this.artwork &&
+      name === "url" &&
+      parent === "image" &&
+      this.#path.at(-3) === "channel" &&
+      depth <= 4 &&
+      !this.#item
+    ) {
+      this.#kept = { depth, name: "rss:image", text: "" };
     } else if (parent !== "item" && parent !== "channel") {
       return;
+    } else if (this.artwork && (name === "itunes:image" || name === "media:thumbnail")) {
+      if (parent === "channel" && (this.#item || depth > 3)) return;
+      if (parent === "item" && (this.#path.at(-3) !== "channel" || depth > 4)) return;
+      const target = parent === "item" ? this.#item : this.channel;
+      const image = podcastCover(attributes.get(name === "itunes:image" ? "href" : "url")?.trim());
+      if (target && image && !target.has(name)) target.set(name, image);
     } else if (parent === "channel" && attributes.has("rel") && /^(?:atom:)?link$/.test(name)) {
       // Without a prefix it is Atom's too: RSS has no such attribute.
       const { href } = URL.parse(attributes.get("href")?.trim() ?? "") ?? {};
@@ -386,6 +409,7 @@ class FeedReader implements XmlHandler {
         return;
       }
       const into = this.#item ?? this.channel;
+      if (kept.name === "rss:image" && unfinished) return;
       if (!into.has(kept.name) && kept.text.trim() !== "") {
         into.set(kept.name, kept.text.slice(0, MAX_RAW_NOTES));
       }
@@ -434,6 +458,7 @@ function episodeOf(
   const season = count(text.get("itunes:season")) ?? count(elements.get("season")?.[0]?.text);
   const number = count(text.get("itunes:episode")) ?? count(elements.get("episode")?.[0]?.text);
   const page = openAddress(text.get("link"));
+  const cover = text.get("itunes:image") ?? text.get("media:thumbnail");
   const tags = episodeTags(elements);
   return {
     guid: line(text.get("guid")) || line(media),
@@ -447,6 +472,7 @@ function episodeOf(
     ...(number === undefined ? {} : { number }),
     kind: kind === "trailer" || kind === "bonus" ? kind : "full",
     ...(page === undefined ? {} : { page }),
+    ...(cover ? { cover } : {}),
     explicit: says(text.get("itunes:explicit")),
     ...(Object.keys(tags).length === 0 ? {} : { tags }),
   };
@@ -476,15 +502,21 @@ function newestFirst(episodes: readonly DraftEpisode[]): DraftEpisode[] {
  * Reads a podcast feed.
  *
  * @param xml - The document; one cut short is read up to its end.
+ * @param artwork - Retain allowlisted channel and item artwork on private reads.
  * @returns The feed, or undefined when the document is no channel with a title.
  */
-export function parseFeed(xml: string): Feed | undefined {
+export function parseFeed(xml: string, artwork = false): Feed | undefined {
   const reader = new FeedReader();
+  reader.artwork = artwork;
   readXml(xml, NAMESPACES, reader);
   const { channel, rule } = reader;
   const title = line(channel.get("title")) || line(channel.get("itunes:title"));
   if (!reader.found || title === "") return undefined;
   const language = line(channel.get("language"));
+  const cover =
+    channel.get("itunes:image") ??
+    channel.get("media:thumbnail") ??
+    podcastCover(channel.get("rss:image")?.trim());
   const period = PERIOD_MINUTES.get(channel.get("sy:updateperiod")?.trim().toLowerCase() ?? "");
   const often = count(channel.get("sy:updatefrequency")) ?? 1;
   const ttl =
@@ -493,6 +525,7 @@ export function parseFeed(xml: string): Feed | undefined {
   const notes = ownNotes(drafts.map(({ lines }) => lines));
   return {
     title,
+    ...(cover ? { cover } : {}),
     ...(language === "" ? {} : { language }),
     ended: reader.complete || says(channel.get("itunes:complete")),
     ...(ttl === undefined ? {} : { ttl }),

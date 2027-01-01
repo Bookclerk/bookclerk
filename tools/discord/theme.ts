@@ -1,72 +1,9 @@
-/** Recommendation-only search descriptions and the evidence that supports them. */
+/** Recommendation quality and diversity after the catalog has returned candidates. */
+import type { Theme } from "../catalog/recommendation.ts";
 import type { BookDetails, FoundBook } from "./catalog.ts";
-
-/** A whole theme that can be expressed as a short plot for the semantic index. */
-interface Theme {
-  /** Free text for a single search. Only the reader's original theme is displayed. */
-  readonly query: string;
-  /** Evidence for each half of the combination in book metadata, excluding credits. */
-  readonly concepts: readonly [RegExp, RegExp];
-}
 
 /** A short page leaves enough of the edition budget to try multiple formats per book. */
 const SHORTLIST = 8;
-
-/** The narrower tone in a request for space satire. */
-const SATIRE = /^(?:snarky|sarcastic|satire|satirical|wry|sardonic)$/;
-
-/** Humorous fiction and satire, distinct from a book whose medium is comics. */
-const HUMOR =
-  /\b(?:humou?r(?:ous)?|satir(?:e|ical)|comed(?:y|ic)|sarcastic|snarky|hilarious|funny|comic (?:novel|science fiction)|witty)\b/i;
-
-/**
- * Expand only complete, familiar combinations. Short themes can otherwise
- * match a word in an author's name or a product title before the semantic
- * engine has a chance to identify a story. A qualifier, field, exclusion,
- * quote or unfamiliar phrase leaves the entire request intact.
- */
-export function describeTheme(theme: string): Theme | undefined {
-  const key = theme.trim().toLowerCase().replace(/\s+/g, " ").replace(/[‐‑]/g, "-");
-  const words = key
-    .replace(/\b(?:sci[- ]?fi|science[- ]fiction|space (?:travel|opera|adventures?))\b/g, "space")
-    .split(" ");
-  if (
-    key === "romantasy" ||
-    (words.length === 2 && words.includes("fantasy") && words.includes("romance"))
-  )
-    return {
-      query: "a fantasy romance novel involving magic, falling in love and forbidden love",
-      concepts: [/\b(?:fantasy|magic|magical)\b/i, /\b(?:romance|romantic|love)\b/i],
-    };
-  if (words.length !== 2) return undefined;
-  if (
-    words.some((word) => /^co[sz]y$/.test(word)) &&
-    words.some((word) => /^myster(?:y|ies)$/.test(word))
-  )
-    return {
-      query: "a cozy mystery novel about an amateur sleuth solving a murder in a small town",
-      concepts: [
-        /\b(?:cosy|cozy|amateur sleuth|small town)\b/i,
-        /\b(?:myster(?:y|ies)|murder|detectives?)\b/i,
-      ],
-    };
-  if (!words.includes("space")) return undefined;
-  const satire = words.some((word) => SATIRE.test(word));
-  if (
-    !satire &&
-    !words.some((word) =>
-      /^(?:funny|humou?r(?:ous)?|comedy|comic|comedic|witty|hilarious|absurd)$/.test(word),
-    )
-  )
-    return undefined;
-  return {
-    query: `a humorous science fiction comedy about a ${satire ? "sarcastic and absurd" : "comic"} space voyage across the galaxy`,
-    concepts: [
-      /\b(?:science fiction|sci-fi|outer space|space (?:opera|flight|travel)|interstellar|interplanetary|galaxy|spaceships?)\b/i,
-      HUMOR,
-    ],
-  };
-}
 
 /** Explicit stationery descriptions, including the subtitle printed on some blank journals. */
 const PAPER =
@@ -80,6 +17,89 @@ export function titleKey(raw: string) {
       .toLowerCase()
       .match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
   return { words, title: words.join(" ") || raw };
+}
+
+/** A title or series supported by the first public result and its credit. */
+interface TitleMatch {
+  /** Public id of the strongest match. */
+  readonly work: string;
+  /** Normalized words of the requested title, omitting the leading article. */
+  readonly name: string;
+  /** Normalized author credit from that same record. */
+  readonly author: string;
+  /** One bounded free-text query for other works by this author. */
+  readonly query: string;
+}
+
+/**
+ * A single title can bring back a page of unrelated books that happen to
+ * share its words. Only follow an exact, top-scoring title or a corroborated
+ * series prefix. A single resolved identifier supplies its own verified title.
+ * Keep fields, quoted searches and exclusions intact.
+ */
+export function titleMatch(text: string, found: readonly FoundBook[]): TitleMatch | undefined {
+  const lead = found[0];
+  const identified = lead?.identified === true && found.length === 1;
+  if (
+    lead?.score !== 1 ||
+    (!identified && (!/^[\p{L}\p{M}\p{N} '’]+$/u.test(text) || /\b(?:AND|OR|NOT)\b/.test(text))) ||
+    !lead.authors ||
+    lead.authors.includes(",")
+  )
+    return undefined;
+  const key = titleKey(identified ? lead.title : text).words.join(" ");
+  if (!key) return undefined;
+  const name = key.replace(/^the /, "");
+  const title = titleKey(lead.title).title.replace(/^the /, "");
+  const { words, title: author } = titleKey(lead.authors);
+  if (words.length < 2 || words.length > 6 || author.length > 80) return undefined;
+  const series = found[1]?.score === 1 && found[1].authors === lead.authors;
+  if (
+    (!identified && !series && !key.includes(" ")) ||
+    (title !== name && !(series && title.startsWith(name + " ")))
+  )
+    return undefined;
+  // Rebuild the query solely from normalized words. No catalog-supplied
+  // punctuation or operators can turn a credit into a field or exclusion.
+  return { work: lead.work, name, author, query: "novels similar to " + key + " by " + author };
+}
+
+/**
+ * Prefer distinct works to omnibus sets and alternate printings. Keep the
+ * original match first and require an independent matching author credit on
+ * every candidate, even if the second query returned a perfect score.
+ */
+export function relatedBooks(
+  match: TitleMatch,
+  hits: readonly FoundBook[],
+  club: readonly string[],
+): FoundBook[] {
+  const seen = new Set<string>();
+  const works = new Set<string>();
+  const candidates = hits.filter((book) => {
+    if (
+      works.has(book.work) ||
+      club.includes(book.work) ||
+      titleKey(book.authors).title !== match.author
+    )
+      return false;
+    const title = titleKey(book.title).title.replace(/^the /, "");
+    if (seen.has(title)) return false;
+    if (
+      book.work !== match.work &&
+      (title === match.name ||
+        /\b(?:box(?:ed)? set|books? (?:set|bundle)|collection|edition|complete series|omnibus|colou?ring book|jigsaw book|calendar)\b/.test(
+          title,
+        ) ||
+        (title.includes(match.name) &&
+          /(?: \/ | & |, .*, |\d\/[\d?]|\bpart (?:one|two|\d+)\b)/i.test(book.title)))
+    )
+      return false;
+    seen.add(title);
+    works.add(book.work);
+    return true;
+  });
+  return shortlist(candidates, club);
 }
 
 /**
@@ -105,6 +125,52 @@ export function shortlist(found: readonly FoundBook[], club: readonly string[]):
 }
 
 /**
+ * Prefer the requested work, then identified sequels in reading order. A
+ * matching author is not enough to apply a position from an unrelated series.
+ * Leave some room for club preferences within the same series.
+ */
+function relatedScore(match: TitleMatch, book: FoundBook, facts: BookDetails | undefined): number {
+  if (match.work === book.work) return 1;
+  const belongs = (name: string) =>
+    titleKey(name)
+      .title.replace(/^the /, "")
+      .replace(/ (?:series|saga|trilogy|cycle)$/, "") === match.name;
+  // A comma can be part of a name. Read the flattened label only for
+  // older responses without structured memberships.
+  const parts = [...(facts?.display?.seriesParts ?? []), ...(facts?.seriesParts ?? [])];
+  if (!parts.length && facts?.series) {
+    for (const label of facts.series.split(", ")) {
+      const [name, place] = label.split(" #");
+      if (name) parts.push({ name, ...(place ? { place } : {}) });
+    }
+  }
+  let member = false;
+  for (const { name, place } of parts) {
+    if (!belongs(name)) continue;
+    member = true;
+    const position = Number(place);
+    if (position > 0) return 0.8 + 0.16 / Math.max(1, position);
+  }
+  if (member) return 0.78;
+  if (
+    facts?.genres.some(
+      (g) => /^(?:franchise|series):/i.test(g) && belongs(g.slice(g.indexOf(":") + 1)),
+    )
+  )
+    return 0.76;
+  return 0.35 + 0.2 * book.score + presentation(facts);
+}
+
+/** Small preference for a result that can show a synopsis, cover and formats. */
+function presentation(facts: BookDetails | undefined) {
+  return (
+    ((facts?.description.length ?? 0) >= 80 ? 0.08 : 0) +
+    (facts?.cover ? 0.04 : 0) +
+    (facts?.formats?.length ? 0.03 : 0)
+  );
+}
+
+/**
  * Rank story evidence ahead of presentation. A genre and a tone
  * each count more than all the display extras combined. Keep scores within
  * the usual 0–1 scale so club preferences still work.
@@ -113,12 +179,17 @@ export function themeScores(
   theme: Theme | undefined,
   books: readonly FoundBook[],
   details: ReadonlyMap<string, BookDetails>,
+  match?: TitleMatch,
 ): FoundBook[] {
-  if (!theme) return [...books];
   const results: FoundBook[] = [];
   for (const book of books) {
     const facts = details.get(book.work);
     const description = facts?.description ?? "";
+    // Reject a known thin record. Missing metadata is inconclusive for
+    // that work even when other entries in the same batch were available.
+    const described =
+      description || facts?.series || facts?.audio || (!match && facts?.genres.length);
+    if (!book.authors || (facts && !described)) continue;
     if (
       !facts?.audio &&
       !facts?.series &&
@@ -128,11 +199,28 @@ export function themeScores(
         (/^notebook$/i.test(book.title) && !description))
     )
       continue;
-    const evidence = [book.title, ...(facts?.genres ?? []), description];
+    if (match) {
+      results.push({ ...book, score: relatedScore(match, book, facts) });
+      continue;
+    }
+    if (!theme) {
+      const score = 0.85 * book.score + presentation(facts);
+      results.push({ ...book, score });
+      continue;
+    }
+    const labels = [book.title, ...(facts?.genres ?? [])];
+    // A reference guide is weak evidence for a novel. Conversely, a novel's
+    // synopsis may legitimately mention a film adaptation, so ignore it here.
+    if (labels.some((line) => theme.reference?.test(line))) {
+      results.push({ ...book, score: 0.1 * book.score });
+      continue;
+    }
+    const evidence = [...labels, description];
     const [subject, tone] = theme.concepts;
-    const hits = theme.concepts.filter((concept) =>
-      evidence.some((line) => concept.test(line)),
-    ).length;
+    const following = evidence.some((line) => theme.following?.test(line));
+    const hits =
+      Number(evidence.some((line) => subject.test(line))) +
+      Number(following || evidence.some((line) => tone.test(line)));
     // A single matching word in the byline may describe a publisher's brand.
     if (!hits && theme.concepts.some((concept) => concept.test(book.authors))) continue;
     if (!facts) {
@@ -145,12 +233,14 @@ export function themeScores(
     const score =
       0.45 * book.score +
       0.18 * hits +
+      (following ? 0.04 : 0) +
       (paired ? 0.06 : 0) +
       (description.length >= 100 ? 0.06 : 0) +
       (facts.cover ? 0.04 : 0) +
       (facts.formats?.length ? 0.03 : 0);
     results.push({ ...book, score: Math.min(score, 1) });
   }
+  if (!theme) return results;
   // Let another author lead a close tie without suppressing sequels or
   // overriding a club preference. The club applies its weights afterward.
   const seen = new Set<string>();

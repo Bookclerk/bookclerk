@@ -1,0 +1,35 @@
+{
+ "ok": true,
+ "value": [
+  {
+   "id": "W0123456789ABCDEFGHJKMNPQRS",
+   "genres": [
+    "genre:science fiction",
+    "science fiction",
+    "Fantasy"
+   ],
+   "series": [
+    {
+     "name": "Red Rising Saga",
+     "place": "1"
+    },
+    {
+     "name": "Red Rising Trilogy",
+     "place": "1"
+    }
+   ],
+   "display": {
+    "genres": [
+     "Science Fiction",
+     "Fantasy"
+    ],
+    "series": [
+     {
+      "name": "Red Rising Saga",
+      "place": "1"
+     }
+    ]
+   }
+  }
+ ]
+}

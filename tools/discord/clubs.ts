@@ -235,19 +235,18 @@ export class Clubs {
    * The books a person may take off a server's list. None of a running vote.
    *
    * @param guild - Server id.
-   * @param user - Discord user id, or undefined for someone who may remove
-   *   every book.
+   * @param user - Discord user id of the nominator.
    * @returns The books, oldest first.
    */
-  async removable(guild: string, user: string | undefined): Promise<Nomination[]> {
+  async removable(guild: string, user: string): Promise<Nomination[]> {
     const { results } = await this.#db
       .prepare(
         `SELECT id, title, authors FROM nominations
-         WHERE guild_id = ?1 AND (?2 IS NULL OR user_id = ?2)
+         WHERE guild_id = ?1 AND user_id = ?2
            AND in_poll = 0
          ORDER BY id`,
       )
-      .bind(guild, user ?? null)
+      .bind(guild, user)
       .all<Nomination>();
     return results;
   }
@@ -257,17 +256,17 @@ export class Clubs {
    *
    * @param guild - Server id.
    * @param id - The nomination.
-   * @param user - Who must have nominated it, or undefined for anyone.
+   * @param user - Who must have nominated it.
    * @returns Whether it was removed.
    */
-  async withdraw(guild: string, id: number, user: string | undefined): Promise<boolean> {
+  async withdraw(guild: string, id: number, user: string): Promise<boolean> {
     const { meta } = await this.#db
       .prepare(
         `DELETE FROM nominations
-         WHERE guild_id = ?1 AND id = ?2 AND (?3 IS NULL OR user_id = ?3)
+         WHERE guild_id = ?1 AND id = ?2 AND user_id = ?3
            AND in_poll = 0`,
       )
-      .bind(guild, id, user ?? null)
+      .bind(guild, id, user)
       .run();
     return meta.changes === 1;
   }

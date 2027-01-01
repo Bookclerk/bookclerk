@@ -2864,7 +2864,7 @@
       "name": "BookMatch",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 3,
+      "pointerCount": 5,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -2925,6 +2925,28 @@
             "kind": "text"
           },
           "offset": 2
+        },
+        {
+          "name": "discoverUrl",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "radar",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "BookRadarAxis"
+            }
+          },
+          "offset": 4
         }
       ]
     },
@@ -3113,6 +3135,43 @@
             "name": "PluginError"
           },
           "offset": 0
+        }
+      ]
+    },
+    "BookRadarAxis": {
+      "name": "BookRadarAxis",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "name",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "share",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        },
+        {
+          "name": "bookShare",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
         }
       ]
     },
@@ -15127,6 +15186,15 @@
             "kind": "bool"
           },
           "offset": 0
+        },
+        {
+          "name": "radarLimit",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
         }
       ]
     },

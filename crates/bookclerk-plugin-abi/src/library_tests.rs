@@ -308,6 +308,7 @@ fn matched(count: u32, with_offers: bool) -> MatchQuery {
         patron_id: "7".into(),
         books: vec![book; usize::try_from(count).expect("small")],
         with_offers,
+        radar_limit: None,
     }
 }
 
@@ -376,6 +377,76 @@ fn selected_editions_have_bounded_offers_and_explicit_credit_eligibility() {
     answer.books[0].offers[0].credits = None;
     answer.books[0].offers.push(BookOffer::default());
     assert!(check_book_matches(&answer, &ask).is_err());
+}
+
+#[test]
+fn a_taste_radar_is_opt_in_for_one_book() {
+    for (count, limit, ok) in [
+        (1, 0, false),
+        (1, 1, true),
+        (1, 6, true),
+        (1, 7, false),
+        (2, 1, false),
+    ] {
+        let mut ask = matched(count, false);
+        ask.radar_limit = Some(limit);
+        assert_eq!(check_match_query(&ask).is_ok(), ok);
+    }
+}
+
+#[test]
+fn a_radar_requires_a_score_and_only_the_requested_axes() {
+    let mut ask = matched(1, true);
+    let axis = crate::BookRadarAxis {
+        name: "é".repeat(32),
+        share: 0,
+        book_share: 1000,
+    };
+    let mut answer = BookMatches {
+        books: vec![BookMatch {
+            radar: vec![axis.clone()],
+            ..BookMatch::default()
+        }],
+    };
+    ask.radar_limit = Some(1);
+    assert!(check_book_matches(&answer, &ask).is_err());
+    answer.books[0].known = true;
+    assert!(check_book_matches(&answer, &matched(1, true)).is_err());
+    assert!(check_book_matches(&answer, &ask).is_ok());
+    answer.books[0].radar.push(axis.clone());
+    assert!(check_book_matches(&answer, &ask).is_err());
+    ask.radar_limit = Some(2);
+    assert!(check_book_matches(&answer, &ask).is_ok());
+    for invalid in [String::new(), "  ".into(), "a\nb".into(), "é".repeat(33)] {
+        answer.books[0].radar[0].name = invalid;
+        assert!(check_book_matches(&answer, &ask).is_err());
+    }
+    answer.books[0].radar[0] = axis;
+    answer.books[0].radar[0].book_share = 1001;
+    assert!(check_book_matches(&answer, &ask).is_err());
+    answer.books[0].radar[0].book_share = 0;
+    answer.books[0].radar[0].share = 1001;
+    assert!(check_book_matches(&answer, &ask).is_err());
+}
+
+#[test]
+fn a_discover_page_is_only_for_an_unheld_book_when_asking_for_offers() {
+    let mut answer = BookMatches {
+        books: vec![BookMatch {
+            discover_url: Some("https://books.example.org/books/shop/1234".into()),
+            ..BookMatch::default()
+        }],
+    };
+    let offers = matched(1, true);
+    assert!(check_book_matches(&answer, &offers).is_ok());
+    assert!(check_book_matches(&answer, &matched(1, false)).is_err());
+    answer.books[0].held = true;
+    assert!(check_book_matches(&answer, &offers).is_err());
+    answer.books[0].discover_url = None;
+    answer.books[0].library_url = Some("https://books.example.org/books/held".into());
+    assert!(check_book_matches(&answer, &offers).is_ok());
+    answer.books[0].held = false;
+    assert!(check_book_matches(&answer, &offers).is_err());
 }
 
 #[test]

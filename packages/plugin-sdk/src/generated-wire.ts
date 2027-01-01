@@ -19344,13 +19344,21 @@ export const MatchQueryCodec: StructCodec<T.MatchQuery> = {
       }
     }
     s.setBool(0, v.withOffers ?? false);
+    if (v.radarLimit !== undefined) {
+      s.setUint32(1, v.radarLimit ?? 0);
+    }
   },
   read(s, caps) {
-    return {
+    const out: T.MatchQuery = {
       patronId: s.getText(0),
       books: s.getStructList(1, 0, 8).map((item) => MatchBookCodec.read(item, caps)),
       withOffers: s.getBool(0),
     };
+    const radarLimitValue = s.getUint32(1);
+    if (!(radarLimitValue === 0)) {
+      out.radarLimit = radarLimitValue;
+    }
+    return out;
   },
 };
 
@@ -19408,13 +19416,13 @@ export const BookOfferCodec: StructCodec<T.BookOffer> = {
 };
 
 /**
- * Wire codec for `BookMatch` (1 data words, 3 pointers).
+ * Wire codec for `BookMatch` (1 data words, 5 pointers).
  *
  * @internal
  */
 export const BookMatchCodec: StructCodec<T.BookMatch> = {
   dataWords: 1,
-  pointerCount: 3,
+  pointerCount: 5,
   write(s, v, caps) {
     s.setBool(0, v.known ?? false);
     s.setUint32(1, v.percent ?? 0);
@@ -19432,6 +19440,16 @@ export const BookMatchCodec: StructCodec<T.BookMatch> = {
     if (v.libraryUrl !== undefined) {
       s.setText(2, v.libraryUrl ?? "");
     }
+    if (v.discoverUrl !== undefined) {
+      s.setText(3, v.discoverUrl ?? "");
+    }
+    {
+      const list = v.radar ?? [];
+      const items = s.initStructList(4, list.length, 1, 1);
+      for (let i = 0; i < items.length; i++) {
+        BookRadarAxisCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
   },
   read(s, caps) {
     const out: T.BookMatch = {
@@ -19439,6 +19457,7 @@ export const BookMatchCodec: StructCodec<T.BookMatch> = {
       percent: s.getUint32(1),
       held: s.getBool(1),
       offers: s.getStructList(0, 1, 5).map((item) => BookOfferCodec.read(item, caps)),
+      radar: s.getStructList(4, 1, 1).map((item) => BookRadarAxisCodec.read(item, caps)),
     };
     const sampleUrlValue = s.getText(1);
     if (!(sampleUrlValue === "")) {
@@ -19447,6 +19466,10 @@ export const BookMatchCodec: StructCodec<T.BookMatch> = {
     const libraryUrlValue = s.getText(2);
     if (!(libraryUrlValue === "")) {
       out.libraryUrl = libraryUrlValue;
+    }
+    const discoverUrlValue = s.getText(3);
+    if (!(discoverUrlValue === "")) {
+      out.discoverUrl = discoverUrlValue;
     }
     return out;
   },
@@ -19463,7 +19486,7 @@ export const BookMatchesCodec: StructCodec<T.BookMatches> = {
   write(s, v, caps) {
     {
       const list = v.books ?? [];
-      const items = s.initStructList(0, list.length, 1, 3);
+      const items = s.initStructList(0, list.length, 1, 5);
       for (let i = 0; i < items.length; i++) {
         BookMatchCodec.write(items[i]!, list[i]!, caps);
       }
@@ -19471,7 +19494,7 @@ export const BookMatchesCodec: StructCodec<T.BookMatches> = {
   },
   read(s, caps) {
     return {
-      books: s.getStructList(0, 1, 3).map((item) => BookMatchCodec.read(item, caps)),
+      books: s.getStructList(0, 1, 5).map((item) => BookMatchCodec.read(item, caps)),
     };
   },
 };
@@ -19512,6 +19535,30 @@ export const BookMatchesReplyCodec: StructCodec<T.BookMatchesReply> = {
       default:
         throw unknownUnion("BookMatchesReply", disc);
     }
+  },
+};
+
+/**
+ * Wire codec for `BookRadarAxis` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const BookRadarAxisCodec: StructCodec<T.BookRadarAxis> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.name ?? "");
+    s.setUint32(0, v.share ?? 0);
+    s.setUint32(1, v.bookShare ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      name: s.getText(0),
+      share: s.getUint32(0),
+      bookShare: s.getUint32(1),
+    };
   },
 };
 

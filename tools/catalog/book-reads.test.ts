@@ -192,6 +192,7 @@ const whole = {
   description: "A keeper hides.",
   genres: ["Lighthouses"],
   series: [],
+  display: { genres: [], series: [] },
   audio: false,
 };
 
@@ -442,7 +443,10 @@ describe("getBooks", () => {
     const ids = [3, 5, 1, 99, 3].map((n) => id("work", n));
     const got = await getBooks(ids, live());
     assert.ok(got.ok);
-    assert.deepEqual(got.value, [{ ...other, genres: [], series: [], audio: false }, whole]);
+    assert.deepEqual(got.value, [
+      { ...other, genres: [], series: [], display: { genres: [], series: [] }, audio: false },
+      whole,
+    ]);
     assert.deepEqual(await getBooks([], live()), { ok: true, value: [] });
   });
 
@@ -479,6 +483,10 @@ describe("getBooks", () => {
     const [book] = got.value;
     assert.equal(book?.genres[0], "mystery");
     assert.deepEqual(book?.series, [{ name: "Shoreline", place: "2" }]);
+    assert.deepEqual(book?.display, {
+      genres: ["Mystery"],
+      series: [{ name: "Shoreline", place: "2" }],
+    });
     assert.equal(book?.published, "1998");
     assert.equal(book?.audio, true);
     assert.equal(book?.isbn, "9780306406157");
@@ -599,6 +607,35 @@ describe("getBooks", () => {
         { name: "Other Saga" },
       ]);
     }
+  });
+
+  it("cleans only the display after getting positions from confirmed editions", async () => {
+    const title = "Red Rising";
+    const book = await oneBook(title, [
+      record(1, RECORD_KINDS.workFacts, {
+        qid: "Q1",
+        authors: [],
+        awards: [],
+        series: [
+          { qid: "Q2", label: "Red Rising Saga", ordinal: "1" },
+          { qid: "Q3", label: "Red Rising Trilogy" },
+        ],
+        genres: ["science fiction", "genre:science fiction", "Fantasy"].map((label, i) => ({
+          qid: "Q" + (4 + i),
+          label,
+        })),
+      }),
+      edition(21, { title, subtitle: "Book I of the Red Rising Trilogy" }),
+    ]);
+    assert.deepEqual(book.series, [
+      { name: "Red Rising Saga", place: "1" },
+      { name: "Red Rising Trilogy", place: "1" },
+    ]);
+    assert.deepEqual(book.genres, ["science fiction", "genre:science fiction", "Fantasy"]);
+    assert.deepEqual(book.display, {
+      genres: ["Science Fiction", "Fantasy"],
+      series: [{ name: "Red Rising Saga", place: "1" }],
+    });
   });
 
   it("keeps an untyped edition separate from audio, print and ebook IDs", async () => {

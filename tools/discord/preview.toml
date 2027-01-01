@@ -11,6 +11,7 @@ enabled = false
 
 [alias]
 "./discord.ts" = "./preview-discord.ts"
+"./apple-episodes.ts" = "./preview-discord.ts"
 
 [[services]]
 binding = "CATALOG"

@@ -5,6 +5,7 @@
 import type { BookDetails } from "./catalog.ts";
 import type { Format } from "./frames.ts";
 import { isObject } from "./library-key.ts";
+import { applePage, editionOf, googlePage, validIsbn } from "./storefronts.ts";
 
 /**
  * Copies a bounded stream, including chunked or decompressed bodies.
@@ -167,12 +168,11 @@ function apple(row: Record<string, unknown>, format: Format, isbn: string): Offe
     !price
   )
     return undefined;
-  const path = audio ? "audiobook" : "book";
   return {
     store: "Apple Books",
     format,
     price,
-    url: `https://books.apple.com/us/${path}/id${String(id)}`,
+    url: applePage(format, id),
   };
 }
 
@@ -213,7 +213,7 @@ function google(row: Record<string, unknown>, isbn: string): Offer | undefined {
     store: "Google Play",
     format: "ebook",
     price,
-    url: "https://play.google.com/store/books/details?id=" + id,
+    url: googlePage(id),
   };
 }
 
@@ -301,17 +301,31 @@ export async function publicOffers(
   isbn: string | undefined,
   googleKey?: string,
 ): Promise<Offer[]> {
-  if (
-    !format ||
-    format === "print" ||
-    !isbn ||
-    !/^97[89][0-9]{10}$/.test(isbn) ||
-    [...isbn].reduce((sum, n, i) => sum + Number(n) * (i % 2 === 0 ? 1 : 3), 0) % 10 !== 0
-  )
-    return [];
+  if (!format || format === "print" || !validIsbn(isbn)) return [];
   const result = await Promise.all([
     readOffer(isbn, format),
     format === "ebook" && googleKey?.trim() ? readOffer(isbn, format, googleKey) : undefined,
   ]);
   return result.filter((o): o is Offer => o !== undefined);
+}
+
+/**
+ * Price at most one public recording and one ebook concurrently. Each
+ * must have its own exact ISBN. Print and unknown editions are search-only.
+ *
+ * @param details - Fresh public facts for an unheld work.
+ * @param googleKey - Optional Google Books API key.
+ * @returns Available quotes in audio, then ebook order.
+ */
+export async function publicOffersForWork(
+  details: BookDetails | undefined,
+  googleKey?: string,
+): Promise<Offer[]> {
+  const recording = editionOf(details, "audio").isbn;
+  const ebook = editionOf(details, "ebook").isbn;
+  const [audioOffers, ebookOffers] = await Promise.all([
+    publicOffers("audio", recording),
+    publicOffers("ebook", ebook, googleKey),
+  ]);
+  return [...audioOffers, ...ebookOffers];
 }

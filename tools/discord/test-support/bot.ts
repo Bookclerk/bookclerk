@@ -235,11 +235,15 @@ export async function interact(
  */
 export function type(
   name: string,
-  options: Record<string, string> = {},
+  options: Record<string, string | boolean> = {},
   from: From = {},
   env: Env = testEnv(),
 ): Promise<Answered> {
-  const list = Object.entries(options).map(([key, value]) => ({ type: 3, name: key, value }));
+  const list = Object.entries(options).map(([key, value]) => ({
+    type: typeof value === "boolean" ? 5 : 3,
+    name: key,
+    value,
+  }));
   return interact(2, { name, options: list }, from, env);
 }
 
@@ -278,7 +282,9 @@ export function fakeDiscord(
     calls.push({
       line,
       authorization: new Headers(init.headers).get("Authorization"),
-      body: JSON.parse(String(init.body ?? "{}")) as DiscordCall["body"],
+      body: JSON.parse(
+        String(init.body instanceof FormData ? init.body.get("payload_json") : (init.body ?? "{}")),
+      ) as DiscordCall["body"],
     });
     return answer(line);
   });

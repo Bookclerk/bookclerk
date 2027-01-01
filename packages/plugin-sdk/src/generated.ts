@@ -9094,6 +9094,12 @@ export interface MatchQuery {
    * the stores and takes some seconds.
    */
   withOffers: boolean;
+  /**
+   * For a single book, request 1 to 6 taste axes for this patron alone.
+   * Omit for the match score alone. Requires library.books:read.
+   * Omitted when absent (wire zero value).
+   */
+  radarLimit?: number;
 }
 
 /** Where a book is sold. */
@@ -9162,6 +9168,19 @@ export interface BookMatch {
    * Omitted when absent (wire zero value).
    */
   libraryUrl?: string;
+  /**
+   * Public HTTPS Discover page for a matching store edition the patron does
+   * not hold. Requires withOffers, library.books:read and a public web app.
+   * No sign-in token. For the asking patron only.
+   * Omitted when absent (wire zero value).
+   */
+  discoverUrl?: string;
+  /**
+   * Up to radarLimit taste axes comparing this book with the patron.
+   * Empty unless requested for a known score with library.books:read.
+   * Keep private to the asking patron.
+   */
+  radar: BookRadarAxis[];
 }
 
 /** Success payload of `Discover.matches`. */
@@ -9174,6 +9193,16 @@ export interface BookMatches {
 export type BookMatchesReply =
   | { kind: "ok"; value: BookMatches } // The matches.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** One dimension of a patron's taste compared with the matched book. */
+export interface BookRadarAxis {
+  /** Display label of 1 to 64 UTF-8 bytes without control characters. */
+  name: string;
+  /** Patron's strength on this axis, from 0 to 1000. */
+  share: number;
+  /** Book's strength on this axis, from 0 to 1000. */
+  bookShare: number;
+}
 
 /**
  * One file of a fetched title, streamed to the host. The host drains the

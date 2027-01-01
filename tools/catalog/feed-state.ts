@@ -132,6 +132,11 @@ async function hashOf(text: string, bytes: number): Promise<string> {
   return hex(new Uint8Array(digest, 0, bytes));
 }
 
+/** The stable public episode id shared by the hourly ingest and on-demand artwork reads. */
+export function episodeId(guid: string): Promise<string> {
+  return hashOf(guid, 8);
+}
+
 /**
  * Remembers an episode.
  *
@@ -146,7 +151,7 @@ async function entryOf(episode: FeedEpisode): Promise<KnownEpisode> {
   if (video === true) facts.push("video");
   if (tags !== undefined) facts.push(comparedTags(tags));
   const [id, asWritten, own] = await Promise.all([
-    hashOf(guid, 8),
+    episodeId(guid),
     hashOf(JSON.stringify([...facts, written]), 6),
     hashOf(JSON.stringify([...facts, notes]), 6),
   ]);

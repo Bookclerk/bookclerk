@@ -1,0 +1,16 @@
+{"recommend":true}	cult classic sci-fi
+{"recommend":false}	cult classic sci-fi
+{"recommend":"true"}	funny sci-fi
+{"recommend":1}	snarky space travel
+{"recommend":true,"title":"story"}	cozy mystery
+{"__proto__":{"recommend":true}}	romantasy
+true	cult classic sci-fi
+null	cult classic sci-fi
+[]	cult classic sci-fi
+{}	cult classic sci-fi
+{"recommend":true}	"cult classic sci-fi"
+{"recommend":true}	cult classic sci-fi -audio
+{"recommend":true}	cult classic sci-fi author:Herbert
+{"recommend":true}	snarky space travel OR history
+{"recommend":true}	978-0-441-17271-9
+{"recommend":true}	a detective in a mountain village

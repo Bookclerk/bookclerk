@@ -1,8 +1,9 @@
 // Discord Components V2 is a message-level choice. Render this last, after
 // checking the attachments. An edit of a deferred reply sets the flag, the
 // initial acknowledgement only carries the privacy flag.
+import type { RadarAxis } from "./frames.ts";
 import type { ActionRow, ButtonComponent, Embed, MenuComponent, Message } from "./render-parts.ts";
-import { message as note, oneLine, plain } from "./render-parts.ts";
+import { message as note, oneLine, plain, SERIES_PAGE } from "./render-parts.ts";
 
 /** Permanent flag on a reply composed of layout components. */
 export const V2 = 1 << 15;
@@ -13,8 +14,19 @@ export const LIST = Symbol("book results");
 /** Private detail in a channel without the Embed Links permission. */
 export const PANEL = Symbol("detail fallback");
 
+/** Work card fields with optional extended reading. Disclosure is local to the client. */
+export const MORE = Symbol("work details");
+
+/** Ephemeral chart input. No axis data belongs in ordinary message JSON. */
+export const RADAR = Symbol("private taste comparison");
+
 /** Presentation hints for the HTTP transport only. */
-type Display = Message & { readonly [LIST]?: BookPage; readonly [PANEL]?: string };
+export type Display = Message & {
+  readonly [RADAR]?: readonly RadarAxis[];
+  readonly [LIST]?: BookPage;
+  readonly [PANEL]?: string;
+  readonly [MORE]?: readonly { label: string; body: string }[];
+};
 
 /** The text for the two sections of a visible result, already escaped. */
 export interface Item {
@@ -26,11 +38,11 @@ export interface Item {
   readonly action: ButtonComponent;
 }
 
-/** Metadata for the first three books, or a subsequent page. */
+/** Metadata for a series page or a complete recommendation list. */
 export interface BookPage {
-  /** Private search or public recommendation heading. */
+  /** Series or recommendation heading. */
   readonly title: string;
-  /** All selected books, up to ten, in rank order. */
+  /** Ranked books, or up to 25 series members in reading order. */
   readonly menu: MenuComponent;
   /** The visible page of books. */
   readonly rows: readonly Item[];
@@ -40,6 +52,8 @@ export interface BookPage {
   readonly club: boolean;
   /** Whether this is a list of suggestions. */
   readonly theme: boolean;
+  /** Display series members with their catalog positions and private pages of five. */
+  readonly series?: boolean;
 }
 
 /** Plain text or trusted escaped Markdown within a result group. */
@@ -100,14 +114,16 @@ function podcasts(message: Message, cards: readonly Embed[]) {
 
 /** Provide private paging and a single confirmation flow for public nominations. */
 function books(page: BookPage) {
-  const { offset, menu, rows, club, theme } = page;
+  const { offset, menu, rows, club, theme, series } = page;
   const count = menu.options.length;
-  const range = String(offset + 1) + "–" + String(offset + rows.length) + " of " + String(count);
+  const through = String(offset + rows.length);
+  const range = rows.length === 1 ? through : String(offset + 1) + "–" + through;
   const actions: ButtonComponent[] = [];
-  if (menu.custom_id === "suits" && offset > 0)
-    actions.push(button("Previous", (theme ? "ideas:" : "page:") + String(offset - 3)));
-  if (menu.custom_id === "suits" && offset + rows.length < count)
-    actions.push(button("Next", (theme ? "ideas:" : "page:") + String(offset + 3)));
+  const step = SERIES_PAGE;
+  const prefix = "volumes:";
+  if (series && offset > 0) actions.push(button("Previous", prefix + String(offset - step)));
+  if (series && offset + rows.length < count)
+    actions.push(button("Next", prefix + String(offset + step)));
   if (club) actions.push({ type: 2, style: 1, label: "Nominate…", custom_id: "propose" });
   const controls: ActionRow[] = actions.length ? [{ type: 1, components: actions }] : [];
   controls.push({
@@ -115,14 +131,23 @@ function books(page: BookPage) {
     components: [
       {
         ...menu,
-        placeholder: club
-          ? "Open a book privately"
-          : "Choose a book · " + String(count) + " results",
+        placeholder: series
+          ? "Choose a book for private details"
+          : club
+            ? "Open a book privately"
+            : count === 1
+              ? "Open book privately"
+              : "Choose a book · " + String(count) + " results",
       },
     ],
   });
   return {
-    header: page.title + " · " + range,
+    header:
+      (theme || series) && rows.length === count
+        ? page.title
+        : series
+          ? page.title + " · Showing " + range
+          : page.title + " · " + range + " of " + String(count),
     rows,
     color: theme ? 0xe2_93_53 : 0x4c_b6_b0,
     controls,
@@ -133,12 +158,16 @@ function books(page: BookPage) {
 export function readable(reply: Display): Message {
   let content = reply[PANEL];
   if (!content) {
-    const lines = [reply.content];
-    for (const card of reply.embeds ?? []) {
-      const title = "**" + card.title + "**";
-      const item = [title, card.description].filter(Boolean).join("\n");
-      if ([...lines, item].join("\n\n").length <= 2000) lines.push(item);
-      else if ([...lines, title].join("\n\n").length <= 2000) lines.push(title);
+    // Reserve every title before spending the remaining space on blurbs.
+    const cards = reply.embeds ?? [];
+    const lines = [reply.content, ...cards.map((card) => "**" + card.title + "**")];
+    let free = 2000 - lines.join("\n\n").length;
+    for (const [i, card] of cards.entries()) {
+      const detail = [card.description, ...facts(card)].filter(Boolean).join("\n");
+      if (detail && free > detail.length) {
+        lines[i + 1] += "\n" + detail;
+        free -= detail.length + 1;
+      }
     }
     content = lines.join("\n\n");
   }
@@ -146,12 +175,33 @@ export function readable(reply: Display): Message {
   return { ...note(content), components: rows };
 }
 
-/** Single private book detail using a native thumbnail and controls without a legacy embed. */
-function panel(reply: Display, card: Embed, compact: string) {
+/** A wrapping label and value per row on clients without rich fields. */
+function facts(card: Embed) {
+  return (card.fields ?? []).map(({ name, value }) => "**" + name + "** · " + value);
+}
+
+/** Single work with a byline, distinct access, metadata and synopsis blocks. */
+function panel(reply: Display, card: Embed, compact: string, chart?: ReturnType<typeof gallery>) {
   const image = card.thumbnail?.url;
-  const heading = ["## " + card.title, reply.content].filter(Boolean).join("\n");
-  const body = card.description;
-  const combined = heading.length + (body?.length ?? 0);
+  const fields = card.fields ?? [];
+  const series = fields.find((field) => field.name === "Series");
+  const heading = ["## " + card.title, card.description, series ? "-# " + series.value : ""]
+    .filter(Boolean)
+    .join("\n");
+  const about = fields.find((field) => field.name === "About the book");
+  const facts = fields
+    .filter((field) => field !== series && field !== about)
+    .map(({ name, value }) => "**" + name + "** · " + value);
+  const synopsis = about ? "**About the book**\n" + about.value : "";
+  const divider = { type: 14 as const, spacing: 1, divider: true };
+  let free = 3980 - heading.length - reply.content.length - facts.join("").length - synopsis.length;
+  const items = (reply[MORE] ?? []).flatMap(({ label, body }) => {
+    if (free < label.length + 64) return [];
+    free -= label.length;
+    const value = body.length <= free ? body : oneLine(body, free).replace(/\\+…$/, "…");
+    free -= value.length;
+    return [{ label, components: [text(value)] }];
+  });
   const title = image
     ? section(heading, {
         type: 11,
@@ -159,7 +209,17 @@ function panel(reply: Display, card: Embed, compact: string) {
         description: oneLine("Cover · " + card.title, 160),
       })
     : text(heading);
-  const contents = combined > 3980 ? [text(compact)] : [title, ...(body ? [text(body)] : [])];
+  const contents =
+    free < 0
+      ? [text(compact)]
+      : [
+          title,
+          ...(reply.content ? [divider, text(reply.content)] : []),
+          ...(chart ? [chart] : []),
+          ...(facts.length ? [divider, ...facts.map(text)] : []),
+          ...(synopsis ? [divider, text(synopsis)] : []),
+          ...(items.length ? [{ type: 24 as const, items }] : []),
+        ];
   return {
     flags: V2,
     allowed_mentions: reply.allowed_mentions,
@@ -170,22 +230,89 @@ function panel(reply: Display, card: Embed, compact: string) {
   };
 }
 
+/** Attach the chart to the private reply, with equivalent text for screen readers. */
+function gallery(axes: readonly RadarAxis[]) {
+  const labels = axes.map(
+    ({ name, share, bookShare }, i) =>
+      String(i + 1) +
+      ". " +
+      name +
+      " (" +
+      String(share / 10) +
+      "%, " +
+      String(bookShare / 10) +
+      "%)",
+  );
+  return {
+    type: 12 as const,
+    items: [
+      {
+        media: { url: "attachment://taste.png" },
+        description:
+          "Your taste and this book, as a percentage of the chart radius. " + labels.join(". "),
+      },
+    ],
+  };
+}
+
 /**
  * Produce a complete replacement payload. No legacy fields can travel with the V2 flag.
- * Three results cost at most 23 components plus the action rows, well below 40.
+ * Five recommendations cost at most 1 heading, 5 × (1 container + 2 × 3
+ * section components), 2 rows and their two controls, exactly 40.
  *
  * @param message - Rendered reply after resolving optional attachments.
+ * @param uploaded - Whether the private chart is included in this particular upload.
  * @returns A legacy message or a complete native list.
  */
-export function wireMessage(message: Display) {
+export function wireMessage(message: Display, uploaded = false) {
+  const chart = uploaded && message[RADAR] ? gallery(message[RADAR]) : undefined;
   const cards = message.embeds ?? [];
+  if (!cards.length && chart)
+    return {
+      flags: V2,
+      allowed_mentions: message.allowed_mentions,
+      components: [
+        { type: 17 as const, accent_color: 0x488b83, components: [text(message.content), chart] },
+        ...message.components,
+      ],
+    };
   if (!cards.length) return message;
-  if (message[PANEL] && cards[0]) return panel(message, cards[0], message[PANEL]);
+  if (message[PANEL] || message[MORE])
+    return panel(message, cards[0]!, message[PANEL] ?? readable(message).content, chart);
   const page = message[LIST];
   const parts = page ? books(page) : podcasts(message, cards);
-  if (!parts || !parts.rows.length || parts.rows.length > 3 || parts.rows.length > cards.length)
+  if (
+    !parts ||
+    !parts.rows.length ||
+    parts.rows.length > (page?.theme || page?.series ? 5 : 3) ||
+    parts.rows.length > cards.length
+  )
     return message;
   const { header, rows, color, controls } = parts;
+  // Separate cards do not need dividers and each keeps its own Details button.
+  if (page?.series || (page?.theme && rows.length > 3)) {
+    // Five fully illustrated cards cost 35 components. A middle page
+    // needs five more for Previous, Next and the select. Share the first
+    // heading rather than dropping a cover or action at the 40-item cap.
+    const share =
+      page.series && rows.length === SERIES_PAGE && controls[0]?.components.length === 2;
+    return {
+      flags: V2,
+      allowed_mentions: message.allowed_mentions,
+      components: [
+        ...(share ? [] : [text(header)]),
+        ...rows.map((item, i) => ({
+          type: 17 as const,
+          accent_color: color,
+          components: row(
+            share && i === 0 ? { ...item, heading: header + "\n" + item.heading } : item,
+            cards[i]!,
+          ),
+        })),
+        ...controls,
+      ],
+    };
+  }
   const panels = rows.flatMap((item, i) => [
     { type: 14 as const, spacing: 1, divider: true },
     ...row(item, cards[i]!),
@@ -210,9 +337,9 @@ export function resultItem(
   id: string,
 ): Item {
   const heading = [
-    "**" + plain(title, 85) + "**",
-    plain(by, 60),
-    facts ? "-# " + plain(facts, 70) : "",
+    "**" + plain(title, 78) + "**",
+    plain(by, 52),
+    facts ? "-# " + plain(facts, 64) : "",
     formats ? "-# " + formats : "",
   ]
     .filter(Boolean)

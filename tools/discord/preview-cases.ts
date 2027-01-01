@@ -25,6 +25,10 @@ export const PODCAST_CASES = [
 
 /** Single-run theme checks, synthetic private cases, identifier controls and failures. */
 export const CONTROLS = [
+  "book",
+  "series-book",
+  "cult",
+  "related",
   "snarky",
   "funny",
   "linked",

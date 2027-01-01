@@ -2,6 +2,7 @@
 // without a library. In a server, what the club nominated and picked moves
 // books that resemble it up, and so do its linked members' tastes (tastes.ts).
 
+import { describeTheme } from "../catalog/recommendation.ts";
 import {
   before,
   GLOBAL_EDIT_ATTEMPT_MS,
@@ -20,7 +21,7 @@ import {
 import { editAnswer } from "./discord.ts";
 import type { Origin } from "./interactions.ts";
 import { askedBook, clubTaste } from "./tastes.ts";
-import { describeTheme, shortlist, themeScores, titleKey } from "./theme.ts";
+import { relatedBooks, shortlist, themeScores, titleKey, titleMatch } from "./theme.ts";
 import {
   CLUB_TEXT,
   EPHEMERAL,
@@ -32,6 +33,20 @@ import {
 
 /** Most books in one answer, as many as a row of buttons holds. */
 export const RECOMMENDED = 5;
+
+/**
+ * Give a cold related-title search up to ten seconds while preserving at
+ * least five for metadata. Skip a second charge if it has under three
+ * seconds to return useful matches. Both reads share the original budget.
+ *
+ * @param now - Start of the optional search in Unix milliseconds.
+ * @param deadline - End of the original command's read budget.
+ * @returns The optional search deadline, or undefined when there is too little time.
+ */
+export function relatedDeadline(now: number, deadline: number): number | undefined {
+  const until = Math.min(now + 10_000, deadline - 5000);
+  return until - now >= 3000 ? until : undefined;
+}
 
 /** How far resembling the club's books can lift a score from 0 to 1. */
 const CLUB_WEIGHT = 0.2;
@@ -149,19 +164,31 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
   const { user } = origin;
   const guild = clubOf(origin);
   const deadline = Date.now() + GLOBAL_MS;
-  const idea = describeTheme(theme);
-  const found = await searchTheme(env, clubs, user.id, guild, idea?.query ?? theme, deadline);
+  const found = await searchTheme(env, clubs, user.id, guild, theme, deadline);
   if (found === undefined) return message(CLUB_TEXT.noTheme);
+  // The catalog owns retrieval. Use its same intent only for ranking the results.
+  const idea = describeTheme(theme);
   const club = guild === undefined ? [] : await before(deadline, () => clubs.works(guild));
+  const match = idea ? undefined : titleMatch(theme, found);
+  // Charge one optional search to the usual reader, club and daily limits.
+  const until = relatedDeadline(Date.now(), deadline);
+  const related =
+    match && until !== undefined
+      ? await searchTheme(env, clubs, user.id, guild, match.query, until).catch(() => undefined)
+      : undefined;
   // The ranked shelf already has titles and authors. Losing an optional
   // lookup should only cost its descriptions or its ranking adjustment.
-  const candidates = idea ? shortlist(found, club) : found;
+  const candidates = match
+    ? relatedBooks(match, [...found, ...(related ?? [])], club)
+    : idea
+      ? shortlist(found, club)
+      : found;
   const asked = [candidates.map((book) => book.work), club.slice(0, MAX_BOOKS)];
   const [theirs, ours] = await Promise.all(
     asked.map((works) => bookDetails(env, clubs, works, deadline).catch(() => undefined)),
   );
   const details = new Map([...(theirs ?? []), ...(ours ?? [])]);
-  const scored = themeScores(idea, candidates, details);
+  const scored = themeScores(idea, candidates, details, match);
   const ranked = rank(scored, details, club);
   const tastes =
     guild === undefined
@@ -186,20 +213,26 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
 }
 
 /**
- * `/recommend` with a theme. Everyone in a club's server sees the answer.
+ * `/recommend` with an explicit catalog query. Shared unless the reader opts out.
  *
  * @param context - Bindings and database.
  * @param origin - Who asks, and where.
  * @param theme - What about.
+ * @param hidden - Whether to keep this lookup private.
  * @returns The first answer, a note that the bot is working.
  */
-export function recommendTheme(context: Context, origin: Origin, theme: string): FirstAnswer {
+export function recommendTheme(
+  context: Context,
+  origin: Origin,
+  theme: string,
+  hidden = false,
+): FirstAnswer {
   const work = async (): Promise<void> => {
     // Whatever goes wrong, the note must not stay.
     const shown = await answer(context, origin, theme).catch(() => message(CLUB_TEXT.noTheme));
     await editAnswer(origin.application, origin.token, shown, GLOBAL_EDIT_ATTEMPT_MS);
   };
   context.later(work());
-  const flags = clubOf(origin) === undefined ? EPHEMERAL : 0;
+  const flags = hidden ? EPHEMERAL : 0;
   return { type: RESPONSE.deferred, data: { flags } };
 }

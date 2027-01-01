@@ -565,8 +565,8 @@ impl Scope {
                 "See what the library recommends to each patron".into()
             }
             (ScopeArea::DiscoverMatches, _) => {
-                "See how well any book goes with each patron's taste, whether they have it, \
-                 and what it costs them"
+                "See each patron's book matches, ownership and prices. With book access, \
+                 see the names and strengths of their interests"
                     .into()
             }
             (ScopeArea::Patrons, ScopeAccess::Read) => "See the names of all patrons".into(),

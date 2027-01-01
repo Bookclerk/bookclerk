@@ -9,7 +9,7 @@ import type { Store } from "./store.ts";
 /** Fifteen minutes from selection to expiry, in seconds. */
 const LIFETIME = 15 * 60;
 
-/** ASCII work IDs and shelf fingerprints that fit a private control. */
+/** ASCII work IDs, shelf fingerprints and edition references that fit a private control. */
 const LOCAL_ID = /^[A-Za-z0-9_-]{1,36}$/;
 
 /** A derived key for one library and linked reader. */
@@ -27,7 +27,7 @@ export interface Selections {
  * @param now - Time of the request in Unix milliseconds.
  * @param user - Discord user who requested the search.
  * @param patron - Currently linked patron.
- * @param purpose - Separate library work IDs from recommendation fingerprints.
+ * @param purpose - Separate work IDs, shelf fingerprints and wishlist editions.
  * @returns The reader's sealer, absent without a registration.
  */
 export async function selections(
@@ -35,7 +35,7 @@ export async function selections(
   now: number,
   user: string,
   patron: string,
-  purpose: "book" | "shelf" = "book",
+  purpose: "book" | "shelf" | "wish" = "book",
 ): Promise<Selections | undefined> {
   const signIn = await store.signIn();
   if (!signIn) return undefined;

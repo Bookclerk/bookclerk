@@ -38,6 +38,7 @@ use bookclerk_library::{
     LibraryStore, RadarBook, RadarRequest, TasteChoices, TasteImportance, VectorSpace,
     WorkPageQuery, WorkScope, VECTOR_KIND_TEXT,
 };
+use bookclerk_plugin_abi::BookRadarAxis;
 use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
@@ -723,11 +724,12 @@ pub async fn taste_in_scope(
         .ok()?;
     // A key that names no subject orders by no taste.
     let subject = crate::auth::discover_subject(&subject_key).ok()?;
-    subject_taste(state, library, subject_key, &subject, scope, route).await
+    subject_taste(state, library, subject_key, &subject, scope, route)
+        .await
+        .map(|(taste, _)| taste)
 }
 
-/// The taste profile of one patron, for a call made about them rather than
-/// by them ([`taste_in_scope`]).
+/// One patron's scoped profile and axis choices for a plugin match.
 ///
 /// # Arguments
 ///
@@ -740,7 +742,7 @@ pub(crate) async fn patron_taste(
     patron: i64,
     scope: Option<&WorkScope>,
     route: &str,
-) -> Option<Arc<KeptProfile>> {
+) -> Option<(Arc<KeptProfile>, TasteChoices)> {
     let subject_key = bookclerk_library::models::user_prefs_key(patron);
     let subject = bookclerk_library::DiscoverSubject::User(patron);
     subject_taste(state, library, subject_key, &subject, scope, route).await
@@ -755,7 +757,7 @@ async fn subject_taste(
     subject: &bookclerk_library::DiscoverSubject,
     scope: Option<&WorkScope>,
     route: &str,
-) -> Option<Arc<KeptProfile>> {
+) -> Option<(Arc<KeptProfile>, TasteChoices)> {
     // A list waits for these, so the reads that do not need one another
     // are made together.
     let (stored, standing, choices) = tokio::join!(
@@ -782,7 +784,7 @@ async fn subject_taste(
     }
     // The taste as the caller weighed it, as their shelves are ranked by.
     let choices = choices.ok()?;
-    kept_profile(
+    let kept = kept_profile(
         state,
         library,
         subject_key,
@@ -791,7 +793,8 @@ async fn subject_taste(
         &matrix.ok()?,
     )
     .await
-    .ok()
+    .ok()?;
+    Some((kept, choices))
 }
 
 /// The profile stored with `subject`'s taste
@@ -1966,6 +1969,175 @@ fn spokes(
         .collect()
 }
 
+/// A visible work's own genre and description fields, filled from its
+/// listings and wishes when needed. The caller has already checked scope.
+///
+/// # Errors
+///
+/// Returns the library read error if work or wish metadata is unavailable.
+async fn radar_work(
+    library: &LibraryStore,
+    work_id: Option<&str>,
+) -> Result<Option<bookclerk_discover::AxisBook>, Response> {
+    // What the library knows of the work: its genres steer the spokes,
+    // and a work it knows only the title of is measured by the store
+    // listing's text when one is sent, as its own vector says nothing.
+    let record = match work_id {
+        Some(id) => library
+            .works_by_ids(&[id.to_string()])
+            .await
+            .map_err(|err| read_failed(ROUTE, &err).into_response())?
+            .remove(id),
+        None => None,
+    };
+    // What the work was embedded from: its own fields, and what an open
+    // wish for it knows where it has none, its genres included (a work
+    // with a description but no genres takes its wish's, as the taste's
+    // naming and genre counts read it).
+    let known = match (&record, work_id) {
+        (Some(work), Some(id)) => {
+            let plain = bookclerk_discover::AxisBook::of(work);
+            let has_genres = plain
+                .genres
+                .as_deref()
+                .is_some_and(|genres| !genres.trim().is_empty());
+            if plain.says_something() && has_genres {
+                Some(plain)
+            } else {
+                let wished = wish_texts(library, std::slice::from_ref(work)).await?;
+                Some(bookclerk_discover::AxisBook::of_wished(
+                    work,
+                    wished.get(id),
+                    1.0,
+                ))
+            }
+        }
+        _ => None,
+    };
+    Ok(known)
+}
+
+/// Pick and size the same spokes on the book page and in private plugin replies.
+async fn draw_spokes(
+    kept: &Arc<KeptProfile>,
+    interests: Vec<RadarAxis>,
+    book_genres: Vec<bookclerk_discover::GenreRung>,
+    work_id: Option<&str>,
+) -> Vec<RadarAxis> {
+    // Worked out once a profile, off the request's thread: it reads every
+    // work of the taste against every interest.
+    let parts = match kept.taste_parts.get() {
+        Some(parts) => parts.clone(),
+        None => {
+            let reading = Arc::clone(kept);
+            let parts = bookclerk_config::task::spawn_blocking(move || taste_parts(&reading))
+                .await
+                .unwrap_or_default();
+            if !parts.is_empty() {
+                let _ = kept.taste_parts.set(parts.clone());
+            }
+            parts
+        }
+    };
+    spokes(
+        &kept.profile,
+        interests,
+        &SpokeGenres {
+            book: book_genres,
+            works: &kept.genres,
+            own: work_id,
+        },
+        &parts,
+    )
+}
+
+/// Bound the display name to one line and 64 UTF-8 bytes on the plugin wire.
+fn radar_label(label: &str) -> String {
+    let mut name = String::new();
+    for ch in label.trim().chars() {
+        if ch.is_control() || bookclerk_plugin_abi::notifications::is_layout_char(ch) {
+            continue;
+        }
+        if name.len() + ch.len_utf8() > 64 {
+            break;
+        }
+        name.push(ch);
+    }
+    if name.trim().is_empty() {
+        UNNAMED_AXIS.to_owned()
+    } else {
+        name.trim_end().to_owned()
+    }
+}
+
+/// Export just the label and the two radii as thousandths of the same rim
+/// as the web app. A genre can extend the rim beyond one.
+fn compact_axes(axes: &[RadarAxis], limit: usize) -> Vec<BookRadarAxis> {
+    let top = axes.iter().fold(1.0_f32, |top, axis| {
+        top.max(axis.share).max(axis.book_share)
+    });
+    let radius = |share: f32| ((share / top).clamp(0.0, 1.0) * 1000.0).round() as u32;
+    axes.iter()
+        .take(limit)
+        .map(|axis| BookRadarAxis {
+            name: radar_label(&axis.name),
+            share: radius(axis.share),
+            book_share: radius(axis.book_share),
+        })
+        .collect()
+}
+
+/// Keep a reader's chosen label but never send an automatic "Like [book]"
+/// label that would identify a work from their taste profile.
+fn patron_labels<'a>(
+    profile: &'a SemanticProfile,
+    choices: &'a TasteChoices,
+) -> HashMap<&'a str, &'a str> {
+    let mut names = crate::my_taste::names(choices);
+    for axis in &profile.axes {
+        if axis.named_after.is_some() {
+            names.entry(axis.id.as_str()).or_insert(UNNAMED_AXIS);
+        }
+    }
+    names
+}
+
+/// Draw a private plugin match with the already scoped and weighted profile.
+/// Skip example selection, cover lookups and automatic labels based on titles.
+/// A failed metadata read leaves the percentage usable on its own.
+pub(crate) async fn patron_radar(
+    library: &LibraryStore,
+    kept: &Arc<KeptProfile>,
+    choices: &TasteChoices,
+    fit: &BookFit,
+    work_id: Option<&str>,
+    genres: Option<&str>,
+    limit: usize,
+) -> Vec<BookRadarAxis> {
+    let Ok(known) = radar_work(library, work_id).await else {
+        return Vec::new();
+    };
+    let book_genres = known
+        .as_ref()
+        .and_then(|book| book.genres.as_deref())
+        .or(genres)
+        .filter(|text| !text.trim().is_empty())
+        .map(bookclerk_discover::narrowest_genres)
+        .unwrap_or_default();
+    let names = patron_labels(&kept.profile, choices);
+    let candidates = vec![Vec::new(); kept.profile.axes.len()];
+    let interests = placed(
+        kept,
+        fit,
+        &candidates,
+        &HashSet::new(),
+        &names,
+        &kept.profile,
+    );
+    let axes = draw_spokes(kept, interests, book_genres, work_id).await;
+    compact_axes(&axes, limit)
+}
+
 /// Places one book on the caller's taste radar.
 ///
 /// The axes are the caller's taste profile: their books and open wishes,
@@ -2104,41 +2276,7 @@ pub(crate) async fn taste_radar(
         .await
         .map_err(IntoResponse::into_response)?;
     let kept = kept_profile(&state, &library, subject_key, None, profile, &matrix).await?;
-    // What the library knows of the work: its genres steer the spokes,
-    // and a work it knows only the title of is measured by the store
-    // listing's text when one is sent, as its own vector says nothing.
-    let record = match work_id {
-        Some(id) => library
-            .works_by_ids(&[id.to_string()])
-            .await
-            .map_err(|err| read_failed(ROUTE, &err).into_response())?
-            .remove(id),
-        None => None,
-    };
-    // What the work was embedded from: its own fields, and what an open
-    // wish for it knows where it has none, its genres included (a work
-    // with a description but no genres takes its wish's, as the taste's
-    // naming and genre counts read it).
-    let known = match (&record, work_id) {
-        (Some(work), Some(id)) => {
-            let plain = bookclerk_discover::AxisBook::of(work);
-            let has_genres = plain
-                .genres
-                .as_deref()
-                .is_some_and(|genres| !genres.trim().is_empty());
-            if plain.says_something() && has_genres {
-                Some(plain)
-            } else {
-                let wished = wish_texts(&library, std::slice::from_ref(work)).await?;
-                Some(bookclerk_discover::AxisBook::of_wished(
-                    work,
-                    wished.get(id),
-                    1.0,
-                ))
-            }
-        }
-        _ => None,
-    };
+    let known = radar_work(&library, work_id).await?;
     let bare = known.as_ref().is_some_and(|book| !book.says_something());
     let title_sent =
         request.fallback_title().is_some() || matches!(request.book(), Ok(RadarBook::Title(_)));
@@ -2282,31 +2420,7 @@ pub(crate) async fn taste_radar(
     // Chosen in the profile's order, as the shelves choose it, before the
     // spokes are ordered for drawing; `spokes` always shows it.
     let ranked = ranked_by(&interests);
-    // Worked out once a profile, off the request's thread: it reads every
-    // work of the taste against every interest.
-    let parts = match kept.taste_parts.get() {
-        Some(parts) => parts.clone(),
-        None => {
-            let reading = Arc::clone(&kept);
-            let parts = bookclerk_config::task::spawn_blocking(move || taste_parts(&reading))
-                .await
-                .unwrap_or_default();
-            if !parts.is_empty() {
-                let _ = kept.taste_parts.set(parts.clone());
-            }
-            parts
-        }
-    };
-    let mut axes = spokes(
-        &kept.profile,
-        interests,
-        &SpokeGenres {
-            book: book_genres,
-            works: &kept.genres,
-            own: work_id,
-        },
-        &parts,
-    );
+    let mut axes = draw_spokes(&kept, interests, book_genres, work_id).await;
     // A taste whose every interest is named after a work the caller has
     // not finished or rated, for a book that ranks by none and names no
     // genre, has nothing to draw.
@@ -2822,6 +2936,42 @@ pub(crate) mod tests {
             examples: Vec::new(),
             picked: RadarPick::Taste,
         }
+    }
+
+    #[test]
+    fn private_charts_replace_a_title_label_but_keep_the_readers_own_name() {
+        let space = VectorSpace {
+            model: "@embedder/test".into(),
+            revision: "r0".into(),
+            packs: String::new(),
+        };
+        let profile = dragon_profile(&space, "Like Dragon Song", ["a", "b"]);
+        let id = profile.axes[0].id.as_str();
+        let mut choices = TasteChoices::default();
+        assert_eq!(patron_labels(&profile, &choices)[id], UNNAMED_AXIS);
+        choices.axes.push(bookclerk_library::TasteAxisChoice {
+            axis_id: bookclerk_library::TasteAxisId::parse(id).unwrap(),
+            name: Some("Folklore".into()),
+            importance: TasteImportance::Usual,
+        });
+        assert_eq!(patron_labels(&profile, &choices)[id], "Folklore");
+    }
+
+    #[test]
+    fn plugin_radii_use_one_rim_and_one_line_labels() {
+        let mut taste = placed_on("a", 0.5);
+        taste.share = 0.5;
+        taste.book_share = 1.0;
+        taste.name = "日".repeat(22);
+        let mut genre = placed_on("b", 0.5);
+        genre.share = 2.0;
+        genre.book_share = 0.25;
+        genre.name = "\t\n".into();
+        let axes = compact_axes(&[taste, genre], 6);
+        assert_eq!(axes[0].name, "日".repeat(21));
+        assert_eq!(axes[1].name, UNNAMED_AXIS);
+        assert_eq!((axes[0].share, axes[0].book_share), (250, 500));
+        assert_eq!((axes[1].share, axes[1].book_share), (1000, 125));
     }
 
     /// Taste spokes go to the heaviest groups and the interests in them

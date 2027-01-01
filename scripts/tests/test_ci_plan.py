@@ -274,6 +274,12 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(sorted(p.checks), ["discord_test", "lint"])
         self.assertEqual({j for j, on in p.jobs.items() if on}, {"check", "site"})
 
+    def test_shared_catalog_modules_run_both_consumers(self) -> None:
+        for module in ("recommendation", "podcast-cover"):
+            checks = plan(f"tools/catalog/{module}.ts").checks
+            self.assertIn("catalog_test", checks)
+            self.assertIn("discord_test", checks)
+
     def test_the_discord_protocol_runs_the_plugins_tests_too(self) -> None:
         for path in ("tools/discord/frames.ts", "tools/discord/library-key.ts"):
             p = plan(path)

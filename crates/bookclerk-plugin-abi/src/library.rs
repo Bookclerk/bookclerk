@@ -407,10 +407,18 @@ pub fn check_shelf_query(params: &ShelfQuery) -> Result<CheckedShelfQuery<'_>> {
 /// # Errors
 ///
 /// `invalid_params` for a malformed patron id, no books or too many, a book
-/// without a title, a malformed ASIN or ISBN, or more text than
-/// `maxMatchTextBytes`.
+/// without a title, a malformed ASIN or ISBN, more text than
+/// `maxMatchTextBytes`, or a radar request for multiple books or an invalid axis count.
 pub fn check_match_query(params: &MatchQuery) -> Result<i64> {
     let patron = check_shelf_patron(&params.patron_id)?;
+    if params
+        .radar_limit
+        .is_some_and(|limit| params.books.len() != 1 || !(1..=6).contains(&limit))
+    {
+        return Err(PluginError::invalid_params(
+            "a taste radar requires one book and 1 to 6 axes",
+        ));
+    }
     let most = if params.with_offers {
         MAX_OFFER_BOOKS
     } else {
@@ -452,8 +460,29 @@ pub fn check_match_query(params: &MatchQuery) -> Result<i64> {
     Ok(patron)
 }
 
+/// A nonempty taste comparison is private to a request for that single book.
+fn valid_radar(book: &crate::BookMatch, asked: &MatchQuery) -> bool {
+    if book.radar.is_empty() {
+        return true;
+    }
+    let Some(limit @ 1..=6) = asked.radar_limit else {
+        return false;
+    };
+    book.known
+        && asked.books.len() == 1
+        && book.radar.len() <= length(limit)
+        && book.radar.iter().all(|axis| {
+            axis.share <= 1000
+                && axis.book_share <= 1000
+                && axis.name.len() <= 64
+                && !axis.name.trim().is_empty()
+                && !axis.name.chars().any(char::is_control)
+        })
+}
+
 /// Checks what the host answers to `asked`: one match for each book, none
-/// over 100 percent, and offers only when they were asked for.
+/// over 100 percent, and offers only when they were asked for. Discover
+/// links go with offers for unheld books and library links with holdings.
 ///
 /// # Errors
 ///
@@ -471,8 +500,10 @@ pub fn check_book_matches(answer: &BookMatches, asked: &MatchQuery) -> Result<()
             };
             book.percent <= 100
                 && (book.known || book.percent == 0)
+                && valid_radar(book, asked)
                 && book.offers.len() <= limit
                 && (book.held || book.library_url.is_none())
+                && (book.discover_url.is_none() || (asked.with_offers && !book.held))
                 && book.offers.iter().all(|offer| {
                     matches!(offer.audience.as_deref(), None | Some("public" | "member"))
                         && offer.credits.is_none_or(|credits| {

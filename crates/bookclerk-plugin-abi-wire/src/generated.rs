@@ -9864,6 +9864,11 @@ pub struct MatchQuery {
     /// the stores and takes some seconds.
     #[serde(default)]
     pub with_offers: bool,
+    /// For a single book, request 1 to 6 taste axes for this patron alone.
+    /// Omit for the match score alone. Requires library.books:read.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radar_limit: Option<u32>,
 }
 
 /// Where a book is sold.
@@ -9929,6 +9934,17 @@ pub struct BookMatch {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_url: Option<String>,
+    /// Public HTTPS Discover page for a matching store edition the patron does
+    /// not hold. Requires withOffers, library.books:read and a public web app.
+    /// No sign-in token. For the asking patron only.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discover_url: Option<String>,
+    /// Up to radarLimit taste axes comparing this book with the patron.
+    /// Empty unless requested for a known score with library.books:read.
+    /// Keep private to the asking patron.
+    #[serde(default)]
+    pub radar: Vec<BookRadarAxis>,
 }
 
 /// Success payload of `Discover.matches`.
@@ -9938,6 +9954,21 @@ pub struct BookMatches {
     /// One for each book, in the order asked.
     #[serde(default)]
     pub books: Vec<BookMatch>,
+}
+
+/// One dimension of a patron's taste compared with the matched book.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookRadarAxis {
+    /// Display label of 1 to 64 UTF-8 bytes without control characters.
+    #[serde(default)]
+    pub name: String,
+    /// Patron's strength on this axis, from 0 to 1000.
+    #[serde(default)]
+    pub share: u32,
+    /// Book's strength on this axis, from 0 to 1000.
+    #[serde(default)]
+    pub book_share: u32,
 }
 
 /// Encode a [`EventConsumerSpec`] onto a Cap'n Proto builder.
@@ -23654,6 +23685,9 @@ pub fn write_match_query(
         }
     }
     b.set_with_offers(v.with_offers);
+    if let Some(value) = v.radar_limit {
+        b.set_radar_limit(value);
+    }
     Ok(())
 }
 
@@ -23671,6 +23705,7 @@ pub fn read_match_query(r: plugin_capnp::match_query::Reader<'_>) -> capnp::Resu
             .map(|item| read_match_book(item))
             .collect::<capnp::Result<Vec<_>>>()?,
         with_offers: r.get_with_offers(),
+        radar_limit: opt_num(r.get_radar_limit()),
     })
 }
 
@@ -23742,6 +23777,15 @@ pub fn write_book_match(
     if let Some(value) = &v.library_url {
         b.set_library_url(value);
     }
+    if let Some(value) = &v.discover_url {
+        b.set_discover_url(value);
+    }
+    {
+        let mut items = b.reborrow().init_radar(list_len(v.radar.len())?);
+        for (i, item) in v.radar.iter().enumerate() {
+            write_book_radar_axis(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
     Ok(())
 }
 
@@ -23762,6 +23806,12 @@ pub fn read_book_match(r: plugin_capnp::book_match::Reader<'_>) -> capnp::Result
             .collect::<capnp::Result<Vec<_>>>()?,
         sample_url: opt_text(r.get_sample_url()?)?,
         library_url: opt_text(r.get_library_url()?)?,
+        discover_url: opt_text(r.get_discover_url()?)?,
+        radar: r
+            .get_radar()?
+            .iter()
+            .map(|item| read_book_radar_axis(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
     })
 }
 
@@ -23831,9 +23881,39 @@ pub fn read_book_matches_reply(
     }
 }
 
+/// Encode a [`BookRadarAxis`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_book_radar_axis(
+    mut b: plugin_capnp::book_radar_axis::Builder<'_>,
+    v: &BookRadarAxis,
+) -> capnp::Result<()> {
+    b.set_name(&v.name);
+    b.set_share(v.share);
+    b.set_book_share(v.book_share);
+    Ok(())
+}
+
+/// Decode a [`BookRadarAxis`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_book_radar_axis(
+    r: plugin_capnp::book_radar_axis::Reader<'_>,
+) -> capnp::Result<BookRadarAxis> {
+    Ok(BookRadarAxis {
+        name: r.get_name()?.to_string()?,
+        share: r.get_share(),
+        book_share: r.get_book_share(),
+    })
+}
+
 /// Number of root structs [`read_any_message`] can decode; selectors are
 /// `0..READ_ANY_COUNT` in schema order.
-pub const READ_ANY_COUNT: u16 = 362;
+pub const READ_ANY_COUNT: u16 = 363;
 
 /// Decodes `bytes` as an unpacked single-segment Cap'n Proto message whose
 /// root is the struct `selector` names, through that struct's `read_*`
@@ -25496,6 +25576,11 @@ pub fn read_any_message(selector: u16, bytes: &[u8]) -> capnp::Result<()> {
         361 => {
             let _ = read_book_matches_reply(
                 reader.get_root::<plugin_capnp::book_matches_reply::Reader<'_>>()?,
+            )?;
+        }
+        362 => {
+            let _ = read_book_radar_axis(
+                reader.get_root::<plugin_capnp::book_radar_axis::Reader<'_>>()?,
             )?;
         }
         _ => {
@@ -41019,6 +41104,48 @@ pub fn roundtrip_any_message(selector: u16, bytes: &[u8]) -> Result<(), RoundTri
                     // needs to reproduce the difference.
                     return Err(RoundTripFailure::Codec(
                         "round trip changed the decoded BookMatchesReply value".to_string(),
+                    ));
+                }
+            }
+        }
+        362 => {
+            let first = read_book_radar_axis(
+                reader.get_root::<plugin_capnp::book_radar_axis::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_book_radar_axis(
+                message.init_root::<plugin_capnp::book_radar_axis::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_book_radar_axis(again.get_root::<plugin_capnp::book_radar_axis::Reader<'_>>()?)
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_book_radar_axis(
+                    message.init_root::<plugin_capnp::book_radar_axis::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded BookRadarAxis value".to_string(),
                     ));
                 }
             }
