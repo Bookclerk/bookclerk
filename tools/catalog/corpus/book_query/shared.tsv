@@ -8,10 +8,21 @@ isbn:978-0-441-17271-9	Dune
 narrator:"Michael Kramer"	The Eye of the World
 series:"The Wheel of Time"	The Eye of the World
 position:1	The Eye of the World
+position:1.5	Dune
+position:"１．５"	Dune
+position:5	-
+position:12	-
+position:123	The Hobbit
+title:dune -position:1	Dune
+title:dune -position:1.5	-
+title:hobbit -position:12	The Hobbit
+title:hobbit NOT position:123	-
 publishEr:orbit	The Eye of the World
 genre:"science fiction"	Dune
 subject:ecology	Dune
 media:audio	The Eye of the World
+media:aud	-
+media:audiq	-
 language:eng	Dune
 language:English	Dune
 language:en-US	Dune

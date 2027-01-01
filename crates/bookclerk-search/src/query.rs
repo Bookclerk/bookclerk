@@ -16,7 +16,7 @@
 //!
 //! See `docs/internals/library-search.md`, *What a query may say*.
 
-use crate::text::Folder;
+use crate::text::{language_key, metadata_key, Folder};
 
 /// Most words one query is searched by; the rest are ignored. Each costs a
 /// few reads of the term dictionary.
@@ -328,21 +328,24 @@ impl Reader {
     /// The term an item stands for, or `None` when it holds no word or the
     /// query has enough of them.
     fn term(&mut self, field: Option<SearchField>, text: &str, quoted: bool) -> Option<SearchTerm> {
-        let words = if field == Some(SearchField::Identifier) {
-            let code = self.folder.code(text);
-            if code.is_empty() {
-                Vec::new()
-            } else {
-                vec![code]
-            }
-        } else if field == Some(SearchField::Language) {
-            let code = bookclerk_language::normalize_language(text);
-            self.folder
-                .condition_words(code.as_deref().unwrap_or(text))?
-        } else {
-            self.folder.condition_words(text)?
+        let words = match field {
+            Some(SearchField::Identifier) => vec![self.folder.code(text)],
+            Some(SearchField::Language) => vec![language_key(text)],
+            Some(SearchField::Position | SearchField::Media) => vec![metadata_key(text)],
+            None
+            | Some(
+                SearchField::Author
+                | SearchField::Title
+                | SearchField::Narrator
+                | SearchField::Series
+                | SearchField::Publisher
+                | SearchField::Genre
+                | SearchField::Subject,
+            ) => self.folder.condition_words(text)?,
         };
-        if words.len() > MAX_QUERY_WORDS.saturating_sub(self.words) {
+        if words.iter().any(String::is_empty)
+            || words.len() > MAX_QUERY_WORDS.saturating_sub(self.words)
+        {
             return None;
         }
         self.words += words.len();
@@ -506,6 +509,22 @@ mod tests {
             [term(None, &["small", "gods"], true)]
         );
         assert_eq!(read.meaning.as_deref(), Some("small gods"));
+    }
+
+    #[test]
+    fn complete_positions_count_as_one_condition_even_in_pasted_text() {
+        for prefix in [String::new(), "a long description ".repeat(MAX_QUERY_WORDS)] {
+            let read =
+                SearchText::parse(&format!(r#"{prefix}position:" １．５ " NOT position:1-5"#));
+            assert_eq!(
+                read.alternatives[0].required,
+                [term(Some(SearchField::Position), &["1.5"], false)]
+            );
+            assert_eq!(
+                read.alternatives[0].excluded,
+                [term(Some(SearchField::Position), &["1-5"], false)]
+            );
+        }
     }
 
     #[test]

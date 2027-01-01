@@ -9,6 +9,19 @@ use tantivy::tokenizer::{
     AsciiFoldingFilter, Language, LowerCaser, RawTokenizer, Stemmer, TextAnalyzer, Token,
     TokenStream, Tokenizer,
 };
+use unicode_normalization::UnicodeNormalization;
+
+/// A complete filter value, as in the catalog's `fieldTerms`. Punctuation
+/// inside a series position distinguishes ordinals such as 1, 1.5 and 1-5.
+pub(crate) fn metadata_key(value: &str) -> String {
+    value.nfkc().collect::<String>().trim().to_lowercase()
+}
+
+/// A complete language code, retaining an unfamiliar label as one value.
+pub(crate) fn language_key(value: &str) -> String {
+    let key = metadata_key(value);
+    bookclerk_language::normalize_language(&key).unwrap_or(key)
+}
 
 /// Longest word kept, in characters. Longer runs are not names, and each
 /// would cost an index term of its own.

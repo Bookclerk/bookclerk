@@ -25,13 +25,15 @@ use crate::index_dir::{
     REPLACE_LOCK,
 };
 use crate::matching::{Fields, Matcher, Strictness};
-use crate::text::{spoken_value, Folder, NameTokenizer, SpokenTokenizer, TextTokenizer};
+use crate::text::{
+    language_key, metadata_key, spoken_value, Folder, NameTokenizer, SpokenTokenizer, TextTokenizer,
+};
 use crate::{blend, Result, SearchError, SearchText, WordMatch, WordRanking};
 
 /// Version of the works document layout; a rebuild marker of another
 /// version does not count. Bump it too when what a work's document says
-/// changes: 8 indexes public-facing metadata and unspaced text.
-const WORKS_SCHEMA_VERSION: u32 = 8;
+/// changes. Version 9 keeps ordinals, language codes and media whole.
+const WORKS_SCHEMA_VERSION: u32 = 9;
 
 /// Tokenizer of the identifiers field: the whole value, lowercased, so a
 /// query's `B0DUNE` matches the stored `b0dune`.
@@ -106,9 +108,9 @@ fn works_schema() -> (Schema, [Field; 16]) {
     let publishers = builder.add_text_field("publishers", names());
     let genres = builder.add_text_field("genres", names());
     let subjects = builder.add_text_field("subjects", names());
-    let languages = builder.add_text_field("languages", names());
-    let media = builder.add_text_field("media", names());
-    let positions = builder.add_text_field("positions", names());
+    let languages = builder.add_text_field("languages", whole());
+    let media = builder.add_text_field("media", whole());
+    let positions = builder.add_text_field("positions", whole());
     let identifiers = builder.add_text_field("identifiers", whole());
     let whole_titles = builder.add_text_field("whole_titles", whole());
     // Counts but no positions: a text is never searched for a phrase, and
@@ -440,12 +442,16 @@ impl WorkSearchIndex {
             fields.publishers => work.publishers.join("\n"),
             fields.genres => work.genres.join("\n"),
             fields.subjects => work.subjects.join("\n"),
-            fields.languages => work.languages.iter().map(|name| {
-                bookclerk_language::normalize_language(name).unwrap_or_else(|| name.clone())
-            }).collect::<Vec<_>>().join("\n"),
-            fields.media => work.media.join("\n"),
-            fields.positions => work.positions.join("\n"),
         );
+        for language in &work.languages {
+            document.add_text(fields.languages, language_key(language));
+        }
+        for medium in &work.media {
+            document.add_text(fields.media, metadata_key(medium));
+        }
+        for position in &work.positions {
+            document.add_text(fields.positions, metadata_key(position));
+        }
         let mut folder = Folder::new();
         for id in &work.identifiers {
             document.add_text(fields.identifiers, folder.code(id));
@@ -1082,6 +1088,45 @@ mod tests {
     }
 
     #[test]
+    fn filters_compare_complete_positions_and_language_codes() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        let mut book = described("Voyage", "Ann", "");
+        book.positions = vec![" 1.5 ".into(), "123".into(), "Part A-2".into()];
+        book.languages = vec!["tlh".into(), "English".into()];
+        index.replace_with(&[book]).unwrap();
+
+        for filter in [
+            "position:1",
+            "position:5",
+            "position:12",
+            "position:1-5",
+            "position:part",
+            "language:tl",
+        ] {
+            assert!(ids(&index, filter).is_empty(), "{filter}");
+            assert_eq!(
+                ids(&index, &format!("voyage -{filter}")),
+                ["voyage"],
+                "{filter}"
+            );
+        }
+        for filter in [
+            "position:1.5",
+            "position:123",
+            r#"position:"part a-2""#,
+            "language:tlh",
+            "language:en-US",
+        ] {
+            assert_eq!(ids(&index, filter), ["voyage"], "{filter}");
+            assert!(
+                ids(&index, &format!("voyage -{filter}")).is_empty(),
+                "{filter}"
+            );
+        }
+    }
+
+    #[test]
     fn library_and_catalog_find_the_same_works_by_name_and_public_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let index = WorkSearchIndex::open(dir.path()).unwrap();
@@ -1090,6 +1135,7 @@ mod tests {
         dune.subjects.push("Ecology".into());
         dune.genres.push("Science fiction".into());
         dune.languages.push("eng".into());
+        dune.positions.push("1.5".into());
         let mut eye = described("The Eye of the World", "Robert Jordan", "");
         eye.narrators.push("Michael Kramer".into());
         eye.series.push("The Wheel of Time".into());
@@ -1098,6 +1144,7 @@ mod tests {
         eye.media.push("audio".into());
         let mut hobbit = described("The Hobbit", "J.R.R. Tolkien", "");
         hobbit.genres.push("Fantasy".into());
+        hobbit.positions.push("123".into());
         index
             .replace_with(&[
                 dune,

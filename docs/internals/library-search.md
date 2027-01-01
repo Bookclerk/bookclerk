@@ -60,13 +60,17 @@ A product id or ISBN is one term, with or without hyphens. A whole
 identifier takes priority over an incidental title match.
 
 The metadata belongs to the work as a whole. Search reads every series
-position shown for the work and those on counted listings. A quoted
+position shown for the work and those on counted listings. A position
+filter compares the complete label. For example, `position:1` leaves out
+`1.5`, `position:12` leaves out `123`, and `-position:1` keeps `1.5`.
+Quote a label with spaces, as in `position:"Part A-2"`. A quoted
 `series:` filter also tries the name as the library stores it, dropping a
 generic final “Series” from names such as “Second Series”. Exclusions
 keep the full phrase.
 
 Publisher, genre, language and format come from counted listings,
-trusted editions and enrichment. A language supplied for a recording or
+trusted editions and enrichment. Language and media filters also require
+complete values after normalization. A language supplied for a recording or
 text counts even when the store listing has none. An untrusted listing
 cannot add a search alias. The public
 [catalog search](../adr/global-catalog.md#search) accepts the same forms.

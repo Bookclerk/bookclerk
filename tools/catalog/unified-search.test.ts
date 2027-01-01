@@ -39,6 +39,7 @@ function shelf() {
   dune.add("subject", "Ecology");
   dune.add("genre", "Science fiction");
   dune.add("language", "eng");
+  dune.add("position", "1.5");
   dune.add("description", "a desert planet");
   const eye = doc(2, "The Eye of the World", "Robert Jordan");
   eye.add("narrator", "Michael Kramer");
@@ -48,6 +49,7 @@ function shelf() {
   eye.add("media", "audio");
   const hobbit = doc(3, "The Hobbit", "J.R.R. Tolkien");
   hobbit.add("genre", "Fantasy");
+  hobbit.add("position", "123");
   return [
     dune,
     eye,

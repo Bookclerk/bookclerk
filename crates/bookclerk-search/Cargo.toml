@@ -17,6 +17,7 @@ tantivy.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
 tracing.workspace = true
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 bookclerk-db-testkit-store.workspace = true

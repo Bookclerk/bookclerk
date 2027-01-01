@@ -128,9 +128,6 @@ impl Fields {
                 (self.publishers, 0.7),
                 (self.genres, 0.7),
                 (self.subjects, 0.7),
-                (self.languages, 0.7),
-                (self.media, 0.7),
-                (self.positions, 0.7),
             ],
             Some(SearchField::Title) => vec![(self.title, 1.0), (self.other_titles, 0.8)],
             Some(SearchField::Author) => vec![(self.authors, 1.0)],
@@ -139,16 +136,30 @@ impl Fields {
             Some(SearchField::Publisher) => vec![(self.publishers, 1.0)],
             Some(SearchField::Genre) => vec![(self.genres, 1.0)],
             Some(SearchField::Subject) => vec![(self.subjects, 1.0)],
-            Some(SearchField::Language) => vec![(self.languages, 1.0)],
-            Some(SearchField::Media) => vec![(self.media, 1.0)],
-            Some(SearchField::Position) => vec![(self.positions, 1.0)],
-            Some(SearchField::Identifier) => Vec::new(),
+            Some(
+                SearchField::Identifier
+                | SearchField::Language
+                | SearchField::Media
+                | SearchField::Position,
+            ) => Vec::new(),
         }
     }
 
-    /// Whether `field` is looked for among the identifiers.
-    fn reads_identifiers(field: Option<SearchField>) -> bool {
-        matches!(field, None | Some(SearchField::Identifier))
+    /// Fields that match one complete value, with their weights in a
+    /// search that names no field. These fields have no phrase positions.
+    fn whole(&self, field: Option<SearchField>) -> impl Iterator<Item = (Field, f32)> {
+        [
+            (SearchField::Identifier, self.identifiers, 1.0),
+            (SearchField::Language, self.languages, 0.7),
+            (SearchField::Media, self.media, 0.7),
+            (SearchField::Position, self.positions, 0.7),
+        ]
+        .into_iter()
+        .filter_map(move |(kind, place, worth)| match field {
+            None => Some((place, worth)),
+            Some(asked) if asked == kind => Some((place, 1.0)),
+            Some(_) => None,
+        })
     }
 }
 
@@ -508,8 +519,10 @@ impl<'a> Matcher<'a> {
                 places.push(phrase(field, &term.words));
             }
         }
-        if let (true, [word]) = (Fields::reads_identifiers(term.field), term.words.as_slice()) {
-            places.push(exact(self.fields.identifiers, word));
+        if let [word] = term.words.as_slice() {
+            for (field, _) in self.fields.whole(term.field) {
+                places.push(exact(field, word));
+            }
         }
         Box::new(BooleanQuery::union(places))
     }
@@ -518,8 +531,14 @@ impl<'a> Matcher<'a> {
     /// and less the further what is found is from it.
     fn word(&mut self, word: &str, field: Option<SearchField>, score: f32) -> Result<BoxQuery> {
         let mut ways: Vec<BoxQuery> = Vec::new();
-        if Fields::reads_identifiers(field) {
-            ways.push(scored(exact(self.fields.identifiers, word), score));
+        let mut known = false;
+        for (place, worth) in self.fields.whole(field) {
+            let value = scored(exact(place, word), worth * score);
+            if field.is_some() {
+                return Ok(value);
+            }
+            ways.push(value);
+            known = known || self.holds(place, word)?;
         }
         let names = self.fields.names(field);
         let stem = self.folder.stem(word);
@@ -528,9 +547,7 @@ impl<'a> Matcher<'a> {
         let as_start = chars > 1 || !word.is_ascii();
         // A word a description says is a word too: `morlocks` is no
         // misspelt `warlocks`.
-        let mut known = (Fields::reads_identifiers(field)
-            && self.holds(self.fields.identifiers, word)?)
-            || (field.is_none() && self.holds(self.fields.text, &stem)?);
+        known = known || (field.is_none() && self.holds(self.fields.text, &stem)?);
         for (place, worth) in &names {
             let worth = worth * score;
             ways.push(scored(exact(*place, word), worth));
@@ -572,8 +589,11 @@ impl<'a> Matcher<'a> {
     /// How much finding `word` says: more for a word few works hold, by the
     /// usual inverse document frequency.
     fn rarity(&mut self, word: &str, field: Option<SearchField>) -> Result<f32> {
-        let stem = self.folder.stem(word);
         let mut holding = 0;
+        for (place, _) in self.fields.whole(field) {
+            holding = holding.max(self.count(place, word)?);
+        }
+        let stem = self.folder.stem(word);
         for (place, _) in self.fields.names(field) {
             holding = holding
                 .max(self.count(place, word)?)
