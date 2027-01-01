@@ -724,6 +724,7 @@ function readPostings(list: Uint8Array, each: (row: number, weight: number) => b
  *   its end or past the works stops there.
  * @param least - The least weight that counts.
  * @param touched - Record each new nonzero row for sparse top-k selection.
+ * @param coverage - Fraction from 0 to 1 awarded for matching the stem alone.
  */
 export function addPostings(
   list: Uint8Array,
@@ -731,12 +732,13 @@ export function addPostings(
   totals: Float32Array,
   least = 0,
   touched?: number[],
+  coverage = 0,
 ): void {
   readPostings(list, (row, weight) => {
     if (row >= totals.length) return false;
     if (weight >= least && weight && worth > 0) {
       if (totals[row] === 0) touched?.push(row);
-      totals[row]! += (worth * weight) / 255;
+      totals[row]! += (worth * (weight + coverage * (255 - weight))) / 255;
     }
     return true;
   });

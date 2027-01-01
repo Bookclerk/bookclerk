@@ -268,6 +268,8 @@ export type WordLists = readonly {
   readonly share: number;
   /** The least weight in it that counts. */
   readonly least: number;
+  /** Fraction of a word's worth granted for presence alone. */
+  readonly coverage: number;
 }[];
 
 /**
@@ -334,6 +336,7 @@ export interface WordDirectory {
  * @param sets - The sets.
  * @param most - Most bytes read.
  * @param how - How the search is cut into terms.
+ * @param routing - Favor distinct words in longer routed queries.
  * @returns Each set's lists, that of a title that is the search among them
  *   (TITLE_SHARE); undefined when neither it nor a word of the search tells
  *   works apart.
@@ -343,6 +346,12 @@ export async function wordLists(
   sets: readonly WordDirectory[],
   most: number,
   how: Weighing,
+  routing?: {
+    /** Fewest distinct stems for a descriptive search. */
+    distinct: number;
+    /** Share of each matching stem's worth independent of repeats and text length. */
+    coverage: number;
+  },
 ): Promise<WordLists[] | undefined> {
   const words = [...new Set(how.terms(text))].slice(0, MAX_LOOKUPS);
   const pairs = [...new Set(how.pairs?.(text))].slice(0, MAX_PAIRS);
@@ -385,6 +394,15 @@ export async function wordLists(
     .filter((term) => (bytes += term.length) <= most)
     .map((term) => ({ ...term, worth: wordWorth(works, Math.min(term.works, works)) }));
   if (![...kept, ...titled.flat()].some(({ length }) => length > 0)) return undefined;
+  // An indexed name (including a title with its author) keeps the usual ranking.
+  // Otherwise a synopsis covering many different words can beat a short title
+  // that repeats just one. Each list contains a work at most once per stem.
+  const coverage =
+    routing &&
+    words.length >= routing.distinct &&
+    !titled.some((list) => list.some((e) => e.length))
+      ? routing.coverage
+      : 0;
   const totalOf = (pair: boolean): number =>
     kept.reduce((sum, term) => sum + (term.pair === pair ? term.worth : 0), 0);
   const [total, paired] = [totalOf(false), totalOf(true)];
@@ -396,11 +414,13 @@ export async function wordLists(
             entry,
             share: titles === "ranked" ? TITLE_SHARE * MOST_LEVELS : TITLE_SHARE,
             least: titles === "ranked" && entry.works > FEW_TITLED ? KNOWN_LEVEL : 0,
+            coverage: 0,
           })),
           ...kept.map(({ entries, worth, pair }) => ({
             entry: entries[set],
             share: pair ? (PAIR_SHARE * worth) / paired : worth / total,
             least: 0,
+            coverage: pair ? 0 : coverage,
           })),
         ].flatMap(({ entry, ...rest }) =>
           entry === undefined || entry.length === 0
@@ -704,7 +724,8 @@ export async function weighRows(
     const touched = sets[set]?.routed ? ([] as number[]) : undefined;
     const shares = totals.subarray(0, works);
     if (!touched) shares.fill(0);
-    for (const { list, share, least } of own) addPostings(list, share, shares, least, touched);
+    for (const { list, share, least, coverage } of own)
+      addPostings(list, share, shares, least, touched, coverage);
     for (const { rows } of near) {
       weigh(set, rows, (row) => shares[row] ?? 0);
       // Weighed, so not to be read again for their words.

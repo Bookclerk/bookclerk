@@ -701,6 +701,21 @@ with the matching `routing` and optional `field_sets` to include inference,
 cache and B2 latency. The replay rejects a reference for a different pin.
 Use `verify-search` after deployment.
 
+For a separate plot check, [book-plots.json](scripts/book-plots.json)
+pairs 24 descriptions with one target work id each. Embed each
+description with the packed `bookclerk-a8m-1` model and look for that
+id in the first ten hybrid results. An alternate record for the
+same book counts as a miss. This is a small tuning set for known
+works, so it cannot establish general search quality.
+
+On the 42,132,697-work local release, the original ranking found
+1 of those 24 ids in the first ten. Giving distinct words more
+weight for descriptive searches found 10, including 4 in first place.
+For comparison, the 1,994,721-work generation d found 6. This change
+preserved the first result for all 56 public hybrid replay queries
+and the entire top ten for all 44 title queries in the local release.
+All runs here used the same packed query model.
+
 The initial build joins public person names and direct edition links,
 then partitions works by stable id before clustering and indexing.
 Reserve space for the serving files, scratch and checkpoints. Size the

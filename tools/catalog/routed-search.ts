@@ -137,6 +137,7 @@ async function postings(text: string, { layers, dims }: Routing, read: RangeRead
     layers.map((l) => directory(l, dims, read)),
     BOOK_READS.postingBytes,
     BOOK_WEIGHING,
+    { distinct: 5, coverage: 0.75 },
   );
   if (!global) return undefined;
   return layers.flatMap((layer, i) => {

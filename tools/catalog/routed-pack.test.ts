@@ -148,6 +148,47 @@ it("applies replacements and pure deletions to both retrieval paths and preserve
   assert.ok(!objects.has("search/manifest.json"));
 });
 
+it("rewards distinct plot clues while preserving shorter and indexed name searches", async () => {
+  const objects = new Map<string, Uint8Array>();
+  const bucket = memoryBucket(objects);
+  // Keep these together so each term's BM25 length normalization uses the same corpus.
+  const books = Array.from({ length: 32 }, (_, i) => {
+    const book = row(1, "Volume " + i, 0);
+    return {
+      ...book,
+      work: { ...book.work, key: i.toString(16).padStart(32, "0") },
+    };
+  });
+  const plot = "astronaut stranded red planet rescue";
+  const brief = "Red Red Red Planet Planet Planet";
+  const tale = "The Voyage";
+  books[1]!.work.title = brief;
+  books[2]!.work.title = tale;
+  books[2]!.work.description = plot + " " + "distance ".repeat(300);
+  const { pin } = await packRouted(bucket, space, books);
+  const first = async (text: string, selection: string, hybrid: boolean) =>
+    (
+      await routedSearch(
+        text,
+        10,
+        hybrid ? vector : Promise.resolve(undefined),
+        selection,
+        memoryRanges(objects),
+      )
+    ).books[0]?.title;
+  for (const hybrid of [false, true]) {
+    assert.equal(await first(plot, pin, hybrid), tale);
+    assert.equal(await first("red planet astronaut stranded", pin, hybrid), brief);
+    assert.equal(await first("red planet astronaut stranded planet", pin, hybrid), brief);
+  }
+  books[3]!.work.title = plot;
+  const named = await packRouted(bucket, space, books);
+  for (const hybrid of [false, true]) {
+    assert.equal(await first(plot, named.pin, hybrid), plot);
+    assert.equal(await first(plot + " by A Novelist", named.pin, hybrid), plot);
+  }
+});
+
 it("resumes shards after an interrupted build and stages only verified serving objects", async () => {
   const objects = new Map<string, Uint8Array>();
   const bucket = memoryBucket(objects);

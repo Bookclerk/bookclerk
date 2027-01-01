@@ -849,6 +849,13 @@ and byte windows. Search text, users and responses stay out of them.
   word directory resolves a stem or title to ordered shard-local
   postings. Each search shares 4 MiB of postings across all layers.
   It accumulates scores one physical shard at a time.
+- Short titles can score very highly for repeated words even when
+  a synopsis matches more clues. For a query of at least five distinct
+  stems without a matching indexed title, credit each matching stem
+  with three quarters of its inverse-frequency weight for presence
+  and use the stored BM25 weight for the remaining quarter. This
+  uses the same postings and candidate budget. Indexed title, series
+  and title-with-author hits keep the original ranking.
 - A coarse centroid directory chooses up to 16 groups of fine centers
   across the generation. Their addresses point to work clusters.
   At most 2 MiB of fine centers and 8,192 candidate rows in 24 clusters
