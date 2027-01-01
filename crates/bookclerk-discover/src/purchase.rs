@@ -25,6 +25,11 @@ pub struct PurchaseHint {
     /// Storefront-native product id (ASIN, ISBN, UUID, …).
     #[schema(example = "9780441478125")]
     pub product_id: String,
+    /// The host matched this product to the queried recording by a listing
+    /// identifier or the listing pool. Kept only with the in-memory answer
+    /// for this card. A title match alone never sets it.
+    #[serde(skip)]
+    pub matched_recording: bool,
     /// Display title as shown on the storefront or library card.
     #[schema(example = "The Left Hand of Darkness")]
     pub title: Option<String>,
@@ -1795,7 +1800,7 @@ fn spawn_placement(
     let region_of = |i: usize| batch.regions.get(i).map_or("us", String::as_str);
     for (&i, answer) in store.asked.iter().zip(&store.answers) {
         let region = region_of(i);
-        for priced in &answer.records {
+        for priced in priced_records(answer) {
             let mut listing =
                 crate::pool::catalog_listing(&store.plugin_key, region, &priced.record, now);
             let offers = offers_of_hint(&priced.hint.clone().decode_html_entities(), now);
@@ -1908,6 +1913,15 @@ fn record_names_card(record: &bookclerk_source::CatalogHit, query: &PurchaseHint
     })
 }
 
+/// Only pair a record's identifiers and recording with a quote for that
+/// exact product, both when storing prices and when checking live answers.
+fn priced_records(answer: &PricedAnswer) -> impl Iterator<Item = &bookclerk_source::PricedListing> {
+    answer.records.iter().filter(|priced| {
+        !priced.record.product_id.trim().is_empty()
+            && priced.record.product_id == priced.hint.product_id
+    })
+}
+
 /// The hints one store's answer adds to a card.
 ///
 /// - Records (a title search's listings): each one that carries the card's
@@ -1941,7 +1955,7 @@ fn evaluate_answer(
 ) -> Vec<PurchaseHint> {
     if !answer.records.is_empty() {
         let mut kept = Vec::new();
-        for priced in &answer.records {
+        for priced in priced_records(answer) {
             let keep = if record_names_card(&priced.record, query) {
                 true
             } else {
@@ -1968,7 +1982,10 @@ fn evaluate_answer(
             tally.returned += 1;
             if keep {
                 tally.kept += 1;
-                kept.push(PurchaseHint::from_source_hint(store, priced.hint.clone()));
+                let mut hint = PurchaseHint::from_source_hint(store, priced.hint.clone());
+                hint.matched_recording =
+                    priced.record.media_kind == bookclerk_source::records::MediaKind::Audio;
+                kept.push(hint);
             }
         }
         if kept.len() < answer.records.len() {
@@ -2367,6 +2384,7 @@ fn merge_or_push(hints: &mut Vec<PurchaseHint>, hint: PurchaseHint) {
     if let Some(existing) = hints.iter_mut().find(|h| {
         h.source.eq_ignore_ascii_case(&key.0) && h.product_id.eq_ignore_ascii_case(&key.1)
     }) {
+        existing.matched_recording |= hint.matched_recording;
         if existing.price_cents.is_none() && hint.price_cents.is_some() {
             existing.price_cents = hint.price_cents;
             existing.currency = hint.currency.clone();
@@ -3189,6 +3207,7 @@ mod tests {
             .map(|h| h.product_id.as_str())
             .collect();
         assert_eq!(kept, vec!["N1"]);
+        assert!(response.hints[0].matched_recording);
         assert_eq!(response.best.as_ref().unwrap().price_cents, Some(1_500));
         assert!(!response.incomplete);
 
@@ -3258,6 +3277,64 @@ mod tests {
             .map(|h| h.product_id.as_str())
             .collect();
         assert_eq!(kept, vec!["N2"]);
+        assert!(results[0].as_ref().unwrap().hints[0].matched_recording);
+    }
+
+    #[test]
+    fn recording_evidence_belongs_to_one_product_and_stays_in_the_host() {
+        use bookclerk_source::records::ExpressionKind;
+        let query = PurchaseHintsQuery {
+            title: "The Sunlit Man".into(),
+            isbn: Some("9781250890009".into()),
+            ..PurchaseHintsQuery::default()
+        };
+        let mut listing = sunlit_record(
+            "N1",
+            ExpressionKind::Narration,
+            query.isbn.as_deref(),
+            1_500,
+        );
+        listing.hint.product_id = "D1".into();
+        let answer = PricedAnswer {
+            hint: Some(listing.hint.clone()),
+            records: vec![listing],
+            incomplete: false,
+        };
+        let opts = PurchaseHintOpts {
+            title: Some(query.title.clone()),
+            lookup: PriceLookup::Title,
+            ..Default::default()
+        };
+        let evaluate = |answer: &PricedAnswer| {
+            evaluate_answer(
+                "chirp",
+                &query,
+                &opts,
+                answer,
+                None,
+                &mut DropTally::default(),
+            )
+        };
+        assert!(
+            evaluate(&answer).is_empty(),
+            "the price names another product"
+        );
+
+        let bare = PricedAnswer {
+            records: vec![],
+            ..answer
+        };
+        let mut hint = evaluate(&bare).pop().unwrap();
+        assert!(!hint.matched_recording, "only the title matches");
+        hint.matched_recording = true;
+        let mut value = serde_json::to_value(hint).unwrap();
+        assert!(value.get("matched_recording").is_none());
+        value["matched_recording"] = serde_json::Value::Bool(true);
+        assert!(
+            !serde_json::from_value::<PurchaseHint>(value)
+                .unwrap()
+                .matched_recording
+        );
     }
 
     /// A page of cards is one call per store; member prices only reach a

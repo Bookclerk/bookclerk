@@ -5114,6 +5114,13 @@ direction, what the plugin sends, goes through the bot's own parsers in
 - **Registration reply** (`parseRegistered` in `src/connection.ts`). Corpus
   `fuzz/registered/`. Oracle: an independent reading of the JSON. An id is
   taken exactly when it is 22 base64url characters.
+- **Private selection** (`open` in `src/selections.ts`). The
+  `fuzz/selection/` corpus pairs synthetic tokens with their plaintext.
+  Node's crypto API constructs the test tokens independently of the guest.
+  The oracle checks each ID byte and accepts only expiries 1 to 900 seconds
+  ahead. Tests mutate both authenticated payloads and wire values, reject
+  truncated or altered tokens, and check that changing the library,
+  registration secret, Discord user, linked patron or purpose prevents reuse.
 
 ### Bestseller lists guest
 

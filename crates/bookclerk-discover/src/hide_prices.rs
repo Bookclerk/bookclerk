@@ -84,6 +84,7 @@ mod tests {
         PurchaseHint {
             source: source.into(),
             product_id: "9780441478125".into(),
+            matched_recording: false,
             title: Some("The Left Hand of Darkness".into()),
             url: Some("https://libro.fm/audiobooks/9780441478125".into()),
             price_cents: Some(1499),

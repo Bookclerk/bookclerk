@@ -36,9 +36,9 @@ const DETAILS: BookDetails = {
   minutes: 972,
   formats: ["audio", "ebook", "print"],
   editions: [
-    { format: "audio", isbn: "9781234567890", asin: "B00I2VWW5U" },
-    { format: "ebook", isbn: "9781234567891" },
-    { format: "print", isbn: "9781234567892" },
+    { format: "audio", isbn: "9781470380281", asin: "B00I2VWW5U" },
+    { format: "ebook", isbn: "9780316069359" },
+    { format: "print", isbn: "9780441172719" },
   ],
   offers: [
     { store: "Apple Books", format: "audio", price: "$11.99", url: APPLE },
@@ -230,7 +230,7 @@ describe("private editions and prices", () => {
     assert.doesNotMatch(JSON.stringify(ebook), /16 h|Narrated by|11\.99/);
     const print = detailMessage(ENTRY, false, undefined, "print");
     valid(print);
-    assert.deepEqual(urls(print), ["https://www.barnesandnoble.com/s/9781234567892"]);
+    assert.deepEqual(urls(print), ["https://www.barnesandnoble.com/s/9780441172719"]);
     assert.doesNotMatch(JSON.stringify(print), /B00I2VWW5U|11\.99|3\.99/);
   });
 
@@ -242,7 +242,7 @@ describe("private editions and prices", () => {
     assert.deepEqual(urls(detailMessage(entry)), []);
     assert.deepEqual(urls(detailMessage(entry, true, undefined, "ebook")), []);
     const lookups = detailMessage({ book: BOOK, details: { ...DETAILS, offers: [] } });
-    assert.deepEqual(urls(lookups), [MEMBER.url, "https://libro.fm/audiobooks/9781234567890"]);
+    assert.deepEqual(urls(lookups), [MEMBER.url, "https://libro.fm/audiobooks/9781470380281"]);
   });
 
   it("confines a legacy price and audio sample to the audiobook", () => {
@@ -255,7 +255,7 @@ describe("private editions and prices", () => {
       const selected = detailMessage(ENTRY, true, legacy, format);
       assert.doesNotMatch(JSON.stringify(selected), /Lowest price|clip\.mp3|audible\.com|4\.99/);
       assert.deepEqual(urls(selected), [
-        format === "ebook" ? GOOGLE : "https://www.barnesandnoble.com/s/9781234567892",
+        format === "ebook" ? GOOGLE : "https://www.barnesandnoble.com/s/9780441172719",
       ]);
     }
   });

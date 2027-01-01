@@ -633,13 +633,17 @@ fn edition_matches(book: &MatchBook, hint: &PurchaseHint) -> bool {
     match book.format.as_deref() {
         None => true,
         Some("audio") => {
-            (hint.source.eq_ignore_ascii_case("audible")
-                && book.asin.as_deref().is_some_and(|asin| {
-                    !asin.is_empty() && asin.eq_ignore_ascii_case(&hint.product_id)
-                }))
-                || book.isbn.as_deref().is_some_and(|isbn| {
-                    !isbn.is_empty() && isbn.eq_ignore_ascii_case(&hint.product_id)
-                })
+            let asin = book.asin.as_deref().filter(|id| !id.trim().is_empty());
+            let isbn = book.isbn.as_deref().filter(|id| !id.trim().is_empty());
+            if hint.product_id.trim().is_empty() || (asin.is_none() && isbn.is_none()) {
+                return false;
+            }
+            // Stores such as Chirp use their own product numbers even
+            // when Discover matched the ISBN or the same recording.
+            hint.matched_recording
+                || (hint.source.eq_ignore_ascii_case("audible")
+                    && asin.is_some_and(|id| id.eq_ignore_ascii_case(&hint.product_id)))
+                || isbn.is_some_and(|id| id.eq_ignore_ascii_case(&hint.product_id))
         }
         // The Discover purchase lookup currently asks audiobook stores.
         Some(_) => false,

@@ -337,6 +337,17 @@ describe("Discord multipart delivery", () => {
     assert.doesNotMatch(JSON.stringify(upload.body), /attachment:/);
   });
 
+  it("reserves the final retry for text and controls after transient failures", async () => {
+    replies.push(image(), ...[404, 429, 502, 204].map((status) => new Response(null, { status })));
+    assert.equal(await editAnswer("application", "test/only", cards("cover-77.jpg"), 1500), "ok");
+    assert.equal(calls.length, 5);
+    for (const call of calls.slice(1, 4)) assert.ok(call.init.body instanceof FormData);
+    const fallback = calls[4]?.init.body;
+    assert.ok(typeof fallback === "string");
+    assert.match(fallback, /private-handle/);
+    assert.doesNotMatch(fallback, /attachment:|files\[/);
+  });
+
   it("switches to JSON when attachment permission is denied even on a retry", async () => {
     replies.push(
       image(),

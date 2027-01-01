@@ -180,6 +180,8 @@ fn hint_of_listing(
         Some(listing.title.clone()),
         url,
     );
+    // StoredPrices::read selects listings of the card's recording.
+    hint.matched_recording = true;
     hint.currency.clone_from(&offer.currency);
     hint.list_price_cents = everyone.and_then(|e| e.price_cents);
     hint.list_price_label = everyone.and_then(|e| e.price_label.clone());
@@ -428,6 +430,7 @@ mod tests {
             .price_of(0, "libro", "libro-key", true, fresh_for(1), now)
             .unwrap();
         let hint = price.hint;
+        assert!(hint.matched_recording);
         assert_eq!(hint.list_price_cents, Some(500));
         assert_eq!(hint.member_price_cents, Some(400));
         assert_eq!(hint.price_cents, Some(400));

@@ -14,6 +14,7 @@ import { CLUB_TEXT, confirmMessage, detailMessage, MAX_CONTENT, TEXT } from "./r
 import { MEMBER_MS, Routing } from "./routing.ts";
 import { agreement, askedBook, fitting, MAX_ASKED, MAX_PER_LIBRARY } from "./tastes.ts";
 import {
+  buttonUrls,
   emptyRouting,
   FakeLibrary,
   fakeDiscord,
@@ -335,8 +336,36 @@ describe("how one book suits a person", () => {
     assert.match(result, /Keeper/);
     assert.match(result, /82%/);
     assert.match(result, /12.*99 USD/);
-    assert.ok(result.includes("https://shop.example/a(b)"));
-    assert.ok(result.includes("https://cdn.example/s.mp3"));
+    assert.deepEqual(buttonUrls(discord.at(-1)).sort(), [
+      "https://cdn.example/s.mp3",
+      "https://shop.example/a(b)",
+    ]);
+  });
+
+  it("only combines audio identifiers when a single edition supplies both", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await link(routing, ID.user, library.id);
+    const ids = { asin: "B000000000", isbn: "9781470380281" };
+    for (const confirmed of [false, true]) {
+      const entry = {
+        ...SHELF[0],
+        ...ids,
+        ...(confirmed ? { editions: [{ format: "audio", ...ids }] } : {}),
+      };
+      const env = withCatalog({
+        CATALOG: { ...CATALOG, books: async () => ({ ok: true, value: [entry] }) },
+      });
+      const answering = library.answer({ kind: "suits", held: false });
+      await choose(0, env);
+      const { question } = await answering;
+      assert.ok(question.kind === "suits");
+      assert.equal(question.book.asin, ids.asin);
+      assert.equal(question.book.isbn, confirmed ? ids.isbn : undefined);
+      assert.deepEqual(buttonUrls(discord.at(-1)), [
+        "https://www.audible.com/pd/B000000000",
+        ...(confirmed ? ["https://libro.fm/audiobooks/9781470380281"] : []),
+      ]);
+    }
   });
 
   it("keeps a match but hides library quotes and samples without an identified audiobook", async () => {
@@ -360,7 +389,8 @@ describe("how one book suits a person", () => {
       const identified = row.isbn === "9781470380281";
       for (const modern of [false, true]) {
         discord = fakeDiscord((line) =>
-          line.includes("itunes.apple.com")
+          line.split(" ")[1] ===
+          "https://itunes.apple.com/lookup?isbn=9780316069359&country=us&limit=2"
             ? new Response(seed("media", "book.json"))
             : new Response("{}"),
         );

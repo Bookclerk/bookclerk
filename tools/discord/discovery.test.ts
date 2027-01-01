@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import { CLUB_TEXT, TEXT } from "./render.ts";
 import type { Routing } from "./routing.ts";
 import {
+  buttonUrls,
   emptyRouting,
   FakeLibrary,
   fakeDiscord,
@@ -131,7 +132,7 @@ describe("private discovery controls", () => {
       assert.equal(question.book.format, format);
       assert.equal(question.book.asin, format === "audio" ? "B000000001" : undefined);
       assert.equal(question.book.isbn, format === "ebook" ? "9780261102217" : undefined);
-      assert.ok(last().includes(libraryUrl));
+      assert.deepEqual(buttonUrls(calls.at(-1)), [libraryUrl]);
       assert.doesNotMatch(last(), /USD|itunes|Google Books|Audible/);
     }
     assert.deepEqual(await interact(3, { custom_id: "format:print:" + work }, {}, env), deferred);
@@ -141,7 +142,7 @@ describe("private discovery controls", () => {
       deferred,
     );
     assert.match(last(), /mountain journey/);
-    assert.doesNotMatch(last(), /books.example.org|Maple Street/);
+    assert.doesNotMatch(last(), /books\.example\.org|Maple Street/);
   });
 
   it("rechecks the agreement after a personalized quote has been requested", async () => {
@@ -161,7 +162,7 @@ describe("private discovery controls", () => {
     });
     assert.deepEqual(await waiting, deferred);
     assert.equal(calls.at(-1)?.body.content, TEXT.linkChanged);
-    assert.doesNotMatch(last(), /books.example.org/);
+    assert.doesNotMatch(last(), /books\.example\.org/);
   });
 
   it("keeps a fresh shelf offer private to the detail response", async () => {
@@ -192,7 +193,7 @@ describe("private discovery controls", () => {
     const second = library.answer(answer);
     assert.deepEqual(await interact(3, { custom_id: "ld:" + handle }), deferred);
     await second;
-    await vi.waitFor(() => assert.ok(last().includes(url)));
+    await vi.waitFor(() => assert.deepEqual(buttonUrls(calls.at(-1)), [url]));
     assert.match(last(), /9.*99 USD/);
   });
 
@@ -210,7 +211,7 @@ describe("private discovery controls", () => {
       });
       assert.deepEqual(await interact(3, selection), deferred);
       assert.deepEqual((await answering).question, { kind: "detail", workId: handle });
-      await vi.waitFor(() => assert.ok(last().includes(libraryUrl), last()));
+      await vi.waitFor(() => assert.deepEqual(buttonUrls(calls.at(-1)), [libraryUrl]));
       assert.ok(!last().includes(handle));
       calls.length = 0;
     }

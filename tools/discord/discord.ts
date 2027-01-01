@@ -337,9 +337,12 @@ export async function editAnswer(
   let body = upload.body;
   const path = answerPath(application, token);
   let outcome = await call("PATCH", path, body, undefined, attemptMs);
-  for (const wait of EDIT_RETRY_MS) {
+  for (const [index, wait] of EDIT_RETRY_MS.entries()) {
     if (outcome === "missing" || outcome === "later") {
       await new Promise((done) => setTimeout(done, wait));
+      // Leave one attempt without attachments, even if an upload rejection
+      // would first arrive on the last retry.
+      if (index === EDIT_RETRY_MS.length - 1) body = upload.fallback;
     } else if (body instanceof FormData && (outcome === "forbidden" || outcome === "failed")) {
       // A guild may allow embeds but refuse files. Use a remaining attempt
       // immediately, including when a retry was the first to report this.

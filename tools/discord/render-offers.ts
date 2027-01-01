@@ -93,6 +93,27 @@ function quote(price: Price, offer?: Offer): { line: string; button?: LinkCompon
 }
 
 /**
+ * Only an edition can tie two identifiers to the same recording. On older
+ * cards the first audio ASIN and first audio ISBN can come from different
+ * editions. Use one identifier for both pricing and buttons in that case.
+ *
+ * @param details - One checked catalog record, if available.
+ * @param format - Format requested on that record.
+ * @returns Identifiers for at most one edition.
+ */
+export function editionOf(details: BookDetails | undefined, format: Format | undefined) {
+  const edition = details?.editions?.find((e) => e.format === format);
+  const legacy = !edition && format === "audio" ? details : undefined;
+  const asin = edition?.asin ?? legacy?.asin;
+  const isbn = edition?.isbn ?? (asin ? undefined : legacy?.isbn);
+  const valid =
+    isbn &&
+    /^97[89][0-9]{10}$/.test(isbn) &&
+    [...isbn].reduce((sum, n, i) => sum + Number(n) * (i % 2 === 0 ? 1 : 3), 0) % 10 === 0;
+  return { asin, isbn: valid ? isbn : undefined };
+}
+
+/**
  * Gives unpriced lookup links only for a confirmed format and its own IDs.
  * No title or user-supplied search string goes to a storefront.
  *
@@ -101,17 +122,16 @@ function quote(price: Price, offer?: Offer): { line: string; button?: LinkCompon
  * @returns Identifier-specific store links without a price or availability claim.
  */
 function storeLookups(details: BookDetails, format: Format): LinkComponent[] {
-  const edition = details.editions?.find((e) => e.format === format);
-  const identifiers = edition ?? (format === "audio" ? details : undefined);
+  const identifiers = editionOf(details, format);
   const buttons: LinkComponent[] = [];
-  if (identifiers?.asin && /^[A-Z0-9]{10}$/.test(identifiers.asin)) {
+  if (identifiers.asin && /^[A-Z0-9]{10}$/.test(identifiers.asin)) {
     buttons.push(
       format === "audio"
         ? linkButton(`https://www.audible.com/pd/${identifiers.asin}`, "View on Audible")
         : linkButton(`https://www.amazon.com/dp/${identifiers.asin}`, "View on Amazon"),
     );
   }
-  if (identifiers?.isbn && /^[0-9]{13}$/.test(identifiers.isbn)) {
+  if (identifiers.isbn) {
     buttons.push(
       format === "audio"
         ? linkButton(`https://libro.fm/audiobooks/${identifiers.isbn}`, "Find on Libro.fm")

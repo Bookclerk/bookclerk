@@ -1,17 +1,21 @@
 /**
- * Seed replay and seeded mutation fuzzing of what the plugin reads from the
- * hosted bot: its messages (`fuzz/frame/`) and its reply to a registration
- * (`fuzz/registered/`). `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
+ * Replay and mutate bot messages (`fuzz/frame/`), registration replies
+ * (`fuzz/registered/`) and private controls (`fuzz/selection/`).
+ * `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
  *
- * Each reader is held against its rules written a second way, as one regular
- * expression per field over the parsed JSON.
+ * The JSON readers are checked against field tables and regular expressions.
+ * Selection tokens come from Node's crypto API, independently of the guest.
  */
 
 import assert from "node:assert/strict";
+import { createCipheriv, hkdfSync } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parseRegistered } from "../src/connection.ts";
 import { MAX_FRAME, parseFrame } from "../src/frames.ts";
+import { selections } from "../src/selections.ts";
+import type { Store } from "../src/store.ts";
+import { HASH as FIXTURE_SECRET, ID as DISCORD, NOW } from "./support.ts";
 
 /** PRNG seed. */
 const SEED = Number(process.env["FUZZ_SEED"] ?? 20261226);
@@ -272,4 +276,179 @@ test("a message or a reply that is too long is not read", () => {
   });
   assert.equal(parseFrame(long), undefined);
   assert.equal(parseRegistered(long), undefined);
+});
+
+/** The two independent uses of private controls. */
+type Purpose = "book" | "shelf";
+
+/** A recorded token and its payload, including intentionally invalid bytes. */
+type SelectionSeed = {
+  /** Which control issued this fixture. */
+  purpose: Purpose;
+  /** Its unpadded base64url wire value. */
+  token: string;
+} & (
+  | {
+      /** Expiry relative to the fixed clock, in seconds. */
+      seconds: number;
+      /** The requested work ID or shelf fingerprint. */
+      id: string;
+    }
+  | {
+      /** An arbitrary payload, including the expiry header. */
+      hex: string;
+    }
+);
+
+/** A synthetic registration, also used when constructing the corpus. */
+const REGISTRATION = { library: "L".repeat(22), secret: FIXTURE_SECRET };
+
+/** Include the final millisecond of the clock's second in expiry checks. */
+const CLOCK = NOW + 999;
+
+/** Keys for the two purposes, independently derived with Node's HKDF. */
+const selectionKeys = {
+  book: fixtureKey("book"),
+  shelf: fixtureKey("shelf"),
+};
+
+/**
+ * Derives the fixture key from public test values.
+ *
+ * @param purpose - Which control is being tested.
+ * @returns A 256-bit test key.
+ */
+function fixtureKey(purpose: Purpose): ArrayBuffer {
+  const info = JSON.stringify([`bookclerk-discord-${purpose}-v1`, DISCORD.user, "7"]);
+  return hkdfSync("sha256", REGISTRATION.secret, REGISTRATION.library, info, 32);
+}
+
+/**
+ * Constructs a token independently of the guest's seal and encoding helpers.
+ *
+ * @param purpose - Which reader can open it.
+ * @param iv - Unique 12-byte nonce for these synthetic fixtures.
+ * @param plain - Expiry and ID bytes, including malformed test inputs.
+ * @returns The token as it would arrive from a control.
+ */
+function tokenFor(purpose: Purpose, iv: Buffer, plain: Buffer): string {
+  const cipher = createCipheriv("aes-256-gcm", selectionKeys[purpose], iv);
+  return Buffer.concat([iv, cipher.update(plain), cipher.final(), cipher.getAuthTag()]).toString(
+    "base64url",
+  );
+}
+
+/**
+ * Reads a fixture's plaintext independently of the guest.
+ *
+ * @param seed - A recorded case.
+ * @returns Its payload bytes.
+ */
+function payload(seed: SelectionSeed): Buffer {
+  if ("hex" in seed) return Buffer.from(seed.hex, "hex");
+  const header = Buffer.alloc(4);
+  header.writeUInt32BE(NOW / 1000 + seed.seconds);
+  return Buffer.concat([header, Buffer.from(seed.id)]);
+}
+
+/**
+ * Checks the plaintext contract for an intact token in the right context.
+ *
+ * @param plain - Authenticated bytes.
+ * @returns The ASCII identifier while its expiry is in range.
+ */
+function expectedSelection(plain: Buffer): string | undefined {
+  if (plain.length < 5 || plain.length > 40) return undefined;
+  const remaining = plain.readUInt32BE() - NOW / 1000;
+  if (remaining < 1 || remaining > 900) return undefined;
+  const alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_";
+  const id = plain.subarray(4).toString("latin1");
+  return [...id].every((c) => alphabet.includes(c)) ? id : undefined;
+}
+
+/** Corpus directory for private controls. */
+const controls = new URL("../fuzz/selection/", import.meta.url);
+/** Stable replay order keeps the mutation sequence independent of the filesystem. */
+const selectionSeeds = readdirSync(controls)
+  .sort()
+  .map((name) => JSON.parse(readFileSync(new URL(name, controls), "utf8")) as SelectionSeed);
+
+/**
+ * Creates readers for the registered fixture and each separate identity.
+ *
+ * @param purpose - The expected purpose of these controls.
+ * @returns The intended reader and readers differing in just one field.
+ */
+async function readers(purpose: Purpose) {
+  const open = async (user: string, patron: string, use: Purpose, registration = REGISTRATION) => {
+    const store = { signIn: () => Promise.resolve(registration) } as Store;
+    const reader = await selections(store, CLOCK, user, patron, use);
+    assert.ok(reader);
+    return reader.open;
+  };
+  const intended = await open(DISCORD.user, "7", purpose);
+  const others = [
+    await open("100000000000000002", "7", purpose),
+    await open(DISCORD.user, "8", purpose),
+    await open(DISCORD.user, "7", purpose === "book" ? "shelf" : "book"),
+    await open(DISCORD.user, "7", purpose, { ...REGISTRATION, library: "M".repeat(22) }),
+    await open(DISCORD.user, "7", purpose, { ...REGISTRATION, secret: "q".repeat(42) + "g" }),
+  ];
+  return { intended, others };
+}
+
+test("selection: replay authentic, truncated, altered and out-of-scope controls", async () => {
+  const scopes = { book: await readers("book"), shelf: await readers("shelf") };
+  const accepted = new Set<Purpose>();
+  for (const seed of selectionSeeds) {
+    const { token, purpose } = seed;
+    const { intended, others } = scopes[purpose];
+    const bytes = Buffer.from(token, "base64url");
+    const plain = payload(seed);
+    assert.equal(tokenFor(purpose, bytes.subarray(0, 12), plain), token);
+    const expected = expectedSelection(plain);
+    assert.equal(await intended(token), expected, token);
+    if (expected === undefined) continue;
+    accepted.add(purpose);
+    for (const other of others) assert.equal(await other(token), undefined);
+    for (let i = 0; i < bytes.length; i++) {
+      const changed = Buffer.from(bytes);
+      changed[i] = changed.readUInt8(i) ^ 1;
+      assert.equal(await intended(changed.toString("base64url")), undefined);
+      assert.equal(await intended(bytes.subarray(0, i).toString("base64url")), undefined);
+    }
+    assert.equal(await intended(token + "="), undefined);
+    assert.equal(await intended(token + "\n"), undefined);
+  }
+  assert.deepEqual(accepted, new Set(["book", "shelf"]));
+});
+
+test("selection: seeded payload and wire mutations obey scope and expiry", async () => {
+  const scopes = { book: await readers("book"), shelf: await readers("shelf") };
+  const rand = rng(SEED);
+  const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)] as T;
+  let taken = 0;
+  for (let i = 0; i < ITERATIONS; i++) {
+    const seed = pick(selectionSeeds);
+    let plain = payload(seed);
+    if (rand() < 0.5 && plain.length >= 4) {
+      plain.writeUInt32BE(NOW / 1000 + pick([-1, 0, 1, 2, 899, 900, 901]));
+    } else if (rand() < 0.5) {
+      plain = plain.subarray(0, Math.floor(rand() * plain.length));
+    } else {
+      plain[Math.floor(rand() * plain.length)] = Math.floor(rand() * 256);
+    }
+    // A separate nonce range for mutations keeps all examples reproducible.
+    const iv = Buffer.alloc(12, 0xff);
+    iv.writeUInt32BE(i, 8);
+    const token = tokenFor(seed.purpose, iv, plain);
+    const value = rand() < 0.35 ? mutateText(rand, token) : token;
+    const { intended, others } = scopes[seed.purpose];
+    const read = rand() < 0.25 ? pick(others) : intended;
+    const expected = read === intended && value === token ? expectedSelection(plain) : undefined;
+    const got = await read(value);
+    assert.equal(got, expected, `seed ${String(SEED)}, round ${String(i)}: ${value}`);
+    if (got !== undefined) taken++;
+  }
+  assert.ok(taken > ITERATIONS / 100, `only ${String(taken)} were taken`);
 });

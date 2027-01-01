@@ -127,6 +127,34 @@ impl ContentSource for TwoBookStore {
         }))
     }
 
+    /// A listing under a store-native product number, like a Chirp search
+    /// result. Requests without an ISBN exercise the older bare-hint path.
+    async fn purchase_hint_answers(
+        &self,
+        opts: &[bookclerk_source::PurchaseHintOpts],
+    ) -> bookclerk_source::Result<Vec<bookclerk_source::PricedAnswer>> {
+        use bookclerk_source::records::{Identifier, IdentifierScheme};
+        let mut answers = Vec::new();
+        for query in opts {
+            let hint = self.purchase_hint(query).await?;
+            let mut answer = bookclerk_source::PricedAnswer::from(hint);
+            if let (Some(_), Some(hint)) = (&query.isbn, &answer.hint) {
+                let mut record = listed("TB-1", "Wolf Hall", "Hilary Mantel");
+                record.identifiers.push(Identifier {
+                    scheme: IdentifierScheme::Isbn,
+                    value: "978-1-4272-0823-1".into(),
+                    marketplace: None,
+                });
+                answer.records.push(bookclerk_source::PricedListing {
+                    record,
+                    hint: hint.clone(),
+                });
+            }
+            answers.push(answer);
+        }
+        Ok(answers)
+    }
+
     fn answers_catalog_detail_by_product_id(&self) -> bool {
         true
     }
@@ -741,6 +769,74 @@ async fn a_match_offers_the_price_the_patron_pays() {
     let hidden = ask().await;
     assert!(hidden.offers.is_empty(), "{hidden:?}");
     assert!(hidden.sample_url.is_some(), "a sample is no price");
+}
+
+#[tokio::test]
+async fn a_verified_native_product_supplies_the_selected_audio_price_and_sample() {
+    let fixture = Fixture::new().await;
+    fixture
+        .state
+        .sources
+        .write()
+        .await
+        .register(Arc::new(TwoBookStore::default()));
+    let services = fixture.services();
+    let book = |isbn: Option<&str>, format: &str| MatchBook {
+        title: "Wolf Hall".into(),
+        isbn: isbn.map(str::to_owned),
+        format: Some(format.into()),
+        ..MatchBook::default()
+    };
+    let query = MatchQuery {
+        patron_id: fixture.patron.to_string(),
+        books: vec![
+            book(Some("9781427208231"), "audio"),
+            book(Some("9780441478125"), "audio"),
+            book(None, "audio"),
+            book(Some("9781427208231"), "print"),
+        ],
+        with_offers: true,
+    };
+    let ask = async || {
+        let mut answer = services
+            .matches(&fixture.library, fixture.patron, None, &query)
+            .await
+            .unwrap();
+        let verified = answer.books.remove(0);
+        for other in answer.books {
+            assert!(other.offers.is_empty(), "{other:?}");
+            assert_eq!(other.sample_url, None);
+        }
+        assert_eq!(
+            verified.sample_url.as_deref(),
+            Some("https://twobooks.example/TB-1.mp3")
+        );
+        verified.offers
+    };
+    let public = ask().await;
+    assert_eq!(public.len(), 1);
+    assert_eq!(public[0].price_cents, 2999);
+
+    let identity = fixture
+        .library
+        .link_portal_identity_to_user("test", "riley", fixture.patron, None)
+        .await
+        .unwrap();
+    fixture
+        .library
+        .upsert_account("twobooks", "acct", "us", None, true, "twobooks")
+        .await
+        .unwrap();
+    fixture
+        .library
+        .link_account(identity.id, "twobooks", "acct", "twobooks")
+        .await
+        .unwrap();
+    let linked = ask().await;
+    assert_eq!(linked.len(), 2);
+    assert_eq!(linked[0].price_cents, 1499);
+    assert_eq!(linked[0].audience.as_deref(), Some("member"));
+    assert_eq!(linked[1..], public);
 }
 
 #[tokio::test]

@@ -9,6 +9,7 @@ import { vi } from "vitest";
 import type { Env, RateLimiter } from "../env.ts";
 import { PROTOCOL, type Question } from "../frames.ts";
 import { encodeBase64Url, sha256 } from "../library-key.ts";
+import type { Message } from "../render-parts.ts";
 import { Routing } from "../routing.ts";
 import { handle } from "../worker.ts";
 
@@ -247,6 +248,16 @@ export interface DiscordCall {
   readonly authorization: string | null;
   /** The JSON body. */
   readonly body: Record<string, unknown> & { content: string };
+}
+
+/** Extract destinations from real link buttons on a single recorded Discord message. */
+export function buttonUrls(call: DiscordCall | undefined): string[] {
+  const rows = call?.body["components"] as Message["components"] | undefined;
+  return (rows ?? []).flatMap((row) =>
+    row.components.flatMap((button) =>
+      button.type === 2 && button.style === 5 ? [button.url] : [],
+    ),
+  );
 }
 
 /**

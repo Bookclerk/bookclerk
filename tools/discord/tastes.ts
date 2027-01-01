@@ -27,6 +27,7 @@ import {
   TEXT,
   type Message,
 } from "./render.ts";
+import { editionOf } from "./render-offers.ts";
 import { publicOffers } from "./public-media.ts";
 
 /**
@@ -155,24 +156,6 @@ export async function clubTaste(
   );
   const lifts = agreement(answers, books.length);
   return new Map(books.map(({ work }, at) => [work, lifts[at] ?? 0]));
-}
-
-/**
- * Select a single confirmed edition. Never carry an audiobook ASIN over
- * to a different format, even when only one ISBN is known for the work.
- */
-function editionOf(details: BookDetails | undefined, format: Format | undefined) {
-  const edition =
-    details?.editions?.find((e) => e.format === format) ??
-    (format === "audio" ? details : undefined);
-  // The catalog reader has checked ASIN syntax and ISBN length. Require
-  // the ISBN-13 prefix and check digit before using it to identify a recording.
-  const isbn = edition?.isbn;
-  const valid =
-    isbn &&
-    /^97[89][0-9]{10}$/.test(isbn) &&
-    [...isbn].reduce((sum, n, i) => sum + Number(n) * (i % 2 === 0 ? 1 : 3), 0) % 10 === 0;
-  return { asin: edition?.asin, isbn: valid ? isbn : undefined };
 }
 
 /**

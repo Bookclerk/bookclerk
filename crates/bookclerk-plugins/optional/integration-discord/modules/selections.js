@@ -6,6 +6,8 @@
 import { base64url } from "./connection.js";
 /** Fifteen minutes from selection to expiry, in seconds. */
 const LIFETIME = 15 * 60;
+/** ASCII work IDs and shelf fingerprints that fit a private control. */
+const LOCAL_ID = /^[A-Za-z0-9_-]{1,36}$/;
 /**
  * Creates selections without persisting searches or their results.
  *
@@ -32,7 +34,7 @@ export async function selections(store, now, user, patron, purpose = "book") {
     return {
         async seal(id) {
             // UUIDs fit, leaving room for the component prefix in the 100-character id.
-            if (!/^[A-Za-z0-9_-]{1,36}$/.test(id))
+            if (!LOCAL_ID.test(id))
                 return undefined;
             const iv = crypto.getRandomValues(new Uint8Array(12));
             const plain = new Uint8Array(4 + id.length);
@@ -42,6 +44,9 @@ export async function selections(store, now, user, patron, purpose = "book") {
             return base64url(new Uint8Array([...iv, ...new Uint8Array(sealed)]));
         },
         async open(value) {
+            // 12-byte IV, 4-byte expiry, 1–36 ID bytes and a 16-byte tag.
+            if (value.length < 44 || value.length > 91)
+                return undefined;
             try {
                 const bytes = Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
                 if (base64url(bytes) !== value)
@@ -50,7 +55,9 @@ export async function selections(store, now, user, patron, purpose = "book") {
                 const until = new DataView(plain).getUint32(0);
                 if (until <= seconds || until > seconds + LIFETIME)
                     return undefined;
-                return new TextDecoder().decode(plain.slice(4));
+                // Check every byte as ASCII so decoding cannot discard a leading BOM.
+                const id = String.fromCharCode(...new Uint8Array(plain, 4));
+                return LOCAL_ID.test(id) ? id : undefined;
             }
             catch {
                 return undefined;

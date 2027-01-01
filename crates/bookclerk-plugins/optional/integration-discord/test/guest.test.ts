@@ -435,8 +435,17 @@ each("reopens only the same private shelf entries, including books not yet held"
   const askShelf = async (question: object) => {
     const text = JSON.stringify({ type: "ask", nonce: "q", user: ID.user, question });
     await guest.onMessage(ctx, socketOf(w) as unknown as HostWebSocket, text);
-    return (socketOf(w).sent.at(-1) as unknown as { answer: { books: { workId: string }[] } })
-      .answer;
+    return (
+      socketOf(w).sent.at(-1) as unknown as {
+        answer: {
+          books: {
+            workId: string;
+            libraryUrl?: string;
+            access?: { offers?: { url?: string; amount: number; audience: string }[] };
+          }[];
+        };
+      }
+    ).answer;
   };
   const list = await askShelf({ kind: "recommend" });
   assert.equal(list.books.length, 3);
@@ -444,12 +453,12 @@ each("reopens only the same private shelf entries, including books not yet held"
   assert.doesNotMatch(JSON.stringify(list), /"libraryUrl"|"offers"|"amount"|B00ABCDE01/);
   assert.match(JSON.stringify(list), /A true story/);
   const open = (i: number) => askShelf({ kind: "detail", workId: list.books[i]?.workId });
-  assert.ok(JSON.stringify(await open(0)).includes(libraryUrl));
-  const second = JSON.stringify(await open(1));
-  assert.ok(second.includes(url));
-  assert.match(second, /member/);
-  assert.match(second, /999/);
-  assert.equal(JSON.stringify(await open(2)).includes("access"), false);
+  assert.equal((await open(0)).books[0]?.libraryUrl, libraryUrl);
+  const quote = (await open(1)).books[0]?.access?.offers?.[0];
+  assert.equal(quote?.url, url);
+  assert.equal(quote?.audience, "member");
+  assert.equal(quote?.amount, 999);
+  assert.equal((await open(2)).books[0]?.access, undefined);
   asin = "B00ABCDE02";
   assert.deepEqual(await open(1), { kind: "refused", reason: "expired" });
   w.links.set(ID.user, "9");
