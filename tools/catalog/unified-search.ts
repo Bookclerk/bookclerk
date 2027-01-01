@@ -173,11 +173,32 @@ export async function unifiedSearch(
       .join(" ");
   const read = budget(sources.read);
   const release = fields && typeof fields !== "string" ? fields : undefined;
+  // With no free words, use metadata directly. Only title and series clauses
+  // also have ranked name postings worth consulting to break ties.
+  const explicitOnly =
+    fields &&
+    query.arms.length > 0 &&
+    query.arms.every(
+      (arm) =>
+        !arm.words.length && arm.required.length > 0 && arm.required.every((term) => term.field),
+    );
+  const rankedNames = query.arms.some((arm) =>
+    arm.required.some(({ field }) => field === "title" || field === "series"),
+  );
+  // Every extra semantic candidate needs an independent identifier and evidence
+  // read. Keep a page of high-ranked ids in addition to the metadata matches.
+  const wanted = explicitOnly
+    ? Math.min(limit, 5)
+    : simple && !release
+      ? limit
+      : fields && hard
+        ? Math.max(10, limit)
+        : MAX_FOUND;
   const [hybrid, changes] = await Promise.all([
-    retrieve && lexical && (!query.code || !fields)
+    retrieve && lexical && (!explicitOnly || rankedNames) && (!query.code || !fields)
       ? retrieve(
           lexical,
-          simple && !release ? limit : MAX_FOUND,
+          wanted,
           query.meaning ? sources.vector(query.meaning) : Promise.resolve(undefined),
         )
       : undefined,
@@ -223,7 +244,9 @@ export async function unifiedSearch(
   };
   const perArm = Math.max(
     4,
-    Math.floor(Math.min(MAX_FOUND, Math.max(16, limit * 2)) / query.arms.length),
+    Math.floor(
+      Math.min(MAX_FOUND, explicitOnly ? limit + 4 : Math.max(16, limit * 2)) / query.arms.length,
+    ),
   );
   const exact = query.code ? fieldTerms(query.code.field, query.code.value) : undefined;
   const only = query.arms.length === 1 ? query.arms[0] : undefined;

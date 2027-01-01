@@ -120,6 +120,37 @@ it("leaves review quotes and punctuation in pasted prose while reserving space f
   }
 });
 
+it("skips unrelated title reads for field-only conditions and bounds extra candidates", async () => {
+  const files = new Map<string, Uint8Array>();
+  await buildFields(memoryBucket(files), "work", "base", [
+    doc(1, "Dune", "Frank Herbert"),
+    doc(2, "Herbert", "A. Writer"),
+  ]);
+  const sources = source(files);
+  const limits: number[] = [];
+  sources.retrieve = async (_text, limit) => {
+    limits.push(limit);
+    return {
+      meaning: false,
+      books: [{ id: id(2), title: "Herbert", authors: ["A. Writer"], score: 1 }],
+    };
+  };
+  const author = await unifiedSearch("author:herbert", 10, [], sources);
+  assert.deepEqual(
+    author?.books.map((b) => b.title),
+    ["Dune"],
+  );
+  assert.deepEqual(limits, []);
+  await unifiedSearch('title:"Dune"', 10, [], sources);
+  await unifiedSearch('series:"The Wheel of Time"', 10, [], sources);
+  const hard = await unifiedSearch("Dune author:herbert", 10, [], sources);
+  assert.deepEqual(
+    hard?.books.map((b) => b.title),
+    ["Dune"],
+  );
+  assert.deepEqual(limits, [5, 5, 10]);
+});
+
 it("enforces predicates before allowing a semantic hit, without crossing editions", async () => {
   const { files, manifest } = searchSet([
     { n: 1, title: "Dune", authors: ["Frank Herbert"], near: { 0: 1 } },
