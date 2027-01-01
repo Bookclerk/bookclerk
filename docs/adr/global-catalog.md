@@ -1916,6 +1916,17 @@ anyway, so it writes a line a show into a file of the set's own, `about`
 (`show-about.ts`). The shows' sets are built from those few files too. What a
 feed says of its show therefore counts in the same build as its episodes.
 
+For each show, `about` stores the sum of its unit episode vectors in
+`middle` and marks it with `summed: true`. The `alike` build adds these
+sums and normalizes once. Normalizing each set separately would give
+episodes in a set with diverse topics more weight. Earlier version 2
+summaries kept only the direction. The offline build recovers a missing
+sum from the set's original `works` rows when it represents more than
+one episode and another set contributes to the same show. A single
+episode already has unit length. A show confined to one set needs only
+its direction. In the four recovered seed sets, all 51,910 shows with
+episodes were confined to a single set, so none needed this correction.
+
 An `about` summary alone cannot identify the episodes that a later month
 removed or replaced. To build `alike`, the offline job checks every older
 set against the `gone` files of all later months, even a month left empty
@@ -2070,6 +2081,11 @@ show listed since the set was built is answered 503 until the next build.
 The same show is often published several times, as audio, as video and as an
 archive. Titles that differ only by such a word, or by what is in round
 brackets, are answered once, and never beside the show asked about.
+The reader considers up to twice the requested number of candidates plus
+one slot for the show itself. It checks six records at a time, and only
+listed shows count toward the limit. Their current titles determine which
+feeds are editions of the same show, so a removed feed cannot hide an
+edition that is still available.
 
 What a feed recommends itself is in its tags as `recommends`
 ([Podcasting 2.0 tags](#podcasting-20-tags)). The two are kept apart, since one

@@ -280,16 +280,18 @@ async function* lastRows(files: RowFiles, last: Plan["last"]): AsyncGenerator<Em
  *
  * @param rows - The shows.
  * @param files - What each episodes' set says of the shows, the oldest first.
+ * @param vectors - Whether the set uses the episode vectors.
  * @returns It.
  */
 async function showsAbout(
   rows: AsyncIterable<EmbeddedShow>,
   files: AsyncIterable<string>,
+  vectors: boolean,
 ): Promise<ShowsAbout> {
   const listed: NamedShow[] = [];
   for await (const { key, guid, feed } of rows)
     listed.push({ show: episodeOf(key).show, guid, feed });
-  const known = await knownShows(files);
+  const known = await knownShows(files, vectors);
   return { known, recommended: recommendations(listed, known) };
 }
 
@@ -297,7 +299,8 @@ async function showsAbout(
 export type AboutFiles = (revision: string) => AsyncIterable<string>;
 
 /**
- * Recounts one set for `alike` when later sets can hide its episodes. A v2
+ * Recounts one set for `alike` when later sets can hide its episodes or
+ * another set contributes to a legacy direction-only summary. A v2
  * summary has no episode ids, but the original search rows have both the id
  * and the exact signed bytes that went into that summary.
  *
@@ -386,7 +389,7 @@ export async function buildEpisodeSet(
 
   const shows = ofEpisodes(name)
     ? { known: new Map(), recommended: new Map() }
-    : await showsAbout(lastRows(files, last), abouts(made.revision));
+    : await showsAbout(lastRows(files, last), abouts(made.revision), name === ALIKE_SET);
   const words = new WordIndex();
   const works: SetInput["works"][number][] = [];
   let vectors = new Int8Array(0);

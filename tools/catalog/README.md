@@ -333,6 +333,16 @@ When a later month removes or replaces episodes, the offline `alike`
 build streams older rows to exclude those episodes. The daily job reads
 these pieces from the bucket on demand. A truncated file aborts the build.
 
+The `alike` build also recovers the original sum of episode vectors when
+a show spans sets and a version 2 summary kept only its direction. It
+reads the affected `works` pieces without changing them. To update an
+existing similarity index, build `alike` with a fresh generation against
+a staging copy of the manifest and pieces. To save the sums permanently,
+include the affected sets before `alike` (for example `seed-00,alike`)
+and supply all their original `podcasts/found/` rows along with the show
+rows. Verify counts and generations before switching the manifest. Keep
+the previous files and manifest for rollback.
+
 `shows` in place of the parts and of the set does the same with the shows of
 the first list. Give that set the day as its generation (`YYYY-MM-DD`), and
 copy `podcasts/found/shows/` to the bucket too: the daily build makes the

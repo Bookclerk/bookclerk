@@ -6,7 +6,8 @@
 // hosts a show, nor which shows it recommends, nor what its episodes are
 // about. The build of an episodes' set reads all of that anyway, so it
 // writes it down once, a line a show. For similarity the offline build
-// replaces summaries affected by later removals (visibleAbout). Sans-IO.
+// recounts summaries affected by removals or legacy weighting (visibleAbout).
+// Sans-IO.
 
 import type { ShowTags } from "./podcast-tags.ts";
 import { feedSpelling } from "./podcast-records.ts";
@@ -27,8 +28,10 @@ export interface ShowAbout extends Partial<Omit<ShowFacts, "show">> {
   readonly show: number;
   /** How many of its episodes the set holds. */
   readonly episodes: number;
-  /** The middle of their vectors as float32 in base64, length one; absent without episodes. */
+  /** The sum of unit episode vectors as float32 in base64. Legacy files store its direction. */
   readonly middle?: string;
+  /** Present when the stored sum still has its original length. */
+  readonly summed?: true;
 }
 
 /** Roles of a `podcast:person` that make someone a host. */
@@ -111,7 +114,9 @@ export class AboutShows {
         ...this.facts.get(show),
         show,
         episodes: count,
-        ...(sum === undefined ? {} : { middle: middleText(sum) }),
+        ...(sum === undefined
+          ? {}
+          : { middle: Buffer.from(sum.buffer).toString("base64"), summed: true }),
       };
       yield `${JSON.stringify(line)}\n`;
     }
@@ -119,15 +124,38 @@ export class AboutShows {
 }
 
 /**
- * A sum of vectors as a file holds it.
+ * Reads the builder's own summaries in file order.
  *
- * @param sum - The sum.
- * @returns It scaled to length one, as float32 in base64.
+ * @param text - One set's summaries.
+ * @yields The shows with facts or episode vectors.
  */
-function middleText(sum: Float32Array): string {
-  const middle = new Float32Array(sum.length);
-  addUnit(middle, sum);
-  return Buffer.from(middle.buffer).toString("base64");
+function* aboutRows(text: string): Generator<ShowAbout> {
+  for (const line of text.split("\n")) if (line !== "") yield JSON.parse(line) as ShowAbout;
+}
+
+/**
+ * Only a legacy direction for multiple episodes needs a recount, and only
+ * when the same show contributes vectors in another set. A single episode
+ * already has unit length.
+ *
+ * @param files - Summaries from sets of the selected revision, identified by index.
+ * @returns Indexes of the sets that require their original episode rows.
+ */
+export function legacyRecounts(files: Iterable<readonly [number, string]>): Set<number> {
+  const first = new Map<number, number>();
+  const recount = new Set<number>();
+  for (const [index, text] of files)
+    for (const { show, middle, episodes, summed } of aboutRows(text)) {
+      if (middle === undefined) continue;
+      const legacy = !summed && episodes > 1;
+      const before = first.get(show);
+      if (before === undefined) first.set(show, legacy ? index : -1);
+      else {
+        if (before >= 0) recount.add(before);
+        if (legacy) recount.add(index);
+      }
+    }
+  return recount;
 }
 
 /** What all the sets together say of a show. */
@@ -144,21 +172,28 @@ export interface KnownShow {
  * Puts the sets' files together.
  *
  * @param files - Each set's visible summaries, the oldest set first.
+ * @param vectors - Whether the caller will compare shows by their episodes.
  * @returns What is known of each show, by number. The newest facts count,
  *   and every episode counts alike.
+ * @throws Error when combining summaries would require guessing a lost sum.
  */
-export async function knownShows(files: AsyncIterable<string>): Promise<Map<number, KnownShow>> {
+export async function knownShows(
+  files: AsyncIterable<string>,
+  vectors = true,
+): Promise<Map<number, KnownShow>> {
   const known = new Map<number, KnownShow>();
+  const directions = new Set<number>();
   for await (const text of files)
-    for (const line of text.split("\n")) {
-      if (line === "") continue;
-      const { show, hosts, recommends, episodes, middle } = JSON.parse(line) as ShowAbout;
+    for (const { show, hosts, recommends, episodes, middle, summed } of aboutRows(text)) {
       const before = known.get(show);
       let sum = before?.middle;
-      if (middle !== undefined) {
+      if (vectors && middle !== undefined) {
+        if (!summed && episodes > 1) directions.add(show);
+        if (sum && directions.has(show)) throw new Error("recount legacy episode vectors");
         const own = new Float32Array(Uint8Array.from(Buffer.from(middle, "base64")).buffer);
         sum ??= new Float32Array(own.length);
-        addUnit(sum, own, episodes);
+        if (sum.length !== own.length) throw new Error("incompatible episode vector sizes");
+        for (let i = 0; i < own.length; i++) sum[i]! += own[i]!;
       }
       known.set(show, {
         hosts: hosts ?? before?.hosts ?? [],

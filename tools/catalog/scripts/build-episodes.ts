@@ -39,6 +39,7 @@ import { gunzipSync } from "node:zlib";
 import { MADE_KEY, parseMade } from "../episode-job.ts";
 import { foundOrder, foundPrefix } from "../episode-embed.ts";
 import { buildEpisodeSet, visibleAbout } from "../episode-set-build.ts";
+import { legacyRecounts } from "../show-about.ts";
 import {
   ALIKE_SET,
   EPISODE_SETS_KEY,
@@ -207,11 +208,22 @@ async function* aboutsOf(revision: string, alike: boolean): AsyncGenerator<strin
   const removals = sets.flatMap((set, index) =>
     alike && index > 0 && set.gone > 0 ? [{ index, gone: new GoneKeys(summary(set, "gone")) }] : [],
   );
+  /**
+   * Reads just the local summaries to locate legacy sets that need a recount.
+   *
+   * @yields One compatible summary file at a time with its position in the manifest.
+   */
+  function* summaries(): Generator<readonly [number, string]> {
+    for (const [index, set] of sets.entries())
+      if (set.search.works > 0 && set.search.revision === revision)
+        yield [index, summary(set, "about").toString()];
+  }
+  const legacy = alike && sets.length > 1 ? legacyRecounts(summaries()) : new Set<number>();
   for (const [index, set] of sets.entries()) {
     // A set left with no episode was made by no model.
     if (set.search.works > 0 && set.search.revision !== revision) continue;
     const newer = removals.filter((own) => own.index > index).map(({ gone }) => gone);
-    if (newer.length > 0 && set.search.works > 0)
+    if ((newer.length > 0 || legacy.has(index)) && set.search.works > 0)
       yield* visibleAbout(set.search, worksOf(set), newer);
     else yield summary(set, "about").toString();
   }
