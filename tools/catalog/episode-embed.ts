@@ -397,7 +397,8 @@ export async function embedPiece(
     await leaveTranscripts(
       bucket,
       {
-        due: Math.floor(clock() / 3_600_000),
+        // An hourly run can still be listing transcripts after sending this piece.
+        due: Math.floor(clock() / 3_600_000) + 1,
         set,
         from: `${hour}-${name}`,
         piece,

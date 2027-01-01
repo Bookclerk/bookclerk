@@ -1789,7 +1789,9 @@ notes within the hour, and what is said in it is added to its vector later
 (`transcript-embed.ts`).
 
 1. Embedding a piece leaves its episodes that have a transcript in files that
-   wait, `podcasts/transcripts/<hour due>/`, at most 16 in each.
+   wait, `podcasts/transcripts/<hour due>/`, at most 16 in each. Their
+   first due hour is the hour after embedding completes, even when the
+   current run has yet to list the waiting files.
 2. The next hour names the files that are due, at most 600, in messages on a
    second queue. At most four of its consumers run at once, because five
    hosts serve 78% of the transcripts we counted. A consumer waits a second

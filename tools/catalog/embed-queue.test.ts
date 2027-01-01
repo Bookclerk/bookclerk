@@ -169,7 +169,7 @@ describe("the queue of files to embed", () => {
     ]);
     assert.ok(objects.has(marker));
     assert.ok(!objects.has(file));
-    assert.ok(objects.has(`podcasts/transcripts/${hour + 6}/2026-12_${hour}-01-0_0-0.jsonl`));
+    assert.ok(objects.has(`podcasts/transcripts/${hour + 7}/2026-12_${hour}-01-0_0-0.jsonl`));
   });
 
   it("keeps weekly export order when an old file is requeued after a newer one finishes", async () => {

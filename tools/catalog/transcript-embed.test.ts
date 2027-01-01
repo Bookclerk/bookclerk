@@ -29,8 +29,11 @@ const HOUR = Date.UTC(2026, 11, 29, 8) / 3_600_000;
 /** The changes file of these tests. */
 const CHANGES = changesKeys(HOUR, 1, 0).changes;
 
+/** The first hour allowed to fetch transcripts for these episodes. */
+const DUE = HOUR + 1;
+
 /** The first file of transcripts it leaves. */
-const WAITING = `podcasts/transcripts/${HOUR}/2026-12_${HOUR}-01-0_0-0.jsonl`;
+const WAITING = `podcasts/transcripts/${DUE}/2026-12_${HOUR}-01-0_0-0.jsonl`;
 
 /** Where its rows are kept. */
 const FOUND = `podcasts/found/2026-12/${HOUR}-01-0-`;
@@ -97,7 +100,7 @@ function tools(
       return answer(String(input));
     },
     sleep: async (ms) => void slept.push(ms),
-    clock: () => HOUR * 3_600_000 + 5,
+    clock: () => DUE * 3_600_000 + 5,
     asked,
     slept,
   };
@@ -187,15 +190,18 @@ describe("transcripts of new episodes", () => {
     assert.equal(await embedTranscripts(WAITING, run), 1);
     assert.deepEqual(run.asked, ["https://a.example.com/1", "https://b.example.com/3"]);
     assert.deepEqual(run.slept, [1000]);
-    const again = `podcasts/transcripts/${HOUR + 1}/2026-12_${HOUR}-01-0_0-1.jsonl`;
+    const again = `podcasts/transcripts/${DUE + 1}/2026-12_${HOUR}-01-0_0-1.jsonl`;
     assert.ok(objects.has(again));
-    assert.deepEqual(await dueTranscripts(run.bucket, HOUR), []);
-    assert.deepEqual(await dueTranscripts(run.bucket, HOUR + 1), [again]);
+    assert.deepEqual(await dueTranscripts(run.bucket, DUE), []);
+    assert.deepEqual(await dueTranscripts(run.bucket, DUE + 1), [again]);
     // Twice more, and then the episode stays with its title and notes.
-    assert.equal(await embedTranscripts(again, run), 0);
-    const last = `podcasts/transcripts/${HOUR + 6}/2026-12_${HOUR}-01-0_0-2.jsonl`;
+    const clock = () => (DUE + 1) * 3_600_000;
+    assert.equal(await embedTranscripts(again, { ...run, clock }), 0);
+    const last = `podcasts/transcripts/${DUE + 7}/2026-12_${HOUR}-01-0_0-2.jsonl`;
     assert.ok(objects.has(last));
-    assert.equal(await embedTranscripts(last, run), 0);
+    assert.deepEqual(await dueTranscripts(run.bucket, DUE + 6), []);
+    assert.deepEqual(await dueTranscripts(run.bucket, DUE + 7), [last]);
+    assert.equal(await embedTranscripts(last, { ...run, clock: () => (DUE + 7) * 3_600_000 }), 0);
     assert.deepEqual(
       [...objects.keys()].filter((key) => parseWaitingKey(key)),
       [],
@@ -216,7 +222,7 @@ describe("transcripts of new episodes", () => {
     assert.deepEqual([...objects.keys()], [`${FOUND}0.jsonl.gz`]);
   });
 
-  it("are named for the queue by the hour, in files of a limited size", async () => {
+  it("wait until the next hour even when embedding finishes before the queue listing", async () => {
     const pages = Array.from(
       { length: FILE_TRANSCRIPTS + 1 },
       (_, i) => `https://a.example.com/${i}`,
@@ -227,9 +233,11 @@ describe("transcripts of new episodes", () => {
       sendBatch: async (messages: Iterable<{ body: { transcripts: string } }>) =>
         void sent.push(...[...messages].map(({ body }) => body.transcripts)),
     } as unknown as TranscriptSender;
-    assert.equal(await queueTranscripts(memoryBucket(objects), queue, HOUR), 2);
+    assert.deepEqual(await dueTranscripts(memoryBucket(objects), HOUR), []);
+    assert.equal(await queueTranscripts(memoryBucket(objects), queue, HOUR), 0);
+    assert.deepEqual(sent, []);
+    assert.equal(await queueTranscripts(memoryBucket(objects), queue, DUE), 2);
     assert.deepEqual(sent.sort(), [WAITING, WAITING.replace("_0-0", "_1-0")]);
-    assert.equal(await queueTranscripts(memoryBucket(objects), queue, HOUR - 1), 0);
   });
 
   it("are tried again when the model fails, and dropped while it is off", async () => {
