@@ -149,12 +149,11 @@ export async function unifiedSearch(
   const { fields, maps, retrieve } = sources;
   if (!fields && !retrieve) return undefined;
   const query = bookQuery(text);
-  if (!query.arms.length) {
-    // A run longer than a dictionary word can still describe what was meant.
-    if (!filters.length && query.meaning && retrieve)
-      return retrieve(text, limit, sources.vector(query.meaning));
+  // A run longer than a dictionary word can still be compared by meaning.
+  // It has no metadata anchors, but must consult the same change file.
+  const semanticOnly = !query.arms.length;
+  if (semanticOnly && (filters.length || !query.meaning || !retrieve))
     return { books: [], meaning: false };
-  }
   const hard = !!filters.length || query.arms.some((a) => a.excluded.length || a.required.length);
   if (
     !fields &&
@@ -173,20 +172,22 @@ export async function unifiedSearch(
       .flatMap((a) => a.required.flatMap((t) => (positional(t.field) ? t.words : [])))
       .join(" ");
   const read = budget(sources.read);
+  const release = fields && typeof fields !== "string" ? fields : undefined;
   const [hybrid, changes] = await Promise.all([
     retrieve && lexical && (!query.code || !fields)
       ? retrieve(
           lexical,
-          simple ? limit : MAX_FOUND,
+          simple && !release ? limit : MAX_FOUND,
           query.meaning ? sources.vector(query.meaning) : Promise.resolve(undefined),
         )
       : undefined,
-    fields && typeof fields !== "string" ? changedRows("work", fields, read) : undefined,
+    release ? changedRows("work", release, read) : undefined,
   ]);
   const existing = new Map(
     hybrid?.books.filter((book) => !changes?.has(book.id)).map((book) => [book.id, book]),
   );
   const meaning = hybrid?.meaning ?? false;
+  if (semanticOnly) return { books: [...existing.values()].slice(0, limit), meaning };
   // Preserve strong title order and complete semantic pages for descriptive searches.
   // A broad prefix expansion on individual words can both displace the best semantic
   // hit and cost dozens of requests. Always check updates and explicit conditions.
