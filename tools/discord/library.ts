@@ -76,6 +76,8 @@ export interface Asked {
   readonly question: Exclude<Question, Exchanged>;
   /** For a link or a pairing, the id of the waiting request it settles. */
   readonly request?: string;
+  /** For a private search or recommendation, the agreement selected at routing. */
+  readonly agreement?: string;
 }
 
 /**
@@ -108,6 +110,8 @@ export type AskResult =
   | "sent"
   /** No socket is open. */
   | "offline"
+  /** The selected agreement ended before the handoff. */
+  | "changed"
   /** Too many questions are waiting. */
   | "busy";
 
@@ -209,6 +213,14 @@ export class LibrarySocket extends DurableObject<Env> {
    * @returns Whether it was sent.
    */
   async ask(asked: Asked, sendBy: number): Promise<AskResult> {
+    if (asked.question.kind === "search" || asked.question.kind === "recommend") {
+      // A handoff can wait behind another request. Don't forward the
+      // question if the original agreement has already been replaced.
+      const id = await this.ctx.storage.get<string>(ID);
+      if (id === undefined || Date.now() >= sendBy) return "offline";
+      if ((await this.#routing().linkedName(asked.user, id, asked.agreement)) === undefined)
+        return "changed";
+    }
     const waiting = await this.ctx.storage.list({ prefix: WAITING, limit: MAX_WAITING });
     if (waiting.size >= MAX_WAITING) return "busy";
     const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
@@ -415,12 +427,14 @@ export class LibrarySocket extends DurableObject<Env> {
     const { question, user } = waiting;
     const privateRead = question.kind === "search" || question.kind === "recommend";
     const name = privateRead
-      ? await routing.linkedName(user, id, waiting.asked)
+      ? await routing.linkedName(user, id, waiting.agreement)
       : await routing.libraryName(id);
-    if (name === undefined) return refusedMessage(privateRead ? "not_linked" : "failed");
+    if (name === undefined)
+      return privateRead ? message(TEXT.linkChanged) : refusedMessage("failed");
     if (answer.kind === "refused") {
       // The library's list is the authority: it no longer knows this person.
-      if (answer.reason === "not_linked") await routing.dropLink(user, id, waiting.asked);
+      if (answer.reason === "not_linked")
+        await routing.dropLink(user, id, waiting.asked, waiting.agreement);
       return refusedMessage(answer.reason);
     }
     switch (question.kind) {

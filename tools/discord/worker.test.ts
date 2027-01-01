@@ -456,6 +456,17 @@ describe("asking a library", () => {
     assert.equal(discord.length, 0);
   });
 
+  it("clears the pending note if the agreement still matches but the socket is gone", async () => {
+    const library = await linked();
+    const stub = bindings.LIBRARIES.getByName(library.id);
+    library.close();
+    await vi.waitFor(async () => assert.equal(await stub.connected(), false));
+    await type("search", { query: "private" });
+    assert.equal((await sent()).body.content, TEXT.offline);
+    assert.equal(await runDurableObjectAlarm(stub), false);
+    assert.equal(discord.length, 0);
+  });
+
   it("defers a personal recommendation before looking up the library and fails privately", async () => {
     vi.spyOn(Routing.prototype, "destination").mockRejectedValueOnce(new Error("private details"));
     assert.deepEqual(await type("recommend", {}, MEMBER), { type: 5, data: { flags: EPHEMERAL } });
@@ -475,7 +486,63 @@ describe("asking a library", () => {
       nonce: ask["nonce"],
       answer: { kind: "books", books: [{ title: "Secret", authors: [] }], more: 0 },
     });
-    assert.equal((await sent()).body.content, TEXT.noLink);
+    assert.equal((await sent()).body.content, TEXT.linkChanged);
+    assert.equal(discord.length, 0);
+  });
+
+  it("rejects a handoff selected before an unlink and relink in the same millisecond", async () => {
+    const instant = Date.now();
+    routing = new Routing(bindings.ROUTING, () => instant);
+    const library = await linked();
+    const original = await routing.destination(ID.user);
+    assert.ok(original && original !== "pending");
+    vi.spyOn(Routing.prototype, "destination").mockImplementationOnce(async () => {
+      await routing.unlink(ID.user, library.id);
+      await link(routing, ID.user, library.id);
+      return original;
+    });
+    const first = await type("search", { query: "before relink" }, MEMBER);
+    assert.deepEqual(first, { type: 5, data: { flags: EPHEMERAL } });
+    assert.equal((await sent()).body.content, TEXT.linkChanged);
+    assert.equal(await runDurableObjectAlarm(bindings.LIBRARIES.getByName(library.id)), false);
+    // Only the new request reached the library, without the routing UUID.
+    await type("search", { query: "after relink" }, MEMBER);
+    const ask = await library.next();
+    assert.deepEqual(ask["question"], { kind: "search", query: "after relink" });
+    assert.ok(!("agreement" in ask));
+    library.send({
+      type: "answer",
+      nonce: ask["nonce"],
+      answer: { kind: "books", books: [], more: 0 },
+    });
+    assert.match((await sent()).body.content, /Nothing in/);
+    assert.equal(discord.length, 0);
+  });
+
+  it("refuses private results on a replaced agreement and unversioned in-flight notes", async () => {
+    const instant = Date.now();
+    routing = new Routing(bindings.ROUTING, () => instant);
+    const library = await linked();
+    const stub = bindings.LIBRARIES.getByName(library.id);
+    for (const action of ["replace", "upgrade"] as const) {
+      await type("recommend", {}, MEMBER);
+      if (action === "replace") {
+        await routing.unlink(ID.user, library.id);
+        await link(routing, ID.user, library.id);
+      } else {
+        await runInDurableObject(stub, async (_object, state) => {
+          const notes = await state.storage.list<{ agreement: string }>({ prefix: "waiting:" });
+          assert.equal(notes.size, 1);
+          for (const [key, { agreement, ...old }] of notes) {
+            assert.ok(agreement);
+            await state.storage.put(key, old);
+          }
+        });
+      }
+      await library.answer({ kind: "books", books: [{ title: "Secret", authors: [] }], more: 0 });
+      assert.equal((await sent()).body.content, TEXT.linkChanged);
+      assert.equal(await runDurableObjectAlarm(stub), false);
+    }
     assert.equal(discord.length, 0);
   });
 

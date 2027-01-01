@@ -427,6 +427,7 @@ export const TEXT = {
   commandUnavailable: "I couldn't check the command limit. Try again later.",
   linkPending:
     "Your library link is still being confirmed. Try again shortly, or choose Global catalog.",
+  linkChanged: "Your library link changed while I was waiting. Check `/libraries` and try again.",
   searchUnavailable: "I couldn't complete that search right now. Try again later.",
   searchLimited: "The catalog search limit has been reached. Try again later.",
   invalidSearch: "Check the search words or book identifier and try again.",

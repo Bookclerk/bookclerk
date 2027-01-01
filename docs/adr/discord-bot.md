@@ -72,8 +72,14 @@ learn it, and posting it in a server must be the patron's own choice.
    interaction's token, for at most 20 seconds, and the answer is edited in.
    A silent or offline library is reported as such.
    Personal recommendations and searches defer before checking links.
-   The object checks the link again before showing books, so a reply from
-   before an unlink or a new agreement cannot disclose library results.
+   Each confirmation writes a fresh UUID to the link's `request_id` slot,
+   which holds the pending request only until confirmation. The first
+   private command on an older confirmed row assigns a UUID only if the
+   slot is still empty. A concurrent change stops the handoff.
+   Routing passes that UUID to the object, which checks it before sending
+   a private question and again before showing books. The UUID stays out of
+   library frames. A link renewed in the same millisecond still invalidates
+   the old answer. Unversioned questions pending at upgrade are declined.
    A failed check produces a private error. A late check cannot overwrite it.
    Removing a library closes its pending notes as offline.
 9. **Little is kept, nothing is logged.** The database holds ids, library

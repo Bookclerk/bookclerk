@@ -58,14 +58,14 @@ function objectOf(env: Env, id: string): DurableObjectStub<LibrarySocket> {
  * @param origin - Who asked.
  * @param library - Library id.
  * @param question - The question.
- * @param request - For a link or a pairing, the id of the waiting request.
+ * @param link - The agreement selected during routing or the request being confirmed.
  */
 async function ask(
   context: Context,
   origin: Origin,
   library: string,
   question: Asked["question"],
-  request?: string,
+  link: Pick<Asked, "request" | "agreement">,
 ): Promise<void> {
   const { application, token, user } = origin;
   const result = await inTime(
@@ -75,14 +75,18 @@ async function ask(
         token,
         user: user.id,
         question,
-        ...(request === undefined ? {} : { request }),
+        ...link,
       },
       Date.now() + ROUTE_MS,
     ),
     ROUTE_MS,
   ).catch(() => "offline");
   if (result === "sent") return;
-  await editAnswer(application, token, message(result === "busy" ? TEXT.busy : TEXT.offline));
+  await editAnswer(
+    application,
+    token,
+    message(result === "changed" ? TEXT.linkChanged : result === "busy" ? TEXT.busy : TEXT.offline),
+  );
 }
 
 /**
@@ -130,6 +134,7 @@ async function privateAnswer(
         command.name === "recommend"
           ? { kind: "recommend" }
           : { kind: "search", query: command.query },
+        { agreement: linked.agreement },
       );
     if (command.name === "recommend" || command.scope === "library") {
       await editAnswer(application, token, message(TEXT.noLink));
@@ -242,7 +247,7 @@ async function confirm(
       : await routing.requestLink(origin.user.id, library);
   // Other servers took the last places since they were counted.
   if (request === undefined) return replace(TEXT.tooManyServers);
-  context.later(ask(context, origin, library, question, request));
+  context.later(ask(context, origin, library, question, { request }));
   // Without the buttons: "Cancel" could not call the question back.
   return replace(TEXT.asking);
 }

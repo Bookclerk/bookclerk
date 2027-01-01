@@ -189,7 +189,12 @@ function database(scenario: ReplayCase): D1Database {
             throw new Error("database unavailable");
           if (scenario === "routing-timeout") return new Promise<never>(() => {});
           if (ASK_LIBRARY.includes(scenario) || scenario === "explicit" || scenario === "pending")
-            return { id: "selected", name: PRIVATE, waits_until: scenario === "pending" ? 1 : 0 };
+            return {
+              id: "selected",
+              name: PRIVATE,
+              waits_until: scenario === "pending" ? 1 : 0,
+              agreement: "fixture-agreement",
+            };
           return null;
         },
       }),
@@ -321,10 +326,11 @@ class Trace {
   libraries(name: ReplayCase): Env["LIBRARIES"] {
     return {
       getByName: (id: string) => ({
-        ask: async ({ application, token, question }: Asked) => {
+        ask: async ({ application, token, question, agreement }: Asked) => {
           this.asked++;
           if (
             id !== "selected" ||
+            agreement !== "fixture-agreement" ||
             question.kind !== "search" ||
             question.query !== INPUT[name] ||
             !ASK_LIBRARY.includes(name)

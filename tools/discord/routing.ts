@@ -53,6 +53,12 @@ export interface LibraryRow {
   readonly name: string;
 }
 
+/** The confirmed link selected for a private question, including its exact agreement. */
+export interface Destination extends LibraryRow {
+  /** Fresh UUID on every confirmation, even within the same millisecond. */
+  readonly agreement: string;
+}
+
 /** A code that still works. */
 export interface CodeRow {
   /** The library that registered it. */
@@ -149,16 +155,21 @@ export class Routing {
    *
    * @param user - Who asked.
    * @param id - Library id.
-   * @param asked - When the question went out, Unix milliseconds.
+   * @param agreement - The selected version. Older pending questions have none.
    * @returns The library name if that link is still confirmed.
    */
-  async linkedName(user: string, id: string, asked: number): Promise<string | undefined> {
+  async linkedName(
+    user: string,
+    id: string,
+    agreement: string | undefined,
+  ): Promise<string | undefined> {
+    if (!agreement) return undefined;
     const name = await this.#db
       .prepare(
         `SELECT l.name FROM links k JOIN libraries l ON l.id = k.library_id
-         WHERE k.user_id = ? AND k.library_id = ? AND k.waits_until = 0 AND k.agreed_at <= ?`,
+         WHERE k.user_id = ? AND k.library_id = ? AND k.waits_until = 0 AND k.request_id = ?`,
       )
-      .bind(user, id, asked)
+      .bind(user, id, agreement)
       .first<string>("name");
     return name ?? undefined;
   }
@@ -314,27 +325,41 @@ export class Routing {
   }
 
   /**
-   * Picks a confirmed link in one read. A paired server wins only among
+   * Picks a confirmed link. A paired server wins only among
    * this person's links, then the order is the same as `/libraries`.
    *
    * @param user - Discord user id.
    * @param guild - Server id, absent outside a server.
-   * @returns The library, "pending" if the only links are still being
-   *   confirmed, or undefined when we know this person has no links.
+   * @returns The selected agreement, "pending" while confirming or changing
+   *   a link, or undefined when we know this person has no links.
    */
-  async destination(user: string, guild?: string): Promise<LibraryRow | "pending" | undefined> {
+  async destination(user: string, guild?: string): Promise<Destination | "pending" | undefined> {
     const row = await this.#db
       .prepare(
-        `SELECT l.id, l.name, k.waits_until FROM links k JOIN libraries l ON l.id = k.library_id
+        `SELECT l.id, l.name, k.waits_until, k.request_id AS agreement
+         FROM links k JOIN libraries l ON l.id = k.library_id
          WHERE k.user_id = ?1 AND (k.waits_until = 0 OR k.waits_until > ?2)
          ORDER BY k.waits_until = 0 DESC,
            k.library_id = (SELECT library_id FROM pairings WHERE guild_id = ?3) DESC,
            k.chosen_at DESC, k.linked_at, l.id LIMIT 1`,
       )
       .bind(user, this.#now(), guild ?? null)
-      .first<LibraryRow & { waits_until: number }>();
+      .first<LibraryRow & { waits_until: number; agreement: string | null }>();
     if (row === null) return undefined;
-    return row.waits_until === 0 ? { id: row.id, name: row.name } : "pending";
+    if (row.waits_until !== 0) return "pending";
+    // Older Workers cleared request_id on confirmation. Assign a version
+    // once, without overwriting a concurrent confirmation or taking its
+    // version for this question. A lost race must never route globally.
+    const agreement =
+      row.agreement ??
+      (await this.#db
+        .prepare(
+          `UPDATE links SET request_id = ? WHERE user_id = ? AND library_id = ?
+           AND waits_until = 0 AND request_id IS NULL RETURNING request_id`,
+        )
+        .bind(crypto.randomUUID(), user, row.id)
+        .first<string>("request_id"));
+    return agreement ? { id: row.id, name: row.name, agreement } : "pending";
   }
 
   /**
@@ -394,8 +419,8 @@ export class Routing {
   }
 
   /**
-   * Completes a request of {@link requestLink}. A link that is there already
-   * counts as done.
+   * Completes a request of {@link requestLink}. A confirmed link uses the
+   * request slot for a fresh agreement UUID, including on reconfirmation.
    *
    * @param user - Discord user id.
    * @param library - Library id.
@@ -406,10 +431,10 @@ export class Routing {
     const [linked, row] = await this.#db.batch([
       this.#db
         .prepare(
-          `UPDATE links SET waits_until = 0, request_id = NULL, agreed_at = ?
+          `UPDATE links SET waits_until = 0, request_id = ?, agreed_at = ?
            WHERE user_id = ? AND library_id = ? AND (waits_until = 0 OR request_id = ?)`,
         )
-        .bind(this.#now(), user, library, request),
+        .bind(crypto.randomUUID(), this.#now(), user, library, request),
       this.#db
         .prepare("SELECT 1 FROM links WHERE user_id = ? AND library_id = ?")
         .bind(user, library),
@@ -534,14 +559,16 @@ export class Routing {
    * @param user - Discord user id.
    * @param library - Library id.
    * @param asked - When the library was asked, Unix milliseconds.
+   * @param agreement - For a deferred private question, the exact routed link.
    */
-  async dropLink(user: string, library: string, asked: number): Promise<void> {
+  async dropLink(user: string, library: string, asked: number, agreement?: string): Promise<void> {
     await this.#db
       .prepare(
         `DELETE FROM links
-         WHERE user_id = ? AND library_id = ? AND waits_until = 0 AND agreed_at <= ?`,
+         WHERE user_id = ?1 AND library_id = ?2 AND waits_until = 0
+         AND ((?4 IS NULL AND agreed_at <= ?3) OR request_id = ?4)`,
       )
-      .bind(user, library, asked)
+      .bind(user, library, asked, agreement ?? null)
       .run();
   }
 

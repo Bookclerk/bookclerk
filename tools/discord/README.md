@@ -88,7 +88,9 @@ With a linked library the default is that library, using the paired one
 if linked or the person's default otherwise. Choose `scope:global` to search
 the catalog once or `scope:library` to require a library. The bot never
 forwards a failed library search to the catalog. A link still waiting for
-confirmation blocks automatic catalog selection.
+confirmation blocks automatic catalog selection. Unlinking or confirming
+a new link invalidates pending searches and personal recommendations on
+the old link. Check `/libraries` before trying again.
 
 The bot defers the reply before reading links. Only the person asking sees
 it. Global searches share the limits of `/recommend` with a theme and send
