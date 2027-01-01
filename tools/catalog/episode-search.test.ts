@@ -66,6 +66,7 @@ import {
 import type { PodcastDeps } from "./podcast-job.ts";
 import { episodeSteps } from "./scripts/episode-steps.ts";
 import { jobServer, runScript } from "./scripts/job-server.ts";
+import { AboutShows, knownShows, legacyRecounts } from "./show-about.ts";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import { rowBytes } from "./search-files.ts";
 import { vectorOf } from "./test-support/search-set.ts";
@@ -717,11 +718,75 @@ describe("what a search for podcasts counts", () => {
     assert.equal(first?.[0], 2);
   });
 
+  it("counts every episode equally across sets while preserving legacy summaries", async () => {
+    const summary = (...dimensions: number[]): string => {
+      const about = new AboutShows();
+      for (const dim of dimensions) about.count(7, Int8Array.from(vectorOf({ [dim]: 1 })));
+      return [...about.lines()].join("");
+    };
+    const total = async (...files: string[]) =>
+      (
+        await knownShows(
+          (async function* () {
+            yield* files;
+          })(),
+        )
+      ).get(7)?.middle;
+    assert.deepEqual(await total(summary(0, 1, 2)), await total(summary(0, 1), summary(2)));
+    assert.deepEqual(
+      (await total(summary(0, 1), summary(2)))?.slice(0, 3),
+      Float32Array.of(1, 1, 1),
+    );
+    const legacy = (episodes: number, direction: Float32Array) =>
+      JSON.stringify({
+        show: 7,
+        episodes,
+        middle: Buffer.from(direction.buffer).toString("base64"),
+      });
+    const old = legacy(2, vectorOf({ 0: 1, 1: 1 }));
+    const single = legacy(1, vectorOf({ 2: 1 }));
+    assert.deepEqual(await total(old), vectorOf({ 0: 1, 1: 1 }));
+    assert.deepEqual(await total(summary(0, 1), single), await total(summary(0, 1, 2)));
+    assert.deepEqual(
+      legacyRecounts([
+        [0, old],
+        [1, '{"show":7,"episodes":0}'],
+      ]),
+      new Set(),
+    );
+    assert.deepEqual(
+      legacyRecounts([
+        [0, single],
+        [1, summary(0, 1)],
+      ]),
+      new Set(),
+    );
+    assert.deepEqual(
+      legacyRecounts([
+        [0, old],
+        [1, single],
+        [2, old],
+      ]),
+      new Set([0, 2]),
+    );
+    assert.deepEqual(
+      legacyRecounts([
+        [0, summary(0, 1)],
+        [1, old],
+      ]),
+      new Set([1]),
+    );
+    await assert.rejects(total(old, summary(2)), /recount legacy/);
+    await assert.rejects(total(summary(2), old), /recount legacy/);
+    await assert.rejects(total(single, legacy(1, Float32Array.of(1))), /incompatible/);
+  });
+
   it("compares shows by the middle of their episodes", async () => {
-    const middle = (near: Readonly<Record<number, number>>): string =>
-      Buffer.from(vectorOf(near).buffer).toString("base64");
-    const line = (n: number, near: Readonly<Record<number, number>>, episodes = 5): string =>
-      `${JSON.stringify({ show: n, episodes, middle: middle(near) })}\n`;
+    const line = (n: number, near: Readonly<Record<number, number>>, episodes = 5): string => {
+      const about = new AboutShows();
+      for (let i = 0; i < episodes; i++) about.count(n, Int8Array.from(vectorOf(near)));
+      return [...about.lines()].join("");
+    };
     const { set, read } = await shows(
       [show(1, "One", {}, { 0: 1 }), show(2, "Two", {}, { 0: 1 }), show(3, "Three", {}, { 1: 1 })],
       ALIKE_SET,
@@ -1143,6 +1208,43 @@ describe("the daily build", () => {
     ]);
     assert.deepEqual(setsDue("2026-12-31", live, [], [...rows, newest]), [SHOWS_SET, ALIKE_SET]);
     assert.deepEqual(setsDue(DAY, undefined, [], rows), [SHOWS_SET, ALIKE_SET]);
+  });
+
+  it("recounts a shared legacy direction without changing the seed or requiring a removal", async () => {
+    const episode = (show: number, dim: number): string => row(show, dim, { near: { [dim]: 1 } });
+    const seed = await publish("seed-00", [found([episode(1, 5), episode(1, 6)])]);
+    const middle = Buffer.from(vectorOf({ 5: 1, 6: 1 }).buffer).toString("base64");
+    const legacy = Buffer.from(`${JSON.stringify({ show: 1, episodes: 2, middle })}\n`);
+    const path = setPiecePath(seed, "about", 0);
+    objects.set(path, legacy);
+    objects.set(
+      EPISODE_SETS_KEY,
+      episodeSetsBytes({ sets: [{ ...seed, about: legacy.length }], retired: [] }),
+    );
+    await publish("2026-11", [found([episode(1, 7), episode(2, 5), episode(2, 6), episode(2, 7)])]);
+    const { vector } = quantize([...vectorOf({ 0: 1 })]);
+    const shows = [1, 2].map((show) =>
+      showRow(
+        { id: "0".repeat(32), show, title: `Show ${show}`, text: "", words: "" },
+        Buffer.from(vector.buffer).toString("base64"),
+      ),
+    );
+    objects.set("podcasts/found/shows/1-ff-0-0.jsonl.gz", gzipSync(found(shows)));
+    const due = [SHOWS_SET, ALIKE_SET];
+    assert.equal((await run("legacy-sums", due)).phase, "published");
+    const alike = (await publishedSets(bucket))?.sets.find(({ name }) => name === ALIKE_SET);
+    assert.ok(alike);
+    const one = (await showVector(1, alike, memoryRanges(objects)))?.vector;
+    const two = (await showVector(2, alike, memoryRanges(objects)))?.vector;
+    assert.ok(one && (one[5] ?? 0) > 0);
+    assert.equal(one[5], one[7]);
+    assert.deepEqual(one, two);
+    assert.deepEqual(objects.get(path), legacy);
+
+    const before = objects.get(EPISODE_SETS_KEY);
+    objects.set(setPiecePath(seed, "works", 0), Uint8Array.of(0));
+    assert.equal((await run("short-legacy", due)).phase, "failed");
+    assert.deepEqual(objects.get(EPISODE_SETS_KEY), before);
   });
 
   it("compares only surviving episodes across seed, changed, empty and different-model months", async () => {

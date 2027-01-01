@@ -509,8 +509,9 @@ describe("podcasts through the Worker", () => {
     const own = searchSet([
       like(1, "The History Hour", { 0: 1 }),
       like(2, "Knitting Now", { 0: 1, 1: 0.3 }),
-      like(3, "Gone", { 0: 1, 1: 0.2 }),
-      like(4, "History Hour (video) HD", { 0: 1, 1: 0.1 }),
+      // The closer video feed is gone, but the audio feed is still listed.
+      like(3, "Knitting Now (video) HD", { 0: 1, 1: 0.2 }),
+      like(4, "History Hour (video) HD", { 0: 1, 1: 0.4 }),
       ...Array.from({ length: 60 }, (_, i) => like(100 + i, `Other ${i}`, { [4 + (i % 9)]: 1 })),
     ]);
     const set = { name: "alike", gone: 0, about: 0, search: own.manifest };
@@ -553,7 +554,7 @@ describe("podcasts through the Worker", () => {
   it("answers the listed shows most like one, with what it takes to follow them", async () => {
     const guid = { scheme: PODCAST_LABELS.guid, value: "00000000-0000-5000-8000-000000000001" };
     const key = [...(await indexKey(guid))].map((b) => b.toString(16).padStart(2, "0")).join("");
-    for (const body of [{ show: 1 }, { key, limit: 5 }]) {
+    for (const body of [{ show: 1, limit: 1 }, { show: 1 }, { key, limit: 5 }]) {
       const { podcasts } = (await ask(SIMILAR_PODCASTS_PATH, body)) as {
         podcasts: { title: string; score: number; podcast: PodcastData }[];
       };
