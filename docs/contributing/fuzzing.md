@@ -3857,6 +3857,8 @@ The tests and corpora live in `tools/catalog/` (see the
   projection groups equivalent series names and maps genre labels for readers.
   - `book-display.fuzz.test.ts` replays `corpus/book_display/` and tests
     position retention, vocabulary labels and duplicate and parent suppression.
+    Comma-bearing namespaced values are checked separately from combined
+    store genres and ordinary lists.
 - **Podcast display pages** (`episodeSpan`, `validSelection` and `podcastCover` in
   `podcast-reads.ts`). They validate a shard entry or the range of one
   compressed show, and the show number and optional episode or page cursor
@@ -4394,13 +4396,14 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/catalog/`.
   - Oracle: an independent choice of the entries with a work id and a title.
     Every kept text is one line without control characters.
-- **Catalog themes** (`readFound` and `readDetails` in `catalog.ts`). They
-  read what the catalog answers to a search by theme and what it knows about
-  books.
+- **Catalog results** (`readFound` and `readDetails` in `catalog.ts`). They
+  read the ranked results and public metadata for a catalog query.
   - Corpus: `corpus/found/` and `corpus/details/`. `unspecified.json` checks
     that a search-only ISBN stays separate and disappears when the format is known.
     `display.json` covers the optional paired series and genre lists.
-    Independently check each series name, position and list length.
+    Independently check both raw and preferred series names, positions and
+    list lengths. `credits.json` checks complete names with embedded commas
+    and the three-author limit.
   - Oracle: an independent choice of the entries with a work id, a title and
     a score from 0 to 1, in the same order. Every kept text is one bounded
     line.
@@ -4423,7 +4426,8 @@ The tests and corpora live in `tools/discord/` (see the
   `apple-episodes.fuzz.test.ts` mutates `corpus/apple_episodes/` and checks
   that only distinct episodes from the requested public show survive. The
   test checks the field bounds and reconstructs each public episode link
-  from numeric IDs. No media or publisher URL is used.
+  from numeric IDs. `entities.json` checks a single decoding pass over
+  both titles and notes. No media or publisher URL is used.
 - **Public covers and offers** (`coverRedirect` and `parseOffer` in
   `public-media.ts`). They handle cover redirects and price replies from
   Apple Books and Google Play.

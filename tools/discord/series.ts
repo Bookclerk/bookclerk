@@ -34,8 +34,8 @@ interface Membership {
   readonly number: number | undefined;
 }
 
-/** Normalize comparisons and allow only words inside the generated field phrase. */
-function words(text: string): string {
+/** Compare complete names and allow only words inside generated field phrases. */
+function normalized(text: string): string {
   return (
     text
       .normalize("NFKD")
@@ -43,9 +43,12 @@ function words(text: string): string {
       .replaceAll("&", " and ")
       .replaceAll(/\p{M}|['’]/gu, "")
       .match(/[\p{L}\p{N}]+/gu) ?? []
-  )
-    .join(" ")
-    .replace(/^(?:the|an?) /, "");
+  ).join(" ");
+}
+
+/** Ignore a leading article on titles, but preserve authors' initials. */
+function words(text: string): string {
+  return normalized(text).replace(/^(?:the|an?) /, "");
 }
 
 /** Editions may call the first three a trilogy and the whole series a saga. */
@@ -75,7 +78,12 @@ function membership(name: string, place?: string): Membership {
 
 /** Typed catalog tags can confirm membership even when an edition was not sampled. */
 function memberships({ details }: Recommended): Membership[] {
-  const parts = (details?.seriesParts ?? []).map(({ name, place }) => membership(name, place));
+  // Favor clean labels for ambiguous titles. The display can intentionally
+  // coalesce a saga and trilogy that share volume numbers, so also retain
+  // the exact raw memberships for readers requesting a specific subset.
+  const parts = [...(details?.display?.seriesParts ?? []), ...(details?.seriesParts ?? [])].map(
+    ({ name, place }) => membership(name, place),
+  );
   for (const genre of details?.genres ?? []) {
     if (/^series:/iu.test(genre))
       parts.push(membership(genre.slice(7).replaceAll("_", " ").trim()));
@@ -109,14 +117,18 @@ function resolve(entries: readonly Recommended[], query: string) {
   return member.find(({ part }) => part.number !== undefined) ?? matches[0] ?? member[0];
 }
 
+/** A catalog credit can use "Surname, Given" order. A comma never creates another author. */
+function credits(book: CatalogBook) {
+  return (book.authorNames ?? [book.authors])
+    .map((name) => normalized(name.replace(/^([^,]+),\s*([^,]+)$/u, "$2 $1")))
+    .filter(Boolean);
+}
+
 /** Keep coauthored sequels but exclude other authors' identically named series. */
 function sameAuthor(a: CatalogBook, b: CatalogBook) {
-  const authors = a.authors.split(", ").map(words);
-  return (
-    !a.authors ||
-    !b.authors ||
-    b.authors.split(", ").some((author) => authors.includes(words(author)))
-  );
+  if (!a.authors || !b.authors) return true;
+  const authors = credits(a);
+  return credits(b).some((author) => authors.includes(author));
 }
 
 /** One selectable work. Unnumbered books follow the books with known places. */

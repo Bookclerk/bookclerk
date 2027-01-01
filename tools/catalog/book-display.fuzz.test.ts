@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { it } from "vitest";
 import { bookDisplay, displayRecord } from "./book-display.ts";
-import { CONCEPTS } from "./genre-data.ts";
+import { COMBINED, CONCEPTS, EXCLUDED } from "./genre-data.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
 it("keeps the client's most common spelling and distinct positions", () => {
@@ -40,6 +40,36 @@ it("keeps raw sources, recognizes exact codes and disambiguates local aliases", 
   const record = { id: "E", type: "edition" as const, resolved };
   assert.deepEqual(displayRecord(record), { ...record, display: { genres: [], series: [] } });
   assert.equal(displayRecord(record).resolved, resolved);
+});
+
+it("drops a whole namespaced value before a comma can turn its suffix into a genre", () => {
+  for (const prefix of EXCLUDED) {
+    const tag = "  " + prefix.toUpperCase() + "War, Death & Grief";
+    assert.deepEqual(bookDisplay([tag], []).genres, []);
+    assert.deepEqual(bookDisplay([tag + "; Fantasy", "Horror"], []).genres, ["Fantasy", "Horror"]);
+  }
+  assert.deepEqual(bookDisplay(["series:War, Death & Grief", "Death & Grief"], []).genres, [
+    "Death and Grief",
+  ]);
+});
+
+it("keeps commas inside canonical names, aliases and combined labels just as the library does", () => {
+  const labels = CONCEPTS.flatMap(([label, , aliases]) =>
+    [label, ...aliases].map((name) => [name, [label]] as const),
+  );
+  for (const [name, expected] of [...labels, ...COMBINED]) {
+    if (!name.includes(",")) continue;
+    for (const value of [name, name + ";", " GENRE: " + name.toUpperCase()])
+      assert.deepEqual(bookDisplay([value], []).genres, expected, value);
+  }
+  assert.deepEqual(bookDisplay(["crime, mystery & thriller > Mystery > Cozy"], []).genres, [
+    "Cozy Mystery",
+  ]);
+  assert.deepEqual(bookDisplay(["Fantasy, Mystery, genre:Science Fiction"], []).genres, [
+    "Fantasy",
+    "Mystery",
+    "Science Fiction",
+  ]);
 });
 
 it("replays the inputs and checks mutations against the vocabulary and supplied positions", () => {

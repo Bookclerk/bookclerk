@@ -306,7 +306,7 @@ describe("one public series and private work details", () => {
       [work(3, "Last", name, "10")],
       [
         work(1, "First", name, "1.5"),
-        work(2, "Second", name, "2", "Pierce Brown, Coauthor"),
+        { ...work(2, "Second", name, "2"), authors: ["Pierce Brown", "Coauthor"] },
         work(4, "Origins", name, "0"),
         work(5, "More", name, "Annual"),
       ],
@@ -325,6 +325,28 @@ describe("one public series and private work details", () => {
     ]);
     assert.match(text, /Origins.*First.*Second.*Last.*More.*Position not listed/s);
     assert.doesNotMatch(text, /Annual/);
+  });
+
+  it("matches whole author credits, preserving commas and allowing genuine coauthors", async () => {
+    const name = "Seasons";
+    const { env } = catalog(
+      [work(1, "Spring", name, "1", "Smith, Alice")],
+      [
+        work(2, "Wrong surname match", name, "2", "Smith, Bob"),
+        work(3, "Wrong given name match", name, "3", "Jones, Alice"),
+        { ...work(4, "Summer", name, "2"), authors: ["Brown, Tom", "Smith, Alice"] },
+        work(5, "Autumn", name, "3", "Alice Smith"),
+        work(6, "Wrong partial credit", "", "", "Smith"),
+      ],
+    );
+    await type("series", { query: name }, { permissions: "0" }, env);
+    const { menu, titles, text } = sections(edited());
+    assert.deepEqual(titles, ["Book 1 · Spring", "Book 2 · Summer", "Book 3 · Autumn"]);
+    assert.deepEqual(
+      menu.options.map((o) => o.description),
+      ["Smith, Alice", "Brown, Tom, Smith, Alice", "Alice Smith"],
+    );
+    assert.doesNotMatch(text, /Wrong/);
   });
 
   it("prefers a numbered membership over a subseries tag and skips resolved lookups", async () => {
@@ -357,6 +379,21 @@ describe("one public series and private work details", () => {
     assert.equal(books.mock.calls.length, 1);
     assert.match(sections(reply).text, /^## Wheel of Time\n/);
     assert.deepEqual(sections(reply).titles, ["Book 2 · The Great Hunt"]);
+  });
+
+  it("retains a trilogy membership even when the preferred label only shows the saga", async () => {
+    const both = {
+      ...first,
+      series: [{ name: "Red Rising Saga", place: "1" }, ...first.series],
+      display: { series: [{ name: "Red Rising Saga", place: "1" }], genres: [] },
+    };
+    const later = work(4, "Iron Gold", "Red Rising Saga", "4");
+    const { env } = catalog([both, later], [both, later]);
+    await type("series", { query: "Red Rising Trilogy" }, { permissions: "0" }, env);
+    const page = sections(edited());
+    assert.match(page.text, /^## Red Rising Trilogy\n-# 1 book found/);
+    assert.deepEqual(page.titles, ["Book 1 · Red Rising"]);
+    assert.doesNotMatch(page.text, /Iron Gold|Saga/);
   });
 
   it("keeps an explicitly named trilogy separate from the wider saga", async () => {

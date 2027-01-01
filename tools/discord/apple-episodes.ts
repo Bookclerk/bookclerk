@@ -43,10 +43,20 @@ function label(value: unknown, max: number): string {
   const text = value
     .slice(0, max * 5)
     .replace(/<[^<>]{0,512}>/gu, " ")
-    .replace(/&amp;/giu, "&")
-    .replace(/&(?:apos|#39);/giu, "'")
-    .replace(/&quot;/giu, '"')
-    .replace(/&(?:#x?[a-f0-9]+|[a-z]+);/giu, " ");
+    // One pass only. Text produced by a replacement never becomes another entity.
+    .replace(/&(?:#x?[a-f0-9]+|[a-z]+);/giu, (entity) => {
+      switch (entity.toLowerCase()) {
+        case "&amp;":
+          return "&";
+        case "&apos;":
+        case "&#39;":
+          return "'";
+        case "&quot;":
+          return '"';
+        default:
+          return " ";
+      }
+    });
   return oneLine(
     text
       .split(/[\s\p{Cc}\p{Cf}\p{Cs}]+/u)

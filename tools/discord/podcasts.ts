@@ -314,9 +314,7 @@ export function podcastPage(
     const entry = directory ? recent.find((item) => item.id === episode) : info["selected"];
     if (directory && !entry)
       return {
-        ...note(
-          "That episode is no longer in the recent list. Refresh the show to see available episodes.",
-        ),
+        ...note("I couldn’t load that episode. Refresh the show and try again."),
         components: [{ type: 1, components: [first] }],
       };
     if (!(directory || ID.test(episode)) || !isObject(entry) || entry["id"] !== episode)

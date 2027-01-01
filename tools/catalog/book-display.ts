@@ -138,8 +138,29 @@ function matchPath(path: string[], found: Set<string>, retry: Set<string>) {
   for (const label of matched) if (!pruned.has(label)) found.add(label);
 }
 
+/** Source namespaces apply to the entire label, including any commas. */
+function genrePiece(text: string): string {
+  const label = text.trim();
+  const lower = label.toLowerCase();
+  if (EXCLUDED.some((prefix) => lower.startsWith(prefix))) return "";
+  return label.replace(/^genre:\s*/iu, "");
+}
+
 /**
- * Split unstructured lists on commas, preserving commas in structured paths.
+ * A catalog field can be one store label without the trailing semicolon
+ * that the library's genre_labels_text uses to protect its commas. Try the
+ * whole label before falling back to the older comma-list convention.
+ */
+function genreLabels(text: string): string[] {
+  if (/[;|>]/u.test(text)) return text.split(/[;|]/u, 64);
+  if (!text.includes(",")) return [text];
+  const label = genrePiece(text);
+  if (!label) return [];
+  return aliases.has(genreKey(label)) ? [text] : text.split(",", 64);
+}
+
+/**
+ * Preserve whole labels and context from structured paths.
  * As in the library, a flat “Epic” may be disambiguated by another “Fantasy”
  * tag. Unmatched subject text stays in the raw source fields.
  */
@@ -147,14 +168,8 @@ function displayGenres(genres: readonly string[]): string[] {
   const found = new Set<string>();
   const retry = new Set<string>();
   for (const text of genres) {
-    for (const label of text.split(/[;|>]/u.test(text) ? /[;|]/u : ",", 64)) {
-      const path = label
-        .split(">", 8)
-        .map((s) => s.trim())
-        .filter(
-          (piece) => piece && !EXCLUDED.some((prefix) => piece.toLowerCase().startsWith(prefix)),
-        )
-        .map((s) => s.replace(/^genre:\s*/iu, ""));
+    for (const label of genreLabels(text)) {
+      const path = label.split(">", 8).map(genrePiece).filter(Boolean);
       matchPath(path, found, retry);
     }
   }

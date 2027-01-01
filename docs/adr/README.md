@@ -220,6 +220,8 @@ a later change supersedes one, its **Status** says so.
 - [Discord bot](discord-bot.md): one hosted bot on a Worker passes Discord
   commands to the library a person linked, over a WebSocket the library
   opened, and keeps only who linked what.
+- [Sharing catalog results in Discord](discord-catalog-results.md)
+  explains which results are shared and how each reader opens private details.
 - [What the Linux jail needs from the kernel](linux-jail-kernels.md): an
   allow-list of socket families, the minimum kernel, and why there is no
   network namespace.

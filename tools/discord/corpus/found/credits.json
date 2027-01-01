@@ -1,0 +1,19 @@
+{
+ "ok": true,
+ "value": {
+  "books": [
+   {
+    "id": "W00000000000000000000000001",
+    "title": "Spring",
+    "authors": ["Smith, Alice", "Brown, Tim"],
+    "score": 1
+   },
+   {
+    "id": "W00000000000000000000000002",
+    "title": "Summer",
+    "authors": [null, "Smith, Bob", "\u202e\n", "Lee, Kim", "Kay Lee", "Extra"],
+    "score": 0.9
+   }
+  ]
+ }
+}

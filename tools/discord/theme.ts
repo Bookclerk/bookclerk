@@ -170,16 +170,15 @@ export function themeScores(
   details: ReadonlyMap<string, BookDetails>,
   match?: TitleMatch,
 ): FoundBook[] {
-  const enriched = books.some((book) => details.has(book.work));
   const results: FoundBook[] = [];
   for (const book of books) {
     const facts = details.get(book.work);
     const description = facts?.description ?? "";
-    // A title alone does not justify recommending a work. Preserve a
-    // credited search result when the whole metadata call timed out.
+    // Reject a known thin record. Missing metadata is inconclusive for
+    // that work even when other entries in the same batch were available.
     const described =
       description || facts?.series || facts?.audio || (!match && facts?.genres.length);
-    if (!book.authors || (enriched && !described)) continue;
+    if (!book.authors || (facts && !described)) continue;
     if (
       !facts?.audio &&
       !facts?.series &&

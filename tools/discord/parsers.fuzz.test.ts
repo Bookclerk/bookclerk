@@ -22,6 +22,7 @@ import {
   MAX_BOOK_TEXT,
   MAX_DESCRIPTION,
   MAX_LIST,
+  type CatalogBook,
   readBooks,
   readDetails,
   readFound,
@@ -1154,6 +1155,27 @@ describe("a poll's votes", () => {
   });
 });
 
+/** Check catalog names independently before and after the display byline is joined. */
+function checkCredits(book: CatalogBook, source: Json | undefined) {
+  const line = (raw: Json) => {
+    if (typeof raw !== "string") return "";
+    const clean = raw.replaceAll(/[\p{Cc}\p{Cf}\p{Cs}\p{Z}]+/gu, " ").trim();
+    if (clean.length <= MAX_BOOK_TEXT) return clean;
+    return (
+      clean
+        .slice(0, MAX_BOOK_TEXT - 1)
+        .replace(/[\uD800-\uDBFF]$/u, "")
+        .trimEnd() + "…"
+    );
+  };
+  const raw = at(source, "authors");
+  const names = Array.isArray(raw)
+    ? raw.slice(0, MAX_LIST).map(line).filter(Boolean).slice(0, 3)
+    : [];
+  assert.deepEqual(book.authorNames, names);
+  assert.equal(book.authors, line(names.join(", ")));
+}
+
 describe("the catalog's books", () => {
   it("keeps only books with a work id and a title, in one line each", () => {
     const parts = [...JSON_PARTS, '"ok":false,', "W0", "X", "\\n", "\\u202e", "a".repeat(250)];
@@ -1173,12 +1195,14 @@ describe("the catalog's books", () => {
         books?.map((book) => book.work),
         known.map((one) => at(one, "id")),
       );
-      for (const book of books ?? [])
+      for (const [i, book] of (books ?? []).entries()) {
+        checkCredits(book, known[i]);
         for (const shown of [book.title, book.authors]) {
           assert.ok(shown.length <= 200);
           assert.equal(shown, shown.trim());
           assert.doesNotMatch(shown, /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u);
         }
+      }
       return known.length > 0;
     });
   });
@@ -1186,7 +1210,16 @@ describe("the catalog's books", () => {
 
 describe("the catalog's themes", () => {
   it("keeps only found books with a score from 0 to 1, in the catalog's order", () => {
-    const parts = [...JSON_PARTS, '"score":0.5,', '"score":2,', "W0", "\\u202e", "1e400"];
+    const parts = [
+      ...JSON_PARTS,
+      '"score":0.5,',
+      '"score":2,',
+      "W0",
+      "\\u202e",
+      "1e400",
+      '"Smith, Bob",',
+      "a".repeat(250),
+    ];
     fuzz("found", parts, (text) => {
       const json = read(text);
       const books = at(at(json, "value"), "books");
@@ -1212,6 +1245,7 @@ describe("the catalog's themes", () => {
         found?.map((book) => [book.work, book.score]),
         known.map((one) => [at(one, "id"), at(one, "score")]),
       );
+      for (const [i, book] of (found ?? []).entries()) checkCredits(book, known[i]);
       return known.length > 0;
     });
   });
@@ -1316,11 +1350,16 @@ describe("the catalog's themes", () => {
           );
         assert.ok((one.narrators?.length ?? 0) <= 4);
         assert.ok(one.description.length <= MAX_DESCRIPTION && one.genres.length <= MAX_LIST);
-        assert.ok((one.seriesParts?.length ?? 0) <= MAX_LIST);
-        for (const part of one.seriesParts ?? []) {
-          assert.ok(part.name.length >= 1 && part.name.length <= MAX_BOOK_TEXT);
-          assert.ok((part.place?.length ?? 0) <= 32);
-          assert.doesNotMatch(part.name + (part.place ?? ""), /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u);
+        for (const parts of [one.seriesParts, one.display?.seriesParts]) {
+          assert.ok((parts?.length ?? 0) <= MAX_LIST);
+          for (const part of parts ?? []) {
+            assert.ok(part.name.length >= 1 && part.name.length <= MAX_BOOK_TEXT);
+            assert.ok((part.place?.length ?? 0) <= 32);
+            assert.doesNotMatch(
+              part.name + (part.place ?? ""),
+              /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u,
+            );
+          }
         }
         const display = at(from, "display");
         assert.equal(

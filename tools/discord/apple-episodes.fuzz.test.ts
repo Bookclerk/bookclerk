@@ -39,6 +39,12 @@ it("uses the collection's exact tracks, newest first, with public pages only", (
   assert.deepEqual(parseAppleEpisodes(SHOW, seed("apple_episodes", "wrong.json")), []);
 });
 
+it("decodes directory punctuation exactly once in the title and notes", () => {
+  const [episode] = parseAppleEpisodes(SHOW, seed("apple_episodes", "entities.json"));
+  assert.equal(episode?.title, 'Q & A "season" &quot; &#39;');
+  assert.equal(episode?.notes, "It's a reader's guide &apos; &amp; keep");
+});
+
 it("rejects bad identities, strips addresses, and discards impossible dates and lengths", () => {
   const row = {
     wrapperType: "podcastEpisode",
@@ -134,6 +140,7 @@ it("allows only directory tracks attested by the requested collection on each mu
             "?",
             "10000",
             '"__proto__"',
+            "&amp;quot;",
             "@everyone",
             "<@",
             "https://private.invalid",

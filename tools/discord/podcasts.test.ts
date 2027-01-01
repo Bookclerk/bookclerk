@@ -247,9 +247,10 @@ describe("shared podcast search and private browser", () => {
     ]);
     episodes.splice(8, 1);
     const stale = await open(choice);
-    assert.match(stale.content, /no longer in the recent list/);
+    assert.match(stale.content, /couldn’t load that episode.*Refresh the show/);
     assert.match(JSON.stringify(stale.components), /show:738797/);
     episodes.length = 0;
+    assert.equal((await open(choice)).content, stale.content);
     const empty = await open("show:738797");
     assert.match(empty.embeds?.[0]?.description ?? "", /Browse this show/);
     assert.doesNotMatch(JSON.stringify(empty), /a-10008/);

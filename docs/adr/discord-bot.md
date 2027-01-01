@@ -1,7 +1,8 @@
 # ADR: Discord bot
 
-- **Status:** Accepted; the Worker and the plugin are built, and the Worker
-  has a deploy workflow
+- **Status:** Accepted. [Sharing catalog results in Discord](discord-catalog-results.md)
+  supersedes the audience and receipt rules in decisions 16 and 18
+  and the discovery rules in decisions 21, 23 and 25–27.
 - **Date:** 2026-12-26
 - **Related:** [Event delivery model](event-delivery-model.md),
   [Plugin activity bindings](plugin-activity-bindings.md),
@@ -126,17 +127,14 @@ learn it, and posting it in a server must be the patron's own choice.
     their books from the [global catalog](global-catalog.md). Members
     nominate, a manager starts the vote and settles it, and Discord's own
     poll holds the votes. A book the catalog lacks is nominated by title and
-    author. `/recommend` with a query shows books from the catalog's search.
+    author. `/recommend` with a theme shows books from the catalog's search.
     Genres they share with what the server nominated and picked move them up.
     That is the club's shared list, not a record of anyone's taste. Linked
     members' tastes count as decision 19 says.
     A nomination from a command or button normally confirms in the channel.
     If the lookup or write takes more than 600 ms after the command check,
-    the bot defers privately so a refusal stays private. After editing the
-    private receipt, it can announce an accepted book once with a
-    [follow-up message](https://docs.discord.com/developers/interactions/receiving-and-responding#create-followup-message).
-    If Discord refuses delivery, the book still appears in `/nominations`.
-    Each step has a four-second limit.
+    the bot defers privately so a refusal stays private. The club still sees
+    the accepted book in `/nominations`. Each step has a four-second limit.
     A timed-out lookup cannot add a book. If a write cannot be confirmed,
     the bot directs the reader to check the list before retrying.
 17. **A club's list and who takes part are the exceptions to decision 9.** The
@@ -155,9 +153,8 @@ learn it, and posting it in a server must be the patron's own choice.
     Suggestions, global searches and themes may use 40,000 of them, and a ranked search
     counts as five, so a chosen book can still be nominated. Past a limit nothing is suggested, and
     nominating by title and author still works. If the command limit check
-    fails or takes more than a second, the bot makes no library or catalog request. A
-    generic refusal follows the public visibility of `/book` and `/series`
-    and stays private for other commands. Autocomplete has a separate 1.8 second
+    fails or takes more than a second, the bot replies privately and makes
+    no library or catalog request. Autocomplete has a separate 1.8 second
     deadline for all reads together.
     After deferring a global search or theme, the bot allows 19 seconds
     for all reads including link selection and rate limits. A cold ranked
@@ -178,15 +175,13 @@ learn it, and posting it in a server must be the patron's own choice.
     further choice. A library answers one question after the other, so it gets
     one of these at a time and leaves the price out when the stores need more
     than 5 seconds.
-21. **Separate shared books from library browsing.** Always request a
-    public reply for `/book`. Render only the strongest catalog match and
-    its public offers. Read no links or personal prices on this path.
-    **My access & prices** starts a new private interaction for the reader
-    pressing it. The private search form and legacy `/search` stay private
-    in every scope. Automatic selection uses the library in decision 6.
-    Only an explicit global choice or a successful check finding no link
-    sends that form's text to the catalog. A pending link with no confirmed
-    alternative, a failed check or an offline library cannot cause fallback.
+21. **Anyone can search the catalog privately.** The bot defers `/search`
+    before checking links. A linked person searches the library selected in
+    decision 6. Only an explicit `scope:global` or a successful check that
+    finds no link sends text to the catalog. A pending link with no confirmed
+    alternative, a failed check or a library that cannot answer never sends
+    a search there. `scope:library` requires a confirmed link. Catalog results
+    follow catalog order, with no club or personal preferences applied.
 
 22. **Open a selection privately.** A public work ID can be reused by
     different readers. A fresh response belongs to the reader pressing
@@ -198,8 +193,7 @@ learn it, and posting it in a server must be the patron's own choice.
     connected member prices from public prices.
 23. **Keep podcast search separate.** The help forms follow the same rules
     as their slash commands. `/podcasts` asks only the catalog's selected show
-    or episode collection. Servers see the query and initial results.
-    Private details use public metadata and
+    or episode collection. Its private details use public metadata and
     approved directory links. The bot never needs feed credentials or media.
 24. **Fetch public media by catalog ID.** The Worker attaches a bounded
     Open Library thumbnail when available. Public price lookups send only
@@ -209,17 +203,17 @@ learn it, and posting it in a server must be the patron's own choice.
     Prices without reliable edition and currency evidence are omitted.
 25. **Page through the results without storing a search.** Use Discord's
     Components V2 to keep each cover, summary and **Details** button
-    together. Show three global search matches per page and up to five
-    recommendations together. The menu holds up to ten distinct public
-    work IDs. For another page, read those IDs from the bot's own message
-    in the signed interaction and fetch only that page.
+    together. Show up to three books at once. The menu holds up to ten
+    distinct public work IDs. For another page, read those IDs from the
+    bot's own message in the signed interaction and fetch only that page.
     This costs one catalog read and keeps the original order even if the
     index changes. Never recover a query or a private library selection
-    from the message. Search pages and each book selection get separate
-    private replies. A late response cannot replace a newer choice. When
-    a club member chooses **Nominate…**, the form offers the original list.
-    Submitting it runs the usual nomination checks. Browsing alone makes
-    no change to the club.
+    from the message. Pages open privately, even from a club list. Each
+    selection or format change gets its own private response, so an
+    older lookup cannot overwrite a newer choice. If details are late,
+    the reader can select another book. When a club member chooses **Nominate…**, the
+    form offers the original list. Submitting it runs the usual nomination
+    checks. Browsing alone makes no change to the club.
 26. **Keep the controls when presentation fails.** The initial deferred
     reply sets visibility. Only the final edit chooses Components V2,
     since Discord makes that choice permanent. If Discord rejects the
@@ -228,67 +222,19 @@ learn it, and posting it in a server must be the patron's own choice.
     built from the same numeric ID. For podcasts, the catalog and bot
     both check the host and static image path before Discord can display
     the artwork. Neither Worker needs to fetch a publisher's image.
-    For TWiT accept only the static audio and video album art paths,
-    including escaped spaces in the show folder.
-27. **Pass the original query through unified search.** `/recommend`
-    accepts arbitrary catalog queries and recognizes identifiers. Only
-    the private service call asks for recommendation handling. For a
-    few complete phrases the catalog expands the query for semantic
-    retrieval. For those combinations check both concepts in titles,
-    genres and descriptions on up to eight candidates. Prefer explicit
-    evidence of cult status for `cult classic sci-fi`. Leave quoted and
-    filtered searches alone. Keep the reader's wording visible.
-28. **Make the audience clear before asking for a query.** In a server
-    `/recommend` without a query opens a required form. Ask Discord
-    to show the submitted query and its suggestions in the channel. A
-    user installation alone can do that where Discord permits
-    [Use External Apps](https://docs.discord.com/developers/topics/permissions).
-    Only a server installation enables nominations and club preferences.
-    Private picks remain available from **Link your library** in `/help`
-    and from `/recommend` without a query in a direct message.
-29. **Follow a clear title match.** For an exact top-scoring title or
-    a series supported by two top results with the same credit, allow
-    one more search with a normalized title and author. Count it against
-    the usual limits and reserve time for metadata. Keep results by the
-    same author, prefer sequels in reading order and avoid repeated
-    editions and boxed sets. The original hits are available if the extra
-    search fails. Quoted and qualified requests keep their original scope.
-30. **Show all known formats together.** One work view gives the series,
-    genres, formats and recording information. A longer synopsis and the
-    edition notes use Discord's [collapsible component](https://docs.discord.com/developers/components/reference#collapsible).
-    Expanding them is local to the reader. A confirmed holding suppresses
-    every shopping link. Otherwise group links by format, prioritizing
-    connected audiobook quotes and verified public prices. Check at most
-    one public audiobook ISBN and one ebook ISBN in parallel. Keep each
-    format's identifiers together. An ISBN search on Downpour for audio,
-    Google Play for ebooks or ThriftBooks for print and audio CDs makes
-    no stock or price claim. An ISBN without a known format can support
-    a ThriftBooks search only. Add no referral or reader identifiers.
-31. **Fill an empty episode list on demand.** If a public show has no
-    indexed episodes but has an Apple Podcasts number, the deployed
-    bot can ask `itunes.apple.com` for up to ten recent episodes. Only
-    the public show number and fixed lookup parameters go to Apple.
-    Recheck the public listing when an episode is selected. This leaves
-    catalog search and its index unchanged. No request goes to a
-    publisher's feed or transcript server.
-32. **Keep shared messages stable.** Post the static guide, invitation,
-    club activity, nonempty lists, polls and winners to the channel.
-    Account actions, setup and manager controls are private. Open a
-    help topic or podcast in a new private response unless the signed
-    message belongs to the app and is already private, or the reader
-    is talking directly to the bot. Never edit a shared list on a tap.
-    See [command visibility](../../tools/discord/README.md#who-sees-each-command-in-a-server).
-
-33. **Resolve one series at a time.** Start with ranked catalog results,
-    including book titles. Use the strongest supported membership to
-    make one bounded series field search. Reuse the existing budget and
-    deadline. Sort known positions, keep unknown ones separate and show
-    the count found. Share up to five volume cards, with a menu for
-    all matches. A private continuation reads only the work IDs in
-    the selected window of that menu. On middle pages share the first
-    heading with the first book so the two navigation buttons and menu
-    fit alongside five covers. Every selection opens privately. If
-    membership cannot be confirmed, share the best general book match.
+    Use an ISBN search at Google Play for ebooks and ThriftBooks for
+    other editions. If the format is unknown, that ISBN can support
+    a search only. Never use it to request prices or infer a format.
+    A search link makes no claim about stock or price.
+27. **Read a short theme as a story request.** A query like
+    `snarky space travel` can match a name on a notebook. For familiar
+    combinations only, describe the story in a single catalog search.
+    Use titles, genres and descriptions to check both parts of the
+    request on up to eight candidates before applying club preferences.
+    Keep the original theme visible. Leave longer or qualified requests,
+    ordinary searches and personal recommendations alone. Optional
+    metadata can improve a match without becoming a condition for
+    returning the ranking.
 
 ### How a book goes with a patron
 
@@ -327,7 +273,7 @@ so another edition can be missed.
 The Worker and plugin support linking by code, pairing, new book posts
 and private searches and picks. The Worker also serves book clubs
 (decisions 16 to 20), global searches, recommendations and podcast
-browsing (21 to 31). Joining from Discord and achievements follow in
+browsing (21 to 27). Joining from Discord and achievements follow in
 that order.
 
 ## Consequences

@@ -157,6 +157,7 @@ describe("short reader themes", () => {
       { ...book(7, "New Crew"), score: 0.64 },
     ];
     const details = new Map<string, BookDetails>([
+      [hits[0]!.work, facts()],
       [hits[2]!.work, { ...facts(), description: "6x9 blank wide-ruled journal for coworkers" }],
       [hits[4]!.work, facts("Space travelers")],
       [hits[5]!.work, facts("Comics and graphic novels", "Science fiction")],
@@ -235,8 +236,24 @@ describe("short reader themes", () => {
     ]);
     const titles = (data: ReadonlyMap<string, BookDetails>) =>
       rank(themeScores(undefined, hits, data), data, []).map((b) => b.title);
-    assert.deepEqual(titles(details), ["South", "North"]);
+    assert.deepEqual(titles(details), ["South", "North", "West"]);
     assert.deepEqual(titles(new Map()), ["Journal", "North", "South", "West"]);
+  });
+
+  it("keeps an exact title when only its sequel has metadata", () => {
+    const requested = { ...book(0, "Red Rising", "Pierce Brown"), score: 1 };
+    const sequel = book(1, "Golden Son", "Pierce Brown");
+    const hits = [requested, sequel, book(2, "Thin", "Pierce Brown")];
+    const match = titleMatch("Red Rising", hits);
+    assert.ok(match);
+    const details = new Map([
+      [sequel.work, { ...facts(), series: "Red Rising #2" }],
+      [hits[2]!.work, facts()],
+    ]);
+    assert.deepEqual(
+      rank(themeScores(undefined, hits, details, match), details, []).map((b) => b.title),
+      ["Red Rising", "Golden Son"],
+    );
   });
 
   it("keeps the requested book and follows numbered sequels in order, excluding unrelated matches", async () => {

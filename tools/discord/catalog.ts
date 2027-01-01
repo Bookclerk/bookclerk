@@ -143,6 +143,8 @@ export interface BookDetails {
   readonly display?: {
     /** Series and positions formatted for lists and selects. */
     readonly series: string;
+    /** Preferred memberships for resolving a displayed label, including cleaned names. */
+    readonly seriesParts?: BookDetails["seriesParts"];
     /** The catalog's preferred genre labels. */
     readonly genres: readonly string[];
   };
@@ -152,7 +154,7 @@ export interface BookDetails {
   readonly audio: boolean;
   /** The series it is in, comma-separated; empty when none is known. */
   readonly series: string;
-  /** Preferred series memberships before punctuation is added for display. */
+  /** All source memberships, including subsets collapsed by the display projection. */
   readonly seriesParts?: readonly {
     /** The entire label, which can itself contain commas or numbers. */
     readonly name: string;
@@ -169,6 +171,8 @@ export interface BookDetails {
 export type CatalogBook = ClubBook & {
   /** Its work id. */
   readonly work: string;
+  /** Individual catalog credits before joining the byline, including commas within names. */
+  readonly authorNames?: readonly string[];
 };
 
 /**
@@ -181,8 +185,13 @@ function readBook(entry: unknown): CatalogBook | undefined {
   if (!isObject(entry) || !isWorkId(entry["id"])) return undefined;
   const title = textOf(entry["title"], MAX_BOOK_TEXT);
   if (title === "") return undefined;
-  const authors = textsOf(entry["authors"]).slice(0, MAX_AUTHORS).join(", ");
-  return { work: entry["id"], title, authors: oneLine(authors, MAX_BOOK_TEXT) };
+  const authorNames = textsOf(entry["authors"]).slice(0, MAX_AUTHORS);
+  return {
+    work: entry["id"],
+    title,
+    authorNames,
+    authors: oneLine(authorNames.join(", "), MAX_BOOK_TEXT),
+  };
 }
 
 /**
@@ -341,7 +350,6 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
       isObject(display) && Array.isArray(display["series"]) && Array.isArray(display["genres"])
         ? { parts: seriesParts(display["series"]), genres: textsOf(display["genres"]) }
         : undefined;
-    const memberships = preferred?.parts ?? raw;
     const cover = entry["coverId"];
     const minutes = entry["minutes"];
     const published = textOf(entry["published"], 64);
@@ -366,9 +374,15 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
       ...(published ? { published } : {}),
       description: textOf(entry["description"], MAX_DESCRIPTION),
       ...(preferred
-        ? { display: { series: seriesOf(preferred.parts), genres: preferred.genres } }
+        ? {
+            display: {
+              series: seriesOf(preferred.parts),
+              seriesParts: preferred.parts,
+              genres: preferred.genres,
+            },
+          }
         : {}),
-      ...(memberships.length ? { seriesParts: memberships } : {}),
+      ...(raw.length ? { seriesParts: raw } : {}),
       genres: textsOf(entry["genres"]),
       audio: entry["audio"] === true,
       series: seriesOf(raw),

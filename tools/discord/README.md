@@ -218,7 +218,7 @@ complete phrases such as `snarky space travel`, `funny sci-fi` and
 unfamiliar wording keep their meaning. For recognized requests the bot
 checks up to eight candidates against titles, genres and descriptions.
 Evidence of a cult following outranks a broad genre match. Film guides
-are excluded from those suggestions. Club preferences still apply.
+rank below relevant novels. Club preferences still apply.
 
 For a strong match to a title like `Red Rising`, the bot can make one
 additional search for books by the same author. An exact top score and

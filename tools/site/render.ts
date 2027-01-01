@@ -311,6 +311,7 @@ export const NAV: NavSpec[] = [
       "adr/sign-in-relay",
       "adr/global-themes",
       "adr/discord-bot",
+      "adr/discord-catalog-results",
     ],
   },
 ];
