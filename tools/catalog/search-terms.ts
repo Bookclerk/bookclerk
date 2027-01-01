@@ -76,18 +76,6 @@ export function titleTerm(title: string): string | undefined {
 /** A last word that says a name is a series' and is as often left out. */
 const SERIES_WORD = / series$/;
 
-/**
- * The term of a series' name, written as titleTerm writes a title, so that a
- * search for the series finds its books as one for a title does.
- *
- * @param name - The series' name, without a number.
- * @returns The term without a last word "series"; undefined for a name
- *   without words.
- */
-export function seriesTitle(name: string): string | undefined {
-  return titleTerm(name)?.replace(SERIES_WORD, "").slice(1);
-}
-
 /** What may part a book's title from its subtitle, or from a note on the edition. */
 const SUBTITLE = /[:;([/]|\s[-–—]\s|,\s+or,?\s/u;
 
@@ -117,14 +105,20 @@ function authorForms(author: string): string[] {
  *
  * @param title - The title.
  * @param authors - The authors' names.
+ * @param series - Drop a trailing series label after removing a single leading article.
  * @returns The terms, each once, written as titleTerm writes them.
  */
-export function bookTitleTerms(title: string, authors: readonly string[]): string[] {
+export function bookTitleTerms(
+  title: string,
+  authors: readonly string[],
+  series = false,
+): string[] {
   const names = authors.slice(0, TITLED_AUTHORS).flatMap(authorForms);
   const out = new Set<string>();
   for (const part of [title, title.split(SUBTITLE)[0] ?? ""]) {
-    const term = titleTerm(part);
-    if (term === undefined) continue;
+    const key = titleTerm(part);
+    if (key === undefined) continue;
+    const term = series ? key.replace(SERIES_WORD, "") : key;
     out.add(term);
     for (const name of names) out.add(`${term} ${name}`);
   }
@@ -136,7 +130,7 @@ export function bookTitleTerms(title: string, authors: readonly string[]): strin
  *
  * @param text - The search.
  * @returns The whole search as a title, without a last word "series"
- *   (seriesTitle), and without its last "by", which parts a title from an
+ *   and without its last "by", which parts a title from an
  *   author.
  */
 export function askedTitleTerms(text: string): string[] {

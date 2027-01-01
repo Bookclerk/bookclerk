@@ -725,6 +725,7 @@ function readPostings(list: Uint8Array, each: (row: number, weight: number) => b
  * @param least - The least weight that counts.
  * @param touched - Record each new nonzero row for sparse top-k selection.
  * @param coverage - Fraction from 0 to 1 awarded for matching the stem alone.
+ * @param strongest - Title variants precede ordinary words and contribute once per work.
  */
 export function addPostings(
   list: Uint8Array,
@@ -733,12 +734,14 @@ export function addPostings(
   least = 0,
   touched?: number[],
   coverage = 0,
+  strongest = false,
 ): void {
   readPostings(list, (row, weight) => {
     if (row >= totals.length) return false;
     if (weight >= least && weight && worth > 0) {
       if (totals[row] === 0) touched?.push(row);
-      totals[row]! += (worth * (weight + coverage * (255 - weight))) / 255;
+      const value = (worth * (weight + coverage * (255 - weight))) / 255;
+      totals[row] = strongest ? Math.max(totals[row]!, value) : totals[row]! + value;
     }
     return true;
   });

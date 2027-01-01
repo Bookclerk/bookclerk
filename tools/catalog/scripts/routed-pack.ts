@@ -141,7 +141,7 @@ export function restoreShard(fingerprint: string, bytes: Uint8Array): Finished |
 export async function buildShard(bucket: CatalogBucket, space: Space, input: Input[]) {
   if (!input.length || input.length > SHARD_ROWS) throw new Error("wrong routed shard size");
   const { dims } = space;
-  const fingerprint = createHash("sha256").update(JSON.stringify(["routing-v2-bm25f", space]));
+  const fingerprint = createHash("sha256").update(JSON.stringify(["routing-v3-series", space]));
   const bytes = new Int8Array(dims * input.length);
   input.forEach(({ work, vector }, i) => {
     fingerprint.update(JSON.stringify(work));

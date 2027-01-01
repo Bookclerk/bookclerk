@@ -24,7 +24,6 @@ import {
   bookTitleTerms,
   searchTerms,
   termHash,
-  seriesTitle,
   titleLevel,
   type TermHash,
 } from "./search-terms.ts";
@@ -654,8 +653,7 @@ export function bookTerms(work: Omit<SearchWork, "key">): WorkTerms {
     ...names.series,
     ...work.series.map((name): NameCount => [name, names.editions]),
   ])
-    for (const term of bookTitleTerms(seriesTitle(name) ?? "", authors))
-      atLeast(term, editions / 2);
+    for (const term of bookTitleTerms(name, authors, true)) atLeast(term, editions / 2);
   for (const term of bookTitleTerms(title, authors)) atLeast(term, names.editions);
   return {
     terms: searchTerms(wordText(work)),

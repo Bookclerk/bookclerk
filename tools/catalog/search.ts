@@ -516,6 +516,8 @@ function meaningScale(
 
 /** A work under consideration. */
 export interface Candidate {
+  /** A credited author matches the complete query during lexical fallback. */
+  readonly credited?: boolean;
   /** The number of the set it is in. */
   readonly set: number;
   /** The rows it was read with. */
@@ -725,7 +727,7 @@ export async function weighRows(
     const shares = totals.subarray(0, works);
     if (!touched) shares.fill(0);
     for (const { list, share, least, coverage } of own)
-      addPostings(list, share, shares, least, touched, coverage);
+      addPostings(list, share, shares, least, touched, coverage, share >= TITLE_SHARE);
     for (const { rows } of near) {
       weigh(set, rows, (row) => shares[row] ?? 0);
       // Weighed, so not to be read again for their words.
@@ -789,7 +791,8 @@ export async function weighRows(
     titled = titled.map((own) => (own.score > 0 ? ahead(own) : own));
   }
   // The scale ends at 1, so the very near ones are told apart by their closeness.
-  const byFit = (a: Candidate, b: Candidate): number => b.score - a.score || b.cosine - a.cosine;
+  const byFit = (a: Candidate, b: Candidate): number =>
+    b.score - a.score || Number(!!b.credited) - Number(!!a.credited) || b.cosine - a.cosine;
   // The best of those titled as the search fit in full, whatever their texts
   // say; a leading article counts between them. The rest are works like any other.
   const spelled = foldedWords(text).join(" ");
@@ -804,7 +807,7 @@ export async function weighRows(
       if (sets[candidate.set]?.titles !== "ranked") continue;
       const work = candidate.rows.work(candidate.at);
       if (work?.authors.some((author) => foldedWords(author).join(" ") === spelled))
-        candidates[i] = { ...candidate, score: 1 };
+        candidates[i] = { ...candidate, score: 1, credited: true };
     }
     candidates.sort(byFit);
   }
