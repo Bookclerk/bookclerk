@@ -153,22 +153,22 @@ export const COMMANDS: readonly CommandDefinition[] = [
   ),
   command(
     "search",
-    "Find books in your linked library, or in the global catalog if you haven't linked one",
+    "Search privately in your library or the catalog. Choose Global to share results in a server",
     text("query", "A title, author, series, theme, ISBN or ASIN", true),
     {
       type: 3,
       name: "scope",
-      description: "Where to search this time",
+      description: "Only Global catalog shares your search and results with the channel",
       required: false,
       choices: [
-        { name: "Global catalog", value: "global" },
+        { name: "Global catalog (shared in servers)", value: "global" },
         { name: "My library only", value: "library" },
       ],
     },
   ),
   command(
     "podcasts",
-    "Search public podcasts separately from books",
+    "Find shows or episodes. Servers see your search and results. Details open privately",
     text("query", "A show, host or episode topic", true),
     {
       type: 3,
@@ -201,8 +201,8 @@ export const COMMANDS: readonly CommandDefinition[] = [
     ],
   }),
   command("forget", "Delete everything the bot keeps about you"),
-  command("addbot", "Add the bot to another server, or to your own account"),
-  command("help", "What the bot can do"),
+  command("addbot", "Share the invite to add Bookclerk to a server or account"),
+  command("help", "Show everyone how to get started. Help topics open privately"),
   managers(
     command(
       "pair",
@@ -214,20 +214,20 @@ export const COMMANDS: readonly CommandDefinition[] = [
   server(
     command(
       "nominate",
-      "Nominate a book for this server's next read",
+      "Share a nomination for this server’s next read",
       suggested("book", "Type a title and choose the book. An ISBN or ASIN works too"),
       text("author", "Only for a book that is not suggested", false),
     ),
   ),
-  server(command("nominations", "Show the books nominated so far")),
+  server(command("nominations", "Post this server’s current shortlist in the channel")),
   server(
     command(
       "withdraw",
-      "Take back a book you nominated",
+      "Take back a nomination and announce its removal here",
       suggested("book", "The book to take off the list"),
     ),
   ),
-  server(command("picks", "Show what this server picked before")),
+  server(command("picks", "Post this server’s past picks in the channel")),
   managers(
     command("vote", "Close nominations and start a poll", {
       type: 4,

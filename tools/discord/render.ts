@@ -129,7 +129,7 @@ export function booksMessage(
 }
 
 /**
- * A private search of the catalog in its own order, without club buttons.
+ * A search of the catalog in its own order, without club buttons.
  *
  * @param result - Books, or why they could not be fetched.
  * @param details - Optional evidence for each catalog work.
@@ -449,6 +449,11 @@ export function nominatedMessage(book: ClubBook, count: number, pickedAt?: numbe
   return message(`Nominated ${named(book)}. ${list}${before}`);
 }
 
+/** Announce only the book successfully removed from the club's list. */
+export function withdrawnMessage(book: ClubBook): Message {
+  return message(`Withdrew ${named(book)} from the nominations.`);
+}
+
 /**
  * A day, which Discord shows in each reader's own language.
  *
@@ -482,7 +487,7 @@ function listText(heading: string, lines: readonly string[], max = MAX_CONTENT):
  * The books on a server's list.
  *
  * @param round - Where the round stands.
- * @returns The message, for the person who asked.
+ * @returns The club's public list, or a private hint if empty.
  */
 export function nominationsMessage(round: Round): Message {
   if (round.nominations.length === 0) return message(CLUB_TEXT.empty, EPHEMERAL);
@@ -492,14 +497,14 @@ export function nominationsMessage(round: Round): Message {
   const lines = round.nominations.map((book) => `- ${named(book)}`);
   if (round.waiting.length > 0)
     lines.push(`${String(round.waiting.length)} more wait for the next round.`);
-  return message(listText(heading, lines), EPHEMERAL);
+  return message(listText(heading, lines));
 }
 
 /**
  * What a server picked before.
  *
  * @param picks - The picks, newest first.
- * @returns The message, for the person who asked.
+ * @returns The club's public picks, or a private hint if empty.
  */
 export function picksMessage(picks: readonly PastPick[]): Message {
   if (picks.length === 0) return message(CLUB_TEXT.noPicks, EPHEMERAL);
@@ -507,7 +512,7 @@ export function picksMessage(picks: readonly PastPick[]): Message {
   const lines = picks
     .slice(0, PICKS_SHOWN)
     .map((book) => `- ${named(book)}, ${date(book.pickedAt)}`);
-  return message(listText(heading, lines), EPHEMERAL);
+  return message(listText(heading, lines));
 }
 
 /**
@@ -628,12 +633,12 @@ export const CLUB_TEXT = {
   catalogAway:
     "The catalog can't be reached right now. Try again later, or give the book's title and its author.",
   unconfirmed: "I couldn't confirm that nomination. Check `/nominations` before trying again.",
+  saved: "Your book is on the list. Check `/nominations` to see it.",
   voting: "The vote is on. Nominations open again once the next read is picked.",
   full: `The list is full, with ${String(MAX_NOMINATIONS)} books. Someone has to withdraw one first.`,
   limit: `You have ${String(MAX_PER_PERSON)} books on the list, which is the most for one person. \`/withdraw\` one first.`,
   again: "That book is already on the list.",
   empty: "Nothing is nominated yet. `/nominate` adds a book.",
-  withdrawn: "The book is off the list.",
   notYours: "No book you can take off the list matches. The books of a running vote stay.",
   running: "A poll is running already. `/pick` shows how it stands and ends the round.",
   tooFew: `A vote needs at least ${String(MIN_POLL)} books. \`/nominate\` adds one.`,

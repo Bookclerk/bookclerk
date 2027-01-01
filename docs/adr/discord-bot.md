@@ -132,8 +132,11 @@ learn it, and posting it in a server must be the patron's own choice.
     members' tastes count as decision 19 says.
     A nomination from a command or button normally confirms in the channel.
     If the lookup or write takes more than 600 ms after the command check,
-    the bot defers privately so a refusal stays private. The club still sees
-    the accepted book in `/nominations`. Each step has a four-second limit.
+    the bot defers privately so a refusal stays private. After editing the
+    private receipt, it can announce an accepted book once with a
+    [follow-up message](https://docs.discord.com/developers/interactions/receiving-and-responding#create-followup-message).
+    If Discord refuses delivery, the book still appears in `/nominations`.
+    Each step has a four-second limit.
     A timed-out lookup cannot add a book. If a write cannot be confirmed,
     the bot directs the reader to check the list before retrying.
 17. **A club's list and who takes part are the exceptions to decision 9.** The
@@ -174,8 +177,10 @@ learn it, and posting it in a server must be the patron's own choice.
     further choice. A library answers one question after the other, so it gets
     one of these at a time and leaves the price out when the stores need more
     than 5 seconds.
-21. **Anyone can search the catalog privately.** The bot defers `/search`
-    before checking links. A linked person searches the library selected in
+21. **Choose search visibility before checking links.** In servers an
+    explicit `scope:global` shares the query and initial results. Automatic
+    searches remain private even when the reader has no linked library.
+    Visibility never depends on account state. A linked person searches the library selected in
     decision 6. Only an explicit `scope:global` or a successful check that
     finds no link sends text to the catalog. A pending link with no confirmed
     alternative, a failed check or a library that cannot answer never sends
@@ -192,7 +197,8 @@ learn it, and posting it in a server must be the patron's own choice.
     connected member prices from public prices.
 23. **Keep podcast search separate.** The help forms follow the same rules
     as their slash commands. `/podcasts` asks only the catalog's selected show
-    or episode collection. Its private details use public metadata and
+    or episode collection. Servers see the query and initial results.
+    Private details use public metadata and
     approved directory links. The bot never needs feed credentials or media.
 24. **Fetch public media by catalog ID.** The Worker attaches a bounded
     Open Library thumbnail when available. Public price lookups send only
@@ -265,6 +271,13 @@ learn it, and posting it in a server must be the patron's own choice.
     Recheck the public listing when an episode is selected. This leaves
     catalog search and its index unchanged. No request goes to a
     publisher's feed or transcript server.
+32. **Keep shared messages stable.** Post the static guide, invitation,
+    club activity, nonempty lists, polls and winners to the channel.
+    Account actions, setup and manager controls are private. Open a
+    help topic or podcast in a new private response unless the signed
+    message belongs to the app and is already private, or the reader
+    is talking directly to the bot. Never edit a shared list on a tap.
+    See [command visibility](../../tools/discord/README.md#who-sees-each-command-in-a-server).
 
 ### How a book goes with a patron
 

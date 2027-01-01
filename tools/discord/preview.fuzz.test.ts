@@ -4,7 +4,14 @@ import assert from "node:assert/strict";
 import { describe, it, vi } from "vitest";
 import type { CatalogBooks } from "./catalog.ts";
 import { CASES, PODCAST_CASES, type Observation, type ReplayCase } from "./preview-cases.ts";
-import { answeredMessage, editAnswer, postMessage, readTally, stillIn } from "./preview-discord.ts";
+import {
+  announceNomination,
+  answeredMessage,
+  editAnswer,
+  postMessage,
+  readTally,
+  stillIn,
+} from "./preview-discord.ts";
 import preview, { replayCase } from "./preview.ts";
 import { message } from "./render.ts";
 import { replaySearch } from "./scripts/preview-replay.ts";
@@ -229,7 +236,7 @@ describe("ephemeral Discord preview", () => {
   });
 
   it("blocks Discord I/O and edits outside the active fixture", async () => {
-    for (const action of [postMessage, answeredMessage, readTally, stillIn])
+    for (const action of [postMessage, announceNomination, answeredMessage, readTally, stillIn])
       assert.throws(action, /Discord access disabled/);
     await assert.rejects(editAnswer("app", "expired", message("test")), /unexpected replay edit/);
   });

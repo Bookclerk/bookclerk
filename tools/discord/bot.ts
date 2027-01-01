@@ -33,6 +33,7 @@ import {
   helpMessage,
   librariesMessage,
   message,
+  type Message,
   TEXT,
 } from "./render.ts";
 import { MAX_SERVERS, type LibraryRow } from "./routing.ts";
@@ -117,6 +118,19 @@ async function libraryDetail(context: Context, origin: Origin, workId: string): 
   );
 }
 
+/** Only static instructions and the generic invite can be shared this way. */
+function guide(origin: Origin, page: Message): FirstAnswer {
+  return {
+    type: RESPONSE.message,
+    data: origin.server ? { ...page, flags: page.flags & ~EPHEMERAL } : page,
+  };
+}
+
+/** Shared messages stay intact. Only the reader's own panels can change in place. */
+function canNavigate(origin: Origin, source?: Source): boolean {
+  return origin.direct || source?.ephemeral === true;
+}
+
 /** Fresh modal input uses the same routes and visibility as a slash command. */
 function prompt(form: "search" | "podcasts" | "recommend"): FirstAnswer {
   const options =
@@ -129,13 +143,13 @@ function prompt(form: "search" | "podcasts" | "recommend"): FirstAnswer {
           ]
         : [
             { label: "My library if linked, otherwise global", value: "default", default: true },
-            { label: "Global catalog", value: "global" },
+            { label: "Global catalog (shared in servers)", value: "global" },
             { label: "My library only", value: "library" },
           ];
   const [title, label] = (
     {
       search: ["Find a book", "Title, author, series, ISBN or ASIN"],
-      podcasts: ["Find a podcast", "Show, episode, host or topic"],
+      podcasts: ["Find a podcast", "Show or topic (shared in servers)"],
       recommend: ["Recommend books", "Theme (public in a server)"],
     } as const
   )[form];
@@ -180,9 +194,9 @@ function prompt(form: "search" | "podcasts" | "recommend"): FirstAnswer {
 
 /**
  * Routes a deferred, private search or a personal recommendation.
- * Only an explicit choice or a confirmed absence of links can send words
- * to the catalog. Once a library is chosen
- * its object owns the answer, even on a miss, refusal or timeout.
+ * Only a confirmed absence of links can send a private search to the catalog.
+ * Once a library is chosen, its object owns the answer, even on a miss,
+ * refusal or timeout.
  *
  * @param context - Bindings and database.
  * @param origin - Who asks, and where.
@@ -194,30 +208,37 @@ async function privateAnswer(
   command: Extract<Command, { name: "search" | "recommend" }>,
 ): Promise<void> {
   const { user, server, application, token } = origin;
-  const { env, clubs, routing } = context;
   const deadline = Date.now() + GLOBAL_MS;
-  if (command.name === "recommend" || command.scope !== "global") {
-    const linked = await inTime(routing.destination(user.id, server?.guild), ROUTE_MS);
-    if (linked === "pending") {
-      await editAnswer(application, token, message(TEXT.linkPending));
-      return;
-    }
-    if (linked !== undefined)
-      return ask(
-        context,
-        origin,
-        linked.id,
-        command.name === "recommend"
-          ? { kind: "recommend" }
-          : { kind: "search", query: command.query },
-        { agreement: linked.agreement },
-      );
-    if (command.name === "recommend" || command.scope === "library") {
-      await editAnswer(application, token, message(TEXT.noLink));
-      return;
-    }
+  const linked = await inTime(context.routing.destination(user.id, server?.guild), ROUTE_MS);
+  if (linked === "pending") {
+    await editAnswer(application, token, message(TEXT.linkPending));
+    return;
   }
-  const result = await searchCatalog(env, clubs, user.id, server?.guild, command.query, deadline);
+  if (linked !== undefined)
+    return ask(
+      context,
+      origin,
+      linked.id,
+      command.name === "recommend"
+        ? { kind: "recommend" }
+        : { kind: "search", query: command.query },
+      { agreement: linked.agreement },
+    );
+  if (command.name === "recommend" || command.scope === "library") {
+    await editAnswer(application, token, message(TEXT.noLink));
+    return;
+  }
+  return globalAnswer(context, origin, command.query, deadline);
+}
+
+/** A catalog result can be shared without ever reading the sender's account. */
+async function globalAnswer(
+  { env, clubs }: Context,
+  { user, server, application, token }: Origin,
+  query: string,
+  deadline: number,
+): Promise<void> {
+  const result = await searchCatalog(env, clubs, user.id, server?.guild, query, deadline);
   const details =
     typeof result === "object"
       ? await bookDetails(
@@ -230,7 +251,7 @@ async function privateAnswer(
   await editAnswer(
     application,
     token,
-    catalogMessage(result, details, true, command.query),
+    catalogMessage(result, details, true, query),
     GLOBAL_EDIT_ATTEMPT_MS,
   );
 }
@@ -403,14 +424,11 @@ export async function onCommand(
     context.later(routing.seeMember(origin.server.guild, user));
   switch (command.name) {
     case "help":
-      return {
-        type: RESPONSE.message,
-        data: helpMessage("books", origin.server?.canPost !== false),
-      };
+      return guide(origin, helpMessage("books", origin.server?.canPost !== false));
     case "podcasts":
       return podcastSearch(context, origin, command.kind, command.query);
     case "addbot":
-      return { type: RESPONSE.message, data: addBotMessage(origin.application) };
+      return guide(origin, addBotMessage(origin.application));
     case "link":
       return preview(context, origin, "patron", command.code);
     case "pair":
@@ -461,19 +479,24 @@ export async function onCommand(
         // Never publish the patron's library picks by defaulting a channel command to their shelf.
         if (origin.server) return prompt("recommend");
       }
-      return deferPrivate(context, origin, command);
+      return deferBooks(context, origin, command);
     }
   }
 }
 
-/** Acknowledge the reader privately before touching any link or library. */
-function deferPrivate(
+/** Only explicit global searches can be shared. All routes that consult a link start privately. */
+function deferBooks(
   context: Context,
   origin: Origin,
   command: Extract<Command, { name: "search" | "recommend" }>,
 ): FirstAnswer {
+  const global = command.name === "search" && command.scope === "global";
+  const flags = global && origin.server ? 0 : EPHEMERAL;
+  const answer = global
+    ? globalAnswer(context, origin, command.query, Date.now() + GLOBAL_MS)
+    : privateAnswer(context, origin, command);
   context.later(
-    privateAnswer(context, origin, command).catch(() =>
+    answer.catch(() =>
       editAnswer(
         origin.application,
         origin.token,
@@ -482,7 +505,7 @@ function deferPrivate(
       ),
     ),
   );
-  return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
+  return { type: RESPONSE.deferred, data: { flags } };
 }
 
 /**
@@ -572,22 +595,22 @@ export async function onButton(
           button.show,
           button.episode,
           button.after,
-          source?.layout === true,
+          source?.layout === true || !canNavigate(origin, source),
         )
       );
     }
     case "personal":
       return (
         (await commandRefusal(context.env, origin.user.id)) ??
-        deferPrivate(context, origin, { name: "recommend", theme: undefined })
+        deferBooks(context, origin, { name: "recommend", theme: undefined })
       );
     case "form":
       return prompt(button.form);
-    case "help":
-      return {
-        type: RESPONSE.update,
-        data: { ...helpMessage(button.topic, origin.server?.canPost !== false), flags: 0 },
-      };
+    case "help": {
+      const page = helpMessage(button.topic, origin.server?.canPost !== false);
+      if (!canNavigate(origin, source)) return { type: RESPONSE.message, data: page };
+      return { type: RESPONSE.update, data: { ...page, flags: page.flags & ~EPHEMERAL } };
+    }
     case "detail": {
       const denied = await commandRefusal(context.env, origin.user.id);
       if (denied) return denied;

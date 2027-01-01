@@ -107,7 +107,7 @@ const CATALOG: CatalogBooks = {
   },
 };
 
-describe("private podcast browser", () => {
+describe("shared podcast search and private browser", () => {
   let calls: DiscordCall[];
   beforeEach(async () => {
     await emptyRouting();
@@ -132,7 +132,7 @@ describe("private podcast browser", () => {
     const env = testEnv({ CATALOG });
     const from = { permissions: "0", personal: true };
     const first = await type("podcasts", { query: "stars" }, from, env);
-    assert.deepEqual(first, { type: 5, data: { flags: 64 } });
+    assert.deepEqual(first, { type: 5, data: { flags: 0 } });
     const listing = edited();
     assert.equal(listing.flags, V2);
     assert.equal(listing.embeds, undefined);
@@ -151,7 +151,7 @@ describe("private podcast browser", () => {
           custom_id: id,
           ...(choice ? { component_type: 3, values: [choice] } : { component_type: 2 }),
         },
-        from,
+        { ...from, message: { application_id: ID.application, flags: 64, components: [] } },
         env,
       );
       assert.deepEqual(res, { type: 6 });
@@ -213,7 +213,10 @@ describe("private podcast browser", () => {
       const reply = await interact(
         3,
         { custom_id: "podcast", component_type: 3, values: [value] },
-        { permissions: "0" },
+        {
+          permissions: "0",
+          message: { application_id: ID.application, flags: 64, components: [] },
+        },
         env,
       );
       assert.deepEqual(reply, { type: 6 });
@@ -259,7 +262,7 @@ describe("private podcast browser", () => {
       { permissions: "0", bot: "0" },
       testEnv({ CATALOG }),
     );
-    assert.equal(first.data?.flags, 64);
+    assert.equal(first.data?.flags, 0);
     const answer = edited();
     assert.equal(answer.flags, V2);
     assert.equal(answer.embeds, undefined);
@@ -268,6 +271,22 @@ describe("private podcast browser", () => {
       /Exploring Venus.*Night skies.*1 h 1 min.*trip to Venus/,
     );
     assert.ok(JSON.stringify(answer.components).includes("episode:7:" + ITEM.id));
+  });
+
+  it("opens shows privately even when a public source is legacy or missing", async () => {
+    for (const message of [
+      undefined,
+      { application_id: ID.application, flags: 0, components: [] },
+    ]) {
+      const first = await interact(
+        3,
+        { custom_id: "show:7", component_type: 2 },
+        { permissions: "0", message },
+        testEnv({ CATALOG }),
+      );
+      assert.deepEqual(first, { type: 5, data: { flags: 64 } });
+      assert.match(edited().embeds?.[0]?.title ?? "", /Night skies/);
+    }
   });
 
   it("opens an episode from a native list in a fresh private reply and leaves the list in place", async () => {
@@ -292,7 +311,7 @@ describe("private podcast browser", () => {
         authorizing_integration_owners: { 0: ID.guild },
         message: {
           ...list,
-          flags: V2 | 64,
+          flags: V2,
           application_id: ID.application,
           interaction_metadata: { user },
         },
@@ -309,7 +328,7 @@ describe("private podcast browser", () => {
     }
   });
 
-  it("charges the global budget first and handles absent, failing or older catalogs privately", async () => {
+  it("charges the global budget first and handles absent, failing or older catalogs", async () => {
     const search = vi.fn(CATALOG.searchPodcasts!);
     for (const extra of [{ LIMIT_THEMES: SHUT }, { LIMIT_CLUB: SHUT }]) {
       await type(

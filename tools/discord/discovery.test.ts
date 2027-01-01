@@ -1,7 +1,8 @@
-// Signed interaction tests for private help, catalog and library detail controls.
+// Signed interaction tests for channel guides and private navigation and details.
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 
+import { COMMANDS } from "./commands.ts";
 import { sections } from "./test-support/sections.ts";
 import { CLUB_TEXT, TEXT } from "./render.ts";
 import type { Routing } from "./routing.ts";
@@ -81,13 +82,113 @@ function last() {
   return JSON.stringify(calls.at(-1)?.body ?? {});
 }
 
-describe("private discovery controls", () => {
+describe("discovery controls", () => {
+  it("checks the first reply of every registered slash command in an empty server", async () => {
+    // Exercise the initial, private manager and account prompts, including refusals.
+    // Successful rounds and follow-ups are checked in clubs.test.ts.
+    const cases: [string, Record<string, string>, "channel" | "private"][] = [
+      ["link", { code: "invalid" }, "private"],
+      ["unlink", {}, "private"],
+      ["libraries", {}, "private"],
+      ["default", { library: "1" }, "private"],
+      ["search", { query: "North" }, "private"],
+      ["search", { query: "North", scope: "library" }, "private"],
+      ["search", { query: "North", scope: "global" }, "channel"],
+      ["podcasts", { query: "stars" }, "channel"],
+      ["recommend", { theme: "mountains" }, "channel"],
+      ["taste", { clubs: "off" }, "private"],
+      ["forget", {}, "private"],
+      ["addbot", {}, "channel"],
+      ["help", {}, "channel"],
+      ["pair", { code: "invalid" }, "private"],
+      ["unpair", {}, "private"],
+      ["nominations", {}, "private"],
+      ["picks", {}, "private"],
+      ["vote", {}, "private"],
+      ["pick", {}, "private"],
+      ["clearclub", {}, "private"],
+      ["nominate", { book: "North", author: "J. South" }, "channel"],
+      ["withdraw", { book: "North" }, "channel"],
+    ];
+    assert.deepEqual(new Set(cases.map(([name]) => name)), new Set(COMMANDS.map((c) => c.name)));
+    for (const [name, options, audience] of cases) {
+      const answer = await type(name, options, { permissions: "32" }, env);
+      const flags = answer.data?.flags;
+      assert.ok(typeof flags === "number", name);
+      assert.equal(flags & 64, audience === "channel" ? 0 : 64, name);
+    }
+  });
+
+  it("uses the same audience for submitted forms and slash commands without exposing a linked account", async () => {
+    const library = await FakeLibrary.register();
+    await link(routing, ID.user, library.id);
+    const from = { permissions: "0", personal: true };
+    const modal = async (name: string, option: string) =>
+      interact(
+        5,
+        {
+          custom_id: "prompt:" + name,
+          components: [
+            { type: 18, component: { type: 4, custom_id: "query", value: "North" } },
+            { type: 18, component: { type: 3, custom_id: "kind", values: [option] } },
+          ],
+        },
+        from,
+        env,
+      );
+    assert.equal((await modal("search", "global")).data?.flags, 0);
+    assert.match(last(), /mountain journey/);
+    assert.doesNotMatch(last(), /Maple Street|books\.example\.org/);
+    assert.equal((await modal("podcasts", "episode")).data?.flags, 0);
+    for (const kind of ["default", "library"]) {
+      assert.deepEqual(await modal("search", kind), deferred);
+      assert.ok(last().includes(TEXT.offline));
+    }
+    // A user-installed command in a group DM has no server to share with.
+    assert.deepEqual(await type("search", { query: "North", scope: "global" }, {}, env), deferred);
+    assert.deepEqual(await type("podcasts", { query: "stars" }, {}, env), deferred);
+  });
+
+  it("shares static guides in a server and opens each reader's help topics privately", async () => {
+    for (const personal of [true, false]) {
+      const from = { permissions: "0", personal };
+      const home = await type("help", {}, from);
+      const invite = await type("addbot", {}, from);
+      assert.equal(home.data?.flags, 0);
+      assert.equal(invite.data?.flags, 4);
+      const help = { custom_id: "help", values: ["account"] };
+      for (const message of [
+        { application_id: ID.application, ...home.data },
+        undefined,
+        { application_id: ID.guild, flags: 64, components: [] },
+      ]) {
+        const opened = await interact(3, help, { ...from, message });
+        assert.equal(opened.type, 4);
+        assert.equal(opened.data?.flags, 64);
+        assert.match(JSON.stringify(opened), /My private picks/);
+        assert.equal(
+          (
+            await interact(3, help, {
+              ...from,
+              message: { application_id: ID.application, ...opened.data },
+            })
+          ).type,
+          7,
+        );
+      }
+    }
+  });
+
   it("updates the original help post and opens a labeled input for each action", async () => {
     const start = await type("help");
     assert.equal(start.data?.flags, 64);
     assert.match(JSON.stringify(start), /form:podcasts/);
     for (const topic of ["account", "server", "club", "books", "podcasts"]) {
-      const selected = await interact(3, { custom_id: "help", values: [topic] });
+      const selected = await interact(
+        3,
+        { custom_id: "help", values: [topic] },
+        { message: { application_id: ID.application, ...start.data } },
+      );
       assert.equal(selected.type, 7);
       assert.equal(selected.data?.flags, 0);
       assert.match(JSON.stringify(selected), /Browse help topics/);

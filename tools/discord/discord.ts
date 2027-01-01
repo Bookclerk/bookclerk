@@ -244,10 +244,28 @@ export async function stillIn(botToken: string, guild: string): Promise<boolean 
  *
  * @param application - Application id.
  * @param token - The interaction's token.
- * @returns The path of its first answer.
+ * @returns The path for follow-up messages.
  */
+function webhookPath(application: string, token: string): string {
+  return `/webhooks/${encodeURIComponent(application)}/${encodeURIComponent(token)}`;
+}
+
+/** The private or public destination fixed by the first interaction response. */
 function answerPath(application: string, token: string): string {
-  return `/webhooks/${encodeURIComponent(application)}/${encodeURIComponent(token)}/messages/@original`;
+  return webhookPath(application, token) + "/messages/@original";
+}
+
+/**
+ * Announce an accepted nomination after completing its private deferred reply.
+ * Discord authorizes the follow-up with the interaction token. Never retry a
+ * POST on an uncertain outcome, since the channel may already have received it.
+ */
+export function announceNomination(
+  application: string,
+  token: string,
+  announcement: Message,
+): Promise<Outcome> {
+  return call("POST", webhookPath(application, token), announcement);
 }
 
 /**

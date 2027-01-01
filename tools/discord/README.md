@@ -87,12 +87,25 @@ supersedes these offers. Both questions wait in memory only.
 
 Open `/help` and choose **Books**, **Podcasts** or **Recommend**. The forms
 use the same rules as the commands. Choose where to search for books or
-whether to search for shows or episodes. Searches and individual details
-are private.
+whether to search for shows or episodes.
 
-In a server, assume everyone in the channel can see a theme and its
-suggestions, even if you installed the bot just for your account.
-Discord can keep that reply private when the server hasn't installed
+### Who sees each command in a server?
+
+| Command | What the channel sees | What only you see |
+| --- | --- | --- |
+| `/help`, `/addbot` | The starter guide or invite | Help topics and forms you open |
+| `/search` | The query and first results only with explicit `scope:global` | Automatic searches, including catalog fallback, library searches, subsequent pages and all book details |
+| `/podcasts` | The search and first results for shows or episodes | Show details, episode lists and episode details |
+| `/recommend` | Your submitted theme and up to five suggestions | The form, book details and **My private picks** |
+| `/nominate`, `/withdraw` | Accepted changes | Autocomplete, refusals and status checks |
+| `/nominations`, `/picks` | The shortlist or previous picks | Empty-list notices |
+| `/vote`, `/pick` | The poll and the announced winner | Manager controls and preliminary counts |
+| `/pair`, `/unpair`, `/clearclub` | No setup messages | Codes, confirmations and results |
+| `/link`, `/unlink`, `/libraries`, `/default`, `/taste`, `/forget` | Nothing | All account actions and replies |
+
+A paired library's new arrivals are separate posts in its chosen channel.
+A public command can be visible even if you installed the bot just for
+your account. Discord can keep that reply private when the server hasn't installed
 the bot and you lack [Use External Apps](https://docs.discord.com/developers/topics/permissions).
 Only a server installation enables club preferences and nominations.
 Running `/recommend` without a theme in a server opens a form that asks
@@ -176,8 +189,10 @@ confirmation blocks automatic catalog selection. Unlinking or confirming
 a new link invalidates pending searches and personal recommendations on
 the old link. Check `/libraries` before trying again.
 
-The bot defers the reply before reading links. Only the person asking sees
-it. Global searches share the limits of `/recommend` with a theme and send
+The bot defers the reply before reading links. Choosing `scope:global`
+in a server shares the query and first page with the channel. Send the
+command directly to the bot for a private global search.
+Global searches share the limits of `/recommend` with a theme and send
 only the text and result limit to `CatalogBooks`. A cold ranked search may
 take up to 18.5 seconds. The bot allows 19 seconds in total for routing,
 limits and reads after deferring. If optional details or taste scores are

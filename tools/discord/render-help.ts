@@ -30,11 +30,12 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Find a specific book",
           value:
-            "`/search` by title, author, series or ISBN. Only you see results. Use `scope:global` for the full catalog.",
+            "`/search` by title, author, series or ISBN. Results are private unless you choose `scope:global` in a server. That shares your search with the channel.",
         },
         {
           name: "Find a podcast",
-          value: "Use `/podcasts` for shows and episodes.",
+          value:
+            "Use `/podcasts` for shows and episodes. Servers see the search and results. Details open privately.",
         },
         {
           name: "Get ideas for the club",
@@ -49,7 +50,8 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
     },
     podcasts: {
       title: "Podcasts",
-      description: "Search podcasts separately from books with `/podcasts`.",
+      description:
+        "In a server, `/podcasts` shares your search and results with the channel. Only you see the details you open.",
       fields: [
         {
           name: "Shows",
@@ -89,12 +91,12 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Make a shortlist",
           value:
-            "Use `/nominate` to suggest a book, `/nominations` to see the list and `/withdraw` to remove your suggestion.",
+            "`/nominate` and `/withdraw` announce changes in this channel. Post the shortlist with `/nominations`.",
         },
         {
           name: "Pick a winner",
           value:
-            "A manager starts a poll with `/vote` and announces the winner with `/pick`. Look back with `/picks`.",
+            "A manager starts a poll with `/vote` and announces the winner with `/pick`. Post past choices with `/picks`.",
         },
       ],
     },

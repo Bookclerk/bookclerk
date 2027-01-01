@@ -219,7 +219,20 @@ async function titles(): Promise<string[]> {
 }
 
 describe("nominating", () => {
-  it("acknowledges a slow lookup privately and confirms the one write to the club list", async () => {
+  /** Delay a real test-catalog response until after the private acknowledgement. */
+  function slowCatalog(): Env {
+    return withCatalog({
+      CATALOG: {
+        ...CATALOG,
+        find: async (book) => {
+          await new Promise((resolve) => setTimeout(resolve, 650));
+          return CATALOG.find(book);
+        },
+      },
+    });
+  }
+
+  it("completes a slow private acknowledgement before one public announcement", async () => {
     let release!: () => void;
     const waiting = new Promise<void>((resolve) => {
       release = resolve;
@@ -261,12 +274,51 @@ describe("nominating", () => {
     await Promise.all(left);
     assert.equal(write.mock.calls.length, 1);
     assert.deepEqual(await titles(), ["Dune"]);
-    assert.equal(discord.length, 1);
-    assert.match(discord[0]?.body.content ?? "", /^Nominated /);
-    assert.equal(
-      discord[0]?.line,
-      `PATCH /webhooks/${ID.application}/interaction-token/messages/@original`,
+    assert.deepEqual(
+      discord.map((call) => call.line),
+      [
+        `PATCH /webhooks/${ID.application}/interaction-token/messages/@original`,
+        `POST /webhooks/${ID.application}/interaction-token`,
+      ],
     );
+    assert.equal(discord[0]?.body.content, CLUB_TEXT.saved);
+    const announced = discord[1]?.body;
+    assert.equal(
+      announced?.content,
+      "Nominated **Dune** by Frank Herbert. It is the first on the list.",
+    );
+    assert.equal(announced?.["flags"], 4);
+    assert.deepEqual(announced?.["allowed_mentions"], { parse: [] });
+    assert.ok(discord.every((call) => call.authorization === null));
+  });
+
+  it("never repeats an uncertain public POST or announces a deferred refusal", async () => {
+    const env = slowCatalog();
+    const write = vi.spyOn(Clubs.prototype, "nominate");
+    reply = (line) => {
+      if (line.startsWith("POST")) throw new Error("response lost");
+      return Response.json({});
+    };
+    const answer = await interact(3, { custom_id: `nominate:${DUNE}` }, MEMBER, env);
+    assert.deepEqual(answer, { type: 5, data: { flags: 64 } });
+    const repeated = await type("nominate", { book: DUNE }, OTHER, env);
+    assert.deepEqual(repeated, { type: 5, data: { flags: 64 } });
+    assert.deepEqual(
+      discord.map((call) => call.line.split(" ")[0]),
+      ["PATCH", "POST", "PATCH"],
+    );
+    assert.equal(discord[2]?.body.content, CLUB_TEXT.again);
+    assert.equal(write.mock.calls.length, 2);
+    assert.deepEqual(await titles(), ["Dune"]);
+  });
+
+  it("keeps an accepted book on the list if the private edit could not be completed", async () => {
+    reply = () => new Response("", { status: 403 });
+    const answer = await type("nominate", { book: DUNE }, MEMBER, slowCatalog());
+    assert.deepEqual(answer, { type: 5, data: { flags: 64 } });
+    assert.deepEqual(await titles(), ["Dune"]);
+    assert.equal(discord.length, 1);
+    assert.match(discord[0]?.line ?? "", /^PATCH /);
   });
 
   it("keeps a timed out button lookup from adding a stale book", async () => {
@@ -332,9 +384,11 @@ describe("nominating", () => {
     assert.deepEqual(asked, [`find ${DUNE}`]);
     const isbn = await type("nominate", { book: "9780441172719" }, OTHER, withCatalog());
     assert.equal(textOf(isbn), CLUB_TEXT.again);
+    assert.equal(isbn.data?.flags, 64 | 4);
     const list = await type("nominations", {}, OTHER);
-    assert.equal(list.data?.flags, 64 | 4);
+    assert.equal(list.data?.flags, 4);
     assert.match(textOf(list) ?? "", /\(1 of at most 25\):\n- \*\*Dune\*\* by Frank Herbert$/);
+    assert.equal(discord.length, 0);
   });
 
   it("takes a book the catalog lacks by title and author, as plain text", async () => {
@@ -395,10 +449,34 @@ describe("nominating", () => {
     assert.equal(textOf(await type("withdraw", { book: "yours" }, MEMBER)), CLUB_TEXT.notYours);
     const stolen = await type("withdraw", { book: mine.value }, OTHER);
     assert.equal(textOf(stolen), CLUB_TEXT.notYours);
+    assert.equal(stolen.data?.flags, 64 | 4);
     const taken = await type("withdraw", { book: mine.value }, MEMBER);
-    assert.equal(textOf(taken), CLUB_TEXT.withdrawn);
-    assert.equal(textOf(await type("withdraw", { book: "YOURS" }, MANAGER)), CLUB_TEXT.withdrawn);
-    assert.equal(textOf(await type("nominations", {}, MEMBER)), CLUB_TEXT.empty);
+    assert.equal(taken.data?.flags, 4);
+    assert.equal(textOf(taken), "Withdrew **Mine** by Me from the nominations.");
+    const managed = await type("withdraw", { book: "YOURS" }, MANAGER);
+    assert.equal(managed.data?.flags, 4);
+    assert.equal(textOf(managed), "Withdrew **Yours** by You from the nominations.");
+    const empty = await type("nominations", {}, MEMBER);
+    assert.equal(textOf(empty), CLUB_TEXT.empty);
+    assert.equal(empty.data?.flags, 64 | 4);
+  });
+
+  it("announces only a successful removal with escaped title and author and no user identifiers", async () => {
+    const book = "@everyone *Mine*";
+    await type("nominate", { book, author: "<@123>" }, MEMBER);
+    const lost = vi.spyOn(Clubs.prototype, "withdraw").mockResolvedValueOnce(false);
+    const denied = await type("withdraw", { book }, MEMBER);
+    assert.equal(denied.data?.flags, 64 | 4);
+    assert.equal(textOf(denied), CLUB_TEXT.notYours);
+    lost.mockRestore();
+    const done = await type("withdraw", { book }, MEMBER);
+    assert.equal(done.data?.flags, 4);
+    assert.equal(
+      textOf(done),
+      "Withdrew **\\@everyone \\*Mine\\*** by \\<\\@123\\> from the nominations.",
+    );
+    assert.ok(!JSON.stringify(done).includes(ID.user));
+    assert.equal(discord.length, 0);
   });
 
   it("is forgotten with the person, in every server", async () => {
@@ -474,11 +552,11 @@ describe("suggestions", () => {
 });
 
 describe("searching the global catalog", () => {
-  /** Sends a search and checks that the private note is edited exactly once. */
+  /** Checks visibility and that the original search is edited exactly once. */
   async function search(query: string, env: Env = withCatalog(), scope?: string): Promise<string> {
     const options = scope === undefined ? { query } : { query, scope };
     const first = await type("search", options, MEMBER, env);
-    assert.deepEqual(first, { type: 5, data: { flags: 64 } });
+    assert.deepEqual(first, { type: 5, data: { flags: scope === "global" ? 0 : 64 } });
     assert.equal(discord.length, 1);
     const edit = discord.shift();
     assert.equal(
@@ -858,6 +936,8 @@ describe("recommending for a theme", () => {
     const id = `nominate:${DUNE}`;
     const pressed = await interact(3, { custom_id: id }, personal, withCatalog());
     assert.equal(textOf(pressed), CLUB_TEXT.serverOnly);
+    assert.equal(pressed.type, 4);
+    assert.equal(pressed.data?.flags, 64 | 4);
   });
 
   it("keeps native sections, formats and nomination access without Embed Links", async () => {
@@ -914,6 +994,7 @@ describe("a vote", () => {
   it("lets the manager choose when the list is longer than a poll", async () => {
     await fill(MAX_POLL + 2);
     const asks = await type("vote", {}, MANAGER);
+    assert.equal(asks.data?.flags, 64 | 4);
     const [menu] = asks.data?.components?.[0]?.components ?? [];
     assert.equal(menu?.custom_id, "vote:3");
     assert.equal(menu.options?.length, MAX_POLL + 2);
@@ -1018,7 +1099,9 @@ describe("picking", () => {
       waiting: [],
     });
 
-    const picks = textOf(await type("picks", {}, MEMBER)) ?? "";
+    const history = await type("picks", {}, MEMBER);
+    assert.equal(history.data?.flags, 4);
+    const picks = textOf(history) ?? "";
     assert.match(picks, /^This server's picks\n- \*\*Book 2\*\* by Writer 2, <t:[0-9]+:D>$/);
     const again = await type("nominate", { book: "Book 2", author: "Writer 2" }, MEMBER);
     assert.match(textOf(again) ?? "", /picked it before, <t:/);
@@ -1034,9 +1117,12 @@ describe("picking", () => {
 
   it("can do without a vote, but not without a book", async () => {
     assert.equal(textOf(await type("pick", {}, MANAGER)), CLUB_TEXT.empty);
-    assert.equal(textOf(await type("picks", {}, MEMBER)), CLUB_TEXT.noPicks);
+    const empty = await type("picks", {}, MEMBER);
+    assert.equal(textOf(empty), CLUB_TEXT.noPicks);
+    assert.equal(empty.data?.flags, 64 | 4);
     await fill(1);
     const asks = await type("pick", {}, MANAGER);
+    assert.equal(asks.data?.flags, 64 | 4);
     assert.equal(asks.data?.components?.[0]?.components[0]?.options?.length, 1);
   });
 
@@ -1058,6 +1144,7 @@ describe("what is kept", () => {
   it("is deleted when a manager confirms", async () => {
     await fill(2);
     const asks = await type("clearclub", {}, MANAGER);
+    assert.equal(asks.data?.flags, 64 | 4);
     assert.equal(asks.data?.components?.[0]?.components[0]?.custom_id, "clearclub");
     assert.equal((await titles()).length, 2);
     const done = await interact(3, { custom_id: "clearclub" }, MANAGER);

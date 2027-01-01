@@ -3,6 +3,7 @@
 // to the server, not to a library it is paired with.
 
 import {
+  GLOBAL_EDIT_ATTEMPT_MS,
   inTime,
   replace,
   RESPONSE,
@@ -14,7 +15,7 @@ import {
 } from "./answers.ts";
 import { findBook, MAX_BOOK_TEXT, suggestBooks } from "./catalog.ts";
 import { MAX_POLL, MIN_POLL, type ClubBook, type Nomination } from "./clubs.ts";
-import { answeredMessage, editAnswer, readTally } from "./discord.ts";
+import { announceNomination, answeredMessage, editAnswer, readTally } from "./discord.ts";
 import { isWorkId } from "./interactions.ts";
 import type { Button, Command, Origin, ServerChannel, Suggest } from "./interactions.ts";
 import {
@@ -33,6 +34,7 @@ import {
   pollMessage,
   TEXT,
   voteMessage,
+  withdrawnMessage,
   type Message,
 } from "./render.ts";
 
@@ -116,30 +118,30 @@ async function readBook(
  * @param context - Bindings and database.
  * @param origin - Who nominates.
  * @param command - The book.
- * @returns A confirmation or a private explanation.
+ * @returns A public message for an accepted book, or a private reason for refusal.
  */
 async function nomination(
   context: Context,
   origin: ServerOrigin,
   command: Extract<Command, { name: "nominate" }>,
-): Promise<Message> {
+): Promise<Message | string> {
   const book = await inTime(readBook(context, origin, command), NOMINATION_STEP_MS).catch(
     () => CLUB_TEXT.catalogAway,
   );
-  if (typeof book === "string") return message(book, EPHEMERAL);
+  if (typeof book === "string") return book;
   const result = await inTime(
     context.clubs.nominate(origin.server.guild, origin.user.id, book),
     NOMINATION_STEP_MS,
   );
   return result.kind === "added"
     ? nominatedMessage(book, result.count, result.pickedAt)
-    : message(CLUB_TEXT[result.kind], EPHEMERAL);
+    : CLUB_TEXT[result.kind];
 }
 
 /**
  * Keep immediate successful nominations public. If the catalog or database
- * is slow, defer privately because the result may be a refusal. The club
- * can still see every accepted book in `/nominations`.
+ * is slow, defer privately because the result may be a refusal. Complete
+ * the private reply before announcing any accepted book to the club.
  *
  * @param context - Bindings and database.
  * @param origin - Who nominates.
@@ -151,15 +153,19 @@ async function nominate(
   origin: ServerOrigin,
   command: Extract<Command, { name: "nominate" }>,
 ): Promise<FirstAnswer> {
-  const result = nomination(context, origin, command).catch(() =>
-    message(CLUB_TEXT.unconfirmed, EPHEMERAL),
-  );
+  const result = nomination(context, origin, command).catch(() => CLUB_TEXT.unconfirmed);
   const ready = await inTime(result, IMMEDIATE_MS).catch(() => undefined);
-  if (ready) return show(ready);
-  // The deferred response already set the private flag. Reuse the one
-  // result, including when the database accepted the write but replied late.
+  if (ready !== undefined) return typeof ready === "string" ? say(ready) : show(ready);
+  // A POST against a pending defer would silently edit the private original.
+  // Reuse the same write and send at most one announcement after the PATCH.
   context.later(
-    result.then(({ content }) => editAnswer(origin.application, origin.token, message(content))),
+    result.then(async (answer) => {
+      const { application, token } = origin;
+      const receipt = typeof answer === "string" ? answer : CLUB_TEXT.saved;
+      const edited = await editAnswer(application, token, message(receipt), GLOBAL_EDIT_ATTEMPT_MS);
+      if (edited === "ok" && typeof answer !== "string")
+        await announceNomination(application, token, answer);
+    }),
   );
   return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
 }
@@ -268,8 +274,8 @@ export async function onClubCommand(
           ? typed === NOMINATION + String(one.id)
           : one.title.toLowerCase() === typed.toLowerCase(),
       );
-      const done = book !== undefined && (await clubs.withdraw(guild, book.id, user));
-      return say(done ? CLUB_TEXT.withdrawn : CLUB_TEXT.notYours);
+      if (!book || !(await clubs.withdraw(guild, book.id, user))) return say(CLUB_TEXT.notYours);
+      return show(withdrawnMessage(book));
     }
     case "vote":
     case "pick":
@@ -295,7 +301,8 @@ export async function onClubButton(
   origin: Origin,
   button: ClubButton,
 ): Promise<FirstAnswer> {
-  if (!inServer(origin)) return replace(CLUB_TEXT.serverOnly);
+  if (!inServer(origin))
+    return button.name === "nominate" ? say(CLUB_TEXT.serverOnly) : replace(CLUB_TEXT.serverOnly);
   // On a message for everyone, which stays as it is.
   if (button.name === "nominate")
     return nominate(context, origin, { name: "nominate", book: button.work, author: undefined });

@@ -165,7 +165,7 @@ describe("help cards", () => {
     );
     const text = helpMessage("books", false).content;
     assert.match(text, /scope:global/);
-    assert.match(text, /Only you see results/);
+    assert.match(text, /Results are private unless you choose/);
     assert.match(text, /\/link.*private suggestions/);
     assert.match(text, /everyone sees the theme/);
     assert.match(text, /\/podcasts/);

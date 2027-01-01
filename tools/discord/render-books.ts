@@ -383,7 +383,7 @@ export function nextBooks(
  * @param heading - Safe heading including the search scope.
  * @param books - Ordered catalog matches.
  * @param cards - Whether Discord permits embeds.
- * @returns A private search result.
+ * @returns A global search result with private detail controls.
  */
 export function catalogResults(
   heading: string,

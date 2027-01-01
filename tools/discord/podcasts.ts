@@ -1,4 +1,4 @@
-/** Public podcasts in a single private Discord reply. Selection values carry only public directory IDs. */
+/** Share podcast searches in servers and keep each reader's navigation private. Selection values carry only public directory IDs. */
 import {
   GLOBAL_EDIT_ATTEMPT_MS,
   GLOBAL_MS,
@@ -397,11 +397,11 @@ export function podcastPage(
   return render(origin, heading, lines.filter(Boolean), rows, info["cover"]);
 }
 
-/** Defer a new private command or update the existing private reply in place. */
+/** Only an initial server search is shared. Details always open or update a private reply. */
 function deferred(
   context: Context,
   origin: Origin,
-  update: boolean,
+  mode: "search" | "private" | "update",
   answer: () => Promise<Message>,
 ): FirstAnswer {
   context.later(
@@ -409,9 +409,9 @@ function deferred(
       .catch(() => note(OFFLINE))
       .then((data) => editAnswer(origin.application, origin.token, data, GLOBAL_EDIT_ATTEMPT_MS)),
   );
-  return update
-    ? { type: RESPONSE.deferredUpdate }
-    : { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
+  if (mode === "update") return { type: RESPONSE.deferredUpdate };
+  const flags = mode === "search" && origin.server ? 0 : EPHEMERAL;
+  return { type: RESPONSE.deferred, data: { flags } };
 }
 
 /** Search only the public catalog after charging the same budget as a ranked book search. */
@@ -421,7 +421,7 @@ export function podcastSearch(
   kind: "show" | "episode",
   query: string,
 ): FirstAnswer {
-  return deferred(context, origin, false, async () => {
+  return deferred(context, origin, "search", async () => {
     const reply = await podcastCall(
       context,
       origin,
@@ -442,7 +442,7 @@ export function podcastDetail(
   after?: string,
   fresh = false,
 ): FirstAnswer {
-  return deferred(context, origin, !fresh, async () => {
+  return deferred(context, origin, fresh ? "private" : "update", async () => {
     const directory = episode !== undefined && APPLE.test(episode);
     const deadline = Date.now() + GLOBAL_MS;
     const reply = await podcastCall(context, origin, deadline, false, async (catalog) =>

@@ -240,8 +240,10 @@ API coverage notes:
 
 Anyone who adds the Bookclerk bot to Discord can use `/search`. Without a
 linked library it searches the global catalog. Try a title, author, series,
-theme, ISBN or ASIN. Only you see the results. **Next** and **Previous**
-open the next or previous page of global results.
+theme, ISBN or ASIN. By default only you see the results. In a server,
+choosing `scope:global` shares the search and first page with the channel.
+**Next** and **Previous** open further pages privately. For a private
+global search with a linked account, DM the bot with `scope:global`.
 
 Try `/recommend` with a theme such as `funny sci-fi` or a title such as
 `Red Rising`. The bot shows up to five books together. For a strong title
@@ -261,9 +263,11 @@ The audio and video versions of a show such as *Security Now* can have
 different covers. Open the version you want for its directory links
 and indexed episodes. If Bookclerk hasn't indexed any episodes, the
 bot can ask Apple Podcasts for up to ten recent ones using the public
-show number. These appear on the show page only. Podcast searches
-stay private and separate from book searches. You can also open the
-search forms from `/help`.
+show number. These appear on the show page only. In a server, the
+channel sees your podcast search and the initial results. Show and
+episode details open privately. You can also use the forms in `/help`.
+The guide and the invitation from `/addbot` are shared. Help topics,
+account and setup commands are private.
 
 The Discord plugin connects your library to the Bookclerk bot. Patrons can
 search the library and see their recommendations in Discord, and a server can
@@ -369,6 +373,9 @@ who is in it. A post names no patron.
 
 Install the bot on the server to use nominations, voting and club
 preferences. Nobody has to link a library and the server needs no pairing.
+The channel sees successful nominations and withdrawals, the shortlist,
+past picks, polls and winners. Empty lists, refusals, the manager's
+controls and preliminary counts stay private.
 
 1. Members type `/nominate` and choose a book from the suggestions. For a book
    that is not suggested they give its title and author. `/nominations` shows

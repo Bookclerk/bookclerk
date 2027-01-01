@@ -593,8 +593,10 @@ function matches(
   const [reply] = messages;
   if (name === "podcast-show" || name === "podcast-episode") {
     if (
-      first.type !== RESPONSE.deferredUpdate ||
-      first.data !== undefined ||
+      first.type !== RESPONSE.deferred ||
+      !first.data ||
+      !("flags" in first.data) ||
+      first.data.flags !== EPHEMERAL ||
       messages.length !== 1 ||
       !reply ||
       trace.calls !== 1 ||
@@ -636,7 +638,13 @@ function matches(
     first.type !== RESPONSE.deferred ||
     !first.data ||
     !("flags" in first.data) ||
-    first.data.flags !== (recommendation(name) ? 0 : EPHEMERAL) ||
+    first.data.flags !==
+      (recommendation(name) ||
+      name === "explicit" ||
+      name === "podcast-search" ||
+      name === "episode-search"
+        ? 0
+        : EPHEMERAL) ||
     reply === undefined ||
     messages.length !== 1
   )
