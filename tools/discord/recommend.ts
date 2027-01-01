@@ -20,6 +20,7 @@ import {
 import { editAnswer } from "./discord.ts";
 import type { Origin } from "./interactions.ts";
 import { askedBook, clubTaste } from "./tastes.ts";
+import { describeTheme, shortlist, themeScores, titleKey } from "./theme.ts";
 import {
   CLUB_TEXT,
   EPHEMERAL,
@@ -65,12 +66,7 @@ function telling(details: BookDetails | undefined): ReadonlySet<string> {
 function varied(ranked: FoundBook[], details: ReadonlyMap<string, BookDetails>): FoundBook[] {
   const variants = new Map<string, Set<string>>();
   const candidates = ranked.map((book) => {
-    const words =
-      book.title
-        .normalize("NFKC")
-        .toLowerCase()
-        .match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
-    const title = words.join(" ") || book.title;
+    const { words, title } = titleKey(book.title);
     const facts = details.get(book.work);
     if (words.length <= 6 || facts?.audio || facts?.description || facts?.series)
       return { book, title };
@@ -150,20 +146,23 @@ function clubOf(origin: Origin): string | undefined {
  */
 async function answer(context: Context, origin: Origin, theme: string): Promise<Message> {
   const { env, clubs } = context;
-  const { user, server } = origin;
+  const { user } = origin;
   const guild = clubOf(origin);
   const deadline = Date.now() + GLOBAL_MS;
-  const found = await searchTheme(env, clubs, user.id, guild, theme, deadline);
+  const idea = describeTheme(theme);
+  const found = await searchTheme(env, clubs, user.id, guild, idea?.query ?? theme, deadline);
   if (found === undefined) return message(CLUB_TEXT.noTheme);
   const club = guild === undefined ? [] : await before(deadline, () => clubs.works(guild));
   // The ranked shelf already has titles and authors. Losing an optional
   // lookup should only cost its descriptions or its ranking adjustment.
-  const asked = [found.map((book) => book.work), club.slice(0, MAX_BOOKS)];
+  const candidates = idea ? shortlist(found, club) : found;
+  const asked = [candidates.map((book) => book.work), club.slice(0, MAX_BOOKS)];
   const [theirs, ours] = await Promise.all(
     asked.map((works) => bookDetails(env, clubs, works, deadline).catch(() => undefined)),
   );
   const details = new Map([...(theirs ?? []), ...(ours ?? [])]);
-  const ranked = rank(found, details, club);
+  const scored = themeScores(idea, candidates, details);
+  const ranked = rank(scored, details, club);
   const tastes =
     guild === undefined
       ? undefined
@@ -176,12 +175,12 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
           })),
           deadline,
         ).catch(() => undefined);
-  const books = rank(found, details, club, tastes)
+  const books = rank(scored, details, club, tastes)
     .slice(0, RECOMMENDED)
     .map((book): Recommended => ({ book, details: details.get(book.work) }));
   if (books.length === 0) return message(CLUB_TEXT.nothingFound);
   return themeMessage(theme, books, {
-    cards: server?.canPost !== false,
+    cards: true,
     buttons: guild !== undefined,
   });
 }

@@ -13,16 +13,17 @@ import {
   type FirstAnswer,
 } from "./answers.ts";
 import { lookUp, type BookDetails, type CatalogBook } from "./catalog.ts";
+import { PANEL } from "./discovery-layout.ts";
 import { editAnswer } from "./discord.ts";
 import { allowed } from "./env.ts";
 import { MAX_FRAME, type Format, type AskedBook, type Taste } from "./frames.ts";
+import type { Source } from "./discovery-source.ts";
 import type { Origin } from "./interactions.ts";
 import {
   CLUB_TEXT,
   EPHEMERAL,
   message,
   oneLine,
-  refusedMessage,
   detailMessage,
   TEXT,
   type Message,
@@ -181,13 +182,19 @@ async function selected(
   const selectedFormat = format ?? (details?.audio ? "audio" : details?.formats?.[0]);
   const edition = editionOf(details, selectedFormat);
   const cards = origin.server?.canPost !== false;
-  const render = (personal?: Parameters<typeof detailMessage>[2], offers?: BookDetails["offers"]) =>
-    detailMessage(
-      { book, details: details && offers ? { ...details, offers } : details },
-      cards,
-      personal,
-      selectedFormat,
-    );
+  const render = (
+    personal?: Parameters<typeof detailMessage>[2],
+    offers?: BookDetails["offers"],
+  ) => {
+    const entry = { book, details: details && offers ? { ...details, offers } : details };
+    const reply = detailMessage(entry, true, personal, selectedFormat);
+    if (cards || !reply.embeds?.length) return reply;
+    const panel = {
+      ...reply,
+      [PANEL]: detailMessage(entry, false, personal, selectedFormat).content,
+    };
+    return panel;
+  };
   if (library === "pending") return message(TEXT.linkPending);
   if (!library)
     return render(
@@ -235,6 +242,7 @@ export async function onSuits(
   origin: Origin,
   work: string,
   format?: Format,
+  source?: Source,
 ): Promise<FirstAnswer> {
   const deadline = Date.now() + GLOBAL_MS;
   if (
@@ -243,10 +251,29 @@ export async function onSuits(
     ))
   )
     return say(TEXT.tooManyTries);
+  const menu = source?.menu;
+  // Each selection has its own private reply. A late catalog read or
+  // delivery retry cannot overwrite a different choice on the same menu.
   context.later(
     before(deadline, () => selected(context, origin, work, format, deadline))
-      .catch(() => refusedMessage("failed"))
-      .then((shown) => editAnswer(origin.application, origin.token, shown, GLOBAL_EDIT_ATTEMPT_MS)),
+      .catch(() => message(CLUB_TEXT.noDetails))
+      .then((shown) => {
+        const another =
+          menu &&
+          menu.options.length > 1 &&
+          menu.options.some((o) => o.value === work) &&
+          shown.components.length < 5 &&
+          (shown.embeds?.length ||
+            shown.components.length ||
+            shown.content === CLUB_TEXT.noDetails);
+        const response = another
+          ? {
+              ...shown,
+              components: [...shown.components, { type: 1 as const, components: [menu] }],
+            }
+          : shown;
+        return editAnswer(origin.application, origin.token, response, GLOBAL_EDIT_ATTEMPT_MS);
+      }),
   );
   return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
 }

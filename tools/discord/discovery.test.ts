@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 
+import { sections } from "./test-support/sections.ts";
 import { CLUB_TEXT, TEXT } from "./render.ts";
 import type { Routing } from "./routing.ts";
 import {
@@ -215,5 +216,242 @@ describe("private discovery controls", () => {
       assert.ok(!last().includes(handle));
       calls.length = 0;
     }
+  });
+});
+
+/** Five distinct public works plus a sixth for search pagination. */
+const shelf = Array.from({ length: 6 }, (_, i) => ({
+  ...book,
+  id: "W" + String(i).repeat(26),
+  title: "Compass " + String(i + 1),
+  score: 1 - i * 0.05,
+}));
+/** A closed catalog with real-looking, ordered discovery results. */
+const publicEnv = testEnv({
+  CATALOG: {
+    suggest: async () => ({ ok: true, value: [] }),
+    find: async (q) => ({ ok: true, value: shelf.filter((b) => b.id === q) }),
+    search: async () => ({ ok: true, value: { meaning: true, books: shelf } }),
+    books: async (ids) => ({ ok: true, value: shelf.filter((b) => ids.includes(b.id)) }),
+  },
+});
+/** Original application response as echoed by a signed Discord interaction. */
+function source(flags = 32768) {
+  return {
+    ...calls.at(-1)!.body,
+    flags,
+    application_id: ID.application,
+    interaction_metadata: { user: { id: ID.user } },
+  };
+}
+
+describe("mobile discovery", () => {
+  it("pages through club picks privately and confirms public nominations separately", async () => {
+    const member = { permissions: "2048" };
+    const reply = await type("recommend", { theme: "lighthouses" }, member, publicEnv);
+    assert.equal(reply.data?.flags, 0);
+    const first = source();
+    const a = sections(calls.at(-1)!.body);
+    assert.equal(a.direct.length, 3);
+    assert.equal(a.titles.length, 5);
+    assert.deepEqual(a.buttons, ["ideas:3", "propose", "suits"]);
+    assert.match(a.text, /Book 1.*5/);
+    assert.doesNotMatch(a.text, /Compass 4/);
+    assert.deepEqual(
+      await interact(3, { custom_id: "ideas:3" }, { ...member, message: first }, publicEnv),
+      deferred,
+    );
+    const second = source(32768 + 64);
+    const b = sections(calls.at(-1)!.body);
+    assert.match(b.text, /4–5 of 5/);
+    assert.match(b.text, /Compass 4/);
+    assert.deepEqual(b.titles, a.titles);
+    assert.deepEqual(b.buttons, ["ideas:0", "propose", "suits"]);
+    assert.deepEqual(
+      await interact(3, { custom_id: "ideas:0" }, { ...member, message: second }, publicEnv),
+      deferred,
+    );
+    assert.deepEqual(sections(calls.at(-1)!.body).direct, a.direct);
+    const modal = await interact(
+      3,
+      { custom_id: "propose" },
+      { ...member, message: first },
+      publicEnv,
+    );
+    assert.equal(modal.type, 9);
+    assert.match(JSON.stringify(modal), /confirm:nominate/);
+    const confirmation = await interact(
+      5,
+      {
+        custom_id: "confirm:nominate",
+        components: [{ type: 18, component: { type: 3, custom_id: "work", values: [work] } }],
+      },
+      member,
+      publicEnv,
+    );
+    assert.match(confirmation.data?.content ?? "", /Nominated .*Compass 1/);
+    assert.equal((confirmation.data?.flags ?? 64) & 64, 0);
+  });
+
+  it("uses native cards without guild embed permission, including the selected edition", async () => {
+    const member = { permissions: "0", bot: "3072", personal: true };
+    assert.deepEqual(
+      await type("recommend", { theme: "space travel" }, member, publicEnv),
+      deferred,
+    );
+    const first = source(32768 + 64);
+    const a = sections(calls.at(-1)!.body);
+    assert.deepEqual(a.buttons, ["ideas:3", "suits"]);
+    assert.match(a.text, /mountain journey/);
+    assert.match(a.text, /Audiobook/);
+    assert.deepEqual(
+      await interact(3, { custom_id: a.direct[0] }, { ...member, message: first }, publicEnv),
+      deferred,
+    );
+    assert.equal(calls.at(-1)?.body["flags"], 32768);
+    assert.match(last(), /About the book/);
+    assert.match(last(), /View another book/);
+    assert.doesNotMatch(last(), /Details 1|propose/);
+    assert.deepEqual(
+      await interact(
+        3,
+        { custom_id: "format:audio:" + work },
+        { ...member, message: source(32768 + 64) },
+        publicEnv,
+      ),
+      deferred,
+    );
+  });
+
+  it("rejects missing, foreign, malformed and out-of-range page sources", async () => {
+    const member = { permissions: "2048", personal: true };
+    await type("search", { query: "Compass" }, member, publicEnv);
+    const first = source(32768 + 64);
+    const a = sections(calls.at(-1)!.body);
+    assert.deepEqual(a.buttons, ["page:3", "suits"]);
+    const [one] = a.menu.options;
+    for (const message of [
+      undefined,
+      { ...first, application_id: "wrong" },
+      ...[[one, one], [{}], [{ label: "Bad", value: handle }], [{ value: work, label: " " }]].map(
+        (options) => ({
+          ...first,
+          components: [{ type: 1, components: [{ ...a.menu, options }] }],
+        }),
+      ),
+    ]) {
+      assert.equal(
+        (await interact(3, { custom_id: "page:3" }, { ...member, message }, publicEnv)).data
+          ?.content,
+        TEXT.unknown,
+      );
+    }
+    for (const custom_id of ["propose", "page:6", "page:9"]) {
+      assert.equal(
+        (await interact(3, { custom_id }, { ...member, message: first }, publicEnv)).data?.content,
+        TEXT.unknown,
+      );
+    }
+    assert.deepEqual(
+      await interact(3, { custom_id: "page:3" }, { ...member, message: first }, publicEnv),
+      deferred,
+    );
+    assert.deepEqual(sections(calls.at(-1)!.body).buttons, ["page:0", "suits"]);
+    const blocked = testEnv({
+      ...publicEnv,
+      LIMIT_THEMES: { limit: async () => ({ success: false }) },
+    });
+    await interact(3, { custom_id: "page:3" }, { ...member, message: first }, blocked);
+    assert.equal(calls.at(-1)?.body.content, TEXT.searchLimited);
+  });
+
+  it("gives every selection its own private reply and leaves the original detail intact", async () => {
+    const member = { permissions: "2048" };
+    await type("search", { query: "Compass" }, member, publicEnv);
+    const list = source(32768 + 64);
+    const select = { custom_id: "suits", values: [work] };
+    assert.deepEqual(await interact(3, select, { ...member, message: list }, publicEnv), deferred);
+    const detail = source(64);
+    assert.match(last(), /View another book/);
+    for (const message of [
+      { ...detail, flags: 0 },
+      { ...detail, application_id: "foreign" },
+      { ...detail, interaction_metadata: {} },
+      { ...detail, interaction_metadata: { user: { id: "foreign" } } },
+    ]) {
+      assert.deepEqual(await interact(3, select, { ...member, message }, publicEnv), deferred);
+    }
+    for (const from of [
+      { ...member, message: detail },
+      { direct: true, message: { ...detail, flags: 0 } },
+    ]) {
+      // A direct bot conversation is already private. Discord persists DM replies.
+      const fresh = "direct" in from ? { type: 5, data: { flags: 0 } } : deferred;
+      assert.deepEqual(await interact(3, select, from, publicEnv), fresh);
+      assert.deepEqual(
+        await interact(3, { custom_id: "format:print:" + work }, from, publicEnv),
+        fresh,
+      );
+      const response = calls.at(-1)!.body;
+      assert.equal(response.content, CLUB_TEXT.noDetails);
+      assert.equal(response["embeds"], undefined);
+      assert.equal(response["attachments"], undefined);
+      assert.match(last(), /View another book/);
+    }
+  });
+
+  it("allows another selection on a catalog miss but strips controls on access refusal", async () => {
+    await type("search", { query: "Compass" }, {}, publicEnv);
+    const initial = source(32768 + 64);
+    const select = { custom_id: "suits", values: [work] };
+    const missing = testEnv({
+      CATALOG: { ...publicEnv.CATALOG!, books: async () => ({ ok: true, value: [] }) },
+    });
+    assert.deepEqual(await interact(3, select, { message: initial }, missing), deferred);
+    assert.equal(calls.at(-1)?.body.content, CLUB_TEXT.noDetails);
+    assert.match(last(), /View another book/);
+    const retry = source(64);
+    const library = await (await FakeLibrary.register()).connect();
+    await routing.reserveLink(ID.user, library.id);
+    assert.deepEqual(await interact(3, select, { message: retry }, publicEnv), deferred);
+    assert.equal(calls.at(-1)?.body.content, TEXT.linkPending);
+    assert.doesNotMatch(last(), /View another book|Compass/);
+  });
+
+  it("honors the selected search scope and podcast type in help forms", async () => {
+    const searchPodcasts = vi.fn(async (_query: string, _kind: string) => ({
+      ok: true,
+      value: { episodes: [] },
+    }));
+    const service = testEnv({ CATALOG: { ...publicEnv.CATALOG!, searchPodcasts } });
+    const send = (form: string, value: string) =>
+      interact(
+        5,
+        {
+          custom_id: "prompt:" + form,
+          components: [
+            { type: 18, component: { type: 4, custom_id: "query", value: "Compass" } },
+            { type: 18, component: { type: 3, custom_id: "kind", values: [value] } },
+          ],
+        },
+        {},
+        service,
+      );
+    for (const form of ["search", "podcasts"])
+      assert.match(JSON.stringify(await interact(3, { custom_id: "form:" + form })), /"kind"/);
+    await send("search", "library");
+    assert.equal(calls.at(-1)?.body.content, TEXT.noLink);
+    for (const scope of ["default", "global"]) {
+      await send("search", scope);
+      assert.equal(sections(calls.at(-1)!.body).titles.length, 6);
+    }
+    await send("podcasts", "episode");
+    assert.equal(searchPodcasts.mock.calls[0]?.[1], "episode");
+    for (const [form, value] of [
+      ["search", "episode"],
+      ["podcasts", "global"],
+      ["recommend", "show"],
+    ] as const)
+      assert.equal((await send(form, value)).data?.content, TEXT.unknown);
   });
 });

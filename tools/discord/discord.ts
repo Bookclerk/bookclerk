@@ -1,7 +1,8 @@
 // The few calls the bot makes to Discord's HTTP API, and the sans-IO
 // reading of Discord's replies. No reply text is ever logged or passed on.
 
-import { coverFile } from "./public-media.ts";
+import { readable, V2, wireMessage } from "./discovery-layout.ts";
+import { coverFile, coverSource } from "./public-media.ts";
 import { isSnowflake } from "./interactions.ts";
 import { isObject } from "./library-key.ts";
 import type { Message } from "./render.ts";
@@ -289,15 +290,21 @@ export async function withCovers(
   }
   if (!names.size) return { body: original, fallback: original };
   const loaded = await Promise.all(
-    [...names].map(async (name) => ({ name, file: await coverFile(name) })),
+    [...names].map(async (name) => {
+      const signal = AbortSignal.timeout(950);
+      const file = await coverFile(name, signal);
+      return { name, file, remote: file || signal.aborted ? coverSource(name)?.url : undefined };
+    }),
   );
-  const files = loaded.filter((row): row is { name: string; file: Blob } => row.file !== undefined);
+  const files = loaded.flatMap(({ name, file }) => (file ? [{ name, file }] : []));
   const cleaned = (all: boolean): Message => ({
     ...original,
     embeds: (original.embeds ?? []).map((embed) => {
       const { thumbnail, ...rest } = embed;
       if (!thumbnail?.url.startsWith("attachment://")) return embed;
-      return !all && files.some((f) => thumbnail.url === "attachment://" + f.name) ? embed : rest;
+      const source = loaded.find((f) => thumbnail.url === "attachment://" + f.name);
+      if (!all && source?.file) return embed;
+      return source?.remote ? { ...rest, thumbnail: { url: source.remote } } : rest;
     }),
   });
   const fallback = cleaned(true);
@@ -306,7 +313,7 @@ export async function withCovers(
   body.set(
     "payload_json",
     JSON.stringify({
-      ...cleaned(false),
+      ...wireMessage(cleaned(false)),
       attachments: files.map(({ name }, id) => ({ id, filename: name })),
     }),
   );
@@ -334,19 +341,30 @@ export async function editAnswer(
   attemptMs?: number,
 ): Promise<Outcome> {
   const upload = await withCovers(message);
-  let body = upload.body;
+  const fallback = wireMessage(upload.fallback);
+  let body = upload.body instanceof FormData ? upload.body : fallback;
   const path = answerPath(application, token);
   let outcome = await call("PATCH", path, body, undefined, attemptMs);
+  let classic = false;
   for (const [index, wait] of EDIT_RETRY_MS.entries()) {
     if (outcome === "missing" || outcome === "later") {
       await new Promise((done) => setTimeout(done, wait));
       // Leave one attempt without attachments, even if an upload rejection
       // would first arrive on the last retry.
-      if (index === EDIT_RETRY_MS.length - 1) body = upload.fallback;
+      if (index === EDIT_RETRY_MS.length - 1 && !classic) body = fallback;
     } else if (body instanceof FormData && (outcome === "forbidden" || outcome === "failed")) {
       // A guild may allow embeds but refuse files. Use a remaining attempt
       // immediately, including when a retry was the first to report this.
-      body = upload.fallback;
+      body = fallback;
+    } else if (
+      !classic &&
+      fallback.flags === V2 &&
+      (outcome === "forbidden" || outcome === "failed")
+    ) {
+      // A rejected layout didn't set the permanent V2 flag. Retain the
+      // same private destination and controls with plain Markdown.
+      body = readable(upload.fallback);
+      classic = true;
     } else {
       break;
     }

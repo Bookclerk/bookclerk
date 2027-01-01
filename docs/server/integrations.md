@@ -240,9 +240,15 @@ API coverage notes:
 
 Anyone who adds the Bookclerk bot to Discord can use `/search`. Without a
 linked library it searches the global catalog. Try a title, author, series,
-theme, ISBN or ASIN. Only you see the results. You can also use `/recommend`
-with a theme without linking a library. In a book club's server everyone
-sees those recommendations.
+theme, ISBN or ASIN. Only you see the results. Use `/recommend` with a
+theme even without a library. In a server that installed the bot, everyone
+in the channel sees the theme and suggestions. **Next** and **Previous**
+open more global results just for you.
+
+Use `/podcasts` to find shows, or choose **Episodes** to search episodes.
+Open a show for its directory links and any episodes Bookclerk has
+indexed. Podcast searches are private and separate from book searches.
+You can also open these search forms from `/help`.
 
 The Discord plugin connects your library to the Bookclerk bot. Patrons can
 search the library and see their recommendations in Discord, and a server can
@@ -297,9 +303,14 @@ under `scope` to search outside your library once, or **My library only**
 to require a link. If a library is offline, the bot tells you and keeps
 the search out of the catalog.
 
-Under the books of `/recommend` with a theme, a menu shows how one of them
-suits you: how well it matches your taste, whether your library has it, the
-lowest price for you and a sample. Only you see that answer.
+Choose **Details** beside a book or pick one from the menu. The cards
+show the series, position, formats and a short description when available.
+Switch formats in the details to check a particular edition. Only you see
+how it matches your taste, whether your library has it and any prices or
+samples available to you. A book you own can open in your library if
+the library provides a public HTTPS link. An exact audiobook match can
+show prices from your connected stores. A store search button lets you
+check availability when the bot has no price.
 
 In a server where you use the bot, your taste also helps its book club choose:
 see [Run a book club](#run-a-book-club). `/taste` turns that off. To end a link, choose
@@ -322,10 +333,10 @@ to their own account, where it works in every conversation.
    bookclerk plugins config set discord post_new_books true
    ```
 
-To show global catalog covers in searches and recommendations, allow
-**Attach Files** in the channels where people use those commands. This
-permission is optional. If Discord refuses an upload, the bot keeps the
-book details and controls.
+Allow **Attach Files** for the bot to upload global catalog covers.
+This permission is optional. If Discord refuses an upload, the bot can
+use the public Open Library cover link. The book details and controls
+still work without a cover.
 
 New books are posted together every 15 minutes, up to 10 with their cover,
 author, narrator and length, and the rest as a number. Everyone in the
@@ -340,8 +351,9 @@ no Bookclerk library. Nothing has to be linked or paired for it.
 1. Members type `/nominate` and choose a book from the suggestions. For a book
    that is not suggested they give its title and author. `/nominations` shows
    the list, and `/withdraw` takes a book back. One person can have up to 3
-   books on it. `/recommend` with a theme, such as `cozy mystery`, shows
-   five books to nominate with a button.
+   books on it. For ideas, try `/recommend` with a theme such as
+   `cozy mystery`. Choose **Nominate…**, select one of up to five books
+   and submit the form to add it to the club's list.
 2. Someone with **Manage Server** types `/vote`. Nominations close and the bot
    posts a Discord poll. It needs **Create Polls** in that channel.
 3. The same person types `/pick` to see how the poll stands and to announce

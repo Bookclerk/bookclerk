@@ -6,6 +6,7 @@
 // Discord's reference:
 // https://docs.discord.com/developers/interactions/receiving-and-responding
 
+import { sourceOf, type Source } from "./discovery-source.ts";
 import { isBase64Url, isObject } from "./library-key.ts";
 
 /** Largest interaction body accepted, in bytes. */
@@ -209,6 +210,18 @@ export type Button =
       readonly books: readonly number[];
     }
   | {
+      /** Page through the source menu's public work IDs. */
+      readonly name: "page";
+      /** First visible book, counted from zero. */
+      readonly offset: number;
+      /** A recommendation, rather than a title search. */
+      readonly theme: boolean;
+    }
+  | {
+      /** Confirm the book to put on a club shortlist. */
+      readonly name: "propose";
+    }
+  | {
       /** Open a new command prompt. */
       readonly name: "form";
       readonly form: "search" | "recommend" | "podcasts";
@@ -286,6 +299,8 @@ export type Interaction =
       readonly origin: Origin;
       /** Which button. */
       readonly button: Button;
+      /** A bounded projection of the original signed message. */
+      readonly source?: Source;
     }
   | {
       /** Someone is typing. */
@@ -528,6 +543,9 @@ function parseButton(data: Record<string, unknown>): Button | undefined {
     Array.isArray(values) && values.length === 1 && typeof values[0] === "string"
       ? String(values[0])
       : "";
+  if (id === "propose") return { name: "propose" };
+  if (/^(?:ideas|page):[0369]$/.test(id))
+    return { name: "page", theme: id.startsWith("ideas:"), offset: Number(id.at(-1)) };
   if (id === "help") {
     switch (chosen) {
       case "books":
@@ -562,13 +580,18 @@ function parseButton(data: Record<string, unknown>): Button | undefined {
       ? { name: "suits", work, format }
       : undefined;
   }
-  if (id === "podcast" || id.startsWith("show:") || id.startsWith("episodes:")) {
+  if (
+    id === "podcast" ||
+    id.startsWith("show:") ||
+    id.startsWith("episode:") ||
+    id.startsWith("episodes:")
+  ) {
     const [action, raw, key, extra] = (id === "podcast" ? chosen : id).split(":");
     const show = Number(raw);
     if (!raw || !/^[1-9][0-9]{0,14}$/.test(raw) || extra !== undefined) return undefined;
     if (action === "show" && key === undefined) return { name: "podcast", show };
     if (!key || !/^[0-9a-f]{16}$/.test(key)) return undefined;
-    if (id === "podcast" && action === "episode") return { name: "podcast", show, episode: key };
+    if (action === "episode") return { name: "podcast", show, episode: key };
     if (action === "episodes" && id !== "podcast") return { name: "podcast", show, after: key };
     return undefined;
   }
@@ -616,7 +639,10 @@ export function parseInteraction(body: string): Interaction | undefined {
   }
   if (json["type"] === 3) {
     const button = parseButton(data);
-    return button === undefined ? undefined : { kind: "button", origin, button };
+    const source = sourceOf(json["message"], origin.application);
+    return button === undefined
+      ? undefined
+      : { kind: "button", origin, button, ...(source ? { source } : {}) };
   }
   if (json["type"] === 4) {
     const suggest = parseSuggest(data);
@@ -624,21 +650,63 @@ export function parseInteraction(body: string): Interaction | undefined {
   }
   if (json["type"] === 5) {
     const fields = data["components"];
-    if (!Array.isArray(fields) || fields.length !== 1) return undefined;
+    if (!Array.isArray(fields) || fields.length < 1 || fields.length > 2) return undefined;
     const row: unknown = fields[0];
     if (!isObject(row) || row["type"] !== 18) return undefined;
     const input = row["component"];
-    if (!isObject(input) || input["type"] !== 4 || input["custom_id"] !== "query") return undefined;
+    if (!isObject(input)) return undefined;
+    const prompt = data["custom_id"];
+    const selection = (entry: unknown, id: string) => {
+      if (!isObject(entry) || entry["type"] !== 18) return undefined;
+      const box = entry["component"];
+      if (!isObject(box) || box["type"] !== 3 || box["custom_id"] !== id) return undefined;
+      const values = box["values"];
+      return Array.isArray(values) && values.length === 1 && typeof values[0] === "string"
+        ? String(values[0])
+        : undefined;
+    };
+    if (prompt === "confirm:nominate" && fields.length === 1) {
+      const work = selection(row, "work");
+      if (!isWorkId(work)) return undefined;
+      return {
+        kind: "command",
+        origin,
+        command: { name: "nominate", book: work, author: undefined },
+      };
+    }
+    if (input["type"] !== 4 || input["custom_id"] !== "query") return undefined;
+    const option = selection(fields[1], "kind");
+    if (
+      fields.length === 2 &&
+      (option === undefined || (prompt !== "prompt:search" && prompt !== "prompt:podcasts"))
+    )
+      return undefined;
     const value = input["value"];
     if (typeof value !== "string" || !value.trim() || value.length > MAX_QUERY) return undefined;
     const query = value.trim();
     switch (data["custom_id"]) {
       case "prompt:search":
-        return { kind: "command", origin, command: { name: "search", query, scope: undefined } };
+        if (
+          option !== undefined &&
+          option !== "default" &&
+          option !== "global" &&
+          option !== "library"
+        )
+          return undefined;
+        return {
+          kind: "command",
+          origin,
+          command: { name: "search", query, scope: option === "default" ? undefined : option },
+        };
       case "prompt:recommend":
         return { kind: "command", origin, command: { name: "recommend", theme: query } };
       case "prompt:podcasts":
-        return { kind: "command", origin, command: { name: "podcasts", kind: "show", query } };
+        if (option !== undefined && option !== "episode" && option !== "show") return undefined;
+        return {
+          kind: "command",
+          origin,
+          command: { name: "podcasts", kind: option ?? "show", query },
+        };
     }
   }
   return undefined;

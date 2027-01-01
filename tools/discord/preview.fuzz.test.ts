@@ -9,6 +9,7 @@ import preview, { replayCase } from "./preview.ts";
 import { message } from "./render.ts";
 import { replaySearch } from "./scripts/preview-replay.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
+import { describeTheme } from "./theme.ts";
 import * as worker from "./worker.ts";
 
 vi.mock("./discord.ts", () => import("./preview-discord.ts"));
@@ -78,6 +79,27 @@ const SERVICE: CatalogBooks = {
   books: async () => ({ ok: true, value: [BOOK] }),
 };
 
+/** An uncredited first hit and more candidates than the enrichment budget. */
+const IDEAS = Array.from({ length: 10 }, (_, i) => ({
+  id: "W" + String(i).padStart(26, "0"),
+  title: i === 1 ? "The Hitchhiker's Guide to the Galaxy" : "Ship " + String(i),
+  authors: i === 0 ? [] : ["A. Writer"],
+  score: 0.8,
+  genres: ["Comic science fiction"],
+  description: "A pilot with no fuel and a very small ship meets an alien.",
+  coverId: i + 42,
+  editions: [{ format: "print" }],
+}));
+
+/** Synthetic semantic results and the requested subset of metadata. */
+function themes(rows = IDEAS, meaning = true): CatalogBooks {
+  return {
+    ...SERVICE,
+    search: async () => ({ ok: true, value: { meaning, books: rows } }),
+    books: async (ids) => ({ ok: true, value: rows.filter((b) => ids.includes(b.id)) }),
+  };
+}
+
 /**
  * Runs a signed fixture with no network access.
  *
@@ -107,7 +129,10 @@ async function probe(name: ReplayCase, service = SERVICE): Promise<Observation> 
   assert.equal(response.status, 200);
   assert.match(response.headers.get("cache-control") ?? "", /no-store/);
   const body = new TextDecoder().decode(await response.arrayBuffer());
-  assert.doesNotMatch(body, /Dune|Private|closed shelf|interaction|[A-Za-z0-9]{26}/i);
+  assert.doesNotMatch(
+    body,
+    /Dune|Hitchhiker|snarky|funny|Private|closed shelf|interaction|[A-Za-z0-9]{26}/i,
+  );
   const [ack, result] = body.trim().split("\n");
   assert.ok(ack && result, name);
   const value = JSON.parse(result) as Observation;
@@ -243,7 +268,7 @@ describe("ephemeral Discord preview", () => {
       assert.equal(service.books.mock.calls.length, 0);
       const got = await probe("title", service);
       assert.deepEqual([got.blocked, got.ok, got.calls], [false, true, 2]);
-      assert.deepEqual(service.books.mock.calls, [[[BOOK.id]]]);
+      assert.deepEqual(service.books.mock.calls, [[[BOOK.id], true]]);
       handler.mockImplementationOnce(async (_, env) => {
         assert.ok(env.CATALOG);
         await env.CATALOG.search("the hobbit", 10);
@@ -254,6 +279,75 @@ describe("ephemeral Discord preview", () => {
       assert.ok((await probe("title")).blocked);
     } finally {
       handler.mockRestore();
+    }
+  });
+
+  it("previews the two fixed expansions with one shortlist and no network access", async () => {
+    const network = vi.fn(async () => assert.fail("unexpected network request"));
+    vi.stubGlobal("fetch", network);
+    try {
+      for (const [name, theme] of [
+        ["snarky", "snarky space travel"],
+        ["funny", "funny sci-fi"],
+      ] as const) {
+        const search = vi.fn(themes().search);
+        const books = vi.fn(themes().books);
+        const got = await probe(name, { ...SERVICE, search, books });
+        assert.deepEqual([got.ok, got.meaning, got.calls, got.blocked], [true, true, 2, false]);
+        assert.deepEqual(search.mock.calls, [[describeTheme(theme)?.query, 25]]);
+        assert.deepEqual(books.mock.calls, [[IDEAS.slice(1, 9).map((b) => b.id), true]]);
+      }
+      assert.equal(network.mock.calls.length, 0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("blocks raw themes, a different expansion and enrichment outside the shortlist", async () => {
+    const handler = vi.spyOn(worker, "handle");
+    const service = { ...SERVICE, search: vi.fn(themes().search), books: vi.fn(themes().books) };
+    try {
+      for (const text of ["snarky space travel", describeTheme("funny sci-fi")!.query]) {
+        handler.mockImplementationOnce(async (_, env) => {
+          assert.ok(env.CATALOG);
+          await assert.rejects(env.CATALOG.search(text, 25), /blocked catalog call/);
+          return Response.json({ type: 5, data: { flags: 64 } });
+        });
+        assert.ok((await probe("snarky", service)).blocked);
+      }
+      assert.equal(service.search.mock.calls.length, 0);
+      handler.mockImplementationOnce(async (_, env) => {
+        assert.ok(env.CATALOG);
+        await env.CATALOG.search(describeTheme("snarky space travel")!.query, 25);
+        await assert.rejects(
+          env.CATALOG.books(
+            IDEAS.slice(0, 8).map((b) => b.id),
+            true,
+          ),
+          /blocked catalog call/,
+        );
+        return Response.json({ type: 5, data: { flags: 64 } });
+      });
+      assert.ok((await probe("snarky", service)).blocked);
+      assert.equal(service.books.mock.calls.length, 0);
+    } finally {
+      handler.mockRestore();
+    }
+  });
+
+  it("requires a semantic match, relevant suggestions and a cover, format and description on screen", async () => {
+    for (const service of [
+      themes(IDEAS, false),
+      themes(IDEAS.slice(0, 4)),
+      themes(IDEAS.map((b, i) => ({ ...b, title: "Ship " + String(i) }))),
+      themes(IDEAS.map((b, i) => (i === 2 ? { ...b, title: "Mindless Office Bollocks" } : b))),
+      themes(IDEAS.map((b, i) => (i === 2 ? { ...b, title: "My Notebook" } : b))),
+      themes(IDEAS.map((b) => ({ ...b, coverId: 0 }))),
+      themes(IDEAS.map((b) => ({ ...b, editions: [] }))),
+      themes(IDEAS.map((b) => ({ ...b, description: "" }))),
+    ]) {
+      const got = await probe("funny", service);
+      assert.deepEqual([got.ok, got.calls, got.blocked], [false, 2, false]);
     }
   });
 
@@ -324,7 +418,7 @@ describe("ephemeral Discord preview", () => {
   it("completes all signed interactions and refuses an unsigned request", async () => {
     for (const name of CASES) {
       if (name.endsWith("timeout")) continue;
-      const got = await probe(name);
+      const got = await probe(name, name === "snarky" || name === "funny" ? themes() : SERVICE);
       assert.equal(got.ok, true, name + " " + JSON.stringify(got));
       assert.equal(got.miss, false);
       if (
@@ -407,11 +501,13 @@ describe("ephemeral Discord preview", () => {
       [none.ok, none.miss, none.unloaded, none.calls],
       [false, false, "unavailable", 2],
     );
-    const theme = await probe("recommend", service);
-    assert.deepEqual(
-      [theme.ok, theme.blocked, theme.unloaded, theme.calls],
-      [false, false, "unavailable", 1],
-    );
+    for (const name of ["recommend", "snarky", "funny"] as const) {
+      const theme = await probe(name, service);
+      assert.deepEqual(
+        [theme.ok, theme.blocked, theme.unloaded, theme.calls],
+        [false, false, "unavailable", 1],
+      );
+    }
   });
 
   it("checks field and exclusion results, semantic retrieval and title-only autocomplete", async () => {

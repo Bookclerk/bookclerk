@@ -46,6 +46,7 @@ import {
   type DiscordCall,
   type From,
 } from "./test-support/bot.ts";
+import { sections } from "./test-support/sections.ts";
 import { handle, purge } from "./worker.ts";
 
 /** Someone who manages the server. */
@@ -485,18 +486,16 @@ describe("searching the global catalog", () => {
       `PATCH /webhooks/${ID.application}/interaction-token/messages/@original`,
     );
     assert.deepEqual(edit.body["allowed_mentions"], { parse: [] });
-    const embeds = (edit.body["embeds"] ?? []) as { title: string; description?: string }[];
-    const rows = edit.body["components"] as { components: { custom_id: string }[] }[];
-    if (!embeds.length) {
-      assert.deepEqual(rows, []);
+    if (edit.body.content !== undefined) {
+      assert.deepEqual(edit.body["components"], []);
       return edit.body.content;
     }
-    assert.ok(embeds.length <= 3);
-    assert.equal(rows.at(-1)?.components[0]?.custom_id, "suits");
-    assert.ok(rows[0]?.components.every((b) => b.custom_id.startsWith("details:")));
-    return [edit.body.content, ...embeds.map((e) => e.title + " " + (e.description ?? ""))].join(
-      "\n",
+    const result = sections(edit.body);
+    assert.deepEqual(
+      result.direct,
+      result.menu.options.slice(0, 3).map((o) => "details:" + o.value),
     );
+    return result.text;
   }
 
   it("acknowledges a signed search while checking the links and fails closed on timeout", async () => {
@@ -535,7 +534,7 @@ describe("searching the global catalog", () => {
     };
     assert.match(
       await search("The Hobbit", withCatalog({ CATALOG: cold })),
-      /Global catalog[\s\S]*1\. Lamp/,
+      /Global catalog[\s\S]*\*\*Lamp\*\*/,
     );
     assert.deepEqual(asked, ["search The Hobbit 10", "books 6"]);
   });
@@ -578,10 +577,7 @@ describe("searching the global catalog", () => {
       "The Wheel of Time",
       "a lonely lighthouse keeper",
     ]) {
-      assert.match(
-        await search(query),
-        /^Found in \*\*Global catalog\*\*[\s\S]*1\. Lamp by A\\\. Writer/,
-      );
+      assert.match(await search(query), /Global catalog[\s\S]*\*\*Lamp\*\*\nA\\\. Writer/);
       assert.deepEqual(asked.splice(0), [`search ${query} 10`, "books 6"]);
     }
     assert.equal(await search("private", withCatalog(), "library"), TEXT.noLink);
@@ -606,7 +602,7 @@ describe("searching the global catalog", () => {
 
   it("uses exact ids and does not turn a missing ISBN or ASIN into an unrelated recommendation", async () => {
     for (const query of ["9780441172719", "0-441-17271-7", "B002V0QK4C", DUNE]) {
-      assert.match(await search(query), /Dune.*Frank Herbert/);
+      assert.match(await search(query), /Dune[\s\S]*Frank Herbert/);
       assert.deepEqual(asked.splice(0), [`find ${query}`, "books 1"]);
     }
     assert.match(await search("B000000000"), /Nothing in/);
@@ -623,7 +619,7 @@ describe("searching the global catalog", () => {
     const missing = withCatalog({
       CATALOG: { ...CATALOG, search: async () => ({ ok: false, reason: "not_loaded" }) },
     });
-    assert.match(await search("Dune", missing), /titles only.*\n.*Dune/);
+    assert.match(await search("Dune", missing), /Titles only.*\n.*Dune/);
     assert.equal(await search("author:Herbert", missing), TEXT.searchUnavailable);
     assert.deepEqual(asked, ["suggest Dune 10", "books 1"]);
   });
@@ -684,32 +680,21 @@ describe("recommending for a theme", () => {
     assert.deepEqual(first, { type: 5, data: { flags } });
     const [edit] = discord;
     assert.ok(edit);
-    const embeds = (edit.body["embeds"] ?? []) as { title: string }[];
-    const rows = edit.body["components"] as { components: { custom_id: string }[] }[];
-    return {
-      content: edit.body.content,
-      titles: embeds.map((card) => card.title),
-      buttons: rows
-        .flatMap((row) => row.components.map((button) => button.custom_id))
-        .filter((id) => id.startsWith("nominate:")),
-    };
+    if (edit.body.content !== undefined)
+      return { content: edit.body.content, titles: [], buttons: [] };
+    const { text, titles, buttons } = sections(edit.body);
+    return { content: text, titles, buttons: buttons.filter((id) => id === "propose") };
   }
 
-  it("shows five books to someone with no linked library, each to nominate", async () => {
+  it("offers five books to a club with private detail buttons and a nomination form", async () => {
     const { content, titles: found, buttons } = await shown();
-    const [first, last] = (content ?? "").split("\n");
-    assert.equal(first, String.raw`Books for **light\@houses**`);
-    assert.equal(last, "-# Book details open privately.");
+    assert.match(content, /^## light\\@houses\n-# Club picks · Private details · 1–3 of 5/);
     assert.deepEqual(found, ["1. Lamp", "2. Keeper", "3. Storm", "4. Tide", "5. Rock"]);
-    assert.equal(buttons[1], `nominate:${work(1)}`);
+    assert.deepEqual(buttons, ["propose"]);
     assert.deepEqual(asked, ["search light@houses 25", "books 6"]);
-    const [card] = (discord[0]?.body["embeds"] ?? []) as { description: string }[];
-    assert.equal(
-      card?.description,
-      String.raw`by A\. Writer` +
-        "\nAudiobook" +
-        "\n" +
-        String.raw`About a \*lighthouse\*\. And more\.`,
+    assert.match(
+      content,
+      /\*\*Lamp\*\*\nA\\\. Writer[\s\S]*Audiobook\nAbout a \\\*lighthouse\\\*\\\. And more\\\./,
     );
     const dune = await interact(3, { custom_id: `nominate:${DUNE}` }, MEMBER, withCatalog());
     // A message of its own: the list stays for the others.
@@ -736,7 +721,7 @@ describe("recommending for a theme", () => {
     };
     const result = await shown(MEMBER, withCatalog({ CATALOG: catalog }));
     assert.deepEqual(result.titles, ["1. Keeper", "2. Storm", "3. Tide", "4. Rock", "5. Wreck"]);
-    assert.equal(result.buttons[0], `nominate:${work(1)}`);
+    assert.deepEqual(result.buttons, ["propose"]);
     assert.equal(reads.mock.calls.length, 0);
     assert.equal(discord.length, 1);
   }, 3000);
@@ -875,11 +860,11 @@ describe("recommending for a theme", () => {
     assert.equal(textOf(pressed), CLUB_TEXT.serverOnly);
   });
 
-  it("names the books in the text where the bot may not post cards", async () => {
+  it("keeps native sections, formats and nomination access without Embed Links", async () => {
     const { content, titles: found, buttons } = await shown({ ...MEMBER, bot: "3072" });
-    assert.deepEqual(found, []);
-    assert.match(content, /\n5\. \*\*Rock\*\* by A\\\. Writer/);
-    assert.equal(buttons.length, 5);
+    assert.equal(found.length, 5);
+    assert.match(content, /Audiobook/);
+    assert.deepEqual(buttons, ["propose"]);
   });
 });
 

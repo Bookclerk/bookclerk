@@ -12,7 +12,9 @@ import {
   type Context,
   type FirstAnswer,
 } from "./answers.ts";
-import { bookDetails, searchCatalog } from "./catalog.ts";
+import type { Source } from "./discovery-source.ts";
+import { nextBooks } from "./render-books.ts";
+import { bookDetails, bookPage, searchCatalog } from "./catalog.ts";
 import { podcastDetail, podcastSearch } from "./podcasts.ts";
 import { onClubButton, onClubCommand } from "./club.ts";
 import { editAnswer } from "./discord.ts";
@@ -117,10 +119,23 @@ async function libraryDetail(context: Context, origin: Origin, workId: string): 
 
 /** Fresh modal input uses the same routes and visibility as a slash command. */
 function prompt(form: "search" | "podcasts" | "recommend"): FirstAnswer {
+  const options =
+    form === "recommend"
+      ? []
+      : form === "podcasts"
+        ? [
+            { label: "Shows", value: "show", default: true },
+            { label: "Episodes", value: "episode" },
+          ]
+        : [
+            { label: "My library if linked, otherwise global", value: "default", default: true },
+            { label: "Global catalog", value: "global" },
+            { label: "My library only", value: "library" },
+          ];
   const [title, label] = (
     {
       search: ["Find a book", "Title, author, series, ISBN or ASIN"],
-      podcasts: ["Find a podcast", "Show, host or topic"],
+      podcasts: ["Find a podcast", "Show, episode, host or topic"],
       recommend: ["Recommend books", "Theme (shared in a book club)"],
     } as const
   )[form];
@@ -142,6 +157,22 @@ function prompt(form: "search" | "podcasts" | "recommend"): FirstAnswer {
             required: true,
           },
         },
+        ...(options.length
+          ? [
+              {
+                type: 18,
+                label: form === "podcasts" ? "Look for" : "Search in",
+                component: {
+                  type: 3,
+                  custom_id: "kind",
+                  options,
+                  required: true,
+                  min_values: 1,
+                  max_values: 1,
+                },
+              },
+            ]
+          : []),
       ],
     },
   };
@@ -187,9 +218,8 @@ async function privateAnswer(
     }
   }
   const result = await searchCatalog(env, clubs, user.id, server?.guild, command.query, deadline);
-  const cards = server?.canPost !== false;
   const details =
-    cards && typeof result === "object"
+    typeof result === "object"
       ? await bookDetails(
           env,
           clubs,
@@ -200,7 +230,7 @@ async function privateAnswer(
   await editAnswer(
     application,
     token,
-    catalogMessage(result, details, cards),
+    catalogMessage(result, details, true, command.query),
     GLOBAL_EDIT_ATTEMPT_MS,
   );
 }
@@ -455,18 +485,84 @@ export async function onButton(
   context: Context,
   origin: Origin,
   button: Button,
+  source?: Source,
 ): Promise<FirstAnswer> {
   switch (button.name) {
+    case "propose": {
+      if (!origin.server?.installed || !source?.club || !source.menu) return say(TEXT.unknown);
+      return {
+        type: RESPONSE.modal,
+        data: {
+          title: "Nominate a book",
+          custom_id: "confirm:nominate",
+          components: [
+            {
+              type: 18,
+              label: "Choose a book for the club",
+              description: "Submitting puts your nomination on this server’s shortlist.",
+              component: {
+                ...source.menu,
+                custom_id: "work",
+                placeholder: "Select one book",
+                required: true,
+              },
+            },
+          ],
+        },
+      };
+    }
+    case "page": {
+      const menu = source?.menu;
+      if (!menu || button.offset >= menu.options.length) return say(TEXT.unknown);
+      const denied = await commandRefusal(context.env, origin.user.id);
+      if (denied) return denied;
+      const entries = menu.options.slice(button.offset, button.offset + 3);
+      const shared = !!origin.server?.installed && source.club && button.theme;
+      const page = bookPage(
+        context.env,
+        context.clubs,
+        origin.user.id,
+        entries.map((x) => x.value),
+      )
+        .then((books) => {
+          if (!books) return message(TEXT.searchLimited);
+          const results = entries.map(
+            ({ value, label }) =>
+              books.get(value) ?? {
+                book: { work: value, title: label.replace(/^\d+\. /, ""), authors: "" },
+                details: undefined,
+              },
+          );
+          return nextBooks(menu, button.offset, results, button.theme, shared);
+        })
+        .catch(() => message(TEXT.searchUnavailable));
+      context.later(
+        page.then((result) =>
+          editAnswer(origin.application, origin.token, result, GLOBAL_EDIT_ATTEMPT_MS),
+        ),
+      );
+      return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
+    }
     case "cancel":
       return replace(TEXT.cancelled);
     case "link":
     case "pair":
       return confirm(context, origin, button);
     case "suits":
-      return onSuits(context, origin, button.work, button.format);
+      return onSuits(context, origin, button.work, button.format, source);
     case "podcast": {
       const denied = await commandRefusal(context.env, origin.user.id);
-      return denied ?? podcastDetail(context, origin, button.show, button.episode, button.after);
+      return (
+        denied ??
+        podcastDetail(
+          context,
+          origin,
+          button.show,
+          button.episode,
+          button.after,
+          source?.layout === true,
+        )
+      );
     }
     case "form":
       return prompt(button.form);

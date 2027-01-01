@@ -3,32 +3,47 @@
 
 import { COLOR, EPHEMERAL, message, type Embed, type Message } from "./render-parts.ts";
 
-/** Topics understood by the help select. */
-export type HelpTopic = "books" | "podcasts" | "account" | "club" | "server";
-
 /** Display order and stable command-independent identifiers for the menu. */
-const TOPICS: readonly HelpTopic[] = ["books", "podcasts", "account", "club", "server"];
+const TOPICS = [
+  { value: "books", label: "Search & suggestions", emoji: { name: "🧭" } },
+  { value: "podcasts", label: "Find shows & episodes", emoji: { name: "🎧" } },
+  {
+    value: "account",
+    label: "Link your library",
+    description: "Personal picks, taste & privacy",
+    emoji: { name: "📚" },
+  },
+  { value: "club", label: "Choose a book together", emoji: { name: "💬" } },
+  { value: "server", label: "Set up a server", emoji: { name: "⚙️" } },
+] as const;
+
+/** Topics understood by the help select. */
+export type HelpTopic = (typeof TOPICS)[number]["value"];
 
 /** Static copy used both in the rich card and its plain fallback. */
 const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "description" | "fields">>>> =
   {
     books: {
       title: "Books & podcasts",
-      description: "Search with or without a Bookclerk library.",
+      description: "Search with or without a library.",
       fields: [
         {
-          name: "Find a book",
+          name: "Find a specific book",
           value:
-            "Use `/search` for a title, author, series or ISBN. Results are private. Linked a library? Choose `scope:global` to search beyond it.",
+            "`/search` by title, author, series or ISBN. Only you see results. Use `scope:global` for the full catalog.",
         },
         {
           name: "Find a podcast",
-          value: "Use `/podcasts` for shows or episodes.",
+          value: "Use `/podcasts` for shows and episodes.",
         },
         {
-          name: "Get a recommendation",
+          name: "Get ideas for the club",
           value:
-            "Try `/recommend` with **funny sci-fi**. In a club, everyone sees the theme and suggestions. Leave the theme blank for private picks from your linked library.",
+            "Try **funny sci-fi** with `/recommend`. In a club, everyone sees the theme and picks.",
+        },
+        {
+          name: "Have a Bookclerk library?",
+          value: "Use `/link` for private suggestions.",
         },
       ],
     },
@@ -53,7 +68,8 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
       fields: [
         {
           name: "Choose a library",
-          value: "`/libraries` lists your links. Set one with `/default`.",
+          value:
+            "`/libraries` lists your links. Set one with `/default`. For private picks, use `/recommend` without a theme.",
         },
         {
           name: "Control your taste",
@@ -117,7 +133,18 @@ export function helpMessage(topic: HelpTopic = "books", cards = true): Message {
   ].join("\n\n");
   return {
     ...message(cards ? "" : fallback, EPHEMERAL),
-    ...(cards ? { flags: EPHEMERAL, embeds: [{ ...page, color: COLOR }] } : { embeds: [] }),
+    ...(cards
+      ? {
+          flags: EPHEMERAL,
+          embeds: [
+            {
+              ...page,
+              color: COLOR,
+              thumbnail: { url: "https://bookclerk.app/favicon-96x96.png" },
+            },
+          ],
+        }
+      : { embeds: [] }),
     components: [
       {
         type: 1,
@@ -136,7 +163,7 @@ export function helpMessage(topic: HelpTopic = "books", cards = true): Message {
             placeholder: "Browse help topics",
             min_values: 1,
             max_values: 1,
-            options: TOPICS.map((value) => ({ label: HELP[value].title, value })),
+            options: TOPICS,
           },
         ],
       },

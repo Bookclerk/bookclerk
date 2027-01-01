@@ -174,10 +174,11 @@ export async function gzip(text: string): Promise<Uint8Array> {
  * Decompresses a text.
  *
  * @param bytes - Untrusted bytes.
+ * @param limit - Byte budget for this read, lower for optional search previews.
  * @returns The text, or undefined when the bytes are no gzip or hold more
  *   than MAX_SHOW_BYTES.
  */
-async function gunzip(bytes: Uint8Array): Promise<string | undefined> {
+async function gunzip(bytes: Uint8Array, limit = MAX_SHOW_BYTES): Promise<string | undefined> {
   const decoder = new TextDecoder();
   let text = "";
   let length = 0;
@@ -187,7 +188,7 @@ async function gunzip(bytes: Uint8Array): Promise<string | undefined> {
       .pipeThrough(new DecompressionStream("gzip"));
     for await (const chunk of plain) {
       length += chunk.length;
-      if (length > MAX_SHOW_BYTES) return undefined;
+      if (length > limit || length > MAX_SHOW_BYTES) return undefined;
       text += decoder.decode(chunk, { stream: true });
     }
   } catch {
@@ -216,9 +217,13 @@ export async function readShowEpisodes(
   return decodeShowEpisodes(bytes, show);
 }
 
-/** Decode one bounded gzip member and verify it belongs to this show. */
-export async function decodeShowEpisodes(bytes: Uint8Array, show: number): Promise<ShowEpisodes> {
-  const held = parseShowEpisodes((await gunzip(bytes)) ?? "");
+/** Decode one gzip member within the caller's byte budget and verify it belongs to this show. */
+export async function decodeShowEpisodes(
+  bytes: Uint8Array,
+  show: number,
+  limit?: number,
+): Promise<ShowEpisodes> {
+  const held = parseShowEpisodes((await gunzip(bytes, limit)) ?? "");
   if (held?.show !== show) throw new Error("malformed podcast episodes");
   return held;
 }

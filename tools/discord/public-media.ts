@@ -56,18 +56,28 @@ export function coverRedirect(id: string, hop: number, location: string): boolea
   return prefix !== null && location.slice(prefix[0].length) === `${zip}&file=${filename}-M.jpg`;
 }
 
+/** Accept only a public catalog cover number, never an address or an arbitrary filename. */
+export function coverSource(name: string) {
+  const id = /^cover-([1-9][0-9]{0,9})\.jpg$/.exec(name)?.[1];
+  if (!id || Number(id) > 2_147_483_647) return undefined;
+  return { id, url: `https://covers.openlibrary.org/b/id/${id}-M.jpg?default=false` };
+}
+
 /**
  * Fetches one medium JPEG by cover ID with a shared time limit over all hops.
  *
  * @param name - The attachment filename from a validated catalog record.
+ * @param signal - Shared image deadline for all hops.
  * @returns A small JPEG, or undefined when the image is unavailable or unsafe.
  */
-export async function coverFile(name: string): Promise<Blob | undefined> {
-  const id = /^cover-([1-9][0-9]{0,9})\.jpg$/.exec(name)?.[1];
-  if (!id || Number(id) > 2_147_483_647) return undefined;
-  let target = `https://covers.openlibrary.org/b/id/${id}-M.jpg?default=false`;
-  // Reserve the final ten seconds of the deferred edit for Discord itself.
-  const signal = AbortSignal.timeout(950);
+export async function coverFile(
+  name: string,
+  signal = AbortSignal.timeout(950),
+): Promise<Blob | undefined> {
+  const source = coverSource(name);
+  if (!source) return undefined;
+  const { id } = source;
+  let target = source.url;
   try {
     for (let hop = 0; ; hop++) {
       const response = await fetch(target, {

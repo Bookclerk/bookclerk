@@ -1,6 +1,7 @@
 // Discovery messages. Lists contain display metadata and selection handles only.
 // Only the private detail path accepts holdings, library links or prices.
 
+import { LIST, resultItem, type BookPage } from "./discovery-layout.ts";
 import type { BookDetails, CatalogBook } from "./catalog.ts";
 import {
   isCover,
@@ -10,7 +11,7 @@ import {
   type Format,
   type Suits,
 } from "./frames.ts";
-import { libraryAccess, storeAccess, type Access } from "./render-offers.ts";
+import { libraryAccess, storeAccess, validIsbn, type Access } from "./render-offers.ts";
 import {
   COLOR,
   duration,
@@ -86,13 +87,15 @@ function catalogListing({ book, details }: Recommended): Listing {
     authors: book.authors,
     series: details?.series ?? "",
     genres: (details?.genres ?? [])
+      .filter((g) => !/^(?:series|franchise|form):/i.test(g))
+      .map((g) => g.replace(/^genre:\s*/i, ""))
       .filter((g) => g.length <= 30)
       .slice(0, 3)
       .join(", "),
     formats: [...formats],
     narrators: details?.narrators?.join(", ") ?? "",
     minutes: details?.minutes,
-    published: details?.published ?? "",
+    published: details?.unspecified?.imprint || details?.published || "",
     description: details?.description ?? "",
     // Only the delivery layer can turn a catalog cover number into an upload.
     cover:
@@ -136,7 +139,22 @@ function localListing(book: Book): Listing {
  * @returns A bounded plain excerpt.
  */
 function synopsis(value: string, limit: number, budget: number): string {
-  let short = oneLine(value, limit);
+  // Open Library often appends a cross-reference list to the actual synopsis.
+  const prose = value
+    .split(
+      /(?:also contained in|also collected in|also available in|related works)\s*:|\[\d{1,3}\]:\s*https?:/i,
+      1,
+    )[0]!
+    .replace(/\[([^\]]{1,200})\](?:\(https?:\/\/[^\s)]{1,512}\)|\[\d{1,3}\])/gi, "$1")
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/(?<!-)-{3,}\s*$/, "")
+    .replace(/From the (?:Hardcover|Paperback|eBook) edition\.\s*$/i, "")
+    .replace(/([a-z]{3})([.!?])(?=[A-Z][a-z])/g, "$1$2 ");
+  let short = oneLine(prose, limit);
+  if (limit <= 200 && short.endsWith("…")) {
+    const sentence = short.match(/^.{50,}[.!?](?= )/u)?.[0];
+    if (sentence) short = sentence;
+  }
   if (plain(short, limit).length > budget) short = oneLine(short, Math.floor(budget / 2));
   const space = short.lastIndexOf(" ");
   if (short.endsWith("…") && space > short.length * 0.75) short = short.slice(0, space) + "…";
@@ -248,6 +266,7 @@ function results(
   cards: boolean,
   source: "search" | "theme" | "library",
   club = false,
+  heading?: string,
 ): Message {
   const shown = source === "theme" ? CLUB_SIZE : PREVIEW;
   const components = controls(entries, source === "library", shown, club);
@@ -278,12 +297,69 @@ function results(
   // Earlier libraries may not have supplied a selection handle for every
   // item. Keep those books visible even when there is no menu to open them.
   const visible =
-    source === "library" && entries.some((x) => !x.handle) ? entries : entries.slice(0, shown);
+    source === "library" && entries.some((x) => !x.handle) ? entries : entries.slice(0, PREVIEW);
   const hint =
     visible.length < entries.length
       ? `\n-# Showing ${String(visible.length)} of ${String(entries.length)} · Choose any book below.`
       : "";
-  return { ...message(header + hint), flags: 0, embeds: visible.map(previewCard), components };
+  const legacy = {
+    ...message(header + hint),
+    flags: 0,
+    embeds: visible.map(previewCard),
+    components,
+  };
+  const menu = components.at(-1)?.components[0];
+  if (menu?.type !== 3 || menu.options.length !== entries.length || visible.length > PREVIEW)
+    return legacy;
+  return layout(legacy, visible, {
+    title: heading ?? "## " + header + "\n-# Private",
+    menu,
+    offset: 0,
+    club,
+    theme: source === "theme",
+  });
+}
+
+/** Attach the visible book sections to the classic rendering for delivery. */
+function layout(
+  message: Message,
+  visible: readonly Listing[],
+  page: Omit<BookPage, "rows">,
+): Message {
+  const rows = visible.map((item) =>
+    resultItem(
+      item.title,
+      item.authors,
+      item.series.replace(/ #([^,]+)/g, " · Book $1") || item.genres || item.published,
+      item.formats.map((f) => FORMATS[f]).join(" · "),
+      synopsis(item.description, 165, 320),
+      (page.menu.custom_id === "ld" ? "ld:" : "details:") + item.handle!,
+    ),
+  );
+  const result = { ...message, [LIST]: { ...page, rows } };
+  return result;
+}
+
+/** A private page of the same public work IDs, reloaded without resending a query. */
+export function nextBooks(
+  menu: MenuComponent,
+  offset: number,
+  books: readonly Recommended[],
+  theme: boolean,
+  club: boolean,
+): Message {
+  const visible = books.map(catalogListing);
+  const label = theme ? "Recommendations" : "Global catalog";
+  return layout(
+    {
+      ...message("**" + label + "**"),
+      flags: 0,
+      embeds: visible.map((item, i) => previewCard(item, offset + i)),
+      components: [{ type: 1, components: [menu] }],
+    },
+    visible,
+    { title: "## " + label + "\n-# Private", menu, offset, theme, club },
+  );
 }
 
 /**
@@ -298,8 +374,17 @@ export function catalogResults(
   heading: string,
   books: readonly Recommended[],
   cards: boolean,
+  query?: string,
 ): Message {
-  return results(heading, books.slice(0, 10).map(catalogListing), cards, "search");
+  const scope = heading.includes("titles only") ? "Global catalog · Titles only" : "Global catalog";
+  return results(
+    heading,
+    books.slice(0, 10).map(catalogListing),
+    cards,
+    "search",
+    false,
+    query ? "## " + plain(query, 100) + "\n-# " + scope : "## " + scope + "\n-# Books",
+  );
 }
 
 /**
@@ -344,6 +429,10 @@ export function themeMessage(
     show.cards,
     "theme",
     show.buttons,
+    "## " +
+      plain(theme, 100) +
+      "\n-# " +
+      (show.buttons ? "Club picks · Private details" : "Recommendations"),
   );
 }
 
@@ -364,26 +453,41 @@ function expanded(
   format: Format | undefined,
   access: Access,
   formats: ActionRow[],
+  imprint = "",
 ): Message {
   const audio = format === "audio" || format === undefined;
   const edition = [
     format ? FORMATS[format] : "",
     audio && item.minutes ? duration(item.minutes) : "",
-    plain(item.published, 28),
+    !imprint ? plain(item.published, 28) : "",
   ]
     .filter(Boolean)
     .join(" · ");
   const titles = [
     item.authors ? `by **${plain(item.authors, 100)}**` : "",
-    plain(item.series, 100),
+    plain(item.series.replace(/ #([^,]+)/g, " · Book $1"), 100),
     plain(item.genres, 72),
     item.formats.length ? `**Formats** · ${item.formats.map((f) => FORMATS[f]).join(" · ")}` : "",
-    edition && (item.formats.length > 1 || item.minutes || item.published) ? edition : "",
+    edition && (item.minutes || (!imprint && (item.formats.length > 1 || item.published)))
+      ? edition
+      : "",
+    imprint
+      ? [item.formats.length > 1 && !item.minutes ? edition : "", plain(imprint, 160)]
+          .filter(Boolean)
+          .join(" · ")
+      : "",
     audio && item.narrators ? `Narrated by ${plain(item.narrators, 90)}` : "",
   ].filter(Boolean);
   const title = plain(item.title, 120);
   const heading = access.lines.join("\n");
   const components = [...access.rows, ...formats];
+  if (!components.length && !item.description && !item.formats.length && !imprint) {
+    components.push({
+      type: 1,
+      components: [{ type: 2, style: 2, label: "New search", custom_id: "form:search" }],
+    });
+    titles.push("-# No synopsis or edition information is available for this title.");
+  }
   if (!cards) {
     const text = [`**${title}**`, heading, ...titles].filter(Boolean);
     const selected: string[] = [];
@@ -399,8 +503,10 @@ function expanded(
     return { ...message(selected.join("\n")), embeds: [], components };
   }
   const facts = titles.join("\n");
-  const about = synopsis(item.description, 3000, 4096 - facts.length - 2);
-  const description = [facts, about].filter(Boolean).join("\n\n");
+  const about = synopsis(item.description, 3000, 4096 - facts.length - 24);
+  const description = [facts, about ? "**About the book**\n" + about : ""]
+    .filter(Boolean)
+    .join("\n\n");
   return {
     ...message(heading),
     flags: 0,
@@ -470,5 +576,17 @@ export function detailMessage(
     selected,
     storeAccess(entry.details, selected, personal),
     choices.length ? [{ type: 1, components: choices }] : [],
+    entry.details?.editions?.find((e) => e.format === selected)?.imprint ??
+      (entry.details?.unspecified
+        ? [
+            "Format not listed",
+            entry.details.unspecified.imprint,
+            validIsbn(entry.details.unspecified.isbn)
+              ? "ISBN " + entry.details.unspecified.isbn
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : ""),
   );
 }

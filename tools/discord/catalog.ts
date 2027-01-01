@@ -79,9 +79,10 @@ export interface CatalogBooks {
    * More about books.
    *
    * @param ids - Work ids, at most 25.
+   * @param list - Request only metadata for already named ranked results.
    * @returns A reply for {@link readDetails}.
    */
-  books(ids: readonly string[]): Promise<unknown>;
+  books(ids: readonly string[], list?: boolean): Promise<unknown>;
   /**
    * Books about something, by words and by meaning.
    *
@@ -109,9 +110,13 @@ export interface BookDetails {
   /** A representative edition for each known format. */
   readonly editions?: readonly {
     format: "audio" | "ebook" | "print";
+    /** Publisher, date, length and language for this format alone. */
+    imprint?: string;
     asin?: string;
     isbn?: string;
   }[];
+  /** Search-only reference for a public edition whose format is unknown. */
+  readonly unspecified?: { readonly isbn: string; readonly imprint: string };
   /** The selected recording's duration. */
   readonly minutes?: number;
   /** Names credited for the recording. */
@@ -284,20 +289,31 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
         const format = part["format"];
         if (format !== "audio" && format !== "ebook" && format !== "print") continue;
         if (editions.some((e) => e.format === format)) continue;
+        const imprint = textOf(part["imprint"], 160);
         editions.push({
           format,
+          ...(imprint ? { imprint } : {}),
           ...identifier(part, "asin", /^[0-9A-Z]{10}$/),
           ...identifier(part, "isbn", /^[0-9]{13}$/),
         });
       }
     const formats = editions.map((e) => e.format);
     if (entry["audio"] === true && !formats.includes("audio")) formats.unshift("audio");
+    const extra = entry["unspecified"];
+    const unspecified =
+      !formats.length &&
+      isObject(extra) &&
+      typeof extra["isbn"] === "string" &&
+      /^97[89][0-9]{10}$/.test(extra["isbn"])
+        ? { isbn: extra["isbn"], imprint: textOf(extra["imprint"], 160) }
+        : undefined;
     const cover = entry["coverId"];
     const minutes = entry["minutes"];
     const published = textOf(entry["published"], 64);
     const narrators = textsOf(entry["narrators"]).slice(0, 4);
     details.set(entry["id"], {
       ...(formats.length ? { formats } : {}),
+      ...(unspecified ? { unspecified } : {}),
       ...(editions.length ? { editions } : {}),
       ...(typeof cover === "number" &&
       Number.isSafeInteger(cover) &&
@@ -555,7 +571,34 @@ export async function bookDetails(
   const catalog = env.CATALOG;
   if (catalog === undefined || works.length === 0) return new Map();
   if (!(await before(deadline, () => clubs.countCall(DAILY_BROWSING)))) return new Map();
-  return readDetails(await before(deadline, () => catalog.books(works), LOOKUP_MS)) ?? new Map();
+  return (
+    readDetails(await before(deadline, () => catalog.books(works, true), LOOKUP_MS)) ?? new Map()
+  );
+}
+
+/**
+ * Refresh a visible page without persisting a search or charging for unseen results.
+ *
+ * @param env - Service bindings.
+ * @param clubs - Shared daily quota.
+ * @param user - Reader asking for this page.
+ * @param works - Public IDs from the signed select.
+ * @returns Names and facts for available books, or undefined at a quota.
+ */
+export async function bookPage(env: Env, clubs: Clubs, user: string, works: readonly string[]) {
+  if (!env.CATALOG || !works.length || works.length > 3 || !works.every(isWorkId)) return undefined;
+  if (
+    !(await inTime(allowed(env.LIMIT_THEMES, user), WAIT_MS)) ||
+    !(await inTime(clubs.countCall(DAILY_BROWSING), WAIT_MS))
+  )
+    return undefined;
+  const reply = await inTime(env.CATALOG.books(works), LOOKUP_MS);
+  const details = readDetails(reply);
+  return new Map(
+    (readBooks(reply) ?? [])
+      .filter((book) => works.includes(book.work))
+      .map((book) => [book.work, { book, details: details?.get(book.work) }]),
+  );
 }
 
 /**

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { createExecutionContext } from "cloudflare:test";
-import { describe, it } from "vitest";
+import { describe, it, vi } from "vitest";
 
 import {
   AUTHORS_MS,
@@ -402,6 +402,42 @@ describe("findBooks", () => {
 });
 
 describe("getBooks", () => {
+  /** Confirmed edition of work one, with an override for each test's facts. */
+  const edition = (n: number, fields: Record<string, unknown>) =>
+    record(n, RECORD_KINDS.edition, {
+      title: "Clock",
+      work: id("work", 1),
+      publishers: [],
+      authors: [],
+      series: [],
+      inSeries: [],
+      languages: [],
+      covers: [],
+      identifiers: [],
+      ...fields,
+    });
+
+  /** Read one work and its confirmed editions from a fresh record file. */
+  async function oneBook(title: string, entries: NameEntry[]) {
+    const records = store(
+      "records",
+      [
+        record(1, RECORD_KINDS.work, { title, authors: [], subjects: [] }),
+        ...entries
+          .filter((e) => e.kind === RECORD_KINDS.edition)
+          .map((e) => ({ ...record(1, RECORD_KINDS.editionOf, LINK_NAME), cid: e.cid })),
+        ...entries,
+      ],
+      51,
+    );
+    const reply = await getBooks([id("work", 1)], {
+      ...live(),
+      manifest: { ...manifest, records },
+    });
+    assert.ok(reply.ok && reply.value[0]);
+    return reply.value[0];
+  }
+
   it("answers in the order asked for, once each, without unknown or untitled works", async () => {
     const ids = [3, 5, 1, 99, 3].map((n) => id("work", n));
     const got = await getBooks(ids, live());
@@ -449,20 +485,399 @@ describe("getBooks", () => {
     assert.equal("asin" in book, false);
   });
 
-  it("groups confirmed formats without borrowing identifiers from other editions", async () => {
-    const edition = (n: number, fields: Record<string, unknown>) =>
-      record(n, RECORD_KINDS.edition, {
-        title: "Clock",
-        work: id("work", 1),
-        publishers: [],
+  it("keeps edition facts and series for sparse ranked works without paying to name authors twice", async () => {
+    const records = store(
+      "records",
+      [
+        record(1, RECORD_KINDS.work, {
+          title: "Space Travel",
+          authors: [id("person", 11)],
+          subjects: ["Space travelers"],
+        }),
+        record(11, RECORD_KINDS.person, { name: "John W. Mason", alternateNames: [] }),
+        record(1, RECORD_KINDS.editionOf, LINK_NAME, 21),
+        record(21, RECORD_KINDS.edition, {
+          work: id("work", 1),
+          title: "Space Travel",
+          authors: [],
+          series: ["Library of Our World"],
+          inSeries: [{ name: "Library of Our World" }],
+          languages: ["eng"],
+          published: "December 1989",
+          publishers: ["Silver Burdett Press"],
+          pages: 48,
+          covers: [],
+          media: "print",
+          identifiers: [["isbn", "9780808610410"]],
+        }),
+      ],
+      1,
+    );
+    const files = { ...live(), manifest: { ...manifest, records } };
+    const list = await getBooks([id("work", 1)], files, true);
+    const detail = await getBooks([id("work", 1)], files);
+    assert.ok(list.ok && detail.ok);
+    assert.deepEqual(list.value[0]?.authors, []);
+    assert.deepEqual(detail.value[0]?.authors, ["John W. Mason"]);
+    assert.deepEqual(list.value[0]?.series, [{ name: "Library of Our World" }]);
+    assert.deepEqual(list.value[0]?.editions, [
+      {
+        format: "print",
+        isbn: "9780808610410",
+        imprint: "Silver Burdett Press · December 1989 · 48 pages · English",
+      },
+    ]);
+  });
+
+  it("reads an explicit numbered series from a subtitle and never gives a recording a page count", async () => {
+    const title = "Red Rising";
+    for (const [subtitle, place] of [
+      ["Book I of the Red Rising Trilogy", "1"],
+      ["Volume 2 of the Red Rising Trilogy", "2"],
+    ] as const) {
+      const book = await oneBook(title, [
+        edition(21, {
+          title,
+          subtitle,
+          media: "audio",
+          pages: 1,
+          publishers: ["Recorded Books"],
+          inSeries: [{ name: "Red Rising Saga" }],
+        }),
+      ]);
+      assert.deepEqual(book.series, [{ name: "Red Rising Trilogy", place }]);
+      assert.equal(book.editions?.[0]?.imprint, "Recorded Books");
+    }
+  });
+
+  it("puts a story's numbered subtitle before a separate publisher collection", async () => {
+    const title = "Red Rising";
+    const extra = edition(21, {
+      title,
+      subtitle: "Book I of the Red Rising Trilogy",
+      inSeries: [{ name: "Publisher Collection", position: "46" }],
+    });
+    assert.deepEqual((await oneBook(title, [extra])).series, [
+      { name: "Red Rising Trilogy", place: "1" },
+      { name: "Publisher Collection", place: "46" },
+    ]);
+    const structured = edition(22, {
+      title,
+      inSeries: [{ name: "Red Rising Trilogy", position: "2" }],
+    });
+    assert.deepEqual((await oneBook(title, [extra, structured])).series, [
+      { name: "Red Rising Trilogy", place: "2" },
+      { name: "Publisher Collection", place: "46" },
+    ]);
+  });
+
+  it("fills only matching missing positions on an existing work, keeping explicit positions", async () => {
+    const title = "Voyage";
+    const work = record(1, RECORD_KINDS.workFacts, {
+      qid: "Q1",
+      authors: [],
+      genres: [],
+      awards: [],
+      series: [
+        { qid: "Q2", label: "North Trilogy" },
+        { qid: "Q3", label: "Other Series", ordinal: "7" },
+        { qid: "Q4", label: "Other Saga" },
+      ],
+    });
+    for (const source of [
+      { subtitle: "Volume 2 of the North Trilogy" },
+      { inSeries: [{ name: "NORTH TRILOGY", position: "2" }] },
+    ]) {
+      const got = await oneBook(title, [
+        work,
+        edition(21, { title, ...source }),
+        edition(22, { title, inSeries: [{ name: "Other Series", position: "4" }] }),
+      ]);
+      assert.deepEqual(got.series, [
+        { name: "North Trilogy", place: "2" },
+        { name: "Other Series", place: "7" },
+        { name: "Other Saga" },
+      ]);
+    }
+  });
+
+  it("keeps an untyped edition separate from audio, print and ebook IDs", async () => {
+    const title = "Red Rising";
+    const row = edition(21, {
+      title,
+      identifiers: [["isbn", "9781473642409"]],
+      languages: ["eng"],
+    });
+    const only = await oneBook(title, [row]);
+    assert.deepEqual(only.unspecified, { isbn: "9781473642409", imprint: "English" });
+    assert.equal(only.editions, undefined);
+    const mixed = await oneBook(title, [row, edition(22, { title, media: "print" })]);
+    assert.equal(mixed.unspecified, undefined);
+    assert.deepEqual(mixed.editions, [{ format: "print" }]);
+  });
+
+  it("chooses the title’s own series, cover and description ahead of a translated imprint", async () => {
+    const title = "The Hitchhiker's Guide to the Galaxy";
+    const book = await oneBook(title, [
+      edition(21, {
+        title: "Guía del autoestopista galáctico",
+        languages: ["spa"],
+        translatedFrom: ["eng"],
+        inSeries: [{ name: "Contraseñas", position: "47" }],
+        covers: [7],
+        media: "print",
+        identifiers: [["isbn", "9788433912473"]],
+      }),
+      record(21, RECORD_KINDS.editionDescription, {
+        text: "Translated description",
+        source: "openlibrary",
+      }),
+      edition(22, {
+        title: title.toLowerCase() + ".",
+        languages: ["eng"],
+        inSeries: [{ name: "New windmills" }],
+        subtitle: "A novel",
+      }),
+      edition(23, {
+        title,
+        languages: ["eng"],
+        inSeries: [{ name: "Hitchhiker’s trilogy", position: "1" }],
+        covers: [8],
+        media: "print",
+        identifiers: [["isbn", "9780671461492"]],
+      }),
+      record(23, RECORD_KINDS.editionDescription, {
+        text: "The original description",
+        source: "openlibrary",
+      }),
+      edition(24, {
+        title: "Guide du routard galactique",
+        media: "ebook",
+        identifiers: [["isbn", "9782207503409"]],
+      }),
+    ]);
+    assert.deepEqual(book.series, [{ name: "Hitchhiker’s trilogy", place: "1" }]);
+    assert.equal(book.coverId, 8);
+    assert.equal(book.description, "The original description");
+    assert.deepEqual(book.editions, [
+      { format: "print", imprint: "English", isbn: "9780671461492" },
+      { format: "ebook" },
+    ]);
+  });
+
+  it("keeps the work’s own facts and uses its stated language even for identical titles", async () => {
+    const book = await oneBook("Luna", [
+      record(1, RECORD_KINDS.workDescription, { text: "Una novela.", source: "openlibrary" }),
+      record(1, RECORD_KINDS.workFacts, {
+        qid: "Q1",
+        languages: [{ qid: "Q2", label: "Spanish" }],
         authors: [],
-        series: [],
-        inSeries: [],
-        languages: [],
-        covers: [],
-        identifiers: [],
-        ...fields,
-      });
+        series: [{ qid: "Q3", label: "Los planetas", ordinal: "1" }],
+        genres: [],
+        awards: [],
+      }),
+      edition(21, {
+        title: "Luna",
+        languages: ["eng"],
+        media: "print",
+        covers: [1],
+        identifiers: [["isbn", "9780671461492"]],
+      }),
+      edition(22, {
+        title: "Luna",
+        languages: ["spa"],
+        media: "print",
+        covers: [2],
+        pages: 1,
+        subtitle: "Un cuento.",
+        inSeries: [{ name: "Edición escolar", position: "55" }],
+      }),
+    ]);
+    assert.deepEqual(book.series, [{ name: "Los planetas", place: "1" }]);
+    assert.equal(book.description, "Una novela.");
+    assert.equal(book.coverId, 2);
+    assert.deepEqual(book.editions, [{ format: "print", imprint: "1 page · Spanish" }]);
+  });
+
+  it("uses a same-language recording as a fallback without replacing the exact title’s artwork", async () => {
+    const book = await oneBook("La nuit", [
+      record(1, RECORD_KINDS.audioEdition, { audio: [["asin", "B00AAAAAA1"]] }, 21),
+      edition(21, {
+        title: "Les nuits",
+        languages: ["fr-CA"],
+        covers: [7],
+        recording: { seconds: 120, narrators: [{ name: "Camille" }] },
+      }),
+      edition(22, { title: "La nuit : un conte", languages: ["fre"], covers: [8] }),
+      // Earlier imports can have a confirmed link without the optional display data.
+      record(23, RECORD_KINDS.edition, { work: id("work", 1), media: "ebook" }),
+    ]);
+    assert.equal(book.coverId, 8);
+    assert.deepEqual(book.editions, [
+      { format: "audio", asin: "B00AAAAAA1", imprint: "French" },
+      { format: "ebook" },
+    ]);
+    assert.equal(book.minutes, 2);
+    assert.deepEqual(book.narrators, ["Camille"]);
+  });
+
+  it("keeps the right number from a dual series statement and falls back to the edition subtitle", async () => {
+    const book = await oneBook("Son of the Shadows", [
+      edition(21, {
+        title: "Son of the Shadows",
+        media: "ebook",
+        languages: ["bad!"],
+        subtitle: "A paranormal romance",
+        inSeries: [{ name: "Silhouette nocturne -- 46; The Gifted", position: "3" }],
+      }),
+    ]);
+    assert.equal(book.description, "A paranormal romance");
+    assert.deepEqual(book.series, [{ name: "The Gifted", place: "3" }]);
+    assert.deepEqual(book.editions, [{ format: "ebook" }]);
+  });
+
+  it("uses the agreed store metadata for the selected recording and never guesses abridgement", async () => {
+    for (const abridged of [true, false]) {
+      const book = await oneBook("Voyage", [
+        edition(21, {
+          title: "Voyage",
+          languages: ["eng"],
+          media: "audio",
+          subtitle: "Earlier",
+          publishers: ["Earlier"],
+        }),
+        record(21, RECORD_KINDS.contributedEdition, {
+          facts: {
+            title: "Voyage",
+            subtitle: "Le voyage",
+            publisher: "Éditions du port",
+            published: "2025",
+            media: "audio",
+            language: "fr-ca",
+            abridged,
+          },
+          identifiers: [],
+          sources: ["a", "b"],
+        }),
+      ]);
+      assert.equal(book.description, "Le voyage");
+      assert.equal(
+        book.editions?.[0]?.imprint,
+        "Éditions du port · 2025 · French · " + (abridged ? "Abridged" : "Unabridged"),
+      );
+    }
+  });
+
+  /**
+   * Keep the record inside its own file, away from the first key. A read
+   * exactly on a file boundary also checks the preceding file for matches.
+   *
+   * @param n - ID of the record under test.
+   * @param rows - Record and any links stored under its key.
+   * @returns The file containing the record.
+   */
+  function isolated(n: number, rows: NameEntry[]): NameFile {
+    const lower = bytes(n);
+    lower[15] = 0;
+    const before = {
+      ...record(0, RECORD_KINDS.person, { name: "Other" }),
+      key: recordKey(lower),
+      cid: lower,
+    };
+    const [file] = store("records", [before, ...rows], 100 + n);
+    assert.ok(file);
+    return file;
+  }
+
+  it("shares 30 edition reads round-robin and reassigns slots from short works", async () => {
+    const requests = [1, 2, 3, 4].map((n) => id("work", n));
+    const owners = new Map<string, number>();
+    const records: NameFile[] = [];
+    const read = requests.map(() => new Set<string>());
+    let next = 5;
+    for (const [index, work] of requests.entries()) {
+      const n = index + 1;
+      const links = [record(n, RECORD_KINDS.work, { title: "Clock", authors: [], subjects: [] })];
+      for (let i = 0; i < (n === 1 ? 1 : 14); i++) {
+        const key = next++;
+        links.push(record(n, RECORD_KINDS.editionOf, LINK_NAME, key));
+        const part = isolated(key, [edition(key, { work, media: "print" })]);
+        owners.set(part.path, index);
+        records.push(part);
+      }
+      records.push(isolated(n, links));
+    }
+    records.sort((a, b) => a.first.localeCompare(b.first));
+    const bookFiles: BookFiles = {
+      ...live(),
+      manifest: { ...manifest, records },
+      readBlock: async (path, ...args) => {
+        const owner = owners.get(path);
+        if (owner !== undefined) read[owner]?.add(path);
+        return readBlock(path, ...args);
+      },
+    };
+    const list = await getBooks([...requests, requests[0]!], bookFiles, true);
+    assert.ok(list.ok);
+    assert.deepEqual(
+      list.value.map((b) => b.id),
+      requests,
+    );
+    assert.deepEqual(
+      read.map((s) => s.size),
+      [1, 10, 10, 9],
+    );
+    for (const set of read) set.clear();
+    await getBooks([requests[1]!], bookFiles);
+    assert.deepEqual(
+      read.map((s) => s.size),
+      [0, 12, 0, 0],
+    );
+  });
+
+  it("retains completed list results when another work fails and one edition stalls", async () => {
+    const first = store(
+      "records",
+      [
+        record(1, RECORD_KINDS.work, { title: "Clock", authors: [], subjects: [] }),
+        record(1, RECORD_KINDS.editionOf, LINK_NAME, 21),
+        record(1, RECORD_KINDS.editionOf, LINK_NAME, 22),
+      ],
+      61,
+    );
+    const broken = store(
+      "records",
+      [record(2, RECORD_KINDS.work, { title: "Other", authors: [], subjects: [] })],
+      62,
+    );
+    const fast = isolated(21, [edition(21, { media: "print", covers: [42] })]);
+    const slow = isolated(22, [edition(22, { media: "audio" })]);
+    const bookFiles: BookFiles = {
+      ...live(),
+      manifest: { ...manifest, records: [...first, ...broken, fast, slow] },
+      readBlock: async (path, ...args) => {
+        if (path === broken[0]?.path) throw new Error("Unavailable");
+        if (path === slow.path) await new Promise((resolve) => setTimeout(resolve, 5000));
+        return readBlock(path, ...args);
+      },
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const list = getBooks([id("work", 1), id("work", 2)], bookFiles, true);
+      await vi.advanceTimersByTimeAsync(3201);
+      const reply = await list;
+      assert.ok(reply.ok);
+      assert.equal(reply.value.length, 1);
+      assert.equal(reply.value[0]?.coverId, 42);
+      assert.deepEqual(reply.value[0]?.editions, [{ format: "print" }]);
+      await vi.advanceTimersByTimeAsync(5000);
+      assert.deepEqual(reply.value[0]?.editions, [{ format: "print" }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("groups confirmed formats without borrowing identifiers from other editions", async () => {
     const records = store(
       "records",
       [

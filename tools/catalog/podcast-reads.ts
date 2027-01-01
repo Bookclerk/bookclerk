@@ -1,5 +1,6 @@
 /** Public podcast metadata for the private Worker binding. Never fetch a publisher's URL. */
-import type { BookReply } from "./book-reads.ts";
+import { inTime, type BookReply } from "./book-reads.ts";
+import type { FoundEpisodes, FoundPodcasts } from "./episode-search.ts";
 import type { PublishedEpisode } from "./feed-check.ts";
 import type { PodcastManifest } from "./podcast-files.ts";
 import { podcastWorkId } from "./podcast-records.ts";
@@ -7,11 +8,18 @@ import { recordKey } from "./records.ts";
 import { decodeShowEpisodes, episodesPage, readShowEpisodes } from "./show-episodes.ts";
 import { readRecord, type FooterCache } from "./storage.ts";
 import type { Deps } from "./worker.ts";
+import { plainDescription } from "./work-texts.ts";
 
 /** Missing means the selected item is absent from this snapshot. */
 export type PodcastReply<T> = BookReply<T> | { ok: false; reason: "missing" };
 
-/** Only the listing and its public description cross the service boundary. */
+/** Search hits retain their order and identifiers even when a preview is unavailable. */
+export type PodcastHits = (FoundEpisodes | FoundPodcasts) & {
+  /** Display metadata for the first three hits, matched by show and, when present, episode id. */
+  previews?: PodcastCard[];
+};
+
+/** Only public listing information crosses the service boundary. */
 export interface PodcastCard {
   /** The show's number on Podcast Index. */
   show: number;
@@ -21,6 +29,8 @@ export interface PodcastCard {
   author?: string;
   /** Public directory blurb. */
   description?: string;
+  /** An image from a recognized podcast cover host, with all parameters removed. */
+  cover?: string;
   /** Apple Podcasts show number. */
   apple?: number;
   /** Public categories. */
@@ -52,6 +62,27 @@ const SHA = /^[a-f0-9]{64}$/;
 /** Episode pages on known directories without tracking parameters. */
 const DIRECT =
   /^https:\/\/(?:open\.spotify\.com\/episode\/[A-Za-z0-9]{22}|podcasts\.apple\.com\/podcast\/id[1-9][0-9]{0,15}\?i=[1-9][0-9]{0,15})$/;
+
+/** Candidate cover hosts. The reader also checks each service's static image path template. */
+const COVER_HOSTS = new Set([
+  "f.prxu.org",
+  "image.simplecastcdn.com",
+  "megaphone-images.spotifycdn.com",
+  "d3t3ozftmdmh3i.cloudfront.net",
+  "assets.pippa.io",
+  "pbcdn1.podbean.com",
+  "artwork.captivate.fm",
+  "substackcdn.com",
+]);
+
+/** Only send plain HTTPS image paths, never query strings, feed URLs or proxy parameters. */
+export function podcastCover(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 2048) return undefined;
+  const path = value.split(/[?#]/, 1)[0] ?? "";
+  const match =
+    /^https:\/\/([a-z0-9.-]+)\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png)$/.exec(path);
+  return path.length <= 384 && COVER_HOSTS.has(match?.[1] ?? "") ? path : undefined;
+}
 
 /** Keep metadata short. Strip address-like pieces rather than passing feed links along. */
 function label(value: unknown, limit: number) {
@@ -142,6 +173,7 @@ export async function supplementalEpisodes(
   pin: string,
   release: string | undefined,
   deps: Deps,
+  preview = false,
 ) {
   if (!SHA.test(pin) || !release || !SHA.test(release)) throw new Error("bad episode pin");
   const root = "podcast-details/v1/" + pin + "/";
@@ -159,9 +191,10 @@ export async function supplementalEpisodes(
   if (entry === undefined) return undefined;
   const slice = episodeSpan(entry, "show");
   if (slice.offset + slice.length > size) throw new Error("episode range outside file");
+  if (preview && slice.length > 256 * 1024) return undefined;
   const packed = await deps.readRange(path + ".bin", slice.offset, slice.length, size);
   await verify(packed, slice.digest);
-  return decodeShowEpisodes(packed, show);
+  return decodeShowEpisodes(packed, show, preview ? 1024 * 1024 : undefined);
 }
 
 /** Check a selection before accessing a bucket or an index. */
@@ -175,6 +208,96 @@ export function validSelection(show: number, episode?: string, after?: string) {
   );
 }
 
+/** Resolve a listed show without loading its episode page. Missing ids never select a replacement. */
+async function listing(
+  show: number,
+  catalog: PodcastManifest,
+  footers: FooterCache,
+  deps: Deps,
+): Promise<PodcastCard | undefined> {
+  const record = await readRecord(
+    recordKey((await podcastWorkId(show)).bytes),
+    catalog,
+    deps.readBlock,
+    footers,
+  );
+  const data = record?.data;
+  if (!data || !("podcast" in data) || data.podcast?.podcastIndex !== show) return undefined;
+  const { author, language, apple, explicit } = data.podcast;
+  const cover = podcastCover(data.podcast.image);
+  const title = label(data.title, 180);
+  if (!title) return undefined;
+  return {
+    show,
+    title,
+    ...(cover ? { cover } : {}),
+    author: label(author, 120),
+    language: label(language, 24),
+    explicit: explicit === true,
+    categories: data.subjects
+      .slice(0, 5)
+      .map((value) => label(value, 60))
+      .filter(Boolean),
+    description: label(plainDescription(record?.description?.text?.slice(0, 3000) ?? ""), 500),
+    ...(apple && Number.isSafeInteger(apple) && apple > 0 ? { apple } : {}),
+  };
+}
+
+/** A trusted episode key must agree with both the serialized line and the decoded id. */
+function selected(lines: readonly string[], id: string) {
+  const line = lines.find((row) => row.startsWith('{"id":"' + id + '"'));
+  if (!line) return undefined;
+  const result = card(JSON.parse(line) as PublishedEpisode);
+  return result.id === id ? result : undefined;
+}
+
+/**
+ * Decorate only the visible results on the private binding. One pair of reads per distinct
+ * show, with a shared deadline. An unavailable or slow supplement cannot hide a ranked hit.
+ */
+export async function podcastPreviews(
+  hits: FoundEpisodes | FoundPodcasts,
+  catalog: PodcastManifest,
+  footers: FooterCache,
+  deps: Deps,
+  details: string | undefined,
+  release: string,
+  deadline: number,
+): Promise<PodcastHits> {
+  const wait = Math.min(1500, deadline - Date.now());
+  if (wait <= 0) return hits;
+  const episodes = "episodes" in hits ? hits.episodes.slice(0, 3) : [];
+  const ids = new Set(
+    ("podcasts" in hits ? hits.podcasts.slice(0, 3) : episodes).map((hit) => hit.show),
+  );
+  const rows = await Promise.all(
+    [...ids].map(async (show): Promise<PodcastCard[]> => {
+      const [info, page] = await Promise.all([
+        inTime(listing(show, catalog, footers, deps), wait).catch(() => undefined),
+        episodes.length && details
+          ? inTime(supplementalEpisodes(show, details, release, deps, true), wait).catch(
+              () => undefined,
+            )
+          : undefined,
+      ]);
+      if (!info) return [];
+      if (!page) return [info];
+      const previews: PodcastCard[] = [];
+      for (const row of episodes) {
+        if (row.show !== show) continue;
+        try {
+          const item = selected(page.lines, row.id);
+          if (item) previews.push({ ...info, selected: item });
+        } catch {
+          // A malformed entry can only cost this hit its optional notes.
+        }
+      }
+      return previews.length ? previews : [info];
+    }),
+  );
+  return { ...hits, previews: rows.flat() };
+}
+
 /** Read only a listed show and one selected episode or ten rows. Stale IDs never select a replacement. */
 export async function podcastCard(
   show: number,
@@ -186,31 +309,9 @@ export async function podcastCard(
   details?: string,
   release?: string,
 ): Promise<PodcastReply<PodcastCard>> {
-  const record = await readRecord(
-    recordKey((await podcastWorkId(show)).bytes),
-    catalog,
-    deps.readBlock,
-    footers,
-  );
-  const data = record?.data;
   const unavailable = { ok: false, reason: "missing" } as const;
-  if (!data || !("podcast" in data) || data.podcast?.podcastIndex !== show) return unavailable;
-  const { author, language, apple, explicit } = data.podcast;
-  const title = label(data.title, 180);
-  if (!title) return unavailable;
-  const info: PodcastCard = {
-    show,
-    title,
-    author: label(author, 120),
-    language: label(language, 24),
-    explicit: explicit === true,
-    categories: data.subjects
-      .slice(0, 5)
-      .map((value) => label(value, 60))
-      .filter(Boolean),
-    description: label(record?.description?.text, 500),
-    ...(apple && Number.isSafeInteger(apple) && apple > 0 ? { apple } : {}),
-  };
+  const info = await listing(show, catalog, footers, deps);
+  if (!info) return unavailable;
   const held =
     details !== undefined
       ? await supplementalEpisodes(show, details, release, deps)
@@ -218,10 +319,9 @@ export async function podcastCard(
   if (!held) return episode || after ? unavailable : { ok: true, value: info };
   info.total = held.lines.length;
   if (episode) {
-    const line = held.lines.find((line) => line.startsWith('{"id":"' + episode + '"'));
-    if (!line) return unavailable;
-    info.selected = card(JSON.parse(line) as PublishedEpisode);
-    if (info.selected.id !== episode) return unavailable;
+    const item = selected(held.lines, episode);
+    if (!item) return unavailable;
+    info.selected = item;
   } else {
     const page = episodesPage(held, { show, ...(after ? { after } : {}), limit: 10 });
     if (after && !page.episodes.length) return unavailable;

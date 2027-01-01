@@ -137,7 +137,12 @@ async function interact(
     case "command":
       return json(kept(direct, await onCommand(context, interaction.origin, interaction.command)));
     case "button":
-      return json(kept(direct, await onButton(context, interaction.origin, interaction.button)));
+      return json(
+        kept(
+          direct,
+          await onButton(context, interaction.origin, interaction.button, interaction.source),
+        ),
+      );
     case "suggest":
       // Discord can't defer autocomplete. A stalled limit or database read
       // has the same outcome as an unavailable catalog.

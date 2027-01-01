@@ -54,6 +54,8 @@ export interface MenuComponent {
     readonly value: string;
     /** A second line. */
     readonly description?: string;
+    /** An optional Unicode emoji beside the label. */
+    readonly emoji?: { /** Standard emoji sequence. */ readonly name: string };
   }[];
 }
 
@@ -177,7 +179,7 @@ export function duration(minutes: number): string {
 }
 
 /** Teal accent on the bot's discovery and help cards. */
-export const COLOR = 0x34_79_70;
+export const COLOR = 0x4c_b6_b0;
 
 /** One select or up to five buttons under a message. */
 export type ActionRow = Message["components"][number];

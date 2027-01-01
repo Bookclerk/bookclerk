@@ -63,8 +63,10 @@ import {
 } from "./search-request.ts";
 import {
   podcastCard,
+  podcastPreviews,
   validSelection,
   type PodcastCard,
+  type PodcastHits,
   type PodcastReply,
 } from "./podcast-reads.ts";
 import { pinPodcasts, type PodcastPair } from "./podcast-release.ts";
@@ -2454,9 +2456,11 @@ export async function searchPodcastsForWorker(
   text: string,
   kind: "show" | "episode",
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS" | "PODCAST_RELEASE">,
+  env: Pick<Env, "SEARCH_WORDS" | "PODCAST_RELEASE" | "PODCAST_DETAILS">,
   base: Deps,
-): Promise<BookReply<FoundEpisodes | FoundPodcasts>> {
+): Promise<BookReply<PodcastHits>> {
+  // Leave headroom under the bot's 18.5-second deadline even on cold searches.
+  const deadline = Date.now() + 17_000;
   const checked = checkSearch(text, limit);
   if (!checked.ok || (kind !== "show" && kind !== "episode"))
     return { ok: false, reason: "invalid" };
@@ -2465,14 +2469,29 @@ export async function searchPodcastsForWorker(
     const live = await liveEpisodeSets(deps, deps.now());
     if (live) {
       const find = kind === "show" ? findShows : findEpisodes;
+      const pair = await deps.podcastPair?.();
       const found = await find(
         checked.request,
         searchVector(checked.request.text, env.SEARCH_WORDS),
         live.sets,
         deps.readRange,
-        await deps.podcastPair?.(),
+        pair,
       );
-      if (found) return { ok: true, value: found };
+      if (found) {
+        const value =
+          pair && env.PODCAST_RELEASE
+            ? await podcastPreviews(
+                found,
+                pair.catalog,
+                footers,
+                deps,
+                env.PODCAST_DETAILS,
+                env.PODCAST_RELEASE,
+                deadline,
+              )
+            : found;
+        return { ok: true, value };
+      }
     }
   } catch {
     // Never include a query, bucket path or provider error in a service response.
@@ -2521,7 +2540,7 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
     text: string,
     kind: "show" | "episode",
     limit: number,
-  ): Promise<BookReply<FoundEpisodes | FoundPodcasts>> {
+  ): Promise<BookReply<PodcastHits>> {
     return searchPodcastsForWorker(text, kind, limit, this.env, deployedDeps(this.env, this.ctx));
   }
 
@@ -2568,10 +2587,13 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
    * Books by catalog id.
    *
    * @param ids - Work ids, at most 25.
+   * @param list - Whether titles and authors were already read by search.
    * @returns The books found, in the order asked for.
    */
-  books(ids: readonly string[]): Promise<BookReply<Book[]>> {
-    return withBookFiles(deployedDeps(this.env, this.ctx), (files) => getBooks(ids, files));
+  books(ids: readonly string[], list = false): Promise<BookReply<Book[]>> {
+    return withBookFiles(deployedDeps(this.env, this.ctx), (files) =>
+      getBooks(ids, files, list === true),
+    );
   }
 }
 

@@ -17,8 +17,11 @@ import {
 } from "./identifiers.ts";
 import { lookupIdentifiers } from "./claim-files.ts";
 import { formatId, parseId, type CatalogId } from "./ids.ts";
+import { comparedLanguage, fieldLanguage } from "./languages.ts";
+import { workTitleKey } from "./librivox-records.ts";
 import { MAX_PREFIX, parseNameRequest } from "./name-request.ts";
 import type { NameFile } from "./name-files.ts";
+import { seriesPart } from "./names.ts";
 import { keyPrefix } from "./parquet-index.ts";
 import {
   recordKey,
@@ -50,6 +53,11 @@ export const MAX_AUTHORS = 4;
 /** Editions read side by side when an identifier has many. */
 const EDITIONS_AT_ONCE = 25;
 
+/** Maximum number of editions sampled from a single work. */
+const PER_WORK = 12;
+/** Share this many edition reads across all the works in a reply. */
+const EDITION_BUDGET = 30;
+
 /** Titles read for each suggestion asked for, since copies of one book fold together. */
 const TITLES_PER_SUGGESTION = 2;
 
@@ -76,9 +84,13 @@ export interface Book extends BookLine {
   /** At most one representative per confirmed format, keeping its identifiers together. */
   readonly editions?: readonly {
     readonly format: "audio" | "ebook" | "print";
+    /** Publisher, publication date, length and language of this specific edition. */
+    readonly imprint?: string;
     readonly asin?: string;
     readonly isbn?: string;
   }[];
+  /** A confirmed edition without a media type. Its ISBN is for search alone. */
+  readonly unspecified?: { readonly isbn: string; readonly imprint: string };
   /** Narrators credited on the chosen audio edition. */
   readonly narrators?: readonly string[];
   /** Duration of that recording. */
@@ -135,26 +147,35 @@ export interface BookFiles {
  *
  * @param ids - Catalog ids.
  * @param files - The live files.
- * @param onRecord - Told each record as it is read, before the others are.
+ * @param options - Optional notification and deadline for partial results.
  * @returns The records found, by the id's text form.
  */
 async function recordsById(
   ids: readonly CatalogId[],
   files: BookFiles,
-  onRecord?: (id: string, record: RecordAnswer) => void,
+  options: {
+    /** Called as each record arrives. */
+    onRecord?: (id: string, record: RecordAnswer) => void;
+    /** Allow partial answers after this many milliseconds or individual read failures. */
+    wait?: number;
+  } = {},
 ): Promise<Map<string, RecordAnswer>> {
   const wanted = new Map(ids.map((id) => [formatId(id), id]));
   const found = new Map<string, RecordAnswer>();
-  await Promise.all(
-    [...wanted].map(async ([text, { bytes }]) => {
-      const { manifest, readBlock, footers, layers } = files;
-      const record = await readRecord(recordKey(bytes), manifest, readBlock, footers, layers);
-      // The key does not say what kind of record it is; the id does.
-      if (record?.id !== text) return;
-      found.set(text, record);
-      onRecord?.(text, record);
-    }),
-  );
+  const reads = [...wanted].map(async ([text, { bytes }]) => {
+    const { manifest, readBlock, footers, layers } = files;
+    const record = await readRecord(recordKey(bytes), manifest, readBlock, footers, layers);
+    // The key does not say what kind of record it is; the id does.
+    if (record?.id !== text) return;
+    found.set(text, record);
+    options.onRecord?.(text, record);
+  });
+  if (options.wait !== undefined) {
+    await inTime(Promise.allSettled(reads), options.wait);
+    // Late reads must not change which works or editions make the returned snapshot.
+    return new Map(found);
+  }
+  await Promise.all(reads);
   return found;
 }
 
@@ -301,9 +322,11 @@ async function withAuthors(
   deadline: number,
   onTitle: (id: string, title: string) => void,
 ): Promise<BookLine[] | undefined> {
-  const records = await recordsById(ids, files, (id, record) => {
-    const data = workData(record);
-    if (data !== undefined) onTitle(id, data.title);
+  const records = await recordsById(ids, files, {
+    onRecord: (id, record) => {
+      const data = workData(record);
+      if (data !== undefined) onTitle(id, data.title);
+    },
   });
   if (Date.now() >= deadline) return undefined;
   const works = ids.map(formatId).flatMap((id) => {
@@ -396,12 +419,14 @@ export async function findBooks(text: string, files: BookFiles): Promise<BookRep
  *
  * @param ids - Work ids in text form, at most MAX_BOOKS.
  * @param files - The live files.
+ * @param list - Only supply display facts, skipping names for ranked lists.
  * @returns The books found, in the order asked for, or `invalid` when an
  *   id is not a work's or there are too many.
  */
 export async function getBooks(
   ids: readonly string[],
   files: BookFiles,
+  list = false,
 ): Promise<BookReply<Book[]>> {
   if (ids.length > MAX_BOOKS) return { ok: false, reason: "invalid" };
   const works: CatalogId[] = [];
@@ -410,7 +435,7 @@ export async function getBooks(
     if (id?.kind !== "work") return { ok: false, reason: "invalid" };
     works.push(id);
   }
-  return { ok: true, value: await readBooks(works, files, true) };
+  return { ok: true, value: await readBooks(works, files, true, list) };
 }
 
 /**
@@ -448,6 +473,138 @@ function editionKeys(work: RecordAnswer, limit: number): CatalogId[] {
   });
 }
 
+/** Readable language names for the bot's English interface. */
+const LANGUAGES = new Intl.DisplayNames("en", { type: "language", fallback: "none" });
+
+/**
+ * Prefer a work's original language, or use the languages of editions
+ * bearing its title. No reader language or locale is implied by this choice.
+ *
+ * @param record - Work whose confirmed links are being read.
+ * @param title - Work title as displayed.
+ * @param keys - Sample of the work's edition IDs.
+ * @param records - Editions whose reads completed in time.
+ * @returns Editions in preference order, with conflicting translations last.
+ */
+function orderedEditions(
+  record: RecordAnswer,
+  title: string,
+  keys: readonly CatalogId[],
+  records: ReadonlyMap<string, RecordAnswer>,
+) {
+  const wanted = workTitleKey(title);
+  const editions = keys.flatMap((key) => {
+    const entry = records.get(formatId(key));
+    if (entry?.type !== "edition" || !entry.data) return [];
+    const ed = entry.data as EditionData;
+    if (ed.work !== record.id) return [];
+    const tag = (entry.resolved?.language?.value ?? ed.languages?.[0])
+      ?.split("-")[0]
+      ?.toLowerCase();
+    const language =
+      tag && /^[a-z]{2,3}$/.test(tag) && comparedLanguage(tag) ? LANGUAGES.of(tag) : undefined;
+    const code = language ? fieldLanguage(language) : undefined;
+    const same =
+      wanted !== undefined &&
+      workTitleKey(entry.resolved?.title?.value ?? ed.title ?? "") === wanted;
+    const translated = !!(ed.translatedFrom?.length || ed.translators?.length);
+    return [{ entry, ed, language, code, same, translated }];
+  });
+  const labels =
+    record.wikidata && "languages" in record.wikidata ? record.wikidata.languages : undefined;
+  const original = new Set(labels?.flatMap(({ label }) => fieldLanguage(label ?? "") ?? []));
+  const matching = editions.filter((e) => e.same && !e.translated);
+  if (!original.size) {
+    for (const edition of matching) if (edition.code) original.add(edition.code);
+  }
+  return editions
+    .map((e) => {
+      const sameLanguage = e.code !== undefined && original.has(e.code);
+      // A translation may still establish a format. Its cover, store ID and
+      // series number should not stand in for those of the displayed edition.
+      const conflict =
+        (e.code !== undefined && original.size > 0 && !sameLanguage) ||
+        (e.translated && !e.same) ||
+        (matching.length > 0 && !sameLanguage && (!e.same || e.translated));
+      const priority = conflict ? 0 : e.same ? 2 : 1;
+      return { ...e, priority };
+    })
+    .sort((a, b) => b.priority - a.priority);
+}
+
+/**
+ * Keep publication facts on their own format.
+ *
+ * @param entry - One edition record.
+ * @param data - Its validated edition metadata.
+ * @param language - Display name of the edition's language.
+ * @param audio - Audio catalog rows often use a placeholder page count.
+ * @returns A short imprint for the selected format, when available.
+ */
+function imprintOf(
+  entry: RecordAnswer,
+  data: EditionData,
+  language: string | undefined,
+  audio: boolean,
+): string {
+  const facts = entry.resolved;
+  const pages = audio ? undefined : (facts?.pages?.value ?? data.pages);
+  return [
+    facts?.publisher?.value ?? data.publishers?.[0],
+    facts?.published?.value ?? data.published,
+    pages && pages > 0 ? String(pages) + (pages === 1 ? " page" : " pages") : undefined,
+    language,
+    facts?.abridged === undefined ? undefined : facts.abridged.value ? "Abridged" : "Unabridged",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Only accept an explicit number and series name together in a publisher subtitle. */
+function subtitleNumber(text: string) {
+  const match =
+    /^(?:book|volume) ([1-9][0-9]{0,2}|i{1,3}|iv|vi{0,3}|ix|x) of (?:the )?(.{1,90} (?:saga|series|trilogy|quartet|cycle))$/i.exec(
+      text.trim(),
+    );
+  if (!match) return undefined;
+  const digits = match[1]!.toUpperCase();
+  const numeral = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"].indexOf(digits);
+  return { name: match[2]!, place: numeral < 0 ? digits : String(numeral + 1) };
+}
+
+/**
+ * A series statement can include two numbered lines in one field, such
+ * as "Imprint -- 46; Series #3". Only the second name owns the final number.
+ *
+ * @param entry - The edition stating the series.
+ * @returns Series names with their own positions.
+ */
+function editionSeries(entry: RecordAnswer): Book["series"] {
+  return (
+    entry.resolved?.series?.map(({ value: { name, place } }) => {
+      const split = name.lastIndexOf(";");
+      if (place && split >= 0 && seriesPart(name.slice(0, split))?.position)
+        name = name.slice(split + 1).trim() || name;
+      return { name, ...(place ? { place } : {}) };
+    }) ?? []
+  );
+}
+
+/** Match the same series name without merging a trilogy with its publisher or a wider saga. */
+function seriesKey(name: string) {
+  return name.normalize("NFKC").trim().toLowerCase().replaceAll(/\s+/gu, " ");
+}
+
+/** Preserve the work's spelling, order and any positions already supplied. */
+function workSeries(record: RecordAnswer): Book["series"] {
+  return (
+    record.resolved?.series?.map(({ value }) => ({
+      name: value.name,
+      ...(value.place === undefined ? {} : { place: value.place }),
+    })) ?? []
+  );
+}
+
 /**
  * Use only confirmed edition links, never a title match or a possible edition.
  * The legacy ASIN and ISBN can describe two different audio editions. Keep
@@ -455,34 +612,69 @@ function editionKeys(work: RecordAnswer, limit: number): CatalogId[] {
  */
 function presentation(
   record: RecordAnswer,
+  title: string,
   keys: readonly CatalogId[],
   data: ReadonlyMap<string, RecordAnswer>,
 ) {
   type Edition = NonNullable<Book["editions"]>[number];
   const formats = new Map<Edition["format"], Edition>();
-  const put = (format: Edition["format"], pairs: readonly [string, string][]) => {
+  const put = (format: Edition["format"], pairs: readonly [string, string][], imprint?: string) => {
     const asin = pairs.find(([scheme]) => scheme === "asin")?.[1];
     const isbn = pairs.find(([scheme]) => scheme === "isbn13" || scheme === "isbn")?.[1];
     const old = formats.get(format);
     if (old && (old.isbn || old.asin || (!asin && !isbn))) return false;
-    formats.set(format, { format, ...(asin ? { asin } : {}), ...(isbn ? { isbn } : {}) });
+    formats.set(format, {
+      format,
+      ...(imprint ? { imprint } : {}),
+      ...(asin ? { asin } : {}),
+      ...(isbn ? { isbn } : {}),
+    });
     return true;
   };
   let coverId: number | undefined;
+  let series: Book["series"] = [];
+  const positions = new Map<string, string>();
+  let blurb: string | undefined;
+  let subtitle: string | undefined;
+  let numbered: ReturnType<typeof subtitleNumber>;
+  let unspecified: Book["unspecified"];
   let minutes: number | undefined;
   let narrators: string[] | undefined;
-  for (const key of keys) {
-    const id = formatId(key);
-    const entry = data.get(id);
-    if (entry?.type !== "edition" || !entry.data) continue;
-    const ed = entry.data as EditionData;
-    if (ed.work !== record.id) continue;
-    coverId ??= ed.covers.find((id) => Number.isSafeInteger(id) && id > 0);
-    const link = record.audio?.find((a) => a.id === id);
+  for (const { entry, ed, language, priority } of orderedEditions(record, title, keys, data)) {
+    const link = record.audio?.find((a) => a.id === entry.id);
     const format = entry.resolved?.media?.value ?? ed.media ?? (link ? "audio" : undefined);
+    if (!priority) {
+      if (format && !formats.has(format)) formats.set(format, { format });
+      continue;
+    }
+    const parts = editionSeries(entry);
+    for (const part of parts) {
+      const key = seriesKey(part.name);
+      if (part.place && !positions.has(key)) positions.set(key, part.place);
+    }
+    if (!series.length || (!series.some((s) => s.place) && parts.some((s) => s.place)))
+      series = parts;
+    blurb ||= entry.description?.text;
+    const label = entry.resolved?.subtitle?.value ?? ed.subtitle;
+    if (label) {
+      numbered ??= subtitleNumber(label);
+      subtitle ||= label;
+    }
+    if (!format && !unspecified) {
+      const isbn = ed.identifiers?.find(
+        ([scheme]) => scheme === "isbn" || scheme === "isbn13",
+      )?.[1];
+      if (isbn && /^97[89][0-9]{10}$/.test(isbn))
+        unspecified = { isbn, imprint: imprintOf(entry, ed, language, false) };
+    }
+    coverId ??= ed.covers?.find((id) => Number.isSafeInteger(id) && id > 0);
     if (
       !format ||
-      !put(format, [...ed.identifiers, ...(link?.identifiers ?? [])]) ||
+      !put(
+        format,
+        [...(ed.identifiers ?? []), ...(link?.identifiers ?? [])],
+        imprintOf(entry, ed, language, format === "audio"),
+      ) ||
       format !== "audio"
     )
       continue;
@@ -496,8 +688,25 @@ function presentation(
       record.audio.find((a) => a.identifiers.some(([k]) => k === "asin")) ?? record.audio[0]!;
     put("audio", audio.identifiers);
   }
+  if (numbered) {
+    const key = seriesKey(numbered.name);
+    const matching = positions.get(key);
+    const first = matching ? { name: numbered.name, place: matching } : numbered;
+    if (!matching) positions.set(key, numbered.place);
+    series = [first, ...series.filter((part) => part.place && seriesKey(part.name) !== key)];
+  }
+  const original = workSeries(record);
+  if (original.length) {
+    series = original.map((part) => {
+      const place = positions.get(seriesKey(part.name));
+      return !part.place && place ? { ...part, place } : part;
+    });
+  }
+  const description = blurb || (subtitle && !subtitleNumber(subtitle) ? subtitle : undefined);
   return {
-    ...(formats.size ? { editions: [...formats.values()] } : {}),
+    ...(!record.description?.text && description ? { description } : {}),
+    ...(series.length ? { series } : {}),
+    ...(formats.size ? { editions: [...formats.values()] } : unspecified ? { unspecified } : {}),
     ...(coverId ? { coverId } : {}),
     ...(minutes ? { minutes } : {}),
     ...(narrators?.length ? { narrators: narrators.slice(0, 6) } : {}),
@@ -509,27 +718,48 @@ function presentation(
  *
  * @param ids - The works' ids.
  * @param files - The live files.
+ * @param details - Include a bounded selection of confirmed editions.
+ * @param list - Omit author reads for enrichment of an already named list.
  * @returns The books with a title, in order.
  */
 async function readBooks(
   ids: readonly CatalogId[],
   files: BookFiles,
   details = false,
+  list = false,
 ): Promise<Book[]> {
-  const records = await recordsById(ids, files);
+  // Search already supplied the names. Keep partial facts when one remote
+  // block stalls instead of stripping metadata from every visible book.
+  const records = await recordsById(ids, files, list ? { wait: 3000 } : {});
   const works = [...new Set(ids.map(formatId))].flatMap((id) => {
     const record = records.get(id);
     const data = workData(record);
     return record === undefined || data === undefined ? [] : [{ id, record, data }];
   });
-  const perWork = Math.min(12, Math.floor(30 / Math.max(1, works.length)));
-  const samples = works.map(({ record }) => (details ? editionKeys(record, perWork) : []));
+  // Share the same 30 reads. Reassign unused slots from small works to
+  // earlier results with more editions, taking one from each work per round.
+  const options = works.map(({ record }) => (details ? editionKeys(record, PER_WORK) : []));
+  const samples = options.map((): CatalogId[] => []);
+  let left = EDITION_BUDGET;
+  for (let i = 0; i < PER_WORK && left; i++) {
+    for (const [index, keys] of options.entries()) {
+      const key = keys[i];
+      if (key && left) {
+        samples[index]!.push(key);
+        left--;
+      }
+    }
+  }
   const [names, editions] = await Promise.all([
-    authorNames(
-      works.map((w) => w.data),
-      files,
-    ),
-    recordsById(samples.flat(), files).catch(() => new Map<string, RecordAnswer>()),
+    list
+      ? new Map<string, string>()
+      : authorNames(
+          works.map((w) => w.data),
+          files,
+        ),
+    details
+      ? recordsById(samples.flat(), files, { wait: list ? 3200 : 4500 })
+      : new Map<string, RecordAnswer>(),
   ]);
   return works.map(({ id, record, data }, index) => {
     const { resolved } = record;
@@ -537,15 +767,11 @@ async function readBooks(
       ...bookLine(id, data, names),
       ...(record.description === undefined ? {} : { description: record.description.text }),
       genres: resolved?.genres?.map((g) => g.value) ?? data.subjects,
-      series:
-        resolved?.series?.map(({ value }) => ({
-          name: value.name,
-          ...(value.place === undefined ? {} : { place: value.place }),
-        })) ?? [],
+      series: workSeries(record),
       ...(resolved?.published === undefined ? {} : { published: resolved.published.value }),
       audio: (record.audio?.length ?? 0) > 0,
       ...audioIdentifiers(record),
-      ...(details ? presentation(record, samples[index]!, editions) : {}),
+      ...(details ? presentation(record, data.title, samples[index]!, editions) : {}),
     };
   });
 }
