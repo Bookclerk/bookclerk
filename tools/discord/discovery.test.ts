@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import { COMMANDS } from "./commands.ts";
 import { sections } from "./test-support/sections.ts";
 import { CLUB_TEXT, TEXT } from "./render.ts";
-import type { Routing } from "./routing.ts";
+import { Routing } from "./routing.ts";
 import {
   buttonUrls,
   emptyRouting,
@@ -61,6 +61,7 @@ beforeEach(async () => {
   calls = fakeDiscord();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -91,11 +92,10 @@ describe("discovery controls", () => {
       ["unlink", {}, "private"],
       ["libraries", {}, "private"],
       ["default", { library: "1" }, "private"],
-      ["search", { query: "North" }, "private"],
-      ["search", { query: "North", scope: "library" }, "private"],
-      ["search", { query: "North", scope: "global" }, "channel"],
+      ["book", { query: "North" }, "channel"],
+      ["series", { query: "Compass" }, "channel"],
       ["podcasts", { query: "stars" }, "channel"],
-      ["recommend", { theme: "mountains" }, "channel"],
+      ["recommend", { query: "mountains" }, "channel"],
       ["taste", { clubs: "off" }, "private"],
       ["forget", {}, "private"],
       ["addbot", {}, "channel"],
@@ -136,7 +136,7 @@ describe("discovery controls", () => {
         from,
         env,
       );
-    assert.equal((await modal("search", "global")).data?.flags, 0);
+    assert.equal((await modal("search", "global")).data?.flags, 64);
     assert.match(last(), /mountain journey/);
     assert.doesNotMatch(last(), /Maple Street|books\.example\.org/);
     assert.equal((await modal("podcasts", "episode")).data?.flags, 0);
@@ -347,7 +347,79 @@ function source(flags = 32768) {
 }
 
 describe("mobile discovery", () => {
-  it("asks for a public theme on a bare server command without reading a personal shelf", async () => {
+  it("shares just the strongest catalog work, even for linked readers, and keeps every price check private", async () => {
+    const library = await FakeLibrary.register();
+    await link(routing, ID.user, library.id);
+    const lookup = vi.spyOn(Routing.prototype, "destination");
+    const books = vi.fn(publicEnv.CATALOG!.books);
+    const configured = testEnv({
+      CATALOG: { ...publicEnv.CATALOG!, books },
+      PUBLIC_STORE_PRICES: "off",
+    });
+    for (const from of [
+      { permissions: "0" },
+      { permissions: "0", personal: true },
+      { permissions: "0", bot: "0" },
+      {},
+      { direct: true },
+    ]) {
+      const response = await type("book", { query: "Compass" }, from, configured);
+      assert.deepEqual(response, { type: 5, data: { flags: 0 } });
+      assert.match(last(), /Compass 1/);
+      assert.match(last(), /My access & prices/);
+      assert.doesNotMatch(
+        last(),
+        /Compass 2|Maple Street|books\.example\.org|Next|View another book|personalized/,
+      );
+      assert.deepEqual(books.mock.calls.at(-1), [[shelf[0]!.id], true]);
+    }
+    assert.equal(lookup.mock.calls.length, 0);
+    assert.deepEqual(
+      await interact(3, { custom_id: "details:" + shelf[0]!.id }, { permissions: "0" }, configured),
+      deferred,
+    );
+    assert.match(last(), /couldn’t confirm availability or personal prices/);
+    assert.ok(lookup.mock.calls.length);
+    const blocked = testEnv({ LIMIT_COMMANDS: { limit: async () => ({ success: false }) } });
+    const limited = await type("book", { query: "Compass" }, { permissions: "0" }, blocked);
+    assert.equal(limited.data?.flags, 4); // Suppress embeds, visible to the channel.
+    assert.equal(limited.data?.content, TEXT.tooManyTries);
+    assert.equal(
+      (await type("book", { query: "private", scope: "library" }, { permissions: "0" }, configured))
+        .data?.content,
+      TEXT.unknown,
+    );
+    assert.equal(
+      (await type("book", {}, { permissions: "0" }, configured)).data?.content,
+      TEXT.unknown,
+    );
+    assert.equal(
+      (await type("book", { query: "missing" }, { permissions: "0" }, testEnv())).data?.flags,
+      0,
+    );
+    assert.ok(last().includes(TEXT.searchUnavailable));
+  });
+
+  it("accepts public book and series forms without a scope selector", async () => {
+    for (const form of ["book", "series"]) {
+      const member = { permissions: "0" };
+      const modal = await interact(3, { custom_id: "form:" + form }, member);
+      assert.equal(modal.type, 9);
+      assert.match(JSON.stringify(modal), /public/);
+      const reply = await interact(
+        5,
+        {
+          custom_id: "prompt:" + form,
+          components: [{ type: 18, component: { type: 4, custom_id: "query", value: "Compass" } }],
+        },
+        member,
+        publicEnv,
+      );
+      assert.equal(reply.data?.flags, 0);
+    }
+  });
+
+  it("asks for a public query on a bare server command without reading a personal shelf", async () => {
     const member = { permissions: "2048" };
     const modal = await type("recommend", {}, member, publicEnv);
     assert.equal(modal.type, 9);

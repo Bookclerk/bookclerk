@@ -776,6 +776,13 @@ library keeps searching its own texts, audio and transcripts locally.
 }
 ```
 
+Only the private `CatalogBooks.search` binding accepts an optional
+third argument `{ recommend: true }`. For a few complete requests, such
+as `cult classic sci-fi`, the planner uses a short description of the
+story for semantic retrieval. Other text, field syntax, quotes and
+exclusions pass through. The ordinary search, REST and MCP contracts
+do not expose this switch. The binding receives no Discord identity.
+
 **Interpretation** follows [library search](../internals/library-search.md).
 A reader can ask for `author:herbert`, `narrator:"Michael Kramer"`,
 `series:"Wheel of Time" position:1`, `"small gods"`, `tolkien OR herbert`

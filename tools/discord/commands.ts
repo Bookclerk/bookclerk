@@ -152,19 +152,14 @@ export const COMMANDS: readonly CommandDefinition[] = [
     text("library", "Its name, or its number in /libraries", true),
   ),
   command(
-    "search",
-    "Search privately in your library or the catalog. Choose Global to share results in a server",
-    text("query", "A title, author, series, theme, ISBN or ASIN", true),
-    {
-      type: 3,
-      name: "scope",
-      description: "Only Global catalog shares your search and results with the channel",
-      required: false,
-      choices: [
-        { name: "Global catalog (shared in servers)", value: "global" },
-        { name: "My library only", value: "library" },
-      ],
-    },
+    "book",
+    "Share the strongest matching book and its public details with everyone here",
+    text("query", "Title, author, ISBN, ASIN or catalog query. Your search is public", true),
+  ),
+  command(
+    "series",
+    "Show one series and its books in this channel",
+    text("query", "Series name or a book in the series. Your search is public", true),
   ),
   command(
     "podcasts",
@@ -183,10 +178,10 @@ export const COMMANDS: readonly CommandDefinition[] = [
   ),
   command(
     "recommend",
-    "Share book picks in this channel or get private suggestions in a DM",
+    "Share up to five books for any catalog query, or get personal suggestions in a DM",
     text(
-      "theme",
-      "A theme or title to share, like cozy mystery. Leave blank in a DM for private library picks",
+      "query",
+      "Title, author, identifier, filters or description. Shared in servers. Blank in a DM for your picks",
       false,
     ),
   ),

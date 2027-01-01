@@ -1379,7 +1379,7 @@ def build_plan(
         if path.startswith(LINK_PREFIX):
             surf.link.append(path)
             classified = True
-        if path.startswith(DISCORD_PREFIX):
+        if path.startswith(DISCORD_PREFIX) or path == "tools/catalog/recommendation.ts":
             surf.discord.append(path)
             classified = True
         if path.startswith(SEARCH_WORDS_PREFIX):

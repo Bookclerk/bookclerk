@@ -2,6 +2,7 @@
 // without a library. In a server, what the club nominated and picked moves
 // books that resemble it up, and so do its linked members' tastes (tastes.ts).
 
+import { describeTheme } from "../catalog/recommendation.ts";
 import {
   before,
   GLOBAL_EDIT_ATTEMPT_MS,
@@ -20,14 +21,7 @@ import {
 import { editAnswer } from "./discord.ts";
 import type { Origin } from "./interactions.ts";
 import { askedBook, clubTaste } from "./tastes.ts";
-import {
-  describeTheme,
-  relatedBooks,
-  shortlist,
-  themeScores,
-  titleKey,
-  titleMatch,
-} from "./theme.ts";
+import { relatedBooks, shortlist, themeScores, titleKey, titleMatch } from "./theme.ts";
 import {
   CLUB_TEXT,
   EPHEMERAL,
@@ -170,9 +164,10 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
   const { user } = origin;
   const guild = clubOf(origin);
   const deadline = Date.now() + GLOBAL_MS;
-  const idea = describeTheme(theme);
-  const found = await searchTheme(env, clubs, user.id, guild, idea?.query ?? theme, deadline);
+  const found = await searchTheme(env, clubs, user.id, guild, theme, deadline);
   if (found === undefined) return message(CLUB_TEXT.noTheme);
+  // The catalog owns retrieval. Use its same intent only for ranking the results.
+  const idea = describeTheme(theme);
   const club = guild === undefined ? [] : await before(deadline, () => clubs.works(guild));
   const match = idea ? undefined : titleMatch(theme, found);
   // Charge one optional search to the usual reader, club and daily limits.

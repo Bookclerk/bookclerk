@@ -258,7 +258,7 @@ export function linkedMessage(kind: CodeKind, library: string): Message {
   const name = plain(library, 80);
   return message(
     kind === "patron"
-      ? `Your Discord account is linked to **${name}**. Try \`/search\`. \`/unlink\` ends it.`
+      ? `Your Discord account is linked to **${name}**. Find **Private search** under \`/help\` → **Link your library**. \`/unlink\` ends it.`
       : `This server is paired with **${name}**. \`/unpair\` ends it.`,
   );
 }
@@ -645,7 +645,7 @@ export const CLUB_TEXT = {
   cannotPoll: "I can't post a poll in this channel. Give me Create Polls here, then try again.",
   changed: "The list has changed since. Use the command again.",
   noTally: "I have no votes to count, so the choice is yours.",
-  noTheme: "I can't look for books by theme right now. Try again later.",
+  noTheme: "I can't recommend books right now. Try again later.",
   noDetails: "I can't look that book up right now. Try again later.",
   nothingFound: "I found no book for that. Try other words, or fewer.",
   noPicks: "This server has picked nothing yet.",

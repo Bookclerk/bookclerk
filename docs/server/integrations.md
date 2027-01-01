@@ -238,25 +238,29 @@ API coverage notes:
 
 ## Discord
 
-Anyone who adds the Bookclerk bot to Discord can use `/search`. Without a
-linked library it searches the global catalog. Try a title, author, series,
-theme, ISBN or ASIN. By default only you see the results. In a server,
-choosing `scope:global` shares the search and first page with the channel.
-**Next** and **Previous** open further pages privately. For a private
-global search with a linked account, DM the bot with `scope:global`.
+Use `/book` to share one book with everyone in the conversation. Try
+a title, author, series, ISBN or ASIN. It always uses the global
+catalog, even if you linked a library. The card shows the best match
+with its available formats and public store links. Choose **My access
+& prices** to check your library and connected prices privately.
 
-Try `/recommend` with a theme such as `funny sci-fi` or a title such as
-`Red Rising`. The bot shows up to five books together. For a strong title
+Try `/series` with a series name or a book such as `Golden Son`. The
+channel sees one series and the books found in reading order. Select a
+book for private details. If no series can be confirmed, the bot shows
+the best matching book instead.
+
+Use `/recommend` with any catalog query. Try `funny sci-fi`,
+`author:herbert` or `Red Rising`. The bot shows up to five books together. For a strong title
 match, it looks for other books by that author and favors sequels in
 reading order. You can use this command without linking a library.
 
 > [!NOTE]
-> In a server, your theme and suggestions can appear in the channel
+> In a server, your query and suggestions can appear in the channel
 > even when you installed the bot just for yourself. If you leave the
-> theme blank, the bot asks for one before posting. Discord can keep
+> query blank, the bot asks for one before posting. Discord can keep
 > the reply private if the server hasn't installed the bot and you lack
 > [Use External Apps](https://docs.discord.com/developers/topics/permissions).
-> Opening a book's details is always private.
+> Selecting a recommendation opens its details privately.
 
 Use `/podcasts` to find shows, or choose **Episodes** to search episodes.
 The audio and video versions of a show such as *Security Now* can have
@@ -310,16 +314,17 @@ Each patron links their own Discord account:
    direct message.
 3. Check that the bot names the right library, and confirm.
 
-`/search` now finds books in your library. To see what your library
+In `/help`, choose **Link your library** and **Private search** to find
+books privately in your library or the global catalog. To see what your library
 recommends, open `/help`, choose **Link your library** and tap
 **My private picks**. In a direct message with the bot, you can also
-run `/recommend` without a theme. Only you see these answers. They
+run `/recommend` without a query. Only you see these answers. They
 stay in direct messages and disappear after a while elsewhere.
 The bot answers commands and ignores plain messages.
 
 Someone who uses two libraries links both and picks a default. A server's
-paired library takes precedence if you linked it. Choose **Global catalog**
-under `scope` to search outside your library once, or **My library only**
+paired library takes precedence if you linked it. Choose **Global catalog (private)**
+under **Search in** to search outside your library once, or **My library only**
 to require a link. If a library is offline, the bot tells you and keeps
 the search out of the catalog.
 
@@ -388,7 +393,7 @@ controls and preliminary counts stay private.
 3. The same person types `/pick` to see how the poll stands and to announce
    the next read. Nominations then open again. `/picks` shows earlier reads.
 
-`/recommend` with a theme puts books first that resemble what the club
+`/recommend` with a query puts books first that resemble what the club
 nominated and read, and that its members would like. For the second, the bot
 asks the libraries of members who linked one and use the bot in that server.
 A library answers only likely, neutral, unlikely or unknown for each book. The

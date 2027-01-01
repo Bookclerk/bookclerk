@@ -1,5 +1,6 @@
 /** One bounded retrieval plan for the public API, the MCP tool and CatalogBooks. */
 import { bookQuery, nameField, nameKeys, positional, type Arm } from "./book-query.ts";
+import { recommendationText, type BookSearchOptions } from "./recommendation.ts";
 import { MAX_EVIDENCE, evidenceRef, parseEvidence, type Evidence } from "./book-evidence.ts";
 import {
   COMMON,
@@ -213,10 +214,13 @@ export async function unifiedSearch(
   limit: number,
   filters: readonly string[],
   sources: BookSources,
+  options?: BookSearchOptions,
 ): Promise<Found | undefined> {
   const { fields, maps, retrieve } = sources;
   if (!fields && !retrieve) return undefined;
-  const query = bookQuery(text);
+  // Keep ordinary searches, structured conditions and field-only deployments literal.
+  // A recommendation still takes just one trip through the same retrieval plan.
+  const query = bookQuery(!filters.length && retrieve ? recommendationText(text, options) : text);
   // A run longer than a dictionary word can still be compared by meaning.
   // It has no metadata anchors, but must consult the same change file.
   const semanticOnly = !query.arms.length;

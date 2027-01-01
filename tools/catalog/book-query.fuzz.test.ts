@@ -2,9 +2,43 @@
 import assert from "node:assert/strict";
 import { it } from "vitest";
 import { bookQuery, parseBookRequest } from "./book-query.ts";
+import { recommendationText } from "./recommendation.ts";
 import { MAX_EVIDENCE, evidenceRef, parseEvidence } from "./book-evidence.ts";
 import { DISPLAY, PUBLIC_FIELDS } from "./field-search.ts";
-import { seeds, rng, mutate, choose } from "./test-support/fuzz.ts";
+import { seed, seeds, rng, mutate, choose } from "./test-support/fuzz.ts";
+
+it("accepts recommendation intent only in a separate explicit service argument", () => {
+  const corpus = seed("book_query", "recommendation.tsv").trim().split("\n");
+  const fixture = "cult classic sci-fi";
+  const expansion =
+    "a cult classic science fiction novel exploring alien worlds and dystopian technology";
+  const fragments = ["true", "false", "null", '"recommend"', '"private"', "[]", "{}", "1", '"'];
+  for (let i = 0; i < 1500; i++) {
+    const random = rng(i);
+    const [raw, text] = (corpus[i] ?? choose(random, corpus)).split("\t");
+    assert.ok(raw && text);
+    const candidate = i < corpus.length ? raw : mutate(random, raw, fragments);
+    let options: unknown;
+    try {
+      options = JSON.parse(candidate);
+    } catch {
+      // The service can also receive a string instead of a structured option.
+      options = candidate;
+    }
+    const expected = JSON.stringify(options) === '{"recommend":true}';
+    assert.equal(recommendationText(fixture, options), expected ? expansion : fixture);
+    if (i < corpus.length)
+      assert.equal(
+        recommendationText(text, options),
+        expected && text === fixture ? expansion : text,
+      );
+    const condition = choose(random, ['"', " -audio", " title:x", " NOT poetry", " OR fiction"]);
+    const qualified = mutate(random, text, fragments) + condition;
+    assert.equal(recommendationText(qualified, { recommend: true }), qualified);
+  }
+  assert.equal(recommendationText(fixture, Object.create({ recommend: true })), fixture);
+  assert.equal(parseBookRequest(JSON.stringify({ text: fixture, recommend: true })).ok, false);
+});
 
 it("never accepts an unknown search option, misroutes a predicate or exceeds query limits", () => {
   const corpus = seeds("book_query").filter(([n]) => n.endsWith(".json"));

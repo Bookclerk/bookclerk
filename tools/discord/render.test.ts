@@ -140,7 +140,9 @@ describe("help cards", () => {
       assert.deepEqual(rich.components, text.components);
       assert.deepEqual(
         rich.components[0]?.components.map((c) => ("custom_id" in c ? c.custom_id : undefined)),
-        ["form:search", "form:podcasts", topic === "account" ? "personal" : "form:recommend"],
+        topic === "account"
+          ? ["form:search", "form:podcasts", "personal"]
+          : ["form:book", "form:series", "form:podcasts", "form:recommend"],
       );
       const menu = rich.components[1]?.components[0];
       assert.ok(menu?.type === 3 && menu.custom_id === "help");
@@ -164,12 +166,12 @@ describe("help cards", () => {
       ],
     );
     const text = helpMessage("books", false).content;
-    assert.match(text, /scope:global/);
-    assert.match(text, /Results are private unless you choose/);
-    assert.match(text, /\/link.*private suggestions/);
-    assert.match(text, /everyone sees the theme/);
+    assert.match(text, /\/series/);
+    assert.match(text, /\/book.*shares the best match/);
+    assert.match(text, /\/link.*private search and suggestions/);
+    assert.match(text, /channel sees your query/);
     assert.match(text, /\/podcasts/);
-    assert.match(helpMessage("account", false).content, /\/recommend.*without a theme/);
+    assert.match(helpMessage("account", false).content, /\/recommend.*without a query/);
   });
 });
 

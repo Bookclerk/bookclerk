@@ -198,7 +198,13 @@ async function selected(
     return panel;
   };
   if (library === "pending") return message(TEXT.linkPending);
-  if (!library) return render(undefined, await publicOffersForWork(details, env.GOOGLE_BOOKS_KEY));
+  if (!library)
+    return render(
+      undefined,
+      env.PUBLIC_STORE_PRICES === "off"
+        ? undefined
+        : await publicOffersForWork(details, env.GOOGLE_BOOKS_KEY),
+    );
   const { asin: _asin, isbn: _isbn, ...common } = askedBook(book, details);
   const [asked = { title: book.title }] = fitting([
     {
@@ -215,7 +221,10 @@ async function selected(
     env.LIBRARIES.getByName(library.id).exchange(user, question, wait, library.agreement),
   ).catch(() => "offline" as const);
   if (typeof answer === "string" || answer.kind !== "suits") return render(personal);
-  const offers = answer.held ? undefined : await publicOffersForWork(details, env.GOOGLE_BOOKS_KEY);
+  const offers =
+    answer.held || env.PUBLIC_STORE_PRICES === "off"
+      ? undefined
+      : await publicOffersForWork(details, env.GOOGLE_BOOKS_KEY);
   if (
     (await before(
       deadline,

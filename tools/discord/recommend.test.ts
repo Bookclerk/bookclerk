@@ -4,7 +4,8 @@ import { afterEach, describe, it, vi } from "vitest";
 
 import type { BookDetails, FoundBook } from "./catalog.ts";
 import { rank, relatedDeadline } from "./recommend.ts";
-import { describeTheme, relatedBooks, shortlist, themeScores, titleMatch } from "./theme.ts";
+import { describeTheme } from "../catalog/recommendation.ts";
+import { relatedBooks, shortlist, themeScores, titleMatch } from "./theme.ts";
 import { emptyRouting, fakeDiscord, testEnv, type } from "./test-support/bot.ts";
 
 /** A catalog hit, scored high enough that an accidental name match matters. */
@@ -20,38 +21,96 @@ function facts(...genres: string[]): BookDetails {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("short reader themes", () => {
-  it("expands whole combinations in either order and preserves narrower instructions", () => {
-    for (const key of [
-      "Snarky space",
-      "sarcastic SPACE travel",
-      "space opera satire",
-      "snarky sci-fi",
-    ])
-      assert.match(describeTheme(key)?.query ?? "", /sarcastic .*space voyage/);
-    for (const key of [
-      "funny sci-fi",
-      "humorous sci fi",
-      "science fiction comedy",
-      "witty scifi",
-      "funny sci‑fi",
-    ])
-      assert.match(describeTheme(key)?.query ?? "", /comic space voyage/);
-    assert.match(describeTheme("cosy mysteries")?.query ?? "", /sleuth/);
-    assert.match(describeTheme("romantasy")?.query ?? "", /magic/);
-    assert.equal(describeTheme("fantasy romance")?.query, describeTheme("romantasy")?.query);
-    for (const prompt of [
-      "survival on Mars",
-      "outer space",
-      "cozy horror",
-      "funny sci-fi -author:Adams",
-      'genre:"science fiction" genre:humorous',
-      '"snarky space"',
-      "space OR funny",
-      "funny sci-fi near Jupiter",
-      "funny sci-fi -audio",
-      "not a cozy mystery",
-    ])
-      assert.equal(describeTheme(prompt), undefined, prompt);
+  it("favors novels with a following over a cult in the plot or a film guide", () => {
+    const idea = describeTheme("cult classic sci-fi");
+    const hits = [
+      book(0, "A Classic Sci-Fi Movie Guide"),
+      book(1, "The Visitor", "Cult Classics"),
+      book(2, "New Worlds"),
+      book(3, "Stranger Stars"),
+    ];
+    const details = new Map<string, BookDetails>([
+      [hits[0]!.work, facts("Classic science fiction")],
+      [hits[1]!.work, { ...facts("Science fiction"), description: "A cult leader escapes." }],
+      [hits[2]!.work, { ...facts("Science fiction"), description: "A groundbreaking classic." }],
+      [
+        hits[3]!.work,
+        {
+          ...facts("Science fiction"),
+          description: "A novel with a cult following. Later adapted into a sci-fi movie.",
+        },
+      ],
+    ]);
+    const scores = themeScores(idea, hits, details);
+    assert.deepEqual(
+      rank(scores, details, []).map((b) => b.title),
+      ["Stranger Stars", "New Worlds", "The Visitor", "A Classic Sci-Fi Movie Guide"],
+    );
+    assert.equal(themeScores(idea, hits, new Map()).at(-1)?.title, hits[0]!.title);
+  });
+
+  it("uses the resolved title of a single identifier without copying catalog operators", () => {
+    const hit = { ...book(1, "Orbit"), identified: true, score: 1 };
+    assert.equal(titleMatch("B000000001", [hit])?.query, "novels similar to orbit by a writer");
+    assert.equal(titleMatch("B000000001", [hit, hit]), undefined);
+    assert.equal(titleMatch("B000000001", [{ ...hit, title: "-" }]), undefined);
+    assert.equal(
+      titleMatch("B000000001", [{ ...hit, title: 'A: World OR "title:Earth"' }])?.query,
+      "novels similar to a world or title earth by a writer",
+    );
+  });
+
+  it("recommends from the title found for an ISBN, ASIN or catalog identifier", async () => {
+    await emptyRouting();
+    const calls = fakeDiscord();
+    const lead = { id: book(1, "").work, title: "Orbit", authors: ["Ada Writer"] };
+    const find = vi.fn(async (_text: string) => ({ ok: true, value: [lead] }));
+    const search = vi.fn(async () => ({ ok: true, value: { meaning: true, books: [] } }));
+    const books = vi.fn(async () => ({
+      ok: true,
+      value: [{ ...lead, description: "An expensive orbit." }],
+    }));
+    const env = testEnv({
+      CATALOG: { search, find, books, suggest: async () => undefined },
+    });
+    for (const query of ["978-0-441-17271-9", "B000000001", lead.id]) {
+      await type("recommend", { query }, {}, env);
+      assert.deepEqual(find.mock.calls.at(-1), [query]);
+      assert.deepEqual(search.mock.calls.at(-1), [
+        "novels similar to orbit by ada writer",
+        25,
+        { recommend: true },
+      ]);
+      assert.match(JSON.stringify(calls.at(-1)?.body), /An expensive orbit/);
+    }
+    assert.equal(calls.length, 3);
+    assert.equal(find.mock.calls.length, 3);
+    assert.equal(search.mock.calls.length, 3);
+  });
+
+  it("passes arbitrary reader text to the shared search untouched", async () => {
+    await emptyRouting();
+    fakeDiscord();
+    const search = vi.fn(async () => ({ ok: true, value: { meaning: true, books: [] } }));
+    const env = testEnv({
+      CATALOG: {
+        search,
+        find: async () => ({ ok: true, value: [] }),
+        books: async () => undefined,
+        suggest: async () => undefined,
+      },
+    });
+    const queries = [
+      "cult classic sci-fi",
+      "Ada Writer",
+      "a ghost story at sea",
+      'series:"Lost Souls" -audio',
+    ];
+    for (const query of queries) await type("recommend", { query }, {}, env);
+    assert.deepEqual(
+      search.mock.calls,
+      queries.map((query) => [query, 25, { recommend: true }]),
+    );
   });
 
   it("keeps a new story ahead of eight spelling and punctuation variants", () => {
@@ -245,8 +304,8 @@ describe("short reader themes", () => {
     );
     assert.deepEqual(first, { type: 5, data: { flags: 0 } });
     assert.deepEqual(search.mock.calls, [
-      ["red rising", 25],
-      [match.query, 25],
+      ["red rising", 25, { recommend: true }],
+      [match.query, 25, { recommend: true }],
     ]);
     assert.deepEqual(books.mock.calls, [
       [[originals[0]!.work, ...sequels.toReversed().map((b) => b.work)], true],
@@ -374,7 +433,7 @@ describe("short reader themes", () => {
     });
     const response = await type("recommend", { theme: "snarky space travel" }, {}, env);
     assert.deepEqual(response, { type: 5, data: { flags: 64 } });
-    assert.deepEqual(search.mock.calls, [[describeTheme("snarky space travel")?.query, 25]]);
+    assert.deepEqual(search.mock.calls, [["snarky space travel", 25, { recommend: true }]]);
     assert.deepEqual(books.mock.calls, [[rows.slice(0, 8).map(({ id }) => id), true]]);
     assert.equal(calls.length, 1);
     const visible = JSON.stringify(calls[0]!.body);

@@ -1,72 +1,9 @@
-/** Recommendation-only search descriptions and the evidence that supports them. */
+/** Recommendation quality and diversity after the catalog has returned candidates. */
+import type { Theme } from "../catalog/recommendation.ts";
 import type { BookDetails, FoundBook } from "./catalog.ts";
-
-/** A whole theme that can be expressed as a short plot for the semantic index. */
-interface Theme {
-  /** Free text for a single search. Only the reader's original theme is displayed. */
-  readonly query: string;
-  /** Evidence for each half of the combination in book metadata, excluding credits. */
-  readonly concepts: readonly [RegExp, RegExp];
-}
 
 /** A short page leaves enough of the edition budget to try multiple formats per book. */
 const SHORTLIST = 8;
-
-/** The narrower tone in a request for space satire. */
-const SATIRE = /^(?:snarky|sarcastic|satire|satirical|wry|sardonic)$/;
-
-/** Humorous fiction and satire, distinct from a book whose medium is comics. */
-const HUMOR =
-  /\b(?:humou?r(?:ous)?|satir(?:e|ical)|comed(?:y|ic)|sarcastic|snarky|hilarious|funny|comic (?:novel|science fiction)|witty)\b/i;
-
-/**
- * Expand only complete, familiar combinations. Short themes can otherwise
- * match a word in an author's name or a product title before the semantic
- * engine has a chance to identify a story. A qualifier, field, exclusion,
- * quote or unfamiliar phrase leaves the entire request intact.
- */
-export function describeTheme(theme: string): Theme | undefined {
-  const key = theme.trim().toLowerCase().replace(/\s+/g, " ").replace(/[‐‑]/g, "-");
-  const words = key
-    .replace(/\b(?:sci[- ]?fi|science[- ]fiction|space (?:travel|opera|adventures?))\b/g, "space")
-    .split(" ");
-  if (
-    key === "romantasy" ||
-    (words.length === 2 && words.includes("fantasy") && words.includes("romance"))
-  )
-    return {
-      query: "a fantasy romance novel involving magic, falling in love and forbidden love",
-      concepts: [/\b(?:fantasy|magic|magical)\b/i, /\b(?:romance|romantic|love)\b/i],
-    };
-  if (words.length !== 2) return undefined;
-  if (
-    words.some((word) => /^co[sz]y$/.test(word)) &&
-    words.some((word) => /^myster(?:y|ies)$/.test(word))
-  )
-    return {
-      query: "a cozy mystery novel about an amateur sleuth solving a murder in a small town",
-      concepts: [
-        /\b(?:cosy|cozy|amateur sleuth|small town)\b/i,
-        /\b(?:myster(?:y|ies)|murder|detectives?)\b/i,
-      ],
-    };
-  if (!words.includes("space")) return undefined;
-  const satire = words.some((word) => SATIRE.test(word));
-  if (
-    !satire &&
-    !words.some((word) =>
-      /^(?:funny|humou?r(?:ous)?|comedy|comic|comedic|witty|hilarious|absurd)$/.test(word),
-    )
-  )
-    return undefined;
-  return {
-    query: `a humorous science fiction comedy about a ${satire ? "sarcastic and absurd" : "comic"} space voyage across the galaxy`,
-    concepts: [
-      /\b(?:science fiction|sci-fi|outer space|space (?:opera|flight|travel)|interstellar|interplanetary|galaxy|spaceships?)\b/i,
-      HUMOR,
-    ],
-  };
-}
 
 /** Explicit stationery descriptions, including the subtitle printed on some blank journals. */
 const PAPER =
@@ -97,26 +34,28 @@ interface TitleMatch {
 /**
  * A single title can bring back a page of unrelated books that happen to
  * share its words. Only follow an exact, top-scoring title or a corroborated
- * series prefix. Keep fields, quoted searches and exclusions intact.
+ * series prefix. A single resolved identifier supplies its own verified title.
+ * Keep fields, quoted searches and exclusions intact.
  */
 export function titleMatch(text: string, found: readonly FoundBook[]): TitleMatch | undefined {
   const lead = found[0];
+  const identified = lead?.identified === true && found.length === 1;
   if (
     lead?.score !== 1 ||
-    !/^[\p{L}\p{M}\p{N} '’]+$/u.test(text) ||
-    /\b(?:AND|OR|NOT)\b/.test(text) ||
+    (!identified && (!/^[\p{L}\p{M}\p{N} '’]+$/u.test(text) || /\b(?:AND|OR|NOT)\b/.test(text))) ||
     !lead.authors ||
     lead.authors.includes(",")
   )
     return undefined;
-  const key = titleKey(text).title;
+  const key = titleKey(identified ? lead.title : text).words.join(" ");
+  if (!key) return undefined;
   const name = key.replace(/^the /, "");
   const title = titleKey(lead.title).title.replace(/^the /, "");
   const { words, title: author } = titleKey(lead.authors);
   if (words.length < 2 || words.length > 6 || author.length > 80) return undefined;
   const series = found[1]?.score === 1 && found[1].authors === lead.authors;
   if (
-    (!series && !key.includes(" ")) ||
+    (!identified && !series && !key.includes(" ")) ||
     (title !== name && !(series && title.startsWith(name + " ")))
   )
     return undefined;
@@ -259,11 +198,19 @@ export function themeScores(
       results.push({ ...book, score });
       continue;
     }
-    const evidence = [book.title, ...(facts?.genres ?? []), description];
+    const labels = [book.title, ...(facts?.genres ?? [])];
+    // A reference guide is weak evidence for a novel. Conversely, a novel's
+    // synopsis may legitimately mention a film adaptation, so ignore it here.
+    if (labels.some((line) => theme.reference?.test(line))) {
+      results.push({ ...book, score: 0.1 * book.score });
+      continue;
+    }
+    const evidence = [...labels, description];
     const [subject, tone] = theme.concepts;
-    const hits = theme.concepts.filter((concept) =>
-      evidence.some((line) => concept.test(line)),
-    ).length;
+    const following = evidence.some((line) => theme.following?.test(line));
+    const hits =
+      Number(evidence.some((line) => subject.test(line))) +
+      Number(following || evidence.some((line) => tone.test(line)));
     // A single matching word in the byline may describe a publisher's brand.
     if (!hits && theme.concepts.some((concept) => concept.test(book.authors))) continue;
     if (!facts) {
@@ -276,6 +223,7 @@ export function themeScores(
     const score =
       0.45 * book.score +
       0.18 * hits +
+      (following ? 0.04 : 0) +
       (paired ? 0.06 : 0) +
       (description.length >= 100 ? 0.06 : 0) +
       (facts.cover ? 0.04 : 0) +

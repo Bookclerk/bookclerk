@@ -15,6 +15,7 @@ import { unifiedSearch, verifiedFields, type BookSources } from "./unified-searc
 import { REVISION, searchSet, vectorOf } from "./test-support/search-set.ts";
 import { searchBooks, CenterCache } from "./search.ts";
 import { bookQuery } from "./book-query.ts";
+import { describeTheme } from "./recommendation.ts";
 
 /** Stable ids identical to the binary fixture's row keys. */
 function id(n: number, kind: "edition" | "work" = "work") {
@@ -77,6 +78,88 @@ function source(files: Map<string, Uint8Array>): BookSources {
     retrieve: undefined,
   };
 }
+
+it("expands whole combinations in either order and preserves narrower instructions", () => {
+  for (const key of [
+    "Snarky space",
+    "sarcastic SPACE travel",
+    "space opera satire",
+    "snarky sci-fi",
+  ])
+    assert.match(describeTheme(key)?.query ?? "", /sarcastic .*space voyage/);
+  for (const key of [
+    "funny sci-fi",
+    "humorous sci fi",
+    "science fiction comedy",
+    "witty scifi",
+    "funny sci‑fi",
+  ])
+    assert.match(describeTheme(key)?.query ?? "", /comic space voyage/);
+  assert.match(describeTheme("cosy mysteries")?.query ?? "", /sleuth/);
+  assert.match(describeTheme("romantasy")?.query ?? "", /magic/);
+  assert.equal(describeTheme("fantasy romance")?.query, describeTheme("romantasy")?.query);
+  for (const key of [
+    "cult classic sci-fi",
+    "Cult-Classics Sci Fi",
+    "science fiction cult classics",
+    "cult scifi classics",
+  ]) {
+    assert.equal(
+      describeTheme(key)?.query,
+      "a cult classic science fiction novel exploring alien worlds and dystopian technology",
+    );
+  }
+  assert.match(
+    describeTheme("science fiction classics")?.query ?? "",
+    /^a classic science fiction/,
+  );
+  for (const prompt of [
+    "Dune",
+    "Red Rising",
+    "Cult Classic",
+    "Frank Herbert",
+    "Neuromancer",
+    "9780441172719",
+    "B000000001",
+    "cult leader sci-fi",
+    "cult classic movies",
+    "cult classic sci-fi -horror",
+    "cult classic sci-fi author:Herbert",
+    '"cult classic sci-fi"',
+    "cult classic science fiction OR fantasy",
+    "survival on Mars",
+    "outer space",
+    "cozy horror",
+    "funny sci-fi -author:Adams",
+    'genre:"science fiction" genre:humorous',
+    '"snarky space"',
+    "space OR funny",
+    "funny sci-fi near Jupiter",
+    "funny sci-fi -audio",
+    "not a cozy mystery",
+  ])
+    assert.equal(describeTheme(prompt), undefined, prompt);
+});
+
+it("preserves field filters and field-only titles even in recommendation mode", async () => {
+  const files = new Map<string, Uint8Array>();
+  const item = doc(1, "Cult Classic Sci-Fi", "M. Writer");
+  item.add("media", "print");
+  await buildFields(memoryBucket(files), "work", "base", [item]);
+  const sources = source(files);
+  const text = "cult classic sci-fi";
+  const options = { recommend: true };
+  const exact = await unifiedSearch(text, 1, [], sources, options);
+  assert.equal(exact?.books[0]?.title, "Cult Classic Sci-Fi");
+  const queries: string[] = [];
+  sources.retrieve = async (words) => {
+    queries.push(words);
+    return { books: [], meaning: false };
+  };
+  const absent = await unifiedSearch(text, 1, ["media\0audio"], sources, options);
+  assert.deepEqual(absent?.books, []);
+  assert.deepEqual(queries, [text]);
+});
 
 it("answers the same public fixtures as the local library even without a model", async () => {
   const files = new Map<string, Uint8Array>();

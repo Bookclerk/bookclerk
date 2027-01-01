@@ -3,12 +3,14 @@
 // note that the bot is working, which the library's object later replaces.
 
 import {
+  before,
   GLOBAL_EDIT_ATTEMPT_MS,
   GLOBAL_MS,
   inTime,
   replace,
   RESPONSE,
   say,
+  show,
   type Context,
   type FirstAnswer,
 } from "./answers.ts";
@@ -16,6 +18,9 @@ import type { Source } from "./discovery-source.ts";
 import { nextBooks } from "./render-books.ts";
 import { bookDetails, bookPage, searchCatalog } from "./catalog.ts";
 import { podcastDetail, podcastSearch } from "./podcasts.ts";
+import { seriesSearch } from "./series.ts";
+import { publicBook } from "./render-public.ts";
+import { publicOffersForWork } from "./public-media.ts";
 import { onClubButton, onClubCommand } from "./club.ts";
 import { editAnswer } from "./discord.ts";
 import { recommendTheme } from "./recommend.ts";
@@ -132,9 +137,9 @@ function canNavigate(origin: Origin, source?: Source): boolean {
 }
 
 /** Fresh modal input uses the same routes and visibility as a slash command. */
-function prompt(form: "search" | "podcasts" | "recommend"): FirstAnswer {
+function prompt(form: Extract<Button, { name: "form" }>["form"]): FirstAnswer {
   const options =
-    form === "recommend"
+    form !== "search" && form !== "podcasts"
       ? []
       : form === "podcasts"
         ? [
@@ -143,14 +148,16 @@ function prompt(form: "search" | "podcasts" | "recommend"): FirstAnswer {
           ]
         : [
             { label: "My library if linked, otherwise global", value: "default", default: true },
-            { label: "Global catalog (shared in servers)", value: "global" },
+            { label: "Global catalog (private)", value: "global" },
             { label: "My library only", value: "library" },
           ];
   const [title, label] = (
     {
-      search: ["Find a book", "Title, author, series, ISBN or ASIN"],
+      book: ["Share a book", "Title, author or identifier (public)"],
+      series: ["Share a series", "Series name or book (public)"],
+      search: ["Private search", "Title, author, series, ISBN or ASIN"],
       podcasts: ["Find a podcast", "Show or topic (shared in servers)"],
-      recommend: ["Recommend books", "Theme (public in a server)"],
+      recommend: ["Recommend books", "Catalog query (public in a server)"],
     } as const
   )[form];
   return {
@@ -231,7 +238,40 @@ async function privateAnswer(
   return globalAnswer(context, origin, command.query, deadline);
 }
 
-/** A catalog result can be shared without ever reading the sender's account. */
+/**
+ * Only the best public catalog result goes to the channel. Do not consult
+ * a library until a reader explicitly opens their own private action.
+ */
+async function strongestBook(context: Context, origin: Origin, query: string): Promise<Message> {
+  const { env, clubs } = context;
+  const deadline = Date.now() + GLOBAL_MS;
+  const result = await searchCatalog(
+    env,
+    clubs,
+    origin.user.id,
+    origin.server?.guild,
+    query,
+    deadline,
+  );
+  if (typeof result !== "object" || !result.books.length) return catalogMessage(result);
+  const book = result.books[0]!;
+  const facts = await bookDetails(env, clubs, [book.work], deadline).catch(() => undefined);
+  const details = facts?.get(book.work);
+  const offers =
+    details && env.PUBLIC_STORE_PRICES !== "off"
+      ? await before(
+          deadline,
+          () => publicOffersForWork(details, env.GOOGLE_BOOKS_KEY),
+          2000,
+        ).catch(() => undefined)
+      : undefined;
+  return publicBook(
+    { book, details: details && offers?.length ? { ...details, offers } : details },
+    origin.server?.canPost !== false,
+  );
+}
+
+/** The private search form can also browse the catalog without a linked account. */
 async function globalAnswer(
   { env, clubs }: Context,
   { user, server, application, token }: Origin,
@@ -392,14 +432,20 @@ async function unlink(
  *
  * @param env - Bindings.
  * @param user - Discord user id.
- * @returns A private refusal, or undefined to continue.
+ * @param shared - Whether to share even a generic rate-limit message.
+ * @returns A refusal, or undefined to continue.
  */
-async function commandRefusal(env: Env, user: string): Promise<FirstAnswer | undefined> {
+async function commandRefusal(
+  env: Env,
+  user: string,
+  shared = false,
+): Promise<FirstAnswer | undefined> {
   const permitted = await inTime(allowed(env.LIMIT_COMMANDS, user), COMMAND_LIMIT_MS).catch(
     () => undefined,
   );
-  if (permitted === undefined) return say(TEXT.commandUnavailable);
-  return permitted ? undefined : say(TEXT.tooManyTries);
+  if (permitted) return undefined;
+  const text = permitted === undefined ? TEXT.commandUnavailable : TEXT.tooManyTries;
+  return shared ? show(message(text)) : say(text);
 }
 
 /**
@@ -417,7 +463,11 @@ export async function onCommand(
 ): Promise<FirstAnswer> {
   const { env, routing } = context;
   const user = origin.user.id;
-  const denied = await commandRefusal(env, user);
+  const denied = await commandRefusal(
+    env,
+    user,
+    command.name === "book" || command.name === "series",
+  );
   if (denied) return denied;
   // Discord tells the bot of no other way who belongs to a club.
   if (origin.server?.installed === true && command.name !== "forget" && command.name !== "taste")
@@ -425,6 +475,17 @@ export async function onCommand(
   switch (command.name) {
     case "help":
       return guide(origin, helpMessage("books", origin.server?.canPost !== false));
+    case "book":
+      context.later(
+        strongestBook(context, origin, command.query)
+          .catch(() => message(TEXT.searchUnavailable))
+          .then((reply) =>
+            editAnswer(origin.application, origin.token, reply, GLOBAL_EDIT_ATTEMPT_MS),
+          ),
+      );
+      return { type: RESPONSE.deferred, data: { flags: 0 } };
+    case "series":
+      return seriesSearch(context, origin, command.query);
     case "podcasts":
       return podcastSearch(context, origin, command.kind, command.query);
     case "addbot":
@@ -484,14 +545,14 @@ export async function onCommand(
   }
 }
 
-/** Only explicit global searches can be shared. All routes that consult a link start privately. */
+/** The private search form, legacy commands and personal recommendations stay private. */
 function deferBooks(
   context: Context,
   origin: Origin,
   command: Extract<Command, { name: "search" | "recommend" }>,
 ): FirstAnswer {
   const global = command.name === "search" && command.scope === "global";
-  const flags = global && origin.server ? 0 : EPHEMERAL;
+  const flags = EPHEMERAL;
   const answer = global
     ? globalAnswer(context, origin, command.query, Date.now() + GLOBAL_MS)
     : privateAnswer(context, origin, command);

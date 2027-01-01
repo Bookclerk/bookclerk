@@ -556,7 +556,7 @@ describe("searching the global catalog", () => {
   async function search(query: string, env: Env = withCatalog(), scope?: string): Promise<string> {
     const options = scope === undefined ? { query } : { query, scope };
     const first = await type("search", options, MEMBER, env);
-    assert.deepEqual(first, { type: 5, data: { flags: scope === "global" ? 0 : 64 } });
+    assert.deepEqual(first, { type: 5, data: { flags: 64 } });
     assert.equal(discord.length, 1);
     const edit = discord.shift();
     assert.equal(

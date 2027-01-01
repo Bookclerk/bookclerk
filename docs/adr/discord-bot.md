@@ -126,7 +126,7 @@ learn it, and posting it in a server must be the patron's own choice.
     their books from the [global catalog](global-catalog.md). Members
     nominate, a manager starts the vote and settles it, and Discord's own
     poll holds the votes. A book the catalog lacks is nominated by title and
-    author. `/recommend` with a theme shows books from the catalog's search.
+    author. `/recommend` with a query shows books from the catalog's search.
     Genres they share with what the server nominated and picked move them up.
     That is the club's shared list, not a record of anyone's taste. Linked
     members' tastes count as decision 19 says.
@@ -155,8 +155,9 @@ learn it, and posting it in a server must be the patron's own choice.
     Suggestions, global searches and themes may use 40,000 of them, and a ranked search
     counts as five, so a chosen book can still be nominated. Past a limit nothing is suggested, and
     nominating by title and author still works. If the command limit check
-    fails or takes more than a second, the bot replies privately and makes
-    no library or catalog request. Autocomplete has a separate 1.8 second
+    fails or takes more than a second, the bot makes no library or catalog request. A
+    generic refusal follows the public visibility of `/book` and `/series`
+    and stays private for other commands. Autocomplete has a separate 1.8 second
     deadline for all reads together.
     After deferring a global search or theme, the bot allows 19 seconds
     for all reads including link selection and rate limits. A cold ranked
@@ -177,15 +178,15 @@ learn it, and posting it in a server must be the patron's own choice.
     further choice. A library answers one question after the other, so it gets
     one of these at a time and leaves the price out when the stores need more
     than 5 seconds.
-21. **Choose search visibility before checking links.** In servers an
-    explicit `scope:global` shares the query and initial results. Automatic
-    searches remain private even when the reader has no linked library.
-    Visibility never depends on account state. A linked person searches the library selected in
-    decision 6. Only an explicit `scope:global` or a successful check that
-    finds no link sends text to the catalog. A pending link with no confirmed
-    alternative, a failed check or a library that cannot answer never sends
-    a search there. `scope:library` requires a confirmed link. Catalog results
-    follow catalog order, with no club or personal preferences applied.
+21. **Separate shared books from library browsing.** Always request a
+    public reply for `/book`. Render only the strongest catalog match and
+    its public offers. Read no links or personal prices on this path.
+    **My access & prices** starts a new private interaction for the reader
+    pressing it. The private search form and legacy `/search` stay private
+    in every scope. Automatic selection uses the library in decision 6.
+    Only an explicit global choice or a successful check finding no link
+    sends that form's text to the catalog. A pending link with no confirmed
+    alternative, a failed check or an offline library cannot cause fallback.
 
 22. **Open a selection privately.** A public work ID can be reused by
     different readers. A fresh response belongs to the reader pressing
@@ -229,23 +230,22 @@ learn it, and posting it in a server must be the patron's own choice.
     the artwork. Neither Worker needs to fetch a publisher's image.
     For TWiT accept only the static audio and video album art paths,
     including escaped spaces in the show folder.
-27. **Read a short theme as a story request.** A query like
-    `snarky space travel` can match a name on a notebook. For familiar
-    combinations only, describe the story in a single catalog search.
-    Use titles, genres and descriptions to check both parts of the
-    request on up to eight candidates before applying club preferences.
-    Keep the original theme visible. Leave longer or qualified requests,
-    ordinary searches and personal recommendations alone. Optional
-    metadata can improve a match without becoming a condition for
-    returning the ranking.
-28. **Make the audience clear before asking for a theme.** In a server
-    `/recommend` without a theme opens a required theme form. Ask Discord
-    to show a submitted theme and its suggestions in the channel. A
+27. **Pass the original query through unified search.** `/recommend`
+    accepts arbitrary catalog queries and recognizes identifiers. Only
+    the private service call asks for recommendation handling. For a
+    few complete phrases the catalog expands the query for semantic
+    retrieval. For those combinations check both concepts in titles,
+    genres and descriptions on up to eight candidates. Prefer explicit
+    evidence of cult status for `cult classic sci-fi`. Leave quoted and
+    filtered searches alone. Keep the reader's wording visible.
+28. **Make the audience clear before asking for a query.** In a server
+    `/recommend` without a query opens a required form. Ask Discord
+    to show the submitted query and its suggestions in the channel. A
     user installation alone can do that where Discord permits
     [Use External Apps](https://docs.discord.com/developers/topics/permissions).
     Only a server installation enables nominations and club preferences.
     Private picks remain available from **Link your library** in `/help`
-    and from `/recommend` without a theme in a direct message.
+    and from `/recommend` without a query in a direct message.
 29. **Follow a clear title match.** For an exact top-scoring title or
     a series supported by two top results with the same credit, allow
     one more search with a normalized title and author. Count it against
@@ -253,7 +253,7 @@ learn it, and posting it in a server must be the patron's own choice.
     same author, prefer sequels in reading order and avoid repeated
     editions and boxed sets. The original hits are available if the extra
     search fails. Quoted and qualified requests keep their original scope.
-30. **Show all known formats together.** One private view gives the series,
+30. **Show all known formats together.** One work view gives the series,
     genres, formats and recording information. A longer synopsis and the
     edition notes use Discord's [collapsible component](https://docs.discord.com/developers/components/reference#collapsible).
     Expanding them is local to the reader. A confirmed holding suppresses
@@ -278,6 +278,13 @@ learn it, and posting it in a server must be the patron's own choice.
     message belongs to the app and is already private, or the reader
     is talking directly to the bot. Never edit a shared list on a tap.
     See [command visibility](../../tools/discord/README.md#who-sees-each-command-in-a-server).
+
+33. **Resolve one series at a time.** Start with ranked catalog results,
+    including book titles. Use the strongest supported membership to
+    make one bounded series field search. Reuse the existing budget and
+    deadline. Sort known positions, keep unknown ones separate and show
+    the count found. The public menu opens a private book detail. If
+    membership cannot be confirmed, share the best general book match.
 
 ### How a book goes with a patron
 

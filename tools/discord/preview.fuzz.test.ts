@@ -16,7 +16,7 @@ import preview, { replayCase } from "./preview.ts";
 import { message } from "./render.ts";
 import { replaySearch } from "./scripts/preview-replay.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
-import { describeTheme } from "./theme.ts";
+import { describeTheme } from "../catalog/recommendation.ts";
 import * as worker from "./worker.ts";
 
 vi.mock("./discord.ts", () => import("./preview-discord.ts"));
@@ -100,6 +100,14 @@ const IDEAS = Array.from({ length: 10 }, (_, i) => ({
   editions: [{ format: "print" }],
 }));
 
+/** Recognition and genre evidence on a synthetic set, with no titles in the ranker. */
+const CLASSICS = IDEAS.map((row, i) => ({
+  ...row,
+  title: ["", "Solaris", "Neuromancer", "Fahrenheit 451"][i] || "World " + String(i),
+  genres: ["Science fiction"],
+  description: "A cult classic about the future of a distant planet. ".repeat(3),
+}));
+
 /** Only the second public search has the continuations. */
 function related(): CatalogBooks {
   const works = ["Red Rising", "Golden Son", "Morning Star", "Iron Gold", "Dark Age"].map(
@@ -115,7 +123,17 @@ function related(): CatalogBooks {
     ...SERVICE,
     search: async (text) => ({
       ok: true,
-      value: { meaning: true, books: text === "red rising" ? works.slice(0, 1) : works.slice(1) },
+      value: {
+        meaning: true,
+        books:
+          text === "Golden Son"
+            ? works.slice(1, 2)
+            : text === 'series:"red rising"'
+              ? works
+              : text === "red rising"
+                ? works.slice(0, 1)
+                : works.slice(1),
+      },
     }),
     books: async (ids) => ({ ok: true, value: works.filter((b) => ids.includes(b.id)) }),
   };
@@ -312,19 +330,21 @@ describe("ephemeral Discord preview", () => {
     }
   });
 
-  it("previews the two fixed expansions with one shortlist and no network access", async () => {
+  it("previews the original queries with one shortlist and no network access", async () => {
     const network = vi.fn(async () => assert.fail("unexpected network request"));
     vi.stubGlobal("fetch", network);
     try {
       for (const [name, theme] of [
         ["snarky", "snarky space travel"],
         ["funny", "funny sci-fi"],
+        ["cult", "cult classic sci-fi"],
       ] as const) {
-        const search = vi.fn(themes().search);
-        const books = vi.fn(themes().books);
+        const service = themes(name === "cult" ? CLASSICS : IDEAS);
+        const search = vi.fn(service.search);
+        const books = vi.fn(service.books);
         const got = await probe(name, { ...SERVICE, search, books });
         assert.deepEqual([got.ok, got.meaning, got.calls, got.blocked], [true, true, 2, false]);
-        assert.deepEqual(search.mock.calls, [[describeTheme(theme)?.query, 25]]);
+        assert.deepEqual(search.mock.calls, [[theme, 25, { recommend: true }]]);
         assert.deepEqual(books.mock.calls, [[IDEAS.slice(1, 9).map((b) => b.id), true]]);
       }
       assert.equal(network.mock.calls.length, 0);
@@ -339,8 +359,8 @@ describe("ephemeral Discord preview", () => {
     const books = vi.fn(fixture.books);
     assert.equal((await probe("related", { ...fixture, search, books })).ok, true);
     assert.deepEqual(search.mock.calls, [
-      ["red rising", 25],
-      ["novels similar to red rising by pierce brown", 25],
+      ["red rising", 25, { recommend: true }],
+      ["novels similar to red rising by pierce brown", 25, { recommend: true }],
     ]);
     assert.deepEqual(books.mock.calls, [[IDEAS.slice(0, 5).map((b) => b.id), true]]);
     const other = { ...IDEAS[0], score: 1, title: "Red Rising", authors: ["Wrong Author"] };
@@ -351,7 +371,7 @@ describe("ephemeral Discord preview", () => {
     assert.ok(rejected.blocked && !rejected.ok);
   });
 
-  it("blocks raw themes, a different expansion and enrichment outside the shortlist", async () => {
+  it("blocks missing recommendation intent, a different query and enrichment outside the shortlist", async () => {
     const handler = vi.spyOn(worker, "handle");
     const service = { ...SERVICE, search: vi.fn(themes().search), books: vi.fn(themes().books) };
     try {
@@ -366,7 +386,7 @@ describe("ephemeral Discord preview", () => {
       assert.equal(service.search.mock.calls.length, 0);
       handler.mockImplementationOnce(async (_, env) => {
         assert.ok(env.CATALOG);
-        await env.CATALOG.search(describeTheme("snarky space travel")!.query, 25);
+        await env.CATALOG.search("snarky space travel", 25, { recommend: true });
         await assert.rejects(
           env.CATALOG.books(
             IDEAS.slice(0, 8).map((b) => b.id),
@@ -468,7 +488,13 @@ describe("ephemeral Discord preview", () => {
       if (name.endsWith("timeout")) continue;
       const got = await probe(
         name,
-        name === "related" ? related() : name === "snarky" || name === "funny" ? themes() : SERVICE,
+        name === "related" || name === "series-book"
+          ? related()
+          : name === "cult"
+            ? themes(CLASSICS)
+            : name === "snarky" || name === "funny"
+              ? themes()
+              : SERVICE,
       );
       assert.equal(got.ok, true, name + " " + JSON.stringify(got));
       assert.equal(got.miss, false);

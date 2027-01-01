@@ -30,7 +30,7 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Find a specific book",
           value:
-            "`/search` by title, author, series or ISBN. Results are private unless you choose `scope:global` in a server. That shares your search with the channel.",
+            "`/book` shares the best match. Use **My access & prices** to check your library privately. Try `/series` with a series name or a book in it.",
         },
         {
           name: "Find a podcast",
@@ -40,11 +40,12 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Get ideas for the club",
           value:
-            "Try **funny sci-fi** with `/recommend`. In a server, everyone sees the theme and picks. Details open privately.",
+            "Use `/recommend` with a title, author or idea like **funny sci-fi**. The channel sees your query and picks. Details open privately.",
         },
         {
           name: "Have a Bookclerk library?",
-          value: "Use `/link` for private suggestions.",
+          value:
+            "Use `/link`, then choose **Link your library** below for private search and suggestions.",
         },
       ],
     },
@@ -71,7 +72,7 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Choose a library",
           value:
-            "`/libraries` lists your links. Set one with `/default`. Tap **My private picks** here or DM `/recommend` without a theme.",
+            "`/libraries` lists your links. Set one with `/default`. Tap **My private picks** here or DM `/recommend` without a query.",
         },
         {
           name: "Control your taste",
@@ -86,7 +87,7 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
     club: {
       title: "Choose a book together",
       description:
-        "In a server with Bookclerk, try `/recommend` with a theme. Everyone in the channel sees those suggestions. Book details open privately.",
+        "Try `/recommend` with any catalog query. Everyone in the channel sees your suggestions. Book details open privately.",
       fields: [
         {
           name: "Make a shortlist",
@@ -151,7 +152,12 @@ export function helpMessage(topic: HelpTopic = "books", cards = true): Message {
       {
         type: 1,
         components: [
-          { type: 2, style: 1, label: "Books", custom_id: "form:search" },
+          ...(topic === "account"
+            ? [{ type: 2, style: 1, label: "Private search", custom_id: "form:search" } as const]
+            : [
+                { type: 2, style: 1, label: "Book", custom_id: "form:book" } as const,
+                { type: 2, style: 2, label: "Series", custom_id: "form:series" } as const,
+              ]),
           { type: 2, style: 2, label: "Podcasts", custom_id: "form:podcasts" },
           topic === "account"
             ? { type: 2, style: 1, label: "My private picks", custom_id: "personal" }

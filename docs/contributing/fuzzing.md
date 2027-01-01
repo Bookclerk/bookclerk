@@ -3729,6 +3729,10 @@ The tests and corpora live in `tools/catalog/` (see the
   bounds query words, alternatives, field names, proof keys, range offsets,
   byte counts, part counts and collection identity. The library and catalog
   also replay the same expected hits in `corpus/book_query/shared.tsv`.
+  `recommendation.ts` reads an optional binding argument. Mutations of
+  `corpus/book_query/recommendation.tsv` check that only the exact opt-in
+  can expand a recognized query. Other text and filters survive unchanged.
+  `corpus/search_request/recommend.json` keeps that flag off the public route.
 - **Search manifests** (`parseSearchManifest` in `search-files.ts`). It reads
   `search/manifest.json`, which an operator publishes from a build that ran
   outside Cloudflare.
@@ -4366,7 +4370,9 @@ The tests and corpora live in `tools/discord/` (see the
     and the signature is the one that signing gives.
 - **Interaction** (`parseInteraction` in `interactions.ts` and `sourceOf` in
   `discovery-source.ts`). They read a body Discord signed, including the
-  search scope, show or episode choice, page and episode buttons, and the
+  public book and series commands and forms, private search scope,
+  recommendation query or legacy theme, show or episode choice, page and
+  episode buttons, and the
   private recommendation button and club nomination form. Apple episode keys
   are accepted only in a show menu. A component interaction can carry the message
   that offered those controls.
@@ -4392,6 +4398,7 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/found/` and `corpus/details/`. `unspecified.json` checks
     that a search-only ISBN stays separate and disappears when the format is known.
     `display.json` covers the optional paired series and genre lists.
+    Independently check each series name, position and list length.
   - Oracle: an independent choice of the entries with a work id, a title and
     a score from 0 to 1, in the same order. Every kept text is one bounded
     line.
@@ -4428,6 +4435,8 @@ The tests and corpora live in `tools/discord/` (see the
   - Oracle: independent checks require a POST for a complete known path,
     the exact run credential and an unexpired deadline. Replay tests also
     restrict follow-up lookups to work ids from the preceding public reply.
+    Check a single shared work, a series from a book title and a general
+    recommendation query including the exact allowed second searches.
 - **Shown text** (`plain` in `render-parts.ts`). It makes outside text safe
   in a Discord message.
   - Corpus: `corpus/text/`.

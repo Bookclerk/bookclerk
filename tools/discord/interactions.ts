@@ -121,6 +121,12 @@ export type Command =
       readonly library: string | undefined;
     }
   | {
+      /** Public, one-result discovery. No account or library scope. */
+      readonly name: "book" | "series";
+      /** The original catalog request. */
+      readonly query: string;
+    }
+  | {
       /** Search a linked library or the global catalog. */
       readonly name: "search";
       /** What to look for. */
@@ -228,7 +234,7 @@ export type Button =
   | {
       /** Open a new command prompt. */
       readonly name: "form";
-      readonly form: "search" | "recommend" | "podcasts";
+      readonly form: "book" | "series" | "search" | "recommend" | "podcasts";
     }
   | {
       /** A private help page. */
@@ -452,6 +458,15 @@ function parseCommand(data: Record<string, unknown>): Command | undefined {
     case "unlink":
     case "default":
       return { name, library: option(data, "library")?.slice(0, 100) };
+    case "book":
+    case "series": {
+      const query = option(data, "query");
+      const options = data["options"];
+      // Refuse extra inputs rather than risk sharing a formerly scoped library search.
+      return query && Array.isArray(options) && options.length === 1
+        ? { name, query: query.slice(0, MAX_QUERY) }
+        : undefined;
+    }
     case "search": {
       const query = option(data, "query");
       if (query === undefined) return undefined;
@@ -475,7 +490,8 @@ function parseCommand(data: Record<string, unknown>): Command | undefined {
         : undefined;
     }
     case "recommend":
-      return { name, theme: option(data, "theme")?.slice(0, MAX_QUERY) };
+      // The old option can arrive while Discord refreshes its commands.
+      return { name, theme: (option(data, "query") ?? option(data, "theme"))?.slice(0, MAX_QUERY) };
     case "taste": {
       const clubs = option(data, "clubs");
       return clubs === "on" || clubs === "off" ? { name, clubs: clubs === "on" } : undefined;
@@ -565,7 +581,11 @@ function parseButton(data: Record<string, unknown>): Button | undefined {
   }
   if (id.startsWith("form:")) {
     const form = id.slice(5);
-    return form === "search" || form === "podcasts" || form === "recommend"
+    return form === "book" ||
+      form === "series" ||
+      form === "search" ||
+      form === "podcasts" ||
+      form === "recommend"
       ? { name: "form", form }
       : undefined;
   }
@@ -692,6 +712,10 @@ export function parseInteraction(body: string): Interaction | undefined {
     if (typeof value !== "string" || !value.trim() || value.length > MAX_QUERY) return undefined;
     const query = value.trim();
     switch (data["custom_id"]) {
+      case "prompt:book":
+        return { kind: "command", origin, command: { name: "book", query } };
+      case "prompt:series":
+        return { kind: "command", origin, command: { name: "series", query } };
       case "prompt:search":
         if (
           option !== undefined &&

@@ -18,7 +18,14 @@ import {
   COVER_HOSTS,
   MAX_COVER,
 } from "./frames.ts";
-import { MAX_DESCRIPTION, MAX_LIST, readBooks, readDetails, readFound } from "./catalog.ts";
+import {
+  MAX_BOOK_TEXT,
+  MAX_DESCRIPTION,
+  MAX_LIST,
+  readBooks,
+  readDetails,
+  readFound,
+} from "./catalog.ts";
 import { CODE_LENGTH, normalizeCode, parseInteraction } from "./interactions.ts";
 import { MAX_LIBRARY_NAME, parseCredential, parseRegistration } from "./library-key.ts";
 import { addedMessage, booksMessage, MAX_CONTENT, plain } from "./render.ts";
@@ -280,6 +287,8 @@ describe("interaction", () => {
         kind === "library")
     )
       return { command: { name: "search", query, scope: kind === "default" ? undefined : kind } };
+    if (rows.length === 1 && (prompt === "prompt:series" || prompt === "prompt:book"))
+      return { command: { name: prompt.slice(7), query } };
     if (prompt === "prompt:recommend" && rows.length === 1)
       return { command: { name: "recommend", theme: query } };
     if (
@@ -342,7 +351,9 @@ describe("interaction", () => {
         return ["books", "podcasts", "account", "club", "server"].includes(chosen)
           ? { button: { name: "help", topic: chosen } }
           : undefined;
-      const form = ["search", "podcasts", "recommend"].find((name) => id === "form:" + name);
+      const form = ["book", "series", "search", "podcasts", "recommend"].find(
+        (name) => id === "form:" + name,
+      );
       if (form) return { button: { name: "form", form } };
       if (id === "ld" || id.startsWith("ld:")) {
         const handle = id === "ld" ? chosen : id.substring(3);
@@ -391,7 +402,12 @@ describe("interaction", () => {
     }
     if (kind !== 2 || typeof name !== "string") return undefined;
     if (name === "recommend")
-      return { command: { name, theme: optionOracle(data, "theme")?.substring(0, 100) } };
+      return {
+        command: {
+          name,
+          theme: (optionOracle(data, "query") ?? optionOracle(data, "theme"))?.substring(0, 100),
+        },
+      };
     if (name === "vote") {
       const days = at(entryOracle(data, "days"), "value") ?? 3;
       const good = typeof days === "number" && days > 0 && days < 33 && days % 1 === 0;
@@ -422,6 +438,12 @@ describe("interaction", () => {
       const collection = at(entryOracle(data, "kind"), "value") ?? "show";
       if (collection !== "show" && collection !== "episode") return undefined;
       return { command: { name, query: query.substring(0, 100), kind: collection } };
+    }
+    if (name === "book" || name === "series") {
+      const list = at(data, "options");
+      return Array.isArray(list) && list.length === 1
+        ? { command: { name, query: query.substring(0, 100) } }
+        : undefined;
     }
     if (name !== "search") return undefined;
     const options = at(data, "options");
@@ -1289,6 +1311,12 @@ describe("the catalog's themes", () => {
           );
         assert.ok((one.narrators?.length ?? 0) <= 4);
         assert.ok(one.description.length <= MAX_DESCRIPTION && one.genres.length <= MAX_LIST);
+        assert.ok((one.seriesParts?.length ?? 0) <= MAX_LIST);
+        for (const part of one.seriesParts ?? []) {
+          assert.ok(part.name.length >= 1 && part.name.length <= MAX_BOOK_TEXT);
+          assert.ok((part.place?.length ?? 0) <= 32);
+          assert.doesNotMatch(part.name + (part.place ?? ""), /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u);
+        }
         const display = at(from, "display");
         assert.equal(
           one.display !== undefined,
