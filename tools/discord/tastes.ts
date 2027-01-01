@@ -36,7 +36,7 @@ import {
   type Message,
 } from "./render.ts";
 import { editionOf, pricingMessage } from "./render-offers.ts";
-import { publicOffersForWork } from "./public-media.ts";
+import { withStores } from "./store-selection.ts";
 
 /**
  * Fewest members who must have an opinion on a book before it counts. With
@@ -241,11 +241,8 @@ export async function privateBook(
     details?.audio || details?.formats?.includes("audio") ? "audio" : details?.formats?.[0];
   const edition = editionOf(details, selectedFormat);
   const cards = origin.server?.canPost !== false;
-  const render = (
-    personal?: Parameters<typeof detailMessage>[2],
-    offers?: BookDetails["offers"],
-  ) => {
-    const entry = { book, details: details && offers ? { ...details, offers } : details };
+  const render = (personal?: Parameters<typeof detailMessage>[2], priced = details) => {
+    const entry = { book, details: priced };
     if (compact) return pricingMessage(book.title, entry.details, personal);
     const reply = detailMessage(entry, true, personal);
     if (cards || !reply.embeds?.length) return reply;
@@ -259,9 +256,7 @@ export async function privateBook(
   if (!library)
     return render(
       undefined,
-      env.PUBLIC_STORE_PRICES === "off"
-        ? undefined
-        : await publicOffersForWork(details, env.GOOGLE_BOOKS_KEY),
+      await withStores(env, book, details, deadline, compact ? "prices" : "private"),
     );
   const { asin: _asin, isbn: _isbn, ...common } = askedBook(book, details);
   const [asked = { title: book.title }] = fitting([
@@ -279,10 +274,7 @@ export async function privateBook(
     env.LIBRARIES.getByName(library.id).exchange(user, question, wait, library.agreement),
   ).catch(() => "offline" as const);
   if (typeof answer === "string" || answer.kind !== "suits") return render(personal);
-  const offers =
-    answer.held || env.PUBLIC_STORE_PRICES === "off"
-      ? undefined
-      : await publicOffersForWork(details, env.GOOGLE_BOOKS_KEY);
+  const priced = answer.held ? details : await withStores(env, book, details, deadline, "prices");
   if (
     (await before(
       deadline,
@@ -302,7 +294,7 @@ export async function privateBook(
     ...status
   } = answer;
   const suits = asked.format === "audio" && (asked.asin || asked.isbn) ? answer : status;
-  return render({ ...personal, suits }, offers);
+  return render({ ...personal, suits }, priced);
 }
 
 /** Defer a fresh private reply, even if the control was on a public club card. */

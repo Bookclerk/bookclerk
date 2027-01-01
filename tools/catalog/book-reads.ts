@@ -12,6 +12,7 @@ import {
   indexKey,
   levelOf,
   normalize,
+  normalizeIsbn,
   rowCode,
   type Identifier,
 } from "./identifiers.ts";
@@ -58,6 +59,10 @@ const EDITIONS_AT_ONCE = 25;
 const PER_WORK = 12;
 /** Share this many edition reads across all the works in a reply. */
 const EDITION_BUDGET = 30;
+/** Maximum distinct print ISBNs sent for comparison, including the representative. */
+const PRINT_ISBNS = 6;
+/** Maximum distinct audiobook ISBNs for a store lookup, including the representative. */
+const AUDIO_ISBNS = 3;
 
 /** Titles read for each suggestion asked for, since copies of one book fold together. */
 const TITLES_PER_SUGGESTION = 2;
@@ -90,6 +95,10 @@ export interface Book extends BookLine {
     readonly asin?: string;
     readonly isbn?: string;
   }[];
+  /** When there are alternatives, up to six print ISBNs in preference order. */
+  readonly printIsbns?: readonly string[];
+  /** Up to three audiobook ISBNs for store searches, never aliases for the selected ASIN. */
+  readonly audioIsbns?: readonly string[];
   /** A confirmed edition without a media type. Its ISBN is for search alone. */
   readonly unspecified?: { readonly isbn: string; readonly imprint: string };
   /** Narrators credited on the chosen audio edition. */
@@ -608,6 +617,92 @@ function workSeries(record: RecordAnswer): Book["series"] {
   );
 }
 
+/** Distinct, checked ISBN-13s belonging to one edition, in source order. */
+function editionIsbns(identifiers: readonly [string, string][]): string[] {
+  const isbns = new Set<string>();
+  for (const [scheme, value] of identifiers) {
+    if (scheme !== "isbn" && scheme !== "isbn13") continue;
+    const isbn = normalizeIsbn(value);
+    if (isbn) isbns.add(isbn);
+  }
+  return [...isbns];
+}
+
+/**
+ * Compare recordings only when the selected edition itself has an ISBN.
+ * A missing language can coexist with one known language, as when a CD and
+ * a download share a title. Never assume which translation the reader wants.
+ *
+ * @param primary - The selected recording's ISBN, if known.
+ * @param candidates - Distinct ISBNs of confirmed audio editions with the full title and their language codes.
+ * @param excluded - Identifiers also seen on a conflicting translation.
+ * @returns The primary and compatible alternatives, or no list.
+ */
+function audioChoices(
+  primary: string | undefined,
+  candidates: ReadonlyMap<string, string | undefined>,
+  excluded: ReadonlySet<string>,
+): string[] {
+  if (!primary || !candidates.has(primary) || excluded.has(primary)) return [];
+  const language = candidates.get(primary);
+  if (!language && new Set([...candidates.values()].filter(Boolean)).size > 1) return [];
+  const choices = [primary];
+  for (const [isbn, other] of candidates) {
+    if (isbn === primary || excluded.has(isbn) || (language && other && language !== other))
+      continue;
+    choices.push(isbn);
+    if (choices.length === AUDIO_ISBNS) break;
+  }
+  return choices;
+}
+
+/** A print ISBN and the evidence from its own edition. */
+interface PrintChoice {
+  /** Normalized ISBN-13, including its check digit. */
+  readonly isbn: string;
+  /** Source edition supplying the publication details. */
+  readonly edition: EditionData;
+  /** Display imprint for that edition alone. */
+  readonly imprint: string;
+  /** Existing title and language match rank. */
+  readonly priority: number;
+}
+
+/**
+ * Keep ambiguous ISBNs behind confirmed paperbacks. Older catalog imports
+ * kept the publisher but omitted the binding, so deprioritize specialist
+ * library binders without asserting that a particular copy is library bound.
+ *
+ * @param choices - Eligible print ISBNs from the existing edition sample.
+ * @returns The representative first, then distinct store lookup candidates.
+ */
+function printChoices(choices: PrintChoice[]): PrintChoice[] {
+  const other = new Set(
+    choices
+      .filter(({ edition }) => edition.binding && edition.binding !== "paperback")
+      .map(({ isbn }) => isbn),
+  );
+  const rank = ({ edition, isbn }: PrintChoice) => {
+    if (edition.binding === "paperback" && !other.has(isbn)) return 1;
+    if (edition.binding === "library") return -1;
+    if (
+      !edition.binding &&
+      edition.publishers?.some((publisher) =>
+        /^(?:turtleback|perma[ -]?bound|bound to stay bound)\b/i.test(publisher),
+      )
+    )
+      return -1;
+    return 0;
+  };
+  choices.sort((a, b) => b.priority - a.priority || rank(b) - rank(a));
+  const unique = new Map<string, PrintChoice>();
+  for (const choice of choices) {
+    if (!unique.has(choice.isbn)) unique.set(choice.isbn, choice);
+    if (unique.size === PRINT_ISBNS) break;
+  }
+  return [...unique.values()];
+}
+
 /**
  * Use only confirmed edition links, never a title match or a possible edition.
  * The legacy ASIN and ISBN can describe two different audio editions. Keep
@@ -641,12 +736,24 @@ function presentation(
   let subtitle: string | undefined;
   let numbered: ReturnType<typeof subtitleNumber>;
   let unspecified: Book["unspecified"];
+  const print: PrintChoice[] = [];
+  const recordings = new Map<string, string | undefined>();
+  const fullTitle = title.trim().toLowerCase();
+  // A translated edition can reappear under the same ISBN without a language.
+  const excluded = new Set<string>();
   let minutes: number | undefined;
   let narrators: string[] | undefined;
-  for (const { entry, ed, language, priority } of orderedEditions(record, title, keys, data)) {
+  for (const { entry, ed, language, code, translated, priority } of orderedEditions(
+    record,
+    title,
+    keys,
+    data,
+  )) {
     const link = record.audio?.find((a) => a.id === entry.id);
     const format = entry.resolved?.media?.value ?? ed.media ?? (link ? "audio" : undefined);
     if (!priority) {
+      for (const isbn of editionIsbns([...(ed.identifiers ?? []), ...(link?.identifiers ?? [])]))
+        excluded.add(isbn);
       if (format && !formats.has(format)) formats.set(format, { format });
       continue;
     }
@@ -671,26 +778,59 @@ function presentation(
         unspecified = { isbn, imprint: imprintOf(entry, ed, language, false) };
     }
     coverId ??= ed.covers?.find((id) => Number.isSafeInteger(id) && id > 0);
-    if (
-      !format ||
-      !put(
-        format,
-        [...(ed.identifiers ?? []), ...(link?.identifiers ?? [])],
-        imprintOf(entry, ed, language, format === "audio"),
-      ) ||
-      format !== "audio"
-    )
+    if (!format) continue;
+    const imprint = imprintOf(entry, ed, language, format === "audio");
+    if (format === "print") {
+      const isbns = editionIsbns(ed.identifiers ?? []);
+      for (const isbn of isbns) print.push({ isbn, edition: ed, imprint, priority });
+      // Preserve the format order and an ASIN-only fallback. Choose the
+      // actual print representative after seeing all the binding evidence.
+      put(
+        "print",
+        isbns.length ? [] : (ed.identifiers ?? []).filter(([k]) => k === "asin"),
+        imprint,
+      );
       continue;
+    }
+    const identifiers = [...(ed.identifiers ?? []), ...(link?.identifiers ?? [])];
+    if (
+      format === "audio" &&
+      !translated &&
+      fullTitle &&
+      (entry.resolved?.title?.value ?? ed.title ?? "").trim().toLowerCase() === fullTitle
+    ) {
+      for (const isbn of editionIsbns(identifiers)) {
+        const seen = recordings.get(isbn);
+        if (seen && code && seen !== code) excluded.add(isbn);
+        recordings.set(isbn, seen ?? code);
+      }
+    }
+    if (!put(format, identifiers, imprint) || format !== "audio") continue;
     const seconds = entry.resolved?.seconds?.value ?? ed.recording?.seconds;
     minutes = seconds ? Math.ceil(seconds / 60) : undefined;
     narrators =
       entry.resolved?.narrators?.map((n) => n.value) ?? ed.recording?.narrators.map((n) => n.name);
+  }
+  const ranked = printChoices(print.filter(({ isbn }) => !excluded.has(isbn)));
+  const first = ranked[0];
+  if (first) {
+    const asin =
+      editionIsbns(first.edition.identifiers).length === 1
+        ? first.edition.identifiers.find(([scheme]) => scheme === "asin")?.[1]
+        : undefined;
+    formats.set("print", {
+      format: "print",
+      isbn: first.isbn,
+      ...(asin ? { asin } : {}),
+      ...(first.imprint ? { imprint: first.imprint } : {}),
+    });
   }
   if (!formats.has("audio") && record.audio?.length) {
     const audio =
       record.audio.find((a) => a.identifiers.some(([k]) => k === "asin")) ?? record.audio[0]!;
     put("audio", audio.identifiers);
   }
+  const audioIsbns = audioChoices(formats.get("audio")?.isbn, recordings, excluded);
   if (numbered) {
     const key = seriesKey(numbered.name);
     const matching = positions.get(key);
@@ -710,6 +850,8 @@ function presentation(
     ...(!record.description?.text && description ? { description } : {}),
     ...(series.length ? { series } : {}),
     ...(formats.size ? { editions: [...formats.values()] } : unspecified ? { unspecified } : {}),
+    ...(ranked.length > 1 ? { printIsbns: ranked.map(({ isbn }) => isbn) } : {}),
+    ...(audioIsbns.length > 1 ? { audioIsbns } : {}),
     ...(coverId ? { coverId } : {}),
     ...(minutes ? { minutes } : {}),
     ...(narrators?.length ? { narrators: narrators.slice(0, 6) } : {}),

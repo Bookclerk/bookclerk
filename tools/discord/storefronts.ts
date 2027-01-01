@@ -1,6 +1,8 @@
 // Store destinations use the catalog's public edition identifiers only.
 // No reader, library, search text or attribution data belongs in these URLs.
 import type { BookDetails } from "./catalog.ts";
+import { isDownpourPage } from "./downpour.ts";
+import { isThriftItem } from "./thriftbooks.ts";
 import type { Format } from "./frames.ts";
 
 /** A public store quote confirmed by a provider lookup. */
@@ -73,8 +75,12 @@ export function storeLookups(details: BookDetails, format: Format): Destination[
   if (!isbn) return links;
   switch (format) {
     case "audio":
-      links.push({ label: "Search Downpour", url: "https://downpour.com/search?q=" + isbn });
-      if (asin && /^\d{9}[\dX]$/.test(asin)) links.push(isbnSearch(isbn));
+      if (details.stores?.downpour && isDownpourPage(details.stores.downpour))
+        links.push({ label: "Downpour", url: details.stores.downpour });
+      else if (!details.stores) {
+        links.push({ label: "Search Downpour", url: "https://downpour.com/search?q=" + isbn });
+        if (asin && /^\d{9}[\dX]$/.test(asin)) links.push(isbnSearch(isbn));
+      }
       break;
     case "ebook":
       links.push({
@@ -83,7 +89,9 @@ export function storeLookups(details: BookDetails, format: Format): Destination[
       });
       break;
     case "print":
-      links.push(isbnSearch(isbn));
+      if (details.stores?.thriftBooks && isThriftItem(details.stores.thriftBooks))
+        links.push({ label: "ThriftBooks · New", url: details.stores.thriftBooks });
+      else if (!details.stores) links.push(isbnSearch(isbn));
       break;
   }
   return links;
@@ -109,7 +117,9 @@ export function googlePage(id: string): string {
  */
 export function pricedPage(offer: PublicOffer) {
   const { format, url, price } = offer;
-  if (format === "print" || !/^(?:US)?\$\d{1,5}\.\d\d$/.test(price)) return undefined;
+  if (!/^(?:US)?\$\d{1,5}\.\d\d$/.test(price)) return undefined;
+  if (format === "print")
+    return isThriftItem(url) ? { store: "ThriftBooks · New", price, url } : undefined;
   const apple = Number(url.split("/id").at(-1));
   if (Number.isSafeInteger(apple) && apple > 0 && url === applePage(format, apple))
     return { store: "Apple Books", price, url };

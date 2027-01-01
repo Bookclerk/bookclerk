@@ -126,7 +126,7 @@ type Offer = NonNullable<BookDetails["offers"]>[number];
  * @param amount - Store-supplied decimal amount.
  * @returns A currency and two decimals, or undefined for an invalid price.
  */
-function usd(amount: unknown): string | undefined {
+export function usd(amount: unknown): string | undefined {
   if (
     typeof amount !== "number" ||
     !Number.isFinite(amount) ||

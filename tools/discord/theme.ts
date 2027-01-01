@@ -7,7 +7,10 @@ const SHORTLIST = 8;
 
 /** Explicit stationery descriptions, including the subtitle printed on some blank journals. */
 const PAPER =
-  /\b(?:graph paper|(?:lined|blank|ruled|dotted|grid) (?:notebooks?|journals?|planners?)|gag gift for)\b/i;
+  /\b(?:graph paper|(?:lined|blank|ruled|dotted|grid) (?:notebooks?|journals?|planners?)|journal to keep (?:a )?record of|gag gift for)\b/i;
+
+/** Library catalog descriptions sometimes consist of physical dimensions alone. */
+const DIMENSIONS = /^\d+ (?:pages|p\.?)\s*[:;]?\s*\d+\s*cm\.?$/i;
 
 /** Shared title key for shortlisting and final diversity, including width and punctuation variants. */
 export function titleKey(raw: string) {
@@ -161,27 +164,108 @@ function relatedScore(match: TitleMatch, book: FoundBook, facts: BookDetails | u
   return 0.35 + 0.2 * book.score + presentation(facts);
 }
 
+/** Room for plot details, beyond the one-line subtitle or physical dimensions. */
+function synopsis(facts: BookDetails | undefined): boolean {
+  return !!facts && facts.description.length >= 80 && !DIMENSIONS.test(facts.description);
+}
+
 /** Small preference for a result that can show a synopsis, cover and formats. */
-function presentation(facts: BookDetails | undefined) {
+function presentation(facts: BookDetails | undefined, synopsisWeight = 0.08) {
   return (
-    ((facts?.description.length ?? 0) >= 80 ? 0.08 : 0) +
+    (synopsis(facts) ? synopsisWeight : 0) +
     (facts?.cover ? 0.04 : 0) +
     (facts?.formats?.length ? 0.03 : 0)
   );
 }
 
 /**
- * Rank story evidence ahead of presentation. A genre and a tone
- * each count more than all the display extras combined. Keep scores within
- * the usual 0–1 scale so club preferences still work.
+ * Give readers an entry point when several stories fit the request. Only
+ * catalog subjects can establish awards or bestseller lists. A blurb may
+ * praise another work or the author instead. Use one vote per book, never
+ * one per award, edition or week on a list.
+ */
+function readerSignals(facts: BookDetails): number {
+  const recognized = facts.genres.some((label) =>
+    /^(?:award:[^=]+=(?:novel|\d{4})|nyt:[^=]+=\d{4}-\d{2}-\d{2}|(?:hugo|nebula) award winner|new york times bestseller)$/i.test(
+      label,
+    ),
+  );
+  const series = [...(facts.display?.seriesParts ?? []), ...(facts.seriesParts ?? [])];
+  const position = series.find(({ place }) => place)?.place?.replace(/^#/, "");
+  const volume = Number(position);
+  const start = volume === 1 ? 0.055 : volume > 1 ? -0.09 : 0;
+  return start + (recognized ? 0.065 : 0);
+}
+
+/** Compare plural topics with the same nouns in a synopsis without requiring a dictionary. */
+function topicWord(word: string): string {
+  return word.replace(/^([a-z]{3,}[^s])s$/, "$1");
+}
+
+/**
+ * Keep the catalog's query and candidates intact for unfamiliar descriptions.
+ * Only give distinct topic words a vote, never operators, known names or IDs.
+ */
+function topics(request: string, books: readonly FoundBook[]): string[] {
+  if (!/^[\p{L}\p{M} ]+$/u.test(request) || /\b(?:AND|OR|NOT)\b/.test(request)) return [];
+  const { words, title } = titleKey(request);
+  const terms = new Set(
+    words
+      .filter(
+        (word) =>
+          word.length > 2 &&
+          !/^(?:the|and|with|for|from|about|that|books?|novels?|stor(?:y|ies))$/.test(word),
+      )
+      .map(topicWord),
+  );
+  if (terms.size < 2) return [];
+  const name = title.replace(/^the /, "");
+  const exact = (label: string) => titleKey(label).title.replace(/^the /, "") === name;
+  if (
+    books.some(
+      (book) =>
+        book.identified ||
+        exact(book.title) ||
+        exact(book.authors) ||
+        book.authorNames?.some(exact),
+    )
+  )
+    return [];
+  return [...terms];
+}
+
+/**
+ * A repeated keyword in a title, credit or catalog heading should not bury
+ * a lower-ranked work whose synopsis actually connects several topics.
+ * Keep the hybrid score dominant and give no credit for the author's name.
+ */
+function topicScore(terms: readonly string[], book: FoundBook, facts?: BookDetails): number {
+  if (!facts) return 0.55 * book.score;
+  const evidence = [book.title, facts.series, ...facts.genres, facts.description].join(" ");
+  const words = new Set(titleKey(evidence).words.map(topicWord));
+  const coverage = terms.filter((word) => words.has(word)).length / terms.length;
+  const score =
+    0.55 * book.score +
+    0.14 * coverage +
+    presentation(facts, 0.2) +
+    (coverage && synopsis(facts) ? 0.5 * readerSignals(facts) : 0);
+  return Math.min(1, score);
+}
+
+/**
+ * Rank story evidence ahead of presentation. Awards and series positions
+ * break ties only for books matching both concepts. Keep scores within the
+ * usual 0–1 scale so club preferences still work.
  */
 export function themeScores(
   theme: Theme | undefined,
   books: readonly FoundBook[],
   details: ReadonlyMap<string, BookDetails>,
   match?: TitleMatch,
+  request?: string,
 ): FoundBook[] {
   const results: FoundBook[] = [];
+  const terms = !theme && !match && request && details.size ? topics(request, books) : [];
   for (const book of books) {
     const facts = details.get(book.work);
     const description = facts?.description ?? "";
@@ -204,7 +288,9 @@ export function themeScores(
       continue;
     }
     if (!theme) {
-      const score = 0.85 * book.score + presentation(facts);
+      const score = terms.length
+        ? topicScore(terms, book, facts)
+        : 0.85 * book.score + presentation(facts);
       results.push({ ...book, score });
       continue;
     }
@@ -230,26 +316,29 @@ export function themeScores(
       continue;
     }
     const paired = facts.genres.some((line) => subject.test(line) && tone.test(line));
+    // Never trade a synopsis for a page count just because a title ranked highly.
+    const thin = !description || DIMENSIONS.test(description);
     const score =
-      0.45 * book.score +
+      0.4 * book.score +
       0.18 * hits +
       (following ? 0.04 : 0) +
-      (paired ? 0.06 : 0) +
-      (description.length >= 100 ? 0.06 : 0) +
-      (facts.cover ? 0.04 : 0) +
-      (facts.formats?.length ? 0.03 : 0);
-    results.push({ ...book, score: Math.min(score, 1) });
+      (paired ? 0.04 : 0) +
+      (thin ? 0 : presentation(facts)) +
+      (hits === 2 && !thin ? readerSignals(facts) : 0);
+    results.push({ ...book, score: Math.max(0, Math.min(score, 1)) });
   }
   if (!theme) return results;
   // Let another author lead a close tie without suppressing sequels or
   // overriding a club preference. The club applies its weights afterward.
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   return results
     .toSorted((a, b) => b.score - a.score)
     .map((book) => {
-      const author = book.authors.toLowerCase();
-      if (author && seen.has(author)) return { ...book, score: Math.max(0, book.score - 0.025) };
-      seen.add(author);
-      return book;
+      const author = (book.authorNames?.[0] ?? book.authors).toLowerCase();
+      const earlier = seen.get(author) ?? 0;
+      seen.set(author, earlier + 1);
+      if (!earlier) return book;
+      const penalty = earlier === 1 ? 0.025 : 0.1;
+      return { ...book, score: Math.max(0, book.score - penalty) };
     });
 }

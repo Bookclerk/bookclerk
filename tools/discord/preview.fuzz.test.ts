@@ -109,6 +109,14 @@ const CLASSICS = IDEAS.map((row, i) => ({
   description: "A cult classic about the future of a distant planet. ".repeat(3),
 }));
 
+/** Full cards with an identifiable setting and author credit. */
+const SPACE = IDEAS.map((row, i) => ({
+  ...row,
+  title: "Flight " + String(i),
+  genres: ["Space Opera", "Science Fiction"],
+  description: "On Mars a stranded pilot confronts an interstellar empire and a mutinous crew.",
+}));
+
 /** Only the second public search has the continuations. */
 function related(): CatalogBooks {
   const works = ["Red Rising", "Golden Son", "Morning Star", "Iron Gold", "Dark Age"].map(
@@ -436,8 +444,12 @@ describe("ephemeral Discord preview", () => {
         ["snarky", "snarky space travel"],
         ["funny", "funny sci-fi"],
         ["cult", "cult classic sci-fi"],
+        ["opera", "space opera"],
+        ["martian", "martian space opera"],
       ] as const) {
-        const service = themes(name === "cult" ? CLASSICS : IDEAS);
+        const service = themes(
+          name === "cult" ? CLASSICS : name === "opera" || name === "martian" ? SPACE : IDEAS,
+        );
         const search = vi.fn(service.search);
         const books = vi.fn(service.books);
         const got = await probe(name, { ...SERVICE, search, books });
@@ -467,6 +479,15 @@ describe("ephemeral Discord preview", () => {
       search: async () => ({ ok: true, value: { meaning: true, books: [other] } }),
     });
     assert.ok(rejected.blocked && !rejected.ok);
+  });
+
+  it("rejects title-only recommendations and space operas without the requested setting", async () => {
+    const sparse = themes(SPACE.map((row) => ({ ...row, description: "" })));
+    assert.equal((await probe("opera", sparse)).ok, false);
+    const broad = themes(
+      SPACE.map((row) => ({ ...row, description: row.description.replace("Mars", "Venus") })),
+    );
+    assert.equal((await probe("martian", broad)).ok, false);
   });
 
   it("blocks missing recommendation intent, a different query and enrichment outside the shortlist", async () => {
@@ -590,9 +611,11 @@ describe("ephemeral Discord preview", () => {
           ? related()
           : name === "cult"
             ? themes(CLASSICS)
-            : name === "snarky" || name === "funny"
-              ? themes()
-              : SERVICE,
+            : name === "opera" || name === "martian"
+              ? themes(SPACE)
+              : name === "snarky" || name === "funny"
+                ? themes()
+                : SERVICE,
       );
       assert.equal(got.ok, true, name + " " + JSON.stringify(got));
       assert.equal(got.miss, false);

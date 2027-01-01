@@ -1407,6 +1407,30 @@ describe("the catalog's themes", () => {
         const formats = [...seen.keys()];
         if (one.audio && !seen.has("audio")) formats.unshift("audio");
         assert.deepEqual(one.formats ?? [], formats);
+        for (const [kind, max] of [
+          ["print", 6],
+          ["audio", 3],
+        ] as const) {
+          const list = at(from, kind + "Isbns");
+          const valid =
+            Array.isArray(list) && formats.includes(kind)
+              ? list.slice(0, max).filter((code: unknown) => {
+                  if (
+                    typeof code !== "string" ||
+                    code.length !== 13 ||
+                    /[^0-9]/.test(code) ||
+                    !["978", "979"].includes(code.slice(0, 3))
+                  )
+                    return false;
+                  let sum = 0;
+                  for (let i = 0; i < 12; i += 2) sum += Number(code[i]) + 3 * Number(code[i + 1]);
+                  return (10 - (sum % 10)) % 10 === Number(code[12]);
+                })
+              : [];
+          assert.deepEqual((kind === "audio" ? one.audioIsbns : one.printIsbns) ?? [], [
+            ...new Set(valid),
+          ]);
+        }
         const reference = at(at(from, "unspecified"), "isbn");
         assert.equal(
           one.unspecified?.isbn,

@@ -49,9 +49,14 @@ finish. A shared message can remain active while multiple readers use it.
    the cover. Separate access, facts and the synopsis into text blocks.
    Expand longer text and edition notes with Discord's
    [collapsible component](https://docs.discord.com/developers/components/reference#collapsible).
-   Group links by format. Check at most one audiobook ISBN and one ebook
-   ISBN for public prices in parallel. Downpour can search audio, Google
-   Play can search ebooks and ThriftBooks can search print or audio CDs.
+   Group links by format. For private quotes, check one recording
+   and one ebook with Apple and optionally Google Play for ebooks.
+   For Downpour, compare up to three public audio ISBNs and prefer a
+   downloadable audiobook. For ThriftBooks, match the store's new,
+   in-stock offers to up to six confirmed print ISBNs. Select the
+   cheapest in USD and link to the specific inventory item. Only
+   private responses show prices. Keep personal access checks bound
+   to the selected recording regardless of alternate store editions.
    An ISBN without a known format can support a ThriftBooks search only.
    Search links make no stock or price claim. Add no referral identifiers.
 4. **Resolve a single series.** Start with general ranked matches,
@@ -65,7 +70,10 @@ finish. A shared message can remain active while multiple readers use it.
 5. **Accept a general recommendation query.** Send the original query
    to unified search with the recommendation option. Resolve identifiers
    directly. For a few complete phrases the catalog expands the text for
-   semantic retrieval. Check both concepts against up to eight candidates.
+   semantic retrieval, including genre and setting requests such as
+   `martian space opera`. Check both concepts against up to eight
+   candidates. Use catalog evidence of recognition and series order
+   to distinguish otherwise similar matches.
    Preserve quotes, filters and exclusions. Require a credit and reject
    records known to lack useful details. Treat a missing metadata response
    independently for each book.

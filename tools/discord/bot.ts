@@ -2,6 +2,7 @@
 // at once: either the whole answer, when the routing database has it, or a
 // note that the bot is working, which the library's object later replaces.
 
+import { withStores } from "./store-selection.ts";
 import {
   GLOBAL_EDIT_ATTEMPT_MS,
   before,
@@ -292,7 +293,14 @@ async function globalAnswer(
   const book = result.books[0]!;
   const facts = await bookDetails(env, clubs, [book.work], deadline).catch(() => undefined);
   if (!command.private) {
-    await reply(catalogMessage(result, facts, origin.server?.canPost !== false));
+    const info = await withStores(env, book, facts?.get(book.work), deadline, "public");
+    await reply(
+      catalogMessage(
+        result,
+        info && new Map([[book.work, info]]),
+        origin.server?.canPost !== false,
+      ),
+    );
     return;
   }
   const full = await before(deadline, () =>

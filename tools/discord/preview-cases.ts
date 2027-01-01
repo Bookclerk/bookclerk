@@ -28,6 +28,8 @@ export const CONTROLS = [
   "book",
   "series-book",
   "cult",
+  "opera",
+  "martian",
   "related",
   "snarky",
   "funny",

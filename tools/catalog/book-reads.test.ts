@@ -638,6 +638,138 @@ describe("getBooks", () => {
     });
   });
 
+  it("selects the paperback's own ISBN and imprint even when its row lists a hardcover too", async () => {
+    const library = "9780606394604";
+    const hard = "9780345539786";
+    const paper = "9780345539809";
+    const book = await oneBook("Clock", [
+      edition(21, { media: "print", binding: "library", identifiers: [["isbn", library]] }),
+      edition(22, {
+        media: "print",
+        binding: "paperback",
+        publishers: ["Paper Press"],
+        identifiers: [
+          ["isbn", hard],
+          ["isbn", paper],
+          ["asin", "0345539788"],
+        ],
+      }),
+      edition(23, { media: "print", binding: "hardcover", identifiers: [["isbn", hard]] }),
+    ]);
+    assert.deepEqual(book.editions, [{ format: "print", isbn: paper, imprint: "Paper Press" }]);
+    assert.deepEqual(book.printIsbns, [paper, hard, library]);
+  });
+
+  it("ranks older library imprints last and excludes a translation even on an unlabeled duplicate", async () => {
+    const foreign = "9783453534414";
+    const library = "9780606394604";
+    const regular = "9780345539786";
+    const book = await oneBook("Clock", [
+      edition(21, { media: "print", publishers: ["Turtleback"], identifiers: [["isbn", library]] }),
+      edition(22, { media: "print", identifiers: [["isbn", foreign]] }),
+      edition(23, {
+        title: "Uhr",
+        media: "print",
+        languages: ["ger"],
+        translatedFrom: ["eng"],
+        identifiers: [["isbn", foreign]],
+      }),
+      edition(24, {
+        media: "print",
+        publishers: ["Press"],
+        languages: ["eng"],
+        identifiers: [
+          ["isbn", regular],
+          ["isbn", "9780345539780"],
+        ],
+      }),
+      edition(25, { media: "audio", identifiers: [["isbn", "9781664411425"]] }),
+      edition(26, { media: "ebook", identifiers: [["isbn", "9780345539793"]] }),
+      edition(27, {
+        work: id("work", 2),
+        media: "print",
+        identifiers: [["isbn", "9780441172719"]],
+      }),
+    ]);
+    assert.deepEqual(book.editions?.[0], {
+      format: "print",
+      isbn: regular,
+      imprint: "Press · English",
+    });
+    assert.deepEqual(book.printIsbns, [regular, library]);
+  });
+
+  it("caps distinct print candidates and still shows the sole library edition when necessary", async () => {
+    const isbns = [
+      "9780441172719",
+      "9780306406157",
+      "9780671461492",
+      "9780345539786",
+      "9780345539809",
+      "9781444758993",
+      "9780606394604",
+    ];
+    const only = edition(21, {
+      media: "print",
+      binding: "library",
+      identifiers: [["isbn", isbns[6]]],
+    });
+    const one = await oneBook("Clock", [only]);
+    assert.deepEqual(one.editions, [{ format: "print", isbn: isbns[6] }]);
+    assert.equal(one.printIsbns, undefined);
+    const many = await oneBook("Clock", [
+      only,
+      edition(22, { media: "print", identifiers: isbns.map((isbn) => ["isbn", isbn]) }),
+    ]);
+    assert.deepEqual(many.printIsbns, isbns.slice(0, 6));
+  });
+
+  it("offers up to three full-title audiobook ISBNs while keeping the recording intact", async () => {
+    const cd = "9781664411425";
+    const download = "9781470380281";
+    const next = "9780261102217";
+    const audio = (n: number, isbn: string, fields: Record<string, unknown> = {}) =>
+      edition(n, { media: "audio", identifiers: [["isbn", isbn]], ...fields });
+    const book = await oneBook("Clock", [
+      audio(21, cd, { recording: { seconds: 600, narrators: [{ name: "A. Voice" }] } }),
+      audio(22, "9780345539809", { title: "Clock: A Sequel" }),
+      audio(23, "9780345539786", { translatedFrom: ["eng"], languages: ["ger"] }),
+      audio(24, "9780345539780"),
+      audio(25, download, {
+        languages: ["eng"],
+        recording: { seconds: 120, narrators: [{ name: "Other" }] },
+      }),
+      audio(26, cd),
+      audio(27, next),
+      audio(28, "9780306406157"),
+    ]);
+    assert.deepEqual(book.audioIsbns, [cd, download, next]);
+    assert.deepEqual(book.editions, [{ format: "audio", isbn: cd }]);
+    assert.deepEqual(book.narrators, ["A. Voice"]);
+    assert.equal(book.minutes, 10);
+  });
+
+  it("does not offer store alternatives across ambiguous audio languages or an ASIN-only primary", async () => {
+    const primary = { media: "audio", identifiers: [["isbn", "9781664411425"]] };
+    const others = [
+      edition(22, { media: "audio", languages: ["eng"], identifiers: [["isbn", "9781470380281"]] }),
+      edition(23, { media: "audio", languages: ["ger"], identifiers: [["isbn", "9780261102217"]] }),
+    ];
+    const unclear = await oneBook("Clock", [edition(21, primary), ...others]);
+    assert.equal(unclear.audioIsbns, undefined);
+    const known = await oneBook("Clock", [
+      edition(21, { ...primary, languages: ["eng"] }),
+      ...others,
+    ]);
+    assert.deepEqual(known.audioIsbns, ["9781664411425", "9781470380281"]);
+    const asin = await oneBook("Clock", [
+      edition(21, { media: "audio", identifiers: [["asin", "B00AAAAAA1"]] }),
+      ...others,
+    ]);
+    assert.equal(asin.audioIsbns, undefined);
+    assert.deepEqual(asin.editions, [{ format: "audio", asin: "B00AAAAAA1" }]);
+  });
+
   it("keeps an untyped edition separate from audio, print and ebook IDs", async () => {
     const title = "Red Rising";
     const row = edition(21, {

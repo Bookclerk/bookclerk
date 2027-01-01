@@ -1,0 +1,1 @@
+/type/edition	/books/OL89M	1	2026-01-01T00:00:00.000000	{"title":"The Clock","physical_format":"Soft-Cover","isbn_13":["9780345539809"]}

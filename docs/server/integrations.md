@@ -369,7 +369,11 @@ and a matching store listing. The private reply links to the lowest-priced
 stores for each format and currency, including ties.
 
 On public catalog cards, choose **Check pricing** for a private quote.
-Store buttons such as **Search Downpour** open the store's search page.
+For audiobooks the bot looks for a Downpour download. For print it
+compares new copies in stock on ThriftBooks across the editions it
+can verify. An exact price can change and excludes shipping and tax.
+Buttons labeled **Search** open a store search without promising stock
+or a particular price.
 
 Choose **Add to wishlist** on either private view to save an unowned
 book with a matching ASIN or ISBN. Discord confirms the save privately.
