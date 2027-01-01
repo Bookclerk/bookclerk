@@ -1,0 +1,1 @@
+<channel><rss><channel><title>Nested title</title><description>Unrelated show</description><item><title>Nested</title><enclosure url="https://media.example/other.mp3"/></item></channel></rss></channel>

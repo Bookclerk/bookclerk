@@ -660,7 +660,9 @@ export async function onButton(
           button.show,
           button.episode,
           button.after,
-          source?.layout === true || !canNavigate(origin, source),
+          // Repaint only the reader's native panel. Older replies with
+          // legacy embeds get a new private card on the first selection.
+          source?.layout !== true || !canNavigate(origin, source),
         )
       );
     }

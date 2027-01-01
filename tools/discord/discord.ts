@@ -2,7 +2,7 @@
 // reading of Discord's replies. No reply text is ever logged or passed on.
 
 import { radarImage } from "./taste-radar.ts";
-import { readable, V2, wireMessage, type Display, RADAR } from "./discovery-layout.ts";
+import { layoutFallback, V2, wireMessage, type Display, RADAR } from "./discovery-layout.ts";
 import { coverFile, coverSource } from "./public-media.ts";
 import { isSnowflake } from "./interactions.ts";
 import { isObject } from "./library-key.ts";
@@ -385,9 +385,8 @@ export async function editAnswer(
       fallback.flags === V2 &&
       (outcome === "forbidden" || outcome === "failed")
     ) {
-      // A rejected layout didn't set the permanent V2 flag. Retain the
-      // same private destination and controls with plain Markdown.
-      body = readable(upload.fallback);
+      // Existing V2 panels must keep the flag even for the text fallback.
+      body = layoutFallback(upload.fallback);
       classic = true;
     } else {
       break;

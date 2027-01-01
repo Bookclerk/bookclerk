@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import type { CatalogBooks } from "./catalog.ts";
 import { readable, V2, wireMessage } from "./discovery-layout.ts";
+import { isObject } from "./library-key.ts";
 import { podcastThumbnail } from "./podcast-cover.ts";
 import { podcastPage, podcastResults } from "./podcasts.ts";
 import type { Message } from "./render-parts.ts";
@@ -71,6 +72,41 @@ const DM = {
   user: { id: "user", name: "listener" },
 };
 
+/** Inspect the actual HTTP payload, including nested text blocks and accessories. */
+function native(reply: { flags: number; components: readonly unknown[] }) {
+  assert.equal(reply.flags, V2);
+  assert.ok(!("embeds" in reply || "content" in reply || "poll" in reply));
+  let count = 0;
+  let length = 0;
+  const visit = (item: unknown) => {
+    assert.ok(isObject(item));
+    count++;
+    if (item["type"] === 10) {
+      assert.ok(typeof item["content"] === "string" && item["content"].length);
+      length += item["content"].length;
+    }
+    const children = item["components"];
+    if (item["type"] === 9) {
+      assert.ok(Array.isArray(children) && children.length > 0 && children.length <= 3);
+      assert.ok(children.every((child: unknown) => isObject(child) && child["type"] === 10));
+      visit(item["accessory"]);
+    }
+    if (Array.isArray(children)) children.forEach(visit);
+    if (item["type"] === 24) {
+      const sections = item["items"];
+      assert.ok(Array.isArray(sections));
+      for (const section of sections as unknown[]) {
+        assert.ok(isObject(section) && Array.isArray(section["components"]));
+        section["components"].forEach(visit);
+      }
+    }
+  };
+  reply.components.forEach(visit);
+  assert.ok(count > 0 && count <= 40);
+  assert.ok(length > 0 && length <= 4000);
+  return JSON.stringify(reply.components);
+}
+
 /** A bot using the wrong search method must fail the test. */
 async function wrong(): Promise<never> {
   return assert.fail("unexpected book call");
@@ -137,13 +173,14 @@ describe("shared podcast search and private browser", () => {
     assert.equal(listing.flags, V2);
     assert.equal(listing.embeds, undefined);
     assert.equal(listing.content, undefined);
-    const panel = JSON.stringify(listing.components[0]);
+    const panel = native(listing);
     assert.match(panel, /Night skies.*The stars.*Science.*English.*About stars/);
     assert.match(panel, /"custom_id":"show:7"/);
-    const menu = listing.components[1]?.components[0];
+    const menu = listing.components[2]?.components[0];
     assert.ok(
       menu?.type === 3 && menu.custom_id === "podcast" && menu.options[0]?.value === "show:7",
     );
+    let previous = listing;
     const choose = async (id: string, choice?: string) => {
       const res = await interact(
         3,
@@ -151,14 +188,25 @@ describe("shared podcast search and private browser", () => {
           custom_id: id,
           ...(choice ? { component_type: 3, values: [choice] } : { component_type: 2 }),
         },
-        { ...from, message: { application_id: ID.application, flags: 64, components: [] } },
+        {
+          ...from,
+          message: {
+            application_id: ID.application,
+            flags: V2 | 64,
+            components: previous.components,
+          },
+        },
         env,
       );
       assert.deepEqual(res, { type: 6 });
-      return edited();
+      previous = edited();
+      return previous;
     };
     const show = await choose("podcast", "show:7");
-    assert.match(show.embeds?.[0]?.description ?? "", /About stars.*[\s\S]*Exploring Venus/);
+    assert.match(
+      native(show),
+      /Night skies.*The stars.*Science.*About stars.*Latest episodes.*Exploring Venus/,
+    );
     assert.match(
       JSON.stringify(show.components),
       /https:\/\/podcasts\.apple\.com\/podcast\/id12345/,
@@ -166,16 +214,15 @@ describe("shared podcast search and private browser", () => {
     assert.doesNotMatch(JSON.stringify(show.components), /podcastindex\.org/);
     assert.ok(JSON.stringify(show.components).includes("episodes:7:" + ITEM.id));
     const older = await choose("episodes:7:" + ITEM.id);
-    assert.match(older.embeds?.[0]?.description ?? "", /Older episodes/);
+    assert.match(native(older), /Older episodes/);
+    assert.doesNotMatch(native(older), /About stars|Latest episodes/);
     assert.match(JSON.stringify(older.components), /Newest episodes/);
     assert.doesNotMatch(JSON.stringify(older.components), /episodes:7:/);
     await choose("show:7");
     const selected = await choose("podcast", "episode:7:" + ITEM.id);
-    assert.equal(selected.embeds?.[0]?.title, ITEM.title);
-    assert.match(
-      selected.embeds?.[0]?.description ?? "",
-      /1 h 1 min.*Season 1.*Explicit[\s\S]*trip to Venus/,
-    );
+    assert.match(native(selected), /## Exploring Venus.*Night skies/);
+    assert.match(native(selected), /1 h 1 min.*Season 1.*Explicit[\s\S]*trip to Venus/);
+    assert.doesNotMatch(native(selected), /Latest episodes|About stars|Choose an episode/);
     assert.ok(JSON.stringify(selected.components).includes(ITEM.page));
     assert.match(JSON.stringify(selected.components), /show:7/);
   });
@@ -217,7 +264,7 @@ describe("shared podcast search and private browser", () => {
         { custom_id: "podcast", component_type: 3, values: [value] },
         {
           permissions: "0",
-          message: { application_id: ID.application, flags: 64, components: [] },
+          message: { application_id: ID.application, flags: V2 | 64, components: [] },
         },
         env,
       );
@@ -225,19 +272,19 @@ describe("shared podcast search and private browser", () => {
       return calls.at(-1)!.body as unknown as Message;
     };
     const page = await open("show:738797");
-    const menu = page.components[0]?.components[0];
+    const menu = page.components[1]?.components[0];
     assert.ok(menu?.type === 3);
     assert.equal(menu.options.length, 10);
     assert.match(menu.placeholder, /Choose an episode/);
-    assert.match(page.embeds?.[0]?.description ?? "", /Latest episodes · Apple Podcasts/);
-    assert.ok(page.embeds?.[0]?.thumbnail);
+    assert.match(native(page), /Latest episodes · Apple Podcasts/);
+    assert.ok(native(page).includes(listing.cover));
     const choice = menu.options[8]!.value;
     assert.equal(choice, "episode:738797:a-1000809998535");
     const opened = await open(choice);
-    assert.equal(opened.embeds?.[0]?.title, "Security news 8");
-    assert.equal(opened.embeds?.[0]?.thumbnail?.url, listing.cover);
+    assert.match(native(opened), /## Security news 8/);
+    assert.ok(native(opened).includes(listing.cover));
     assert.doesNotMatch(JSON.stringify(opened), /mzstatic|darknet-diaries-rss/);
-    assert.match(opened.embeds?.[0]?.description ?? "", /A week in review/);
+    assert.match(native(opened), /A week in review/);
     assert.ok(
       JSON.stringify(opened).includes(
         "https://podcasts.apple.com/podcast/id79016499?i=1000809998535",
@@ -251,12 +298,12 @@ describe("shared podcast search and private browser", () => {
     ]);
     episodes.splice(8, 1);
     const stale = await open(choice);
-    assert.match(stale.content, /couldn’t load that episode.*Refresh the show/);
+    assert.match(native(stale), /couldn’t load that episode.*Refresh the show/);
     assert.match(JSON.stringify(stale.components), /show:738797/);
     episodes.length = 0;
-    assert.equal((await open(choice)).content, stale.content);
+    assert.equal(native(await open(choice)), native(stale));
     const empty = await open("show:738797");
-    assert.match(empty.embeds?.[0]?.description ?? "", /Browse this show/);
+    assert.match(native(empty), /Browse this show/);
     assert.doesNotMatch(JSON.stringify(empty), /a-10008/);
   });
 
@@ -295,6 +342,24 @@ describe("shared podcast search and private browser", () => {
     assert.equal(searchPodcasts.mock.calls.length, 1);
     assert.equal(calls.length, 3);
     assert.ok(calls.every(({ line }) => line.startsWith("PATCH /webhooks/")));
+  });
+
+  it("preserves dotted names in the menu and private card but excludes addresses", () => {
+    const value = {
+      show: 7,
+      title: "Node.js",
+      author: "Vue.js example.com feeds.invalid/a mentions@example.net https://pod.example",
+    };
+    const results = podcastResults(DM, "show", { ok: true, value: { podcasts: [value] } });
+    const page = podcastPage(DM, 7, undefined, undefined, { ok: true, value });
+    const menu = results.components[0]?.components[0];
+    assert.ok(menu?.type === 3 && menu.options[0]?.label.includes("Node.js"));
+    for (const card of [results, page]) {
+      const body = JSON.stringify(wireMessage(card)).replaceAll("\\", "");
+      assert.match(body, /Node\.js/);
+      assert.match(body, /Vue\.js/);
+      assert.doesNotMatch(body, /example|feeds\.invalid|mentions@/);
+    }
   });
 
   it("falls back to the correct show's art for missing or unsafe episode art", () => {
@@ -345,11 +410,123 @@ describe("shared podcast search and private browser", () => {
     const answer = edited();
     assert.equal(answer.flags, V2);
     assert.equal(answer.embeds, undefined);
-    assert.match(
-      JSON.stringify(answer.components[0]),
-      /Exploring Venus.*Night skies.*1 h 1 min.*trip to Venus/,
-    );
+    assert.match(native(answer), /Exploring Venus.*Night skies.*1 h 1 min.*trip to Venus/);
     assert.ok(JSON.stringify(answer.components).includes("episode:7:" + ITEM.id));
+  });
+
+  it("keeps a feed page ahead of a stale directory choice and never selects by position", async () => {
+    const feed = {
+      ...SHOW,
+      total: undefined,
+      episodes: [{ ...ITEM, show: 9, title: "Wrong show" }, ITEM, ITEM],
+    };
+    const env = testEnv({
+      CATALOG: { ...CATALOG, podcast: async () => ({ ok: true, value: feed }) },
+    });
+    const from = {
+      permissions: "0",
+      message: { application_id: ID.application, flags: V2 | 64, components: [] },
+    };
+    const choose = async (value: string) => {
+      assert.deepEqual(
+        await interact(3, { custom_id: "podcast", component_type: 3, values: [value] }, from, env),
+        { type: 6 },
+      );
+      return edited();
+    };
+    const page = await choose("show:7");
+    assert.doesNotMatch(native(page), /Wrong show|indexed|Latest episodes · Apple/);
+    const menu = page.components[1]?.components[0];
+    assert.ok(menu?.type === 3);
+    assert.deepEqual(
+      menu.options.map((option) => option.value),
+      ["episode:7:" + ITEM.id],
+    );
+    const stale = native(await choose("episode:7:a-1234567"));
+    assert.match(stale, /Refresh the show.*show:7/);
+    assert.doesNotMatch(stale, /Exploring Venus|a-1234567/);
+  });
+
+  it("keeps controls on permission errors, retaining the permanent V2 flag on private repaints", async () => {
+    const env = testEnv({ CATALOG });
+    const denyFirst = () => {
+      let first = true;
+      calls = fakeDiscord(() => {
+        const status = first ? 403 : 200;
+        first = false;
+        return new Response("{}", { status });
+      });
+    };
+    denyFirst();
+    await type("podcasts", { query: "stars" }, { permissions: "0", bot: "0" }, env);
+    assert.equal(calls.length, 2);
+    const original = calls[1]!.body;
+    assert.match(original.content, /Night skies.*[\s\S]*About stars/);
+    assert.match(JSON.stringify(original["components"]), /show:7/);
+    assert.ok(!("embeds" in original));
+    denyFirst();
+    const reply = await interact(
+      3,
+      { custom_id: "show:7", component_type: 2 },
+      {
+        permissions: "0",
+        bot: "0",
+        message: { application_id: ID.application, flags: V2 | 64, components: [] },
+      },
+      env,
+    );
+    assert.deepEqual(reply, { type: 6 });
+    assert.equal(calls.length, 2);
+    const second = calls[1]!.body as unknown as Message;
+    assert.match(native(second), /Night skies.*Latest episodes.*Exploring Venus.*episode:7:/);
+    assert.doesNotMatch(native(second), /"type":17/);
+    assert.deepEqual(second.allowed_mentions, { parse: [] });
+  });
+
+  it("separates long notes from the card header and keeps the episode selector outside the disclosure", () => {
+    const description =
+      "Opening words. " + "Quiet stars fill the midnight sky. ".repeat(12) + "Final thought.";
+    const feed = {
+      ...SHOW,
+      cover: DARKNET.cover,
+      description,
+      episodes: Array.from({ length: 10 }, (_, i) => ({
+        ...ITEM,
+        id: String(i).repeat(16),
+        title: "Story " + String(i + 1),
+      })),
+    };
+    const show = wireMessage(podcastPage(DM, 7, undefined, undefined, { ok: true, value: feed }));
+    const output = native(show);
+    assert.match(
+      output,
+      /## Night skies.*"content":"The stars".*"content":"-# Science · English.*"type":11/,
+    );
+    assert.match(
+      output,
+      /About this show.*Opening words.*"type":24.*Read more.*Final thought.*Latest episodes/,
+    );
+    assert.equal(output.match(/Opening words/g)?.length, 1);
+    assert.equal(output.match(/Quiet stars/g)?.length, 12);
+    const heading = JSON.stringify(show.components[0]);
+    assert.match(heading, /Story 1.*Story 2.*Story 3/);
+    assert.doesNotMatch(heading, /Story 4|Choose an episode/);
+    const select = JSON.stringify(show.components[1]);
+    assert.match(select, /Choose an episode.*10 options/);
+    assert.ok(select.includes("Story 10") && select.includes("episode:7:9999999999999999"));
+    const episode = wireMessage(
+      podcastPage(DM, 7, ITEM.id, undefined, {
+        ok: true,
+        value: { ...feed, selected: { ...ITEM, notes: description } },
+      }),
+    );
+    const opened = native(episode);
+    assert.match(
+      opened,
+      /## Exploring Venus.*Night skies.*1 h 1 min.*About this episode.*Opening words.*"type":24.*Final thought/,
+    );
+    assert.ok(opened.includes(DARKNET.cover));
+    assert.doesNotMatch(opened, /Choose an episode|Story 1/);
   });
 
   it("opens shows privately even when a public source is legacy or missing", async () => {
@@ -364,7 +541,7 @@ describe("shared podcast search and private browser", () => {
         testEnv({ CATALOG }),
       );
       assert.deepEqual(first, { type: 5, data: { flags: 64 } });
-      assert.match(edited().embeds?.[0]?.title ?? "", /Night skies/);
+      assert.match(native(edited()), /## Night skies/);
     }
   });
 
@@ -402,8 +579,7 @@ describe("shared podcast search and private browser", () => {
       );
       assert.deepEqual(await response.json(), { type: 5, data: { flags: 64 } });
       const detail = edited();
-      assert.equal(detail.embeds?.[0]?.title, ITEM.title);
-      assert.match(detail.embeds?.[0]?.description ?? "", /About this episode/);
+      assert.match(native(detail), /## Exploring Venus.*About this episode/);
     }
   });
 
@@ -516,7 +692,8 @@ describe("shared podcast search and private browser", () => {
     const menu = list.components[0]?.components[0];
     assert.ok(menu?.type === 3 && menu.options.length === 10);
     const sent = wireMessage(list);
-    const panel = JSON.stringify(sent.components[0]);
+    const panel = native(sent);
+    assert.equal(sent.components.filter((row) => row.type === 17).length, 3);
     assert.equal(sent.flags, V2);
     assert.ok(panel.includes(DARKNET.cover));
     assert.match(panel, /"custom_id":"show:577105"/);

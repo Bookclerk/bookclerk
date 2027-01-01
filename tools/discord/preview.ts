@@ -77,6 +77,7 @@ const INPUT: Readonly<Record<ReplayCase, string>> = {
   "podcast-search": "science friday",
   "episode-search": "making radiolab",
   "podcast-show": "show:555339",
+  "feed-show": "show:738797",
   "podcast-episode": "episode:197123:6fefe6c6582bdb7d",
   title: "the hobbit",
   author: "Jane Austen",
@@ -164,7 +165,7 @@ async function signed(name: ReplayCase, token: string): Promise<{ request: Reque
       : name === "library" || name === "private-field"
         ? "library"
         : undefined;
-  const selected = name === "podcast-show" || name === "podcast-episode";
+  const selected = name === "feed-show" || name === "podcast-episode" || name === "podcast-show";
   const podcast = name === "podcast-search" || name === "episode-search";
   const command =
     name === "series-book"
@@ -301,7 +302,8 @@ class Trace {
   private expected(name: ReplayCase): keyof CatalogBooks | undefined {
     if (this.calls === 1) {
       if (name === "podcast-search" || name === "episode-search") return "searchPodcasts";
-      if (name === "podcast-show" || name === "podcast-episode") return "podcast";
+      if (name === "feed-show" || name === "podcast-episode" || name === "podcast-show")
+        return "podcast";
       if (name === "autocomplete" || name === "suggest-timeout") return "suggest";
       if (["asin", "asin-known", "isbn", "asin-control", "isbn-control"].includes(name))
         return "find";
@@ -720,7 +722,7 @@ function matches(
       : data.choices.length === 0;
   }
   const [reply] = messages;
-  if (name === "podcast-show" || name === "podcast-episode") {
+  if (name === "feed-show" || name === "podcast-episode" || name === "podcast-show") {
     if (
       first.type !== RESPONSE.deferred ||
       !first.data ||
@@ -737,6 +739,24 @@ function matches(
       return false;
     const card = reply.embeds[0];
     const controls = reply.components.flatMap((row) => row.components);
+    const payload = wireMessage(reply);
+    if (
+      payload.flags !== V2 ||
+      "embeds" in payload ||
+      "content" in payload ||
+      !payload.components.some((row) => row.type === 17)
+    )
+      return false;
+    if (name === "feed-show") {
+      const select = controls.find((entry) => entry.type === 3 && entry.custom_id === "podcast");
+      return (
+        card?.title === plain("Security Now (Audio)", 120) &&
+        !!card.thumbnail?.url &&
+        select?.type === 3 &&
+        select.options.length > 0 &&
+        select.options.every((option) => /^episode:738797:[a-f0-9]{16}$/.test(option.value))
+      );
+    }
     if (name === "podcast-episode")
       return (
         card?.title === "Making Radiolab" &&
@@ -792,7 +812,11 @@ function matches(
     case "episode-search": {
       const menu = reply.components[0]?.components[0];
       const show = name === "podcast-search";
+      const payload = wireMessage(reply);
       return (
+        payload.flags === V2 &&
+        !("embeds" in payload) &&
+        payload.components.some((row) => row.type === 17) &&
         trace.calls === 1 &&
         trace.found > 0 &&
         reply.embeds?.length === Math.min(3, trace.found) &&

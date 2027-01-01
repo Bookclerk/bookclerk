@@ -102,10 +102,11 @@ finish. A shared message can remain active while multiple readers use it.
 9. **Keep podcast browsing separate.** The chosen audience sees the
    search and first results. Open show and episode details privately.
    Validate artwork hosts and paths in the catalog and bot, including
-   TWiT audio and video art. For a show without indexed episodes,
-   look up at most ten recent ones by public Apple Podcasts show number.
-   Recheck the show and track on selection. Send no reader information,
-   query, feed URL or transcript to the directory.
+   TWiT audio and video art. If neither the index nor the public
+   feed provides episodes, look up at most ten recent ones by public
+   Apple Podcasts show number. Recheck the show and track on selection.
+   Send no reader information, query, feed URL or transcript to the
+   directory.
 10. **Choose the source independently of the audience.** Return one
     match for `/book`. A linked library takes precedence using decision
     6 of the original record. Only `scope:global` or a confirmed absence
@@ -130,14 +131,15 @@ finish. A shared message can remain active while multiple readers use it.
     and the bot's ability to post cards or polls where needed. Retain
     library authorization and confirmation. Restrict both suggestions
     and deletion for `/withdraw` to the nominator before voting.
-13. **Recover missing podcast artwork by show.** When indexed artwork
-    is unavailable, the catalog may read a bounded part of the show's
-    listed public feed. Allow only known HTTPS hosts and paths. Check
-    the destination again on the single allowed redirect. Send no
-    Discord identity or query. Reuse validated artwork references
-    by public show and episode ID for seven days and wait ten minutes
-    before retrying a miss. This lookup does not depend on an Apple
-    directory response.
+13. **Recover missing podcast details by show.** When artwork, text
+    or episodes are missing, the catalog may read a bounded part of
+    the listed public feed. Allow only known HTTPS hosts and paths.
+    Check the single allowed redirect. Send no Discord identity or
+    query. Preserve indexed pages. Otherwise list up to 32 complete
+    recent episodes in pages of ten. Resolve each choice by exact ID.
+    Hand off every successful read to the catalog for background
+    ingestion. Keep supplemental data separate from pinned releases
+    and notify the regular importer only when live imports are enabled.
 
 ## Consequences
 

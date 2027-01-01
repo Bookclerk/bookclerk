@@ -1,0 +1,24 @@
+<rss xmlns:i="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:p="https://podcastindex.org/namespace/1.0">
+  <channel>
+    <title>Radio Makers</title>
+    <i:author>Radio Makers secret@host.example</i:author>
+    <language>en-US</language>
+    <description><![CDATA[<p>Conversations from the studio.</p> https://host.example/secret]]></description>
+    <item>
+      <guid>first-private-guid</guid><title>Day one</title>
+      <pubDate>Wed, 01 Jan 2025 00:00:00 GMT</pubDate>
+      <description>Meet the host.</description>
+      <link>https://127.0.0.1/secret</link>
+      <enclosure type="audio/mpeg" url="https://host.example/private.mp3?token=secret"/>
+    </item>
+    <item>
+      <guid>second-private-guid</guid><title>Day two</title>
+      <pubDate>Thu, 02 Jan 2025 00:00:00 GMT</pubDate>
+      <description>Another guest. https://host.example/private</description>
+      <i:duration>04:05</i:duration><i:explicit>true</i:explicit><i:season>3</i:season><i:episode>2</i:episode>
+      <link>https://host.example/secret</link>
+      <enclosure type="audio/mpeg" url="https://host.example/private-two.mp3"/>
+      <p:transcript url="https://host.example/secret" type="text/plain"/>
+    </item>
+  </channel>
+</rss>

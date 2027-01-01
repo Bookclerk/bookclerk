@@ -52,7 +52,8 @@ import { episodeKey, showKey } from "./episode-embed.ts";
 import { showTerm } from "./episode-search.ts";
 import { SEARCH_FILES, searchFilePath } from "./search-files.ts";
 import { searchSet } from "./test-support/search-set.ts";
-import { MANIFEST_KEY } from "./storage.ts";
+import { FooterCache, MANIFEST_KEY } from "./storage.ts";
+import { podcastCard, podcastPreviews } from "./podcast-reads.ts";
 import { decodeShowEpisodes, episodesKey, gzip, publishEpisodes } from "./show-episodes.ts";
 import { seed } from "./test-support/fuzz.ts";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
@@ -541,6 +542,160 @@ describe("podcasts through the Worker", () => {
     await assert.rejects(async () => books.podcast(1), /B2_BUCKET/);
   });
 
+  it("browses a recent public feed only for a listed show and resolves selections by stable ID", async () => {
+    const feed = "https://feeds.twit.tv/sn.xml";
+    const files = await filesOf([
+      show(6, { url: feed, description: "", itunesAuthor: "", language: "" }),
+    ]);
+    const { manifest } = nextManifest(
+      {
+        export: "2026-12-26",
+        shows: 1,
+        state: `podcasts/state-${await contentName(new Uint8Array())}.txt`,
+        feeds: FEEDS,
+        files,
+      },
+      undefined,
+      NOW,
+    );
+    const objects = new Map(files.map((file) => [file.path, file.bytes]));
+    const ranges = memoryRanges(objects);
+    const image = "https://substackcdn.com/feed/podcast/120/cover.png";
+    const page = "https://open.spotify.com/episode/" + "a".repeat(22);
+    const rows = Array.from({ length: 12 }, (_, i) => ({
+      id: (i + 1).toString(16).padStart(16, "0"),
+      title: "Public story " + String(i),
+      notes: "News @private https://private.test/",
+      at: 100 - i,
+      seconds: 100 + i,
+      season: 1,
+      number: 21 - i,
+      explicit: false,
+      page: i === 0 ? page : "https://private.test/",
+      guid: "private",
+      url: "private",
+      tags: { transcripts: ["private"] },
+    }));
+    const first = rows[0]!;
+    let recent = [
+      ...rows,
+      first,
+      { ...first, id: "../" },
+      { ...first, id: "f".repeat(16), show: 7 },
+      { ...first, id: "d".repeat(16), title: "@private" },
+    ];
+    const reads: number[] = [];
+    const selections: (string | undefined)[] = [];
+    const deps: Deps = {
+      bucket: memoryBucket(objects),
+      now: () => NOW,
+      readRange: ranges,
+      readBlock: (path, index, size, count) =>
+        ranges(path, index * 65536, Math.min(count * 65536, size - index * 65536), size),
+      artwork: async (id, url, fresh, selection) => {
+        assert.equal(url, feed);
+        assert.equal(fresh, true);
+        reads.push(id);
+        selections.push(selection);
+        return {
+          description: "A public description. https://private.test/",
+          author: "Broadcasts @private",
+          language: "eng",
+          cover: image + "?private",
+          episodes: { [first.id]: image + "?private" },
+          recent,
+        };
+      },
+    };
+    const cache = new FooterCache();
+    const get = (id?: string, after?: string) => podcastCard(6, id, after, manifest, cache, deps);
+    const missing = { ok: false, reason: "missing" };
+    assert.deepEqual(await podcastCard(7, first.id, undefined, manifest, cache, deps), missing);
+    assert.deepEqual(await get("../"), { ok: false, reason: "invalid" });
+    assert.deepEqual(await get(first.id, first.id), { ok: false, reason: "invalid" });
+    assert.equal(reads.length, 0);
+    const initial = await get();
+    assert.ok(initial.ok);
+    assert.deepEqual(reads, [6]);
+    assert.equal(initial.value.cover, image);
+    assert.equal(initial.value.description, "A public description.");
+    assert.equal(initial.value.author, "Broadcasts");
+    assert.equal(initial.value.language, "eng");
+    assert.equal(initial.value.total, undefined);
+    assert.equal(initial.value.episodes?.length, 10);
+    assert.equal(initial.value.episodes?.[0]?.page, page);
+    assert.equal(initial.value.episodes?.[0]?.cover, image);
+    assert.equal(initial.value.episodes?.[1]?.page, undefined);
+    assert.equal(initial.value.next, rows[9]?.id);
+    // A new publication shifts the menu, but not the identity of its last row.
+    recent.unshift({ ...first, id: "e".repeat(16) });
+    const older = await get(undefined, initial.value.next);
+    assert.equal(selections.at(-1), initial.value.next);
+    assert.ok(older.ok);
+    assert.deepEqual(
+      older.value.episodes?.map((entry) => entry.id),
+      rows.slice(10).map((entry) => entry.id),
+    );
+    assert.equal(older.value.next, undefined);
+    assert.deepEqual(await get(undefined, rows.at(-1)?.id), missing);
+    const selected = await get(first.id);
+    assert.equal(selections.at(-1), first.id);
+    assert.ok(selected.ok);
+    assert.deepEqual(selected.value.selected, initial.value.episodes?.[0]);
+    assert.equal(selected.value.selected?.notes, "News");
+    assert.equal(selected.value.episodes, undefined);
+    assert.equal(selected.value.next, undefined);
+    const hits = {
+      episodes: rows
+        .slice(0, 4)
+        .map(({ id, title }) => ({ id, title, show: 6, podcast: "Channel", score: 1 })),
+      meaning: false,
+    };
+    const prior = reads.length;
+    const previews = await podcastPreviews(
+      hits,
+      manifest,
+      cache,
+      deps,
+      undefined,
+      undefined,
+      Date.now() + 5000,
+    );
+    assert.equal(reads.length, prior + 1);
+    assert.equal(selections.at(-1), undefined);
+    assert.ok("episodes" in previews);
+    assert.deepEqual(previews.episodes, hits.episodes);
+    assert.deepEqual(
+      previews.previews?.map((preview) => preview.selected?.id),
+      rows.slice(0, 3).map((r) => r.id),
+    );
+    assert.doesNotMatch(
+      JSON.stringify([initial, older, selected, previews]),
+      /private|guid|transcripts|feeds\.twit|tags/i,
+    );
+    recent = [];
+    assert.deepEqual(await get(first.id), missing);
+    assert.deepEqual(await get(undefined, initial.value.next), missing);
+    const empty = await get();
+    assert.ok(empty.ok && !empty.value.episodes && !empty.value.next);
+    objects.set(episodesKey(6), await gzip('{"show":6,"hour":0,"tags":{}}\n'));
+    recent = rows;
+    const refilled = await get();
+    assert.deepEqual(refilled, initial);
+    // While a menu is open, the index can begin publishing episodes. Keep
+    // existing titles and match feed-only fields by ID, including the cursor.
+    const line = JSON.stringify({ id: first.id, title: "Indexed title", seconds: 40 });
+    objects.set(episodesKey(6), await gzip('{"show":6,"hour":0,"tags":{}}\n' + line + "\n"));
+    const episode = await get(first.id);
+    assert.ok(episode.ok);
+    assert.equal(episode.value.selected?.title, "Indexed title");
+    assert.equal(episode.value.selected?.seconds, 40);
+    assert.equal(episode.value.selected?.notes, "News");
+    assert.equal(episode.value.selected?.page, page);
+    assert.deepEqual(await get(undefined, first.id), missing);
+    assert.deepEqual(await get(undefined, initial.value.next), older);
+  });
+
   it("searches and browses the same pinned podcast pair without exposing feed or media fields", async () => {
     const files = new Map((await published).objects);
     const encoder = new TextEncoder();
@@ -760,18 +915,73 @@ describe("podcasts through the Worker", () => {
       JSON.stringify([enrichedPage, enrichedShow, enrichedHit, enrichedDetail]),
       /private|wrong|guid|transcripts|feed|tags/i,
     );
-    // Existing artwork and invalid selections never trigger a recovery read.
+    // A complete selection, an unknown show and malformed input never trigger recovery.
     const existing = await podcastForWorker(1, "0000000000000002", undefined, pinned, enriched);
     assert.ok(existing.ok);
     assert.equal(existing.value.selected?.cover, art + "pinned.png");
+    assert.deepEqual(await podcastForWorker(1, "../", undefined, pinned, enriched), invalid);
+    assert.deepEqual(await podcastForWorker(5, undefined, undefined, pinned, enriched), missing);
+    assert.deepEqual(
+      lookups,
+      Array.from({ length: 4 }, () => [1, "https://feeds.example.com/1.xml"]),
+    );
+    // A show can have artwork but no indexed episodes. An absent, well-formed
+    // episode ID could also come from an earlier menu built from a recent feed.
     assert.deepEqual(await podcastForWorker(2, undefined, undefined, pinned, enriched), other);
     assert.deepEqual(
       await podcastForWorker(1, "f".repeat(16), undefined, pinned, enriched),
       missing,
     );
+    assert.deepEqual(lookups.slice(4), [
+      [2, "https://feeds.example.com/2.xml"],
+      [1, "https://feeds.example.com/1.xml"],
+    ]);
+    const newer = {
+      id: "a".repeat(16),
+      title: "A new story",
+      notes: "New notes.",
+      explicit: false,
+    };
+    const fromFeed: Deps = {
+      ...deps,
+      artwork: async () => ({
+        cover: art + "fallback.jpg",
+        description: "Do not replace the listing.",
+        episodes: {},
+        recent: [newer, { ...newer, id: first, title: "Do not replace the title." }],
+      }),
+    };
+    const feedOnly = await podcastForWorker(2, undefined, undefined, pinned, fromFeed);
+    assert.ok(feedOnly.ok);
+    assert.equal(feedOnly.value.cover, other.value.cover);
+    assert.equal(feedOnly.value.description, other.value.description);
+    assert.equal(feedOnly.value.total, undefined);
+    assert.deepEqual(feedOnly.value.episodes?.[0], newer);
+    const pinnedPage = await podcastForWorker(1, undefined, undefined, pinned, fromFeed);
+    assert.ok(pinnedPage.ok);
+    assert.equal(pinnedPage.value.total, 11);
+    assert.equal(pinnedPage.value.episodes?.[0]?.id, first);
+    assert.equal(pinnedPage.value.episodes?.[0]?.title, "Story 0");
+    assert.equal(pinnedPage.value.episodes?.[0]?.notes, "News");
+    assert.equal(pinnedPage.value.next, "000000000000000a");
+    const old = await podcastForWorker(1, "000000000000000b", undefined, pinned, fromFeed);
+    assert.ok(old.ok);
+    assert.equal(old.value.selected?.title, "Story 10");
+    assert.equal(old.value.cover, art + "fallback.jpg");
+    const fresh = await podcastForWorker(1, newer.id, undefined, pinned, fromFeed);
+    assert.ok(fresh.ok);
+    assert.deepEqual(fresh.value.selected, newer);
+    assert.equal(fresh.value.total, undefined);
+    // A corrupt pin remains an error. No live listing may silently replace it.
     assert.deepEqual(
-      lookups,
-      Array.from({ length: 4 }, () => [1, "https://feeds.example.com/1.xml"]),
+      await podcastForWorker(
+        1,
+        newer.id,
+        undefined,
+        { ...pinned, PODCAST_DETAILS: "broken" },
+        fromFeed,
+      ),
+      offline,
     );
     const liveRanges = memoryRanges(files);
     const liveShow = await searchPodcastsForWorker(

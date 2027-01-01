@@ -20,6 +20,7 @@ export const PODCAST_CASES = [
   "podcast-search",
   "episode-search",
   "podcast-show",
+  "feed-show",
   "podcast-episode",
 ] as const;
 

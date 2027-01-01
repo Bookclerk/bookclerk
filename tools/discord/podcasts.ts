@@ -8,7 +8,14 @@ import {
 } from "./answers.ts";
 import { recentEpisodes } from "./apple-episodes.ts";
 import { podcastCall } from "./catalog.ts";
-import { PANEL } from "./discovery-layout.ts";
+import {
+  PANEL,
+  PODCAST,
+  REPAINT,
+  type Display,
+  type PodcastDetail,
+  type PodcastText,
+} from "./discovery-layout.ts";
 import { editAnswer } from "./discord.ts";
 import type { Origin } from "./interactions.ts";
 import { isObject } from "./library-key.ts";
@@ -60,14 +67,18 @@ function number(value: unknown, max = 999_999_999_999_999) {
     : undefined;
 }
 
+/** A dot alone is not an address. Keep dotted names such as Node.js and Vue.js. */
+const ADDRESS =
+  /\/\/|www\.|[@<>]|[\w-]\.(?:[a-z]{2,}[/:?#%]|invalid|(?:com|org|net|edu|gov|io|example|test)\b)/iu;
+
 /** Short text for a select label. Strip addresses even if the directory title contained one. */
 function text(value: unknown, max = 100) {
   return typeof value === "string"
     ? oneLine(
         value
           .slice(0, max * 3)
-          .split(/\s+/u)
-          .filter((word) => !/:\/\/|www\.|@|[<>]/iu.test(word))
+          .split(/[\s\p{Cc}\p{Cf}]+/u)
+          .filter((word) => !ADDRESS.test(word))
           .join(" "),
         max,
       )
@@ -95,6 +106,17 @@ function synopsis(value: unknown, max: number, episode = false) {
     }
   }
   return plain(line, max);
+}
+
+/** Split a long synopsis at a sentence or word without repeating the introduction. */
+function description(value: unknown, episode: boolean) {
+  const line = synopsis(value, 500, episode);
+  const about = episode ? "About this episode" : "About this show";
+  const prefix = line.slice(0, 260);
+  const sentence = prefix.match(/^.*[.!?。！？]\s/u)?.[0];
+  const cut = sentence && sentence.length > 100 ? sentence.length : prefix.lastIndexOf(" ");
+  if (line.length <= 300 || cut < 100) return { about, excerpt: line, more: "" };
+  return { about, excerpt: line.slice(0, cut).trimEnd(), more: line.slice(cut).trimStart() };
 }
 
 /** Form a compact byline from validated category names and language, omitting unknown codes. */
@@ -152,29 +174,34 @@ function failure(reply: unknown) {
 
 /** One card, with native image support and a text fallback where embeds are unavailable. */
 function render(
-  origin: Origin,
   title: string,
-  lines: readonly string[],
+  detail: PodcastDetail,
   components: ActionRow[],
   image: ReturnType<typeof podcastThumbnail>,
-): Message {
+): Display {
+  const lines = [
+    detail.credit,
+    detail.meta,
+    ...(detail.excerpt
+      ? ["\n**" + detail.about + "**", [detail.excerpt, detail.more].filter(Boolean).join(" ")]
+      : []),
+    ...detail.episodes.map((line, i) => (i === 0 ? "\n" + line : line)),
+  ].filter(Boolean);
   const parts: string[] = [];
-  const embeds = origin.server?.canPost !== false;
-  let left = embeds ? 4096 : MAX_CONTENT - title.length - 2;
+  let left = MAX_CONTENT - title.length - 2;
   for (const line of lines) {
     if (line.length + 1 > left) break;
     parts.push(line);
     left -= line.length + 1;
   }
-  const description = parts.join("\n");
-  const content = title + "\n" + description;
-  if (!embeds && !image.thumbnail) return { ...message(content), embeds: [], components };
+  const content = title + "\n" + parts.join("\n");
   return {
     ...message(""),
     flags: 0,
-    embeds: [{ title, description, color: COLOR, ...image }],
+    embeds: [{ title, description: lines.join("\n"), color: COLOR, ...image }],
     components,
-    ...(embeds ? {} : { [PANEL]: content }),
+    [PODCAST]: { detail },
+    [PANEL]: content,
   };
 }
 
@@ -201,6 +228,7 @@ function choices(
   directory = false,
 ) {
   const cards: Embed[] = [];
+  const results: PodcastText[] = [];
   const listings = Array.isArray(previews) ? previews.slice(0, VISIBLE).filter(isObject) : [];
   const seen = new Set<string>(),
     lines: string[] = [];
@@ -209,7 +237,8 @@ function choices(
     if (!isObject(item)) continue;
     const show = listing ?? number(item["show"]),
       title = text(item["title"]);
-    if (!show || !title) continue;
+    if (!show || !title || (listing && item["show"] !== undefined && item["show"] !== listing))
+      continue;
     const id = item["id"];
     if (kind === "episode" && (typeof id !== "string" || !(directory ? APPLE : ID).test(id)))
       continue;
@@ -220,23 +249,32 @@ function choices(
     const info =
       listings.find((row) => row["show"] === show && matchesEpisode(row["selected"], show, id)) ??
       listings.find((row) => row["show"] === show) ??
-      {};
+      (kind === "show" ? item : {});
     const selected = info["selected"];
     const entry = matchesEpisode(selected, show, id) ? selected : item;
-    const by =
-      kind === "show" ? text(info["author"], 70) : listing ? "" : text(item["podcast"], 70);
+    const credit =
+      kind === "show"
+        ? text(info["author"] ?? item["author"], 70)
+        : listing
+          ? ""
+          : text(item["podcast"], 70) || text(info["title"], 70);
+    const by = credit === title ? "" : credit;
     const meta = kind === "show" ? tags(info, 1) : facts(entry);
     const detail = [by, meta].filter(Boolean).join(" · ");
     if (listing) {
-      lines.push("**" + order + plain(title, 78) + "**" + (detail ? "\n" + plain(detail, 78) : ""));
+      lines.push("**" + plain(title, 78) + "**" + (detail ? "\n-# " + plain(detail, 78) : ""));
     } else if (cards.length < VISIBLE) {
-      const description = [
-        plain(by, 70),
-        plain(meta, 90),
-        synopsis(kind === "show" ? info["description"] : entry["notes"], 130, kind === "episode"),
-      ]
-        .filter(Boolean)
-        .join("\n");
+      const result = {
+        credit: plain(by, 70),
+        meta: plain(meta, 90),
+        excerpt: synopsis(
+          kind === "show" ? info["description"] : entry["notes"],
+          130,
+          kind === "episode",
+        ),
+      };
+      results.push(result);
+      const description = [result.credit, result.meta, result.excerpt].filter(Boolean).join("\n");
       cards.push({
         title: plain(title, 100),
         ...(description ? { description } : {}),
@@ -248,7 +286,7 @@ function choices(
     }
     options.push({
       value,
-      label: oneLine(order + title, 100),
+      label: listing ? title : oneLine(order + title, 100),
       ...(detail ? { description: oneLine(detail, 100) } : {}),
     });
   }
@@ -258,14 +296,16 @@ function choices(
       {
         type: 3,
         custom_id: "podcast",
-        placeholder: kind === "show" ? "Choose a show" : "Choose an episode",
+        placeholder:
+          (kind === "show" ? "Choose a show" : "Choose an episode") +
+          (listing && options.length > VISIBLE ? " · " + String(options.length) + " options" : ""),
         min_values: 1,
         max_values: 1,
         options,
       },
     ],
   };
-  return { lines, cards, menu, count: options.length };
+  return { lines, cards, results, menu, count: options.length };
 }
 
 /** Display just the requested collection. No book or library fallback. */
@@ -274,7 +314,7 @@ export function podcastResults(
   kind: "show" | "episode",
   reply: unknown,
   query = "",
-): Message {
+): Display {
   if (!isObject(reply) || reply["ok"] !== true || !isObject(reply["value"])) return failure(reply);
   const items: unknown = reply["value"][kind === "show" ? "podcasts" : "episodes"];
   if (!Array.isArray(items)) return note(OFFLINE);
@@ -284,38 +324,44 @@ export function podcastResults(
         ? "No matching podcasts. Try another show name or topic."
         : "No matching episodes. Try another topic or guest.",
     );
-  const { cards, menu, count } = choices(items, kind, undefined, reply["value"]["previews"]);
+  const { cards, menu, count, results } = choices(
+    items,
+    kind,
+    undefined,
+    reply["value"]["previews"],
+  );
   if (!cards.length) return note(OFFLINE);
   const collection = kind === "show" ? "Podcast shows" : "Podcast episodes";
   const heading = plain(text(query, 100), 100);
-  const title = "**" + (heading || collection) + "**";
+  const title = "## " + (heading || collection);
   const caption =
     (heading ? collection + " · " : "") +
     (count > VISIBLE
-      ? "Top 3 of " + String(count) + " · See all in the menu"
+      ? "Top 3 of " + String(count)
       : String(count) + (count === 1 ? " result" : " results"));
   return {
     ...message(title + "\n-# " + caption),
     flags: 0,
     embeds: cards,
+    [PODCAST]: { results },
     components: [menu, { type: 1, components: [SEARCH] }],
   };
 }
 
 /** A show, its next page or a single episode. Build links only from public numeric IDs and verified pages. */
 export function podcastPage(
-  origin: Origin,
+  _origin: Origin,
   show: number,
   episode: string | undefined,
   after: string | undefined,
   reply: unknown,
   recent: Awaited<ReturnType<typeof recentEpisodes>> = [],
-): Message {
+): Display {
   if (!isObject(reply) || reply["ok"] !== true || !isObject(reply["value"])) return failure(reply);
   const info = reply["value"],
     name = text(info["title"], 120);
   if (!number(show) || info["show"] !== show || !name) return note(OFFLINE);
-  const lines: string[] = [],
+  const browser: string[] = [],
     rows: ActionRow[] = [];
   const actions: ActionRow["components"][number][] = [];
   const first = {
@@ -326,6 +372,7 @@ export function podcastPage(
   } as const;
   let heading = plain(name, 120);
   let episodeCover: unknown;
+  let detail: PodcastDetail;
   if (episode !== undefined) {
     const directory = APPLE.test(episode);
     const entry = directory ? recent.find((item) => item.id === episode) : info["selected"];
@@ -340,20 +387,19 @@ export function podcastPage(
     if (!directory) episodeCover = entry["cover"];
     const title = text(entry["title"], 120);
     if (!title) return note(OFFLINE);
-    lines.push("**" + heading + "**");
+    detail = {
+      credit: "**" + heading + "**",
+      meta: plain(facts(entry), 120),
+      ...description(entry["notes"], true),
+      episodes: [],
+    };
     heading = plain(title, 120);
-    lines.push(plain(facts(entry), 120));
-    const about = synopsis(entry["notes"], 400, true);
-    if (about) lines.push("\n**About this episode**", about);
     actions.push(first);
     const page = entry["page"];
     if (typeof page === "string" && DIRECT.test(page))
       actions.push({ type: 2, style: 5, label: "Open episode", url: page });
   } else {
     const by = text(info["author"]);
-    lines.push(plain(by, 100), plain(tags(info, 1), 160));
-    const about = synopsis(info["description"], 360);
-    if (!after && about) lines.push("\n**About this show**", about);
     const entries = recent.length ? recent : info["episodes"];
     const { lines: episodes, menu } = choices(
       Array.isArray(entries) ? entries : [],
@@ -364,12 +410,12 @@ export function podcastPage(
     );
     if (episodes.length) {
       const total = number(info["total"], 20_000);
-      lines.push(
-        "\n**" +
+      browser.push(
+        "**" +
           (after ? "Older episodes" : "Latest episodes") +
           (recent.length ? " · Apple Podcasts" : total ? " · " + String(total) + " indexed" : "") +
           "**",
-        ...episodes.slice(0, after ? PAGE : VISIBLE),
+        ...episodes.slice(0, VISIBLE),
       );
       rows.push(menu);
       const next = info["next"];
@@ -388,12 +434,18 @@ export function podcastPage(
         });
     } else {
       const where = number(info["apple"]) ? "Apple Podcasts" : "Podcast Index";
-      lines.push(
-        "\n**Listen to episodes**",
+      browser.push(
+        "**Listen to episodes**",
         "Browse this show on " + where + ". Bookclerk hasn’t indexed its episodes yet.",
       );
     }
     if (after) actions.push({ ...first, label: "Newest episodes" });
+    detail = {
+      credit: by !== name ? plain(by, 100) : "",
+      meta: plain(tags(info, 1), 160),
+      ...description(after ? undefined : info["description"], false),
+      episodes: browser,
+    };
   }
   const apple = number(info["apple"]);
   if (apple)
@@ -411,13 +463,7 @@ export function podcastPage(
       url: "https://podcastindex.org/podcast/" + String(show),
     });
   rows.push({ type: 1, components: actions }, { type: 1, components: [SEARCH] });
-  return render(
-    origin,
-    heading,
-    lines.filter(Boolean),
-    rows,
-    podcastThumbnail(episodeCover, info["cover"]),
-  );
+  return render(heading, detail, rows, podcastThumbnail(episodeCover, info["cover"]));
 }
 
 /** Only an initial server search is shared. Details always open or update a private reply. */
@@ -430,7 +476,10 @@ function deferred(
   context.later(
     answer()
       .catch(() => note(OFFLINE))
-      .then((data) => editAnswer(origin.application, origin.token, data, GLOBAL_EDIT_ATTEMPT_MS)),
+      .then((data) => {
+        const reply: Display = mode === "update" ? { ...data, [REPAINT]: true } : data;
+        return editAnswer(origin.application, origin.token, reply, GLOBAL_EDIT_ATTEMPT_MS);
+      }),
   );
   if (mode === "update") return { type: RESPONSE.deferredUpdate };
   const flags = mode === "search" ? 0 : EPHEMERAL;
@@ -486,7 +535,9 @@ export function podcastDetail(
       const info = reply["value"];
       const apple = number(info["apple"]);
       const items = info["episodes"];
-      if (apple && (directory || items === undefined || (Array.isArray(items) && !items.length)))
+      // A feed may have arrived since a directory episode was selected.
+      // Refresh that stale selection instead of silently changing providers.
+      if (apple && (items === undefined || (Array.isArray(items) && !items.length)))
         return podcastPage(origin, show, episode, after, reply, await recentEpisodes(apple));
     }
     return podcastPage(origin, show, episode, after, reply);
