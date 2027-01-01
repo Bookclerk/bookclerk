@@ -1,0 +1,18 @@
+# Actions-only Wrangler remote development session. No production resources
+# other than the read-only catalog entrypoint and no Discord credentials.
+name = "bookclerk-discord-search-replay"
+main = "preview.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+[observability]
+enabled = false
+
+[alias]
+"./discord.ts" = "./preview-discord.ts"
+
+[[services]]
+binding = "CATALOG"
+service = "bookclerk-catalog"
+entrypoint = "CatalogBooks"

@@ -1,0 +1,192 @@
+// The remote preview takes fixed scenarios only. These tests replay the
+// same handler locally, substituting both external services.
+import assert from "node:assert/strict";
+import { describe, it, vi } from "vitest";
+import type { CatalogBooks } from "./catalog.ts";
+import { CASES, type Observation, type ReplayCase } from "./preview-cases.ts";
+import preview, { replayCase } from "./preview.ts";
+import { replaySearch } from "./scripts/preview-replay.ts";
+import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
+
+vi.mock("./discord.ts", () => import("./preview-discord.ts"));
+
+/** Only synthetic credentials and records are used by this test. */
+const KEY = "a".repeat(64);
+/** Masked reply from the test catalog. */
+const BOOK = {
+  id: "W" + "1".repeat(26),
+  title: "The Hobbit Dune Harry Potter Project Hail Mary",
+  authors: ["Jane Austen"],
+  score: 1,
+};
+/** A catalog that can satisfy the known positive checks. */
+const SERVICE: CatalogBooks = {
+  find: async () => ({ ok: true, value: [BOOK] }),
+  suggest: async () => ({ ok: true, value: [BOOK] }),
+  search: async () => ({ ok: true, value: { books: [BOOK], meaning: true } }),
+  books: async () => ({ ok: true, value: [BOOK] }),
+};
+
+/**
+ * Runs an isolated interaction.
+ *
+ * @param name - Case.
+ * @param service - Controlled catalog.
+ * @returns Its numeric observations.
+ */
+async function probe(name: ReplayCase, service = SERVICE): Promise<Observation> {
+  const response = await preview.fetch(
+    new Request("https://replay.invalid/replay/" + name, {
+      method: "POST",
+      headers: { "x-stage-key": KEY },
+    }),
+    { STAGE_KEY: KEY, STAGE_UNTIL: String(Date.now() + 60_000), CATALOG: service },
+  );
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+  const body = new TextDecoder().decode(await response.arrayBuffer());
+  assert.doesNotMatch(body, /Dune|Private|closed shelf|interaction|[A-Za-z0-9]{26}/i);
+  const [ack, result] = body.trim().split("\n");
+  assert.ok(ack && result, name);
+  const value = JSON.parse(result) as Observation;
+  assert.deepEqual(JSON.parse(ack), { ackMs: value.ackMs });
+  return value;
+}
+
+describe("ephemeral Discord preview", () => {
+  it("summarizes every case through loopback and counts errors without printing raw responses", async () => {
+    const logs: string[] = [];
+    const log = (line: string) => void logs.push(line);
+    const send =
+      (bad: boolean): typeof fetch =>
+      async (input, init) => {
+        if (
+          typeof input !== "string" ||
+          !input.startsWith("http://127.0.0.1:8787/replay/") ||
+          init?.redirect !== "error"
+        )
+          throw new Error("unexpected target");
+        if (new Headers(init.headers).get("x-stage-key") !== KEY)
+          return new Response(null, { status: 404 });
+        if (bad && input.endsWith("/title")) return new Response("private body");
+        const value = {
+          ok: true,
+          miss: input.endsWith("/asin"),
+          unloaded: "none",
+          blocked: false,
+          calls: 1,
+          catalogMs: 25,
+          ackMs: 4,
+          totalMs: 80,
+        };
+        return new Response(`{"ackMs":4}\n${JSON.stringify(value)}\n`);
+      };
+    assert.equal(await replaySearch("", send(false), log), false);
+    assert.equal(await replaySearch(KEY, send(false), log), true);
+    assert.equal(logs.length, CASES.length);
+    assert.ok(logs.some((line) => line.includes('"misses":5')));
+    assert.equal(await replaySearch(KEY, send(true), log), false);
+    assert.ok(logs.some((line) => line.includes('"failures":5')));
+    assert.doesNotMatch(logs.join(""), /private body|127\.0\.0\.1|a{64}/);
+  });
+
+  it("checks an exact run credential and path before signing a fixture", async () => {
+    const now = 1_790_000_000_000;
+    const deadline = String(now + 1000);
+    const corpus = seeds("replay_gate");
+    for (const [, text] of corpus)
+      assert.equal(
+        replayCase("POST", text.trim().split(" ")[1] ?? "", KEY, KEY, deadline, now),
+        "title",
+      );
+    for (let i = 1; i <= 4000; i++) {
+      const random = rng(i);
+      const change = (s: string): string =>
+        mutate(random, s, ["/", "..", "?", "POST", "0", "a", " "]);
+      const [verb = "", path = ""] = choose(random, corpus)[1].trim().split(" ");
+      const m = random() < 0.3 ? change(verb) : verb;
+      const p = random() < 0.5 ? change(path) : path;
+      const key = random() < 0.3 ? change(KEY) : KEY;
+      const until = random() < 0.3 ? change(deadline) : deadline;
+      const known = CASES.find((name) => "/replay/" + name === p);
+      const valid =
+        m === "POST" &&
+        key === KEY &&
+        until.length === 13 &&
+        [...until].every((c) => "0123456789".includes(c)) &&
+        Number(until) > now;
+      assert.equal(replayCase(m, p, key, KEY, until, now), valid ? known : undefined, String(i));
+    }
+    for (const [key, until] of [
+      [undefined, deadline],
+      [KEY, String(now)],
+      ["", deadline],
+    ] as const) {
+      const res = await preview.fetch(
+        new Request("https://replay.invalid/replay/title", {
+          method: "POST",
+          headers: key ? { "x-stage-key": key } : {},
+        }),
+        { STAGE_KEY: KEY, STAGE_UNTIL: until, CATALOG: SERVICE },
+      );
+      assert.equal(res.status, 404);
+    }
+  });
+
+  it("completes all signed interactions and refuses an unsigned request", async () => {
+    for (const name of CASES) {
+      if (name === "timeout" || name === "suggest-timeout") continue;
+      const got = await probe(name);
+      assert.equal(got.ok, true, name + " " + JSON.stringify(got));
+      assert.equal(got.miss, false);
+      if (["linked", "offline", "library", "pending", "routing-error", "unsigned"].includes(name))
+        assert.equal(got.calls, 0);
+    }
+  });
+  it("distinguishes absent records from invalid answers and service failures", async () => {
+    const miss = await probe("asin", { ...SERVICE, find: async () => ({ ok: true, value: [] }) });
+    assert.deepEqual([miss.ok, miss.miss], [true, true]);
+    assert.equal(
+      (await probe("isbn", { ...SERVICE, find: async () => ({ ok: false }) })).ok,
+      false,
+    );
+    assert.equal(
+      (
+        await probe("series", {
+          ...SERVICE,
+          search: async () => ({ ok: true, value: { books: [] } }),
+        })
+      ).ok,
+      false,
+    );
+  });
+  it("distinguishes public title fallbacks from ranked success and unavailable themes", async () => {
+    const service = { ...SERVICE, search: async () => ({ ok: false, reason: "not_loaded" }) };
+    const title = await probe("title", service);
+    assert.deepEqual(
+      [title.ok, title.blocked, title.unloaded, title.calls],
+      [false, false, "titles", 2],
+    );
+    const none = await probe("author", {
+      ...service,
+      suggest: async () => ({ ok: true, value: [] }),
+    });
+    assert.deepEqual(
+      [none.ok, none.miss, none.unloaded, none.calls],
+      [false, false, "unavailable", 2],
+    );
+    const theme = await probe("recommend", service);
+    assert.deepEqual(
+      [theme.ok, theme.blocked, theme.unloaded, theme.calls],
+      [false, false, "unavailable", 1],
+    );
+  });
+
+  it("finishes stalled searches and autocomplete", async () => {
+    const results = await Promise.all([probe("timeout"), probe("suggest-timeout")]);
+    assert.deepEqual(
+      results.map((r) => r.ok),
+      [true, true],
+    );
+  });
+});
