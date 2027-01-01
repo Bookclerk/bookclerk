@@ -719,14 +719,19 @@ token, the MCP tool `search_books`, and our own Workers through
 **The score** is half words and half meaning:
 
 - Words: what the search's words count for in the work's title, authors,
-  series, genres and description together (BM25), as a share of the most any
-  text could reach. A word more than a tenth of the works hold is left out,
-  and only the 32 rarest words count.
+  series, genres and description, as a share of the most any text could
+  reach. New builds use BM25F to give the title, author and series extra
+  weight. A word more than a tenth of the works hold is left out, and
+  only the 32 rarest words count. When a vector is unavailable, an
+  exact author match among the leading candidates takes precedence over
+  incidental mentions even in older builds.
 - Meaning: how many standard deviations the work's vector is closer to the
   search's than an unrelated work's, where 8 is full marks and under 1
   counts as nothing. The mean and the deviation come from a fixed random
   sample of 1,024 vectors, since a search never sees all of them.
-- Up to three whole names lead the list. The builder counts how often
+- Up to three distinct books with matching names lead the list. Their
+  postings share the four MiB allowance with ordinary terms. Exact
+  matches reserve space first. The builder counts how often
   editions carry each title and series, including translated titles. It
   indexes titles with common forms of the first two authors' names and
   drops isolated aliases on works with many editions. A series counts

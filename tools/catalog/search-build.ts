@@ -659,6 +659,7 @@ export function bookTerms(work: Omit<SearchWork, "key">): WorkTerms {
   for (const term of bookTitleTerms(title, authors)) atLeast(term, names.editions);
   return {
     terms: searchTerms(wordText(work)),
+    names: searchTerms([title, ...authors, ...work.series].join("\n")),
     weighed: new Map([...known].map(([term, editions]) => [term, titleLevel(editions)])),
   };
 }
