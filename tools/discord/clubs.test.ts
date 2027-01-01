@@ -755,6 +755,62 @@ describe("recommending for a theme", () => {
     assert.deepEqual(await clubs.works(ELSEWHERE), []);
   });
 
+  it("keeps mass-produced variants and duplicate titles in reserve for a theme", () => {
+    const slogan = "The stars are calling, a funny sci-fi quote";
+    const found = [
+      "Twin Moons",
+      "Graph Paper " + slogan,
+      "TWIN — Moons!",
+      "Lined Notebook " + slogan,
+      "Planner " + slogan,
+      "Starlight " + slogan,
+      "Orbit " + slogan,
+      "Supernova " + slogan,
+      "The Last Comet",
+    ].map((title, i) => ({ title, authors: "", score: 1 - i / 20, work: work(i) }));
+    const plain = { audio: false, description: "", series: "", genres: [] };
+    const details = new Map([
+      [work(5), { ...plain, audio: true }],
+      [work(6), { ...plain, description: "A voyage." }],
+      [work(7), { ...plain, series: "Galaxy" }],
+    ]);
+    const order = (rows: typeof found) => rows.map((row) => row.work.slice(-1));
+    assert.deepEqual(order(rank(found, details, [])), [
+      "0",
+      "5",
+      "6",
+      "7",
+      "8",
+      "1",
+      "2",
+      "3",
+      "4",
+    ]);
+    // Losing optional details must still leave all five slots available.
+    assert.deepEqual(order(rank(found, new Map(), [])), [
+      "0",
+      "8",
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+    ]);
+    // Only distinct titles count. A pair sharing a long subtitle is insufficient.
+    assert.deepEqual(order(rank(found, details, [work(1)])), [
+      "0",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "2",
+    ]);
+  });
+
   it("answers privately in a direct message, with nothing to nominate", async () => {
     const { titles: found, buttons } = await shown({});
     assert.equal(found.length, 5);

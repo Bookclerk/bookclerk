@@ -97,6 +97,13 @@ take up to 18.5 seconds. The bot allows 19 seconds in total for routing,
 limits and reads after deferring. If optional details or taste scores are
 late, the bot can still show the recommended titles and authors.
 
+For themed recommendations the bot puts distinct titles first. To keep
+different notebooks with the same slogan from filling a club's list, it
+holds back groups of three or more distinct titles with the same final six
+words. A known series, audiobook or description exempts a book from that
+check. The bot draws on the remaining candidates in score order if needed.
+This changes neither catalog search nor private library recommendations.
+
 ## Book clubs
 
 These commands work in any server the bot was added to. Nobody has to link a

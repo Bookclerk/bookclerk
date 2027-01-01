@@ -53,6 +53,47 @@ function telling(details: BookDetails | undefined): ReadonlySet<string> {
 }
 
 /**
+ * Leave room for different reads on the five-book shelf. Stationery often
+ * appears under dozens of product names with the same long slogan. Keep
+ * those variants in reserve, along with repeated titles. A known series,
+ * audiobook or description is evidence against the stationery heuristic.
+ *
+ * @param ranked - Candidates in the order the club would prefer them.
+ * @param details - Optional facts already read for the club comparison.
+ * @returns Distinct suggestions first, preserving score order in each group.
+ */
+function varied(ranked: FoundBook[], details: ReadonlyMap<string, BookDetails>): FoundBook[] {
+  const variants = new Map<string, Set<string>>();
+  const candidates = ranked.map((book) => {
+    const words =
+      book.title
+        .normalize("NFKC")
+        .toLowerCase()
+        .match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+    const title = words.join(" ") || book.title;
+    const facts = details.get(book.work);
+    if (words.length <= 6 || facts?.audio || facts?.description || facts?.series)
+      return { book, title };
+    const ending = words.slice(-6).join(" ");
+    const group = variants.get(ending) ?? new Set<string>();
+    group.add(title);
+    variants.set(ending, group);
+    return { book, title, group };
+  });
+  const seen = new Set<string>();
+  const first: FoundBook[] = [];
+  const reserve: FoundBook[] = [];
+  for (const { book, title, group } of candidates) {
+    if (seen.has(title) || (group && group.size >= 3)) reserve.push(book);
+    else {
+      seen.add(title);
+      first.push(book);
+    }
+  }
+  return first.concat(reserve);
+}
+
+/**
  * Orders the books a search found by its score, lifted for books that share
  * genres with the club's and for books its members would like.
  *
@@ -82,7 +123,10 @@ export function rank(
       const liked = TASTE_WEIGHT * (tastes.get(book.work) ?? 0);
       return { book, score: book.score + CLUB_WEIGHT * Math.max(0, ...own) + liked };
     });
-  return lifted.toSorted((a, b) => b.score - a.score).map((one) => one.book);
+  return varied(
+    lifted.toSorted((a, b) => b.score - a.score).map((one) => one.book),
+    details,
+  );
 }
 
 /**

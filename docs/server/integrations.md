@@ -349,6 +349,10 @@ A library answers only likely, neutral, unlikely or unknown for each book. The
 bot uses it when at least three members have an opinion, and never says whose
 it was. Each member can turn it off for themselves with `/taste`.
 
+The bot gives different titles a turn before repeating a title. It also
+holds back groups of near-identical titles, such as notebooks printed with
+the same slogan, when it has other books to suggest.
+
 `/clearclub` deletes the list and the earlier reads.
 
 ### What the bot sees
