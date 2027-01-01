@@ -569,6 +569,12 @@ unchecked. Wrangler starts a Cloudflare remote preview for up to 15
 minutes of access, with independent session signing and a random gateway
 secret. Only the session, lookup, record and book search routes are reachable. No
 intake, scheduled tasks, imports or production routes are bound. Only use title-stage.toml with wrangler dev --remote.
+
+Each preview opens a separate Cloudflare cache named for its expiry time.
+The first request starts with empty block and range caches. Later requests
+in that run can reuse immutable reads. A fresh namespace does not flush
+upstream storage, the model service or a running isolate. Check the hit and
+bucket counts in the replay log when comparing initial and warm latencies.
 Never deploy it as the public Worker. The job stops the preview proxy. The gateway refuses traffic after its deadline.
 
 The job compares the public plugin answers for fixed examples with and
@@ -675,6 +681,12 @@ When the hybrid index returns a full page with semantic matches for
 at least four non-common words, free-text search keeps that ordering
 without expanding prefixes in the metadata index. This shortcut is
 disabled for explicit conditions, alternatives and pending changes.
+With three distinct non-common words and a full semantic page the
+reader still checks the complete name intersection. When that misses,
+it tries each pair of stems for up to four candidates and verifies the
+full name with spelling tolerance. Partial name or plot hits alone cannot
+displace the semantic page through these probes. Language and format
+hints, short pages and lexical-only results keep the broader lookups.
 A word longer than the dictionary limit can still be searched by
 meaning. Every candidate is checked for replacement or deletion first.
 A required phrase or field cannot silently lose an oversized word.
@@ -686,7 +698,37 @@ other facts return 503. Malformed filters return 400. Per query the
 planner caps extra metadata reads at 320 requests and 8 MiB with six
 reads in flight. It never caches response bodies, search text or filters.
 
+Constrained queries start ranked and field reads together, sharing those
+six storage slots. Simple searches can still finish without consulting
+metadata. For a structured name or identifier filter with at least seven
+characters, the planner can prove a required key is absent before asking
+for an embedding. This returns an empty list with `meaning: false`. It
+skips that shortcut on an updated base. An empty candidate page alone
+never proves absence.
+
+When a short posting determines which blocks must be read in the next
+rounds, the reader combines contiguous ranges of the same posting file.
+It validates each block separately and preserves the four-round cursor.
+Within one request, later probes can use the same slices. For verification
+it also reads neighboring evidence together, allowing gaps up to 4 KiB,
+64 KiB extra overall and at most 256 KiB per range. Only bytes left in
+the existing budget can fill gaps. Each requested slice must still name
+the expected work. Neither gaps nor internal references reach the caller.
+
 ### Building and selecting sharded book search
+
+Routed book requests allow 2.5 seconds for a vector, including cold model
+startup. This overlaps term lookup. A late or unavailable vector falls
+back to words with `meaning: false`. Single-set book and podcast requests
+retain the 1.5 second allowance. These are model deadlines only.
+
+On the immutable base, a short book search can skip low-scoring word
+hits after reading the first 18 separate rows, including reserved titles.
+The remaining word weights are in descending order. Even with a perfect
+semantic match, or with no vector, a later hit must be able to tie the
+last distinct result to affect the page. Compare rounded scores and keep
+all possible ties. If the page is short, titles need replacements or
+the model is unavailable, finish reading the ordinary shortlist.
 
 Run these offline from `tools/catalog`. The input is a read-only, private
 snapshot of the published bucket, including its record layers and

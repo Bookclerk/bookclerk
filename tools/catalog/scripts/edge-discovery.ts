@@ -15,11 +15,13 @@ const samples: Record<Collection, Record<string, string | number>> = {
   edition: { title: "Hobbit" },
   person: { name: "Herbert" },
 };
+/** Evaluate the public answer and any available numeric timing counters together. */
+type Check = (answer: Page, timings: ReturnType<typeof timingsOf>) => boolean;
 const cases: {
   group: string;
   path: string;
   body: Record<string, unknown>;
-  check: (answer: Page) => boolean;
+  check: Check;
 }[] = [];
 /** The result fields used for checks, excluding private intermediate rows. */
 type Page = {
@@ -56,7 +58,7 @@ for (const [kind, prefix] of [
   });
 }
 if (selected.has("work") || routed) {
-  const book = (text: string, check: (p: Page) => boolean, fields?: Record<string, string>) =>
+  const book = (text: string, check: Check, fields?: Record<string, string>) =>
     cases.push({
       group: "ranked",
       path: "search",
@@ -76,12 +78,29 @@ if (selected.has("work") || routed) {
       'title:"Dune" -author:herbert',
       (p) => !!p.books && p.books.every((b) => !b.authors.some((name) => /herbert/i.test(name))),
     );
-    book("Dune", (p) => !!p.books?.some((b) => b.title.toLowerCase() === "dune"), {
-      author: "Frank Herbert",
-    });
-    book("a mystery aboard a spaceship", (p) => p.books?.length === 0, {
-      title: "zxxabsenttermzzqk",
-    });
+    book(
+      "Dune",
+      (p) =>
+        !!p.books?.some(
+          (b) =>
+            b.title.toLowerCase() === "dune" &&
+            b.authors.some((name) => /frank herbert/i.test(name)),
+        ) && p.books.every((b) => b.authors.some((name) => /herbert/i.test(name))),
+      { author: "Frank Herbert" },
+    );
+    book(
+      "a mystery aboard a spaceship",
+      (p, timings) => {
+        if (p.books?.length !== 0) return false;
+        // An update can introduce the missing term and requires full retrieval.
+        if (typeof selected.get("work") !== "string") return true;
+        // At most the sizes map, a directory slice and its fallback. A warm
+        // map and an empty directory can leave no Server-Timing header.
+        const reads = (timings.cacheCount ?? 0) + (timings.bucketCount ?? 0);
+        return p.meaning === false && !timings.embeddingMs && reads <= 3;
+      },
+      { title: "zxxabsenttermzzqk" },
+    );
   }
 }
 assert.ok(selected.size || routed);
@@ -104,9 +123,10 @@ try {
       const data = await response.arrayBuffer();
       const ms = Math.round(performance.now() - start);
       const body: Page = response.ok ? (JSON.parse(new TextDecoder().decode(data)) as Page) : {};
+      const timings = timingsOf(response);
       const ok =
         response.ok &&
-        test.check(body) &&
+        test.check(body, timings) &&
         (response.headers.get("cache-control") ?? "").includes("no-store");
       const phase = (round ? "warm-" : "initial-") + test.group;
       const key = test.path === "fields" ? (round ? "warm-fields" : "initial-fields") : phase;
@@ -122,7 +142,7 @@ try {
           ms,
           bytes: data.byteLength,
           count: body.results?.length ?? body.books?.length ?? body.entries?.length,
-          ...timingsOf(response),
+          ...timings,
         }),
       );
       if (!ok) failed++;

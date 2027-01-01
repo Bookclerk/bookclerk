@@ -270,7 +270,9 @@ export function named(
   let sum = 0,
     every = true;
   for (const { word, found, guess } of scores) {
-    const best = known.has(word) ? found : guess;
+    // A candidate always gets credit for its own matches, even when
+    // its spelling evidence is private to a speculative pair lookup.
+    const best = found || (known.has(word) ? 0 : guess);
     sum += best;
     if (!best && (common || !COMMON.has(word))) every = false;
   }

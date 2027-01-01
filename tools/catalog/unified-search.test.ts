@@ -631,6 +631,73 @@ it("keeps complete descriptive results without broad metadata expansion unless p
   assert.deepEqual((await unifiedSearch(query, 1, [], sources))?.books, []);
 });
 
+it("checks complete three-word names before skipping broad probes on a full semantic page", async () => {
+  const files = new Map<string, Uint8Array>();
+  const words = "lighthouse keeper grief";
+  const book = doc(1, "The Lighthouse", "Alex West");
+  const incidental = doc(4, "Small Desert", "Maya");
+  incidental.add("description", "a small desert planet");
+  await buildFields(memoryBucket(files), "work", "base", [
+    book,
+    doc(3, "Silver Moon Sailor", "Sam"),
+    incidental,
+  ]);
+  const sources = source(files);
+  const read = sources.read;
+  let displays = 0;
+  sources.read = (...args) => {
+    if (args[0].includes("/rows-")) displays++;
+    return read(...args);
+  };
+  const hit = { id: id(2), title: "The Long Night", authors: ["Iris Lane"], score: 0.7 };
+  let meaning = true;
+  sources.retrieve = async () => ({ books: [hit], meaning });
+  const complete = await unifiedSearch(words, 1, [], sources);
+  assert.equal(complete?.books[0]?.id, hit.id);
+  assert.equal(displays, 0);
+  // A short semantic list, a two-term name or missing inference must
+  // still consider the partial lexical match.
+  for (const [text, limit, semantic] of [
+    [words, 2, true],
+    ["lighthouse grief", 1, true],
+    ["lighthouse keeper english", 1, true],
+    [words, 1, false],
+  ] as const) {
+    displays = 0;
+    meaning = semantic;
+    await unifiedSearch(text, limit, [], sources);
+    assert.ok(displays > 0, text);
+  }
+  meaning = true;
+  const partial = await unifiedSearch("small desert planet", 1, [], sources);
+  assert.equal(partial?.books[0]?.id, hit.id);
+  const exact = await unifiedSearch("lighthouse alex west", 1, [], sources);
+  assert.equal(exact?.books[0]?.id, id(1));
+  for (const terms of ["silver moon sailro", "silver mono sailor", "silvre moon sailor"]) {
+    const typo = await unifiedSearch(terms, 1, [], sources);
+    assert.equal(typo?.books[0]?.id, id(3), terms);
+  }
+});
+
+it("does not let a rejected word pair suppress the repair of another title", async () => {
+  const search = async (partial: boolean) => {
+    const files = new Map<string, Uint8Array>();
+    await buildFields(memoryBucket(files), "work", "base", [
+      doc(1, "Silver Moon Sailor", "Sam"),
+      ...(partial ? [doc(2, "Silver Mono", "Bob")] : []),
+    ]);
+    const sources = source(files);
+    sources.retrieve = async () => ({
+      books: [{ id: id(3), title: "The Long Night", authors: ["Iris Lane"], score: 0.7 }],
+      meaning: true,
+    });
+    return unifiedSearch("silver mono sailor", 1, [], sources);
+  };
+  const expected = await search(false);
+  assert.equal(expected?.books[0]?.id, id(1));
+  assert.deepEqual(await search(true), expected);
+});
+
 it("suppresses changed and deleted semantic-only hits before limiting and fails closed on unreadable updates", async () => {
   const files = new Map<string, Uint8Array>();
   const store = memoryBucket(files);
@@ -795,4 +862,130 @@ it("places complete author credits after exact titles and before incidental ment
     found?.books.map((b) => b.title),
     ["Frank Herbert", "Dune", "The Secrets of Frank Herbert", "Notes"],
   );
+});
+
+it("skips both retrieval and embedding only for an absent mandatory base key", async () => {
+  const files = new Map<string, Uint8Array>();
+  const bucket = memoryBucket(files);
+  await buildFields(bucket, "work", "base", shelf());
+  const sources = source(files);
+  const calls: string[] = [];
+  sources.retrieve = async () => {
+    calls.push("retrieve");
+    return { books: [], meaning: false };
+  };
+  sources.vector = async () => {
+    calls.push("vector");
+    return undefined;
+  };
+  const filter = ["title\0mountains"];
+  assert.deepEqual(await unifiedSearch("journey to a world", 10, filter, sources), {
+    books: [],
+    meaning: false,
+  });
+  assert.equal(calls.length, 0);
+  const positive = await unifiedSearch("Dune", 10, ["author\0herbert"], sources);
+  assert.equal(positive?.books[0]?.id, id(1));
+  assert.ok(calls.includes("retrieve"));
+  calls.length = 0;
+  sources.fields = await updateFields(bucket, "work", "base", "new-title", [
+    doc(2, "Mountains", "Climber"),
+  ]);
+  const added = await unifiedSearch("mountains", 10, filter, sources);
+  assert.equal(added?.books[0]?.id, id(2));
+  assert.ok(calls.includes("retrieve"));
+  sources.fields = "base";
+  sources.maps = new FieldMaps();
+  sources.read = async () => {
+    throw new Error("unavailable");
+  };
+  await assert.rejects(unifiedSearch("travel", 10, filter, sources), /unavailable/);
+});
+
+it("reserves the metadata budget for ISBN matches when a ranked service is available", async () => {
+  const files = new Map<string, Uint8Array>();
+  const isbn = "9780441172719";
+  // Leave less than one directory entry free. This plan proves the title
+  // from the ISBN candidates and never needs the title directory.
+  const rows = Array.from({ length: 30 }, (_, i) => {
+    const title = "Mountains " + i;
+    const row = new FieldDocument("work", id(i + 1), title);
+    row.add("title", title);
+    row.add("identifier", row.id);
+    row.add("isbn", isbn);
+    row.add("description", "x".repeat(252_993));
+    return row;
+  });
+  await buildFields(memoryBucket(files), "work", "base", rows);
+  const sources = source(files);
+  const read = sources.read;
+  let remaining = 8 * 1024 * 1024;
+  sources.read = async (...args) => {
+    remaining -= args[2];
+    return read(...args);
+  };
+  sources.retrieve = async () => assert.fail("ISBN search should only read metadata");
+  const found = await unifiedSearch(isbn, rows.length, ["title\0mountains"], sources);
+  assert.equal(found?.books.length, rows.length);
+  assert.ok(remaining >= 0 && remaining < ENTRY);
+});
+
+it("shares six slots with ranked reads and starts title metadata before the ranking finishes", async () => {
+  const files = new Map<string, Uint8Array>();
+  await buildFields(memoryBucket(files), "work", "base", shelf());
+  const sources = source(files);
+  const read = sources.read;
+  let active = 0,
+    peak = 0,
+    metadata = false;
+  sources.read = async (...args) => {
+    peak = Math.max(peak, ++active);
+    try {
+      await Promise.resolve();
+      if (args[0] === "routing") return new Uint8Array(1);
+      metadata = true;
+      return await read(...args);
+    } finally {
+      active--;
+    }
+  };
+  sources.retrieve = async (_text, _n, _vector, shared) => {
+    await Promise.all(Array.from({ length: 15 }, (_, i) => shared("routing", i, 1, 15)));
+    assert.equal(metadata, true);
+    return { meaning: false, books: [] };
+  };
+  const result = await unifiedSearch('series:"The Wheel of Time"', 10, [], sources);
+  assert.equal(peak, 6);
+  assert.equal(result?.books[0]?.id, id(2));
+});
+
+it("joins nearby evidence ranges, skips intervening rows and validates every requested ID", async () => {
+  const files = new Map<string, Uint8Array>();
+  const rows = [1, 2, 3, 4].map((n) => doc(n, "Book " + n, n === 2 ? "Other" : "Reader"));
+  await buildFields(memoryBucket(files), "work", "base", rows);
+  const sources = source(files);
+  const read = sources.read;
+  let proofs = 0;
+  let damage = "none";
+  sources.read = async (...args) => {
+    const bytes = await read(...args);
+    if (!args[0].includes("evidence-")) return bytes;
+    proofs++;
+    if (damage === "short") return bytes.slice(0, -1);
+    if (damage === "id") {
+      const text = new TextDecoder().decode(bytes);
+      return new TextEncoder().encode(text.replace(id(4), id(9)));
+    }
+    return bytes;
+  };
+  const query = parseFields(
+    JSON.stringify({ collection: "work", fields: { author: "Reader", title: "Book" } }),
+  )!;
+  const run = () => verifiedFields(query, "base", sources.read, sources.maps);
+  assert.deepEqual(
+    (await run())?.results.map((x) => x.id),
+    [id(1), id(3), id(4)],
+  );
+  assert.equal(proofs, 1);
+  for (damage of ["id", "short"]) await assert.rejects(run(), /invalid work evidence/);
 });

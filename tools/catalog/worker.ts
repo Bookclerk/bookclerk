@@ -1013,24 +1013,28 @@ async function vectors(request: Request, env: Env, deps: Deps): Promise<Response
   );
 }
 
-/** Longest a search waits for its vector, in milliseconds, before it goes by words alone. */
+/** Vector deadline for a single search generation and podcast queries, in milliseconds. */
 const VECTOR_MS = 1500;
+/** Allow a concurrent routed book request to start an additional model isolate. */
+const ROUTED_VECTOR_MS = 2500;
 
 /**
  * A search's vector.
  *
  * @param text - The search.
  * @param service - The Worker that makes it, where one is bound.
+ * @param deadline - Maximum time for model loading and inference, in milliseconds.
  * @returns The vector, or undefined when there is none in time: a search
  *   by words is better than no answer.
  */
 async function searchVector(
   text: string,
   service: SearchWordsService | undefined,
+  deadline = VECTOR_MS,
 ): Promise<SearchVector | undefined> {
   if (service === undefined) return undefined;
   try {
-    const made = await inTime(service.vector(text), VECTOR_MS);
+    const made = await inTime(service.vector(text), deadline);
     return made?.ok === true ? { revision: made.revision, vector: made.vector } : undefined;
   } catch {
     // The error could quote the search, so only the fact is logged.
@@ -1071,27 +1075,29 @@ async function searchLive(
       maps: fieldMaps,
       vector: (words) => {
         const then = Date.now();
-        return searchVector(words, env.SEARCH_WORDS).finally(() => {
-          if (deps.times) deps.times.embedding = Date.now() - then;
-        });
+        return searchVector(words, env.SEARCH_WORDS, pin ? ROUTED_VECTOR_MS : VECTOR_MS).finally(
+          () => {
+            if (deps.times) deps.times.embedding = Date.now() - then;
+          },
+        );
       },
       retrieve: pin
-        ? (words, wanted, vector) =>
+        ? (words, wanted, vector, read) =>
             routedSearch(
               words,
               wanted,
               vector,
               pin,
-              deps.readRange,
+              read,
               undefined,
               env.ALIGN_BOOK_CLUSTERS === "on",
             )
         : manifest && live
-          ? (words, wanted, vector) =>
+          ? (words, wanted, vector, read) =>
               searchBooks(words, wanted, vector, {
                 manifest,
                 readRange: (path, offset, length, size) =>
-                  deps.readRange(live.root + path, offset, length, size),
+                  read(live.root + path, offset, length, size),
                 centers: live.centers,
                 alignClusters: env.ALIGN_BOOK_CLUSTERS === "on",
               })
@@ -2000,10 +2006,16 @@ let deployed: { settings: string; bucket: CatalogBucket } | undefined;
  * @param ctx - The request's context, which lets a block be written to the
  *   cache after the answer.
  * @param times - Counts the block reads and how long they took.
+ * @param cache - Storage for immutable data, isolated per staging run.
  * @returns The dependencies.
  * @throws Error naming a missing or malformed bucket setting.
  */
-function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, times?: ReadTimes): Deps {
+function deployedDeps(
+  env: Env,
+  ctx: Pick<ExecutionContext, "waitUntil">,
+  times?: ReadTimes,
+  cache: Cache = caches.default,
+): Deps {
   const config = bucketConfig(env);
   const settings = JSON.stringify([config.bucket, config.keyId, config.key]);
   if (deployed?.settings !== settings) deployed = { settings, bucket: b2Bucket(config) };
@@ -2014,7 +2026,7 @@ function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, times?
       ? {
           times,
           titles: titleChecks(
-            caches.default,
+            cache,
             config.bucket,
             (work) => ctx.waitUntil(work),
             MANIFEST_TTL,
@@ -2032,8 +2044,8 @@ function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, times?
           },
         }
       : {}),
-    readBlock: bucketBlocks(bucket, caches.default, (work) => ctx.waitUntil(work), times),
-    readRange: bucketRanges(bucket, caches.default, (work) => ctx.waitUntil(work), times),
+    readBlock: bucketBlocks(bucket, cache, (work) => ctx.waitUntil(work), times),
+    readRange: bucketRanges(bucket, cache, (work) => ctx.waitUntil(work), times),
     now: () => Math.floor(Date.now() / 1000),
   };
 }
@@ -2211,15 +2223,25 @@ export async function runCleanup(
   log(JSON.stringify({ cleanup: result }));
 }
 
+/** Run one catalog request with a cache chosen only by the entry point. */
+export async function catalogRequest(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  cache: Cache,
+): Promise<Response> {
+  const times = new ReadTimes();
+  const start = Date.now();
+  const response = await handle(request, env, () => deployedDeps(env, ctx, times, cache));
+  // What a slow answer waited for shows in the answer, not in a log.
+  if (times.cache.count + times.bucket.count > 0)
+    response.headers.set("server-timing", times.header(Date.now() - start));
+  return response;
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const times = new ReadTimes();
-    const start = Date.now();
-    const response = await handle(request, env, () => deployedDeps(env, ctx, times));
-    // What a slow answer waited for shows in the answer, not in a log.
-    if (times.cache.count + times.bucket.count > 0)
-      response.headers.set("server-timing", times.header(Date.now() - start));
-    return response;
+    return catalogRequest(request, env, ctx, caches.default);
   },
   // The import's cron fires every four months and starts a run only when
   // SCHEDULED_IMPORTS names the source; the object ignores a start while a

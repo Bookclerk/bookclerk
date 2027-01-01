@@ -811,23 +811,73 @@ export async function weighRows(
       }
       locations.set(hit, { index: ranges.length - 1, at: range.count++ });
     }
-    const rows = await Promise.all(ranges.map(read));
-    for (const hit of batch) {
-      const { set, share } = hit;
-      const place = locations.get(hit);
-      if (!place) throw new Error("missing search row");
-      const own = (rows[place.index] as SearchRows).single(place.at);
-      if (!own || gone[set]?.(own.key(0)) === true) continue;
-      if (partShare(share).level > 0) {
-        nonDeletedTitles++;
-        if (sets[set]?.titles === "ranked" && titleCopies.size < MAX_TITLED) {
-          const book = own.work(0);
-          if (book?.title) titleCopies.add(book.copyKey);
-          liveTitles = titleCopies.size < MAX_TITLED ? titleCopies.size : nonDeletedTitles;
-        } else liveTitles = nonDeletedTitles;
-      } else liveWords++;
-      weigh(set, own, () => share);
+
+    const score = (hits: readonly Hit[], rows: readonly SearchRows[]) => {
+      for (const hit of hits) {
+        const { set, share } = hit;
+        const place = locations.get(hit);
+        if (!place) throw new Error("missing search row");
+        const own = (rows[place.index] as SearchRows).single(place.at);
+        if (!own || gone[set]?.(own.key(0)) === true) continue;
+        if (partShare(share).level > 0) {
+          nonDeletedTitles++;
+          if (sets[set]?.titles === "ranked" && titleCopies.size < MAX_TITLED) {
+            const book = own.work(0);
+            if (book?.title) titleCopies.add(book.copyKey);
+            liveTitles = titleCopies.size < MAX_TITLED ? titleCopies.size : nonDeletedTitles;
+          } else liveTitles = nonDeletedTitles;
+        } else liveWords++;
+        weigh(set, own, () => share);
+      }
+    };
+
+    // Three waves of six reads cover all reserved titles and ordinary
+    // word hits that may establish a floor. Only try the first batch,
+    // keeping coalesced reads, lexical fallback and tombstones unchanged.
+    const prefix = 18;
+    const next = batch[prefix];
+    const staged =
+      next &&
+      titles === reserved &&
+      titles <= prefix &&
+      wanted <= prefix &&
+      meaning &&
+      how === BOOK_WEIGHING &&
+      !removals &&
+      titlesRead === titles &&
+      wordsRead === words &&
+      batch.length === ranges.length &&
+      sets.every((s) => s.routed && s.titles === "ranked");
+
+    // The remaining ordinary hits are ordered by descending word share.
+    // Fit alone applies to a missing vector. A perfect semantic match can
+    // add at most the remaining semantic weight to the weighted fit.
+    const fit = staged ? Math.min(1, partShare(next.share).words) : 1;
+    const ceiling = roundScore(Math.max(fit, wordShare * fit + (1 - wordShare)));
+    if (ceiling >= 1) {
+      score(batch, await Promise.all(ranges.map(read)));
+      continue;
     }
+
+    const loaded: SearchRows[] = [];
+    const load = async (hits: readonly Hit[]) => {
+      await Promise.all(
+        hits.map(async (hit) => {
+          const i = locations.get(hit)!.index;
+          loaded[i] = await read(ranges[i]!);
+        }),
+      );
+      score(hits, loaded);
+    };
+    await load(batch.slice(0, prefix));
+    if (liveTitles === reserved) {
+      // Finalize copies so a failed test leaves the original tie order
+      // untouched. Count only distinct displayed books, and keep all ties.
+      const ranked = finalize([...candidates], [...titled]);
+      const visible = foundBooks(ranked.candidates, wanted, true);
+      if ((visible.books[wanted - 1]?.score ?? 0) > ceiling) return ranked;
+    }
+    await load(batch.slice(prefix));
   }
   if (how.languages !== undefined) {
     const guessed = how.languages(asked);
@@ -848,59 +898,63 @@ export async function weighRows(
     candidates = candidates.map(ahead);
     titled = titled.map((own) => (own.score > 0 ? ahead(own) : own));
   }
-  // The scale ends at 1, so the very near ones are told apart by their closeness.
-  const byFit = (a: Candidate, b: Candidate): number =>
-    b.score - a.score || Number(!!b.credited) - Number(!!a.credited) || b.cosine - a.cosine;
-  // The best of those titled as the search fit in full, whatever their texts
-  // say; a leading article counts between them. The rest are works like any other.
-  const spelled = foldedWords(text).join(" ");
-  const title = titleTerm(text);
-  const titleOf = ({ rows, at }: Candidate): string => rows.wholeTitle(at, text) ?? "";
-  candidates.sort(byFit);
-  // Existing book generations predate BM25F name weights. On a lexical
-  // fallback prefer the author's own books to repeated mentions. Limit
-  // decoding to the same short list inspected for title matches.
-  if (!meaning && spelled) {
-    for (const [i, candidate] of candidates.slice(0, TITLES_READ).entries()) {
-      if (sets[candidate.set]?.titles !== "ranked") continue;
-      const work = candidate.rows.work(candidate.at);
-      if (work?.authors.some((author) => foldedWords(author).join(" ") === spelled))
-        candidates[i] = { ...candidate, score: 1, credited: true };
-    }
+  return finalize(candidates, titled);
+  /** Apply title priority and order ordinary scores. Trial callers pass copies to sort. */
+  function finalize(candidates: Candidate[], titled: (Candidate & { readonly level: number })[]) {
+    // The scale ends at 1, so the very near ones are told apart by their closeness.
+    const byFit = (a: Candidate, b: Candidate): number =>
+      b.score - a.score || Number(!!b.credited) - Number(!!a.credited) || b.cosine - a.cosine;
+    // The best of those titled as the search fit in full, whatever their texts
+    // say; a leading article counts between them. The rest are works like any other.
+    const spelled = foldedWords(text).join(" ");
+    const title = titleTerm(text);
+    const titleOf = ({ rows, at }: Candidate): string => rows.wholeTitle(at, text) ?? "";
     candidates.sort(byFit);
-  }
-  const others = candidates.filter((own, i) => {
-    const same =
-      i < TITLES_READ &&
-      sets[own.set]?.titles === "read" &&
-      title !== undefined &&
-      titleTerm(titleOf(own)) === title &&
-      // One that is gone is left out later, and must not take a live one's place.
-      gone[own.set]?.(own.rows.key(own.at)) !== true;
-    if (same) titled.push({ ...own, level: 1 });
-    return !same;
-  });
-  const whole = new Set(titled.filter((own) => foldedWords(titleOf(own)).join(" ") === spelled));
-  titled.sort(
-    (a, b) => b.level - a.level || Number(whole.has(b)) - Number(whole.has(a)) || byFit(a, b),
-  );
-  // Copies of a book consume only one of the leading slots. Shows and
-  // episodes have distinct identities and retain their own deduplication.
-  const promoted = new Set<bigint>();
-  const lead: Candidate[] = [];
-  const rest = [...others];
-  for (const own of titled) {
-    if (lead.length < MAX_TITLED) {
-      if (sets[own.set]?.titles === "ranked") {
-        const work = own.rows.work(own.at);
-        if (!work?.title || promoted.has(work.copyKey)) continue;
-        promoted.add(work.copyKey);
+    // Existing book generations predate BM25F name weights. On a lexical
+    // fallback prefer the author's own books to repeated mentions. Limit
+    // decoding to the same short list inspected for title matches.
+    if (!meaning && spelled) {
+      for (const [i, candidate] of candidates.slice(0, TITLES_READ).entries()) {
+        if (sets[candidate.set]?.titles !== "ranked") continue;
+        const work = candidate.rows.work(candidate.at);
+        if (work?.authors.some((author) => foldedWords(author).join(" ") === spelled))
+          candidates[i] = { ...candidate, score: 1, credited: true };
       }
-      lead.push({ ...own, score: 1 });
-    } else if (own.score > 0) rest.push(own);
+      candidates.sort(byFit);
+    }
+    const others = candidates.filter((own, i) => {
+      const same =
+        i < TITLES_READ &&
+        sets[own.set]?.titles === "read" &&
+        title !== undefined &&
+        titleTerm(titleOf(own)) === title &&
+        // One that is gone is left out later, and must not take a live one's place.
+        gone[own.set]?.(own.rows.key(own.at)) !== true;
+      if (same) titled.push({ ...own, level: 1 });
+      return !same;
+    });
+    const whole = new Set(titled.filter((own) => foldedWords(titleOf(own)).join(" ") === spelled));
+    titled.sort(
+      (a, b) => b.level - a.level || Number(whole.has(b)) - Number(whole.has(a)) || byFit(a, b),
+    );
+    // Copies of a book consume only one of the leading slots. Shows and
+    // episodes have distinct identities and retain their own deduplication.
+    const promoted = new Set<bigint>();
+    const lead: Candidate[] = [];
+    const rest = [...others];
+    for (const own of titled) {
+      if (lead.length < MAX_TITLED) {
+        if (sets[own.set]?.titles === "ranked") {
+          const work = own.rows.work(own.at);
+          if (!work?.title || promoted.has(work.copyKey)) continue;
+          promoted.add(work.copyKey);
+        }
+        lead.push({ ...own, score: 1 });
+      } else if (own.score > 0) rest.push(own);
+    }
+    const after = rest.sort(byFit).map((own) => ({ ...own, score: Math.min(own.score, 1) }));
+    return { candidates: [...lead, ...after], meaning: meaning !== undefined };
   }
-  const after = rest.sort(byFit).map((own) => ({ ...own, score: Math.min(own.score, 1) }));
-  return { candidates: [...lead, ...after], meaning: meaning !== undefined };
 }
 
 /**

@@ -344,6 +344,92 @@ function posting(bytes: Uint8Array, block: NonNullable<ReturnType<typeof fieldBl
   return { length: ids.size, has: (id: number) => ids.has(id), rows: () => ids.values() };
 }
 
+/** One request may reuse a block in a later round, page or lookup. */
+export type PostingPages = Map<string, { offset: number; bytes: Promise<Uint8Array> }>;
+
+type PostingRange = NonNullable<ReturnType<typeof fieldBlock>> & { path: string; tag: string };
+type LoadedPosting = ReturnType<typeof posting> & { tag: string };
+
+/** Combine only required, contiguous bytes of one key in one object. Tag each member
+ * in the request cache before awaiting the read, including for other lookups in flight. */
+async function readPosting(
+  rounds: PostingRange[][],
+  index: number,
+  loaded: PostingPages,
+  read: RangeReader,
+) {
+  const block = rounds[0]![index]!;
+  let batch = loaded.get(block.tag);
+  if (!batch) {
+    const members = [block];
+    let length = block.length;
+    for (const round of rounds.slice(1)) {
+      const next = round[index]!;
+      if (next.tag === members.at(-1)!.tag) continue;
+      if (
+        next.path !== block.path ||
+        next.size !== block.size ||
+        next.offset !== block.offset + length ||
+        loaded.has(next.tag)
+      )
+        break;
+      members.push(next);
+      length += next.length;
+    }
+    const bytes = read(block.path, block.offset, length, block.size).then((data) => {
+      if (data.length !== length) throw new Error("short posting list");
+      return data;
+    });
+    batch = { offset: block.offset, bytes };
+    for (const member of members) loaded.set(member.tag, batch);
+  }
+  const offset = block.offset - batch.offset;
+  const part = (await batch.bytes).subarray(offset, offset + block.length);
+  return { ...posting(part, block), tag: block.tag };
+}
+
+/** The shortest posting from an earlier round can prove later reads are inevitable.
+ * Only plan ahead if it still drives the cursor and the page cannot fill by then,
+ * even if every candidate matches. Recheck membership and bounds in the normal loop. */
+function planRounds(
+  blocks: (start: number) => PostingRange[],
+  ranges: PostingRange[],
+  shortest: LoadedPosting | undefined,
+  start: number,
+  left: number,
+  remaining: number,
+) {
+  const rounds = [ranges];
+  // Cap repeated enumeration of a sparse posting, even on long runs of misses.
+  if (!shortest || shortest.length > 64) return rounds;
+  const length = (block: PostingRange) => block.cardinality || block.length / 4;
+  while (rounds.length < remaining) {
+    const current = rounds.at(-1)!;
+    const first = current.filter((b) => b.size).sort((a, b) => length(a) - length(b))[0];
+    if (first?.tag !== shortest.tag) break;
+    const low = Math.max(start, ...current.map((b) => b.first));
+    const high = Math.min(...current.map((b) => b.last));
+    let next: number | undefined;
+    for (const id of shortest.rows()) {
+      if (id > high) {
+        next = id;
+        break;
+      }
+      if (id >= low && --left === 0) return rounds;
+    }
+    if (next === undefined) break;
+    const future = blocks(next);
+    if (
+      future.length !== ranges.length ||
+      Math.max(next, ...future.map((b) => b.first)) > Math.min(...future.map((b) => b.last))
+    )
+      break;
+    rounds.push(future);
+    start = next;
+  }
+  return rounds;
+}
+
 /** At most six finished maps per isolate, without sharing request-scoped promises. */
 export class FieldMaps {
   /** One active generation per collection. */
@@ -359,56 +445,22 @@ export class FieldMaps {
   }
 }
 
-/** Search one immutable collection with bounded work even on very broad intersections. */
-export async function searchFields(
-  query: NonNullable<ReturnType<typeof parseFields>>,
-  release: string | FieldRelease,
-  read: RangeReader,
-  maps = new FieldMaps(),
-  capture?: (id: string, row: Uint8Array) => void,
-) {
-  const { terms, collection, cursor } = query;
-  const generation = typeof release === "string" ? release : release.base + "~" + release.update;
-  const root = fieldRoot(collection, typeof release === "string" ? release : release.base);
-  if (cursor && !cursor.startsWith(generation + ":")) return undefined;
-  const [sizes, changed, keys] = await Promise.all([
-    maps.load(collection, root, read),
-    typeof release === "string" ? undefined : changedRows(collection, release, read),
-    Promise.all(
-      terms.map(async (term) =>
-        new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(term))).slice(
-          0,
-          16,
-        ),
+/** Compute exactly the same directory keys for lookup and the optional absence check. */
+async function postingKeys(terms: readonly string[]) {
+  return Promise.all(
+    terms.map(async (term) =>
+      new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(term))).slice(
+        0,
+        16,
       ),
     ),
-  ]);
-  const view = new DataView(sizes.buffer, sizes.byteOffset, sizes.byteLength);
-  const count = view.getUint32(FIELD_MAP - 4);
-  const offsetRows = changed?.size ?? 0;
-  const position = cursor ? Number(cursor.split(":")[1]) : 0;
-  if (cursor && position >= count + offsetRows) return undefined;
-  const added =
-    changed && position < offsetRows
-      ? changedHits(changed, keys, position, query.limit)
-      : undefined;
-  const limit = query.limit - (added?.results.length ?? 0);
-  if (capture && changed && added)
-    for (const item of added.results) {
-      const id = itemKey(item);
-      capture(id, changed.get(id)!.bytes.subarray(0, DISPLAY));
-    }
-  if (added && !limit)
-    return {
-      generation,
-      collection,
-      matchedFields: query.names,
-      results: added.results,
-      next: added.at < count + offsetRows ? generation + ":" + added.at : null,
-    };
-  let start = Math.max(0, position - offsetRows);
+  );
+}
+
+/** Resolve key locations with the ordinary bounds checks, sharing identical directory reads. */
+async function postingLists(root: string, view: DataView, keys: Uint8Array[], read: RangeReader) {
   const dirs = new Map<string, Promise<Uint8Array>>();
-  const lists = await Promise.all(
+  return Promise.all(
     keys.map(async (key) => {
       const index = new DataView(key.buffer).getUint16(0);
       const prefix = (index >>> 4).toString(16).padStart(3, "0");
@@ -436,15 +488,79 @@ export async function searchFields(
       return { prefix, key, data };
     }),
   );
-  const hits: number[] = [];
-  const loaded = new Map<string, Promise<Uint8Array>>();
-  for (let round = 0; round < 4 && start < count && hits.length < limit; round++) {
-    const ranges = lists.map((list) => {
-      if (!list) return undefined;
+}
+
+/** An absent mandatory field key excludes every base row. A page with zero matches cannot prove that. */
+export async function absentFilter(
+  term: string,
+  generation: string,
+  read: RangeReader,
+  maps: FieldMaps,
+) {
+  const root = fieldRoot("work", generation);
+  const [sizes, keys] = await Promise.all([maps.load("work", root, read), postingKeys([term])]);
+  const view = new DataView(sizes.buffer, sizes.byteOffset, sizes.byteLength);
+  const [list] = await postingLists(root, view, keys, read);
+  return !list || !seek(list.data, list.key, 0, view.getUint32(FIELD_MAP - 4));
+}
+
+/** Search one immutable collection with bounded work even on very broad intersections. */
+export async function searchFields(
+  query: NonNullable<ReturnType<typeof parseFields>>,
+  release: string | FieldRelease,
+  read: RangeReader,
+  maps = new FieldMaps(),
+  capture?: (id: string, row: Uint8Array) => void,
+  loaded: PostingPages = new Map(),
+) {
+  const { terms, collection, cursor } = query;
+  const generation = typeof release === "string" ? release : release.base + "~" + release.update;
+  const root = fieldRoot(collection, typeof release === "string" ? release : release.base);
+  if (cursor && !cursor.startsWith(generation + ":")) return undefined;
+  const [sizes, changed, keys] = await Promise.all([
+    maps.load(collection, root, read),
+    typeof release === "string" ? undefined : changedRows(collection, release, read),
+    postingKeys(terms),
+  ]);
+  const view = new DataView(sizes.buffer, sizes.byteOffset, sizes.byteLength);
+  const count = view.getUint32(FIELD_MAP - 4);
+  const offsetRows = changed?.size ?? 0;
+  const position = cursor ? Number(cursor.split(":")[1]) : 0;
+  if (cursor && position >= count + offsetRows) return undefined;
+  const added =
+    changed && position < offsetRows
+      ? changedHits(changed, keys, position, query.limit)
+      : undefined;
+  const limit = query.limit - (added?.results.length ?? 0);
+  if (capture && changed && added)
+    for (const item of added.results) {
+      const id = itemKey(item);
+      capture(id, changed.get(id)!.bytes.subarray(0, DISPLAY));
+    }
+  if (added && !limit)
+    return {
+      generation,
+      collection,
+      matchedFields: query.names,
+      results: added.results,
+      next: added.at < count + offsetRows ? generation + ":" + added.at : null,
+    };
+  let start = Math.max(0, position - offsetRows);
+  const lists = await postingLists(root, view, keys, read);
+  const blocks = (start: number) =>
+    lists.flatMap((list) => {
+      if (!list) return [];
       const block = seek(list.data, list.key, start, count);
-      return block && { ...block, prefix: list.prefix };
+      if (!block) return [];
+      const path = root + list.prefix + "-" + block.part + ".bin";
+      const tag = path + "@" + block.offset + "+" + block.length;
+      return [{ ...block, path, tag }];
     });
-    const valid = ranges.filter((b) => b !== undefined);
+  const hits: number[] = [];
+  let shortest: LoadedPosting | undefined;
+  const maxRounds = 4;
+  for (let round = 0; round < maxRounds && start < count && hits.length < limit; round++) {
+    const valid = blocks(start);
     if (valid.length !== terms.length) {
       start = count;
       break;
@@ -455,22 +571,20 @@ export async function searchFields(
       start = low;
       continue;
     }
+    const rounds = planRounds(
+      blocks,
+      valid,
+      shortest,
+      start,
+      limit - hits.length,
+      maxRounds - round,
+    );
     const pages = await Promise.all(
       // Contiguous spans already constrain low and high.
-      valid
-        .filter((block) => block.size !== 0)
-        .map(async (block) => {
-          const path = root + block.prefix + "-" + block.part + ".bin";
-          const tag = path + "@" + block.offset + "+" + block.length;
-          let data = loaded.get(tag);
-          if (!data) {
-            data = read(path, block.offset, block.length, block.size);
-            loaded.set(tag, data);
-          }
-          return posting(await data, block);
-        }),
+      valid.flatMap((block, i) => (block.size ? [readPosting(rounds, i, loaded, read)] : [])),
     );
     pages.sort((a, b) => a.length - b.length);
+    shortest = pages[0];
     const other = pages.slice(1);
     start = high + 1;
     const candidates =

@@ -2,7 +2,7 @@
 // Workers' entrypoint, over one published set.
 
 import assert from "node:assert/strict";
-import { describe, it } from "vitest";
+import { describe, it, vi } from "vitest";
 
 import { importSecret, signToken } from "./access.ts";
 import { MCP_VERSION, META_CAPABILITIES, META_VERSION } from "./mcp-request.ts";
@@ -760,8 +760,9 @@ it("serves one routed selection for REST and the Discord binding and never reviv
     terms: [{ ...(await block(term)), pages: pages.length }],
     replaces: [],
     router: {
-      root: await block(new Uint8Array(48)),
-      leaves: await block(new Uint8Array(26)),
+      // One coarse center and one leaf, each spanning [0, 1).
+      root: await block(Uint8Array.from({ length: 48 }, (_, i) => Number(i === 4))),
+      leaves: await block(Uint8Array.from({ length: 26 }, (_, i) => Number(i === 6))),
       works: 1,
       clusters: 1,
       sample: 1,
@@ -784,6 +785,28 @@ it("serves one routed selection for REST and the Discord binding and never reviv
   assert.ok(discord.ok);
   assert.equal(discord.value.books[0]?.title, "Atlas");
   assert.deepEqual(await rest.json(), discord.value);
+  // A new model isolate can take longer than a single-set query's allowance.
+  // Warm the routing manifest above, then drive both sides of the deadline.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    for (const latency of [2499, 2501]) {
+      const service: SearchWordsService = {
+        async vector() {
+          await new Promise<void>((resolve) => setTimeout(resolve, latency));
+          return { ok: true, model: "tiny", revision: "1".repeat(32), vector: vectorOf({ 0: 1 }) };
+        },
+      };
+      const search = searchForWorker("Atlas", 10, { ...selected, SEARCH_WORDS: service }, deps);
+      await vi.advanceTimersByTimeAsync(2500);
+      const answer = await search;
+      assert.ok(answer.ok);
+      assert.equal(answer.value.meaning, latency < 2500);
+      assert.equal(answer.value.books[0]?.title, "Atlas");
+      await vi.advanceTimersByTimeAsync(1);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
   const deleted = await pin([
     base,
     { rows: [], terms: [], router: null, replaces: ["0".repeat(32)] },
