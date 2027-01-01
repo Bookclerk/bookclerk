@@ -219,9 +219,14 @@ export async function world(profile: TestDatabaseProfile = "first-party"): Promi
         const found = [...books.values()].filter((one) => !(one instanceof Error));
         return Promise.resolve({ books: found.map((one) => ({ ...one, authors: "A, B" })) });
       },
-      get: (lookup: { book: { editionId?: string } }) => {
+      get: (lookup: { book: { editionId?: string; workId?: string } }) => {
         calls.push(["get", lookup]);
-        const found = books.get(lookup.book.editionId ?? "") ?? new HostError("not_found");
+        const found =
+          (lookup.book.workId === undefined
+            ? books.get(lookup.book.editionId ?? "")
+            : [...books.values()].find(
+                (one) => !(one instanceof Error) && one.workId === lookup.book.workId,
+              )) ?? new HostError("not_found");
         return found instanceof Error ? Promise.reject(found) : Promise.resolve(found);
       },
     },

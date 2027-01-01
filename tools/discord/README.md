@@ -27,7 +27,9 @@ the [Discord bot ADR](../../docs/adr/discord-bot.md).
 | `frames.ts` | The protocol with libraries, and the sans-IO parser for their messages |
 | `library.ts` | The Durable Object that holds one library's sockets and waiting questions |
 | `routing.ts`, `migrations/` | The D1 database: libraries, links, pairings, codes and book clubs |
-| `render.ts` | Every message the bot writes, and the escaping of outside text |
+| `render*.ts` | Help topics, book cards, detail views, store links and escaping |
+| `podcasts.ts` | Show and episode results and detail controls |
+| `public-media.ts` | Bounded thumbnail attachments and public ISBN price lookups |
 | `discord.ts` | The calls to Discord's API |
 | `scripts/setup.ts` | Checks the application's secrets, and registers the commands and the address with Discord, and adds the website to the application's description |
 
@@ -60,7 +62,7 @@ Messages are JSON text of at most 16 KiB. A library's heartbeat is exactly
 
 | From the Worker | What it means |
 | --- | --- |
-| `ask` | A `question` from a Discord `user`: `search`, `recommend`, `tastes`, `suits`, `link` or `pair` |
+| `ask` | A `question` from a Discord `user`: `search`, `recommend`, `tastes`, `suits`, `detail`, `link` or `pair` |
 | `unlinked`, `unpaired` | Someone ended it in Discord. Kept for a library that is offline |
 | `unreadable` | A message was not understood |
 
@@ -74,7 +76,40 @@ taste, and is answered with `likely`, `neutral`, `unlikely` or `unknown` for
 each. `suits` asks about one book for the patron's own eyes. Its answer says
 whether the library has it (`held`), and may have the match in `percent`, a
 `price` (`amount` in minor units, `currency`, `url`) and the address of a
-`sample`. Both questions wait in memory only.
+`sample`. Updated libraries may answer with separate `offers` for a
+confirmed edition, labeled by store and member or public price. A holding
+supersedes these offers. Both questions wait in memory only.
+
+## Browse on Discord
+
+Open `/help` and choose a topic or a search form. In a server, a theme
+entered in the recommendation form follows the same sharing rules as
+`/recommend`. Book search results and individual details are private.
+
+The first books have cards and numbered buttons. The menu reaches the rest.
+A card includes the known formats, series and position, and a short description
+when available. Late metadata, a missing cover or a channel without Embed
+Links still leaves a readable result. The global catalog samples editions,
+so a missing format does not mean none exists.
+
+Opening a book asks about the person pressing the control. A linked library
+can return prices for connected stores on an exact audiobook match. For a
+holding the bot shows a link only if the library supplies a public HTTPS
+book page with sign-in. Private library results carry short-lived selections
+bound to that patron. The plugin checks them again on `detail`. Update
+both Bookclerk and the Discord plugin for these features. Older libraries
+can still return plain results.
+
+The Worker looks up a public ISBN in the US Apple storefront and optionally
+Google Books for ebooks. Set the optional Actions secret
+`DISCORD_GOOGLE_BOOKS_KEY` to enable the latter. A store link without a price
+means no reliable quote was available. Global cover thumbnails are bounded
+JPEG attachments, fetched by numeric Open Library cover ID.
+
+Use `/podcasts` to search shows or choose `kind:episode` to search episodes.
+Select a show for its directory links and available episode pages. The
+catalog has episodes for only some shows. Podcast queries are private and
+always go to the public podcast catalog, even with a linked library.
 
 ## Book search
 
@@ -153,6 +188,11 @@ The only service binding is `bookclerk-catalog#CatalogBooks`. No Discord
 credentials, real users, routing data or WebSockets are involved. The
 preview signs fixed synthetic interactions and replaces the entire Discord
 transport with local mailboxes. The deployment job is skipped.
+
+Select **podcast_replay** to include real show and episode reads after
+deploying the catalog methods and paired metadata. This also disables
+deployment. The gate checks selection IDs and rejects an unrelated detail
+lookup even when the search succeeded.
 
 The runner sends only fixed case names to Wrangler on loopback. A random
 run credential expires in 15 minutes. Five rounds cover global title,

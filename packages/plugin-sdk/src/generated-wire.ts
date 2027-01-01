@@ -17838,13 +17838,13 @@ export const LibraryNameCodec: StructCodec<T.LibraryName> = {
 };
 
 /**
- * Wire codec for `LibraryBook` (1 data words, 7 pointers).
+ * Wire codec for `LibraryBook` (1 data words, 8 pointers).
  *
  * @internal
  */
 export const LibraryBookCodec: StructCodec<T.LibraryBook> = {
   dataWords: 1,
-  pointerCount: 7,
+  pointerCount: 8,
   write(s, v, caps) {
     s.setText(0, v.workId ?? "");
     s.setUint16(0, ord(A.WORK_KINDS, v.kind ?? A.WORK_KINDS[0]!, "WorkKind"));
@@ -17871,6 +17871,9 @@ export const LibraryBookCodec: StructCodec<T.LibraryBook> = {
       }
     }
     s.setBool(16, v.held ?? false);
+    if (v.libraryUrl !== undefined) {
+      s.setText(7, v.libraryUrl ?? "");
+    }
   },
   read(s, caps) {
     const out: T.LibraryBook = {
@@ -17890,6 +17893,10 @@ export const LibraryBookCodec: StructCodec<T.LibraryBook> = {
     if (!(seriesPositionValue === "")) {
       out.seriesPosition = seriesPositionValue;
     }
+    const libraryUrlValue = s.getText(7);
+    if (!(libraryUrlValue === "")) {
+      out.libraryUrl = libraryUrlValue;
+    }
     return out;
   },
 };
@@ -17907,7 +17914,7 @@ export const LibraryBookReplyCodec: StructCodec<T.LibraryBookReply> = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          LibraryBookCodec.write(s.initStruct(0, 1, 7), v.value, caps);
+          LibraryBookCodec.write(s.initStruct(0, 1, 8), v.value, caps);
         }
         break;
       case "err":
@@ -17924,7 +17931,7 @@ export const LibraryBookReplyCodec: StructCodec<T.LibraryBookReply> = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: LibraryBookCodec.read(s.getStruct(0, 1, 7), caps) };
+        return { kind: "ok", value: LibraryBookCodec.read(s.getStruct(0, 1, 8), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -19250,13 +19257,13 @@ export const ShelfQueryCodec: StructCodec<T.ShelfQuery> = {
 };
 
 /**
- * Wire codec for `MatchBook` (0 data words, 7 pointers).
+ * Wire codec for `MatchBook` (0 data words, 8 pointers).
  *
  * @internal
  */
 export const MatchBookCodec: StructCodec<T.MatchBook> = {
   dataWords: 0,
-  pointerCount: 7,
+  pointerCount: 8,
   write(s, v, caps) {
     void caps;
     if (v.asin !== undefined) {
@@ -19277,6 +19284,9 @@ export const MatchBookCodec: StructCodec<T.MatchBook> = {
     }
     if (v.description !== undefined) {
       s.setText(6, v.description ?? "");
+    }
+    if (v.format !== undefined) {
+      s.setText(7, v.format ?? "");
     }
   },
   read(s, caps) {
@@ -19308,6 +19318,10 @@ export const MatchBookCodec: StructCodec<T.MatchBook> = {
     if (!(descriptionValue === "")) {
       out.description = descriptionValue;
     }
+    const formatValue = s.getText(7);
+    if (!(formatValue === "")) {
+      out.format = formatValue;
+    }
     return out;
   },
 };
@@ -19324,7 +19338,7 @@ export const MatchQueryCodec: StructCodec<T.MatchQuery> = {
     s.setText(0, v.patronId ?? "");
     {
       const list = v.books ?? [];
-      const items = s.initStructList(1, list.length, 0, 7);
+      const items = s.initStructList(1, list.length, 0, 8);
       for (let i = 0; i < items.length; i++) {
         MatchBookCodec.write(items[i]!, list[i]!, caps);
       }
@@ -19334,20 +19348,20 @@ export const MatchQueryCodec: StructCodec<T.MatchQuery> = {
   read(s, caps) {
     return {
       patronId: s.getText(0),
-      books: s.getStructList(1, 0, 7).map((item) => MatchBookCodec.read(item, caps)),
+      books: s.getStructList(1, 0, 8).map((item) => MatchBookCodec.read(item, caps)),
       withOffers: s.getBool(0),
     };
   },
 };
 
 /**
- * Wire codec for `BookOffer` (1 data words, 3 pointers).
+ * Wire codec for `BookOffer` (1 data words, 5 pointers).
  *
  * @internal
  */
 export const BookOfferCodec: StructCodec<T.BookOffer> = {
   dataWords: 1,
-  pointerCount: 3,
+  pointerCount: 5,
   write(s, v, caps) {
     void caps;
     s.setText(0, v.pluginKey ?? "");
@@ -19355,6 +19369,15 @@ export const BookOfferCodec: StructCodec<T.BookOffer> = {
     s.setText(1, v.currency ?? "");
     if (v.url !== undefined) {
       s.setText(2, v.url ?? "");
+    }
+    if (v.audience !== undefined) {
+      s.setText(3, v.audience ?? "");
+    }
+    if (v.credits !== undefined) {
+      s.setUint32(1, v.credits ?? 0);
+    }
+    if (v.observedAt !== undefined) {
+      s.setText(4, v.observedAt ?? "");
     }
   },
   read(s, caps) {
@@ -19368,25 +19391,37 @@ export const BookOfferCodec: StructCodec<T.BookOffer> = {
     if (!(urlValue === "")) {
       out.url = urlValue;
     }
+    const audienceValue = s.getText(3);
+    if (!(audienceValue === "")) {
+      out.audience = audienceValue;
+    }
+    const creditsValue = s.getUint32(1);
+    if (!(creditsValue === 0)) {
+      out.credits = creditsValue;
+    }
+    const observedAtValue = s.getText(4);
+    if (!(observedAtValue === "")) {
+      out.observedAt = observedAtValue;
+    }
     return out;
   },
 };
 
 /**
- * Wire codec for `BookMatch` (1 data words, 2 pointers).
+ * Wire codec for `BookMatch` (1 data words, 3 pointers).
  *
  * @internal
  */
 export const BookMatchCodec: StructCodec<T.BookMatch> = {
   dataWords: 1,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     s.setBool(0, v.known ?? false);
     s.setUint32(1, v.percent ?? 0);
     s.setBool(1, v.held ?? false);
     {
       const list = v.offers ?? [];
-      const items = s.initStructList(0, list.length, 1, 3);
+      const items = s.initStructList(0, list.length, 1, 5);
       for (let i = 0; i < items.length; i++) {
         BookOfferCodec.write(items[i]!, list[i]!, caps);
       }
@@ -19394,17 +19429,24 @@ export const BookMatchCodec: StructCodec<T.BookMatch> = {
     if (v.sampleUrl !== undefined) {
       s.setText(1, v.sampleUrl ?? "");
     }
+    if (v.libraryUrl !== undefined) {
+      s.setText(2, v.libraryUrl ?? "");
+    }
   },
   read(s, caps) {
     const out: T.BookMatch = {
       known: s.getBool(0),
       percent: s.getUint32(1),
       held: s.getBool(1),
-      offers: s.getStructList(0, 1, 3).map((item) => BookOfferCodec.read(item, caps)),
+      offers: s.getStructList(0, 1, 5).map((item) => BookOfferCodec.read(item, caps)),
     };
     const sampleUrlValue = s.getText(1);
     if (!(sampleUrlValue === "")) {
       out.sampleUrl = sampleUrlValue;
+    }
+    const libraryUrlValue = s.getText(2);
+    if (!(libraryUrlValue === "")) {
+      out.libraryUrl = libraryUrlValue;
     }
     return out;
   },
@@ -19421,7 +19463,7 @@ export const BookMatchesCodec: StructCodec<T.BookMatches> = {
   write(s, v, caps) {
     {
       const list = v.books ?? [];
-      const items = s.initStructList(0, list.length, 1, 2);
+      const items = s.initStructList(0, list.length, 1, 3);
       for (let i = 0; i < items.length; i++) {
         BookMatchCodec.write(items[i]!, list[i]!, caps);
       }
@@ -19429,7 +19471,7 @@ export const BookMatchesCodec: StructCodec<T.BookMatches> = {
   },
   read(s, caps) {
     return {
-      books: s.getStructList(0, 1, 2).map((item) => BookMatchCodec.read(item, caps)),
+      books: s.getStructList(0, 1, 3).map((item) => BookMatchCodec.read(item, caps)),
     };
   },
 };

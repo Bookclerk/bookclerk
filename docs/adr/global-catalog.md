@@ -654,10 +654,18 @@ way a person names them, in four methods:
 A book carries its title, authors, description, genres, series, first
 publication date, whether an audio edition is known, and an ASIN and an ISBN
 of one when it is: of the same edition where one has both. An audio edition's
-language is not kept, so they can name a translation. Covers are left out
-until there is a way to serve them that hotlinks nobody. A book the catalog
-lacks is an empty list; `not_loaded` and `invalid` are answers too, so a
-caller only sees an exception when a read fails.
+language is not kept, so they can name a translation. For display, `books`
+checks a sample of confirmed editions for the cover ID, recording length,
+narrators and separate identifiers by format. At most 12 editions per work
+and 30 in one call are checked. The bot uploads thumbnails as attachments.
+A missing work yields an empty list. The caller can also receive
+`not_loaded` or `invalid`.
+
+The same binding exposes `searchPodcasts(text, kind, limit)` for one
+collection at a time and `podcast(show, episode, after)` for the public
+show, episode or page of episodes. Optional display metadata is pinned
+to the same paired release. These calls never return a feed credential,
+transcript or raw enclosure.
 
 It reads each record by its whole id: its callers are our own, so there is
 nothing to hide from the Worker, and other records under the same prefix do

@@ -15,6 +15,14 @@ export const PUBLIC_CASES = [
   "exclude",
 ] as const;
 
+/** Fixed public podcast checks, enabled for the upgraded catalog binding. */
+export const PODCAST_CASES = [
+  "podcast-search",
+  "episode-search",
+  "podcast-show",
+  "podcast-episode",
+] as const;
+
 /** Synthetic private cases, identifier controls and failures. */
 export const CONTROLS = [
   "linked",
@@ -35,7 +43,7 @@ export const CONTROLS = [
 ] as const;
 
 /** The only requests accepted by a remote replay. */
-export const CASES = [...PUBLIC_CASES, ...CONTROLS] as const;
+export const CASES = [...PUBLIC_CASES, ...PODCAST_CASES, ...CONTROLS] as const;
 
 /** One fixed synthetic interaction. */
 export type ReplayCase = (typeof CASES)[number];

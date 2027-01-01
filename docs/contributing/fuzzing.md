@@ -3825,6 +3825,14 @@ The tests and corpora live in `tools/catalog/` (see the
     no file with a repeated or missing id; an accepted file writes back to
     the same. After random rounds of changes a file holds what a plain map of
     the episodes holds, newest first.
+- **Podcast display pages** (`episodeSpan` and `validSelection` in
+  `podcast-reads.ts`). They validate a shard entry or the range of one
+  compressed show, and the show number and optional episode or page cursor
+  from a service binding.
+  - Test and corpus: `podcast-reads.fuzz.test.ts`, `corpus/podcast_details/`.
+  - Oracle: independent arithmetic checks bound the offset, file size and
+    read length. A character scan checks each digest and episode id. At most
+    one complete selection is accepted per show.
 - **Announcements of changed feeds** (`parseHead`, `parsePodpings`,
   `parseChangeHead` and `parseSignals` in `podcast-signals.ts`, and
   `parseChangedRequest` in `feed-parts.ts`). They read a Hive node's
@@ -4290,8 +4298,8 @@ The tests and corpora live in `tools/link/` (see the
 ### Discord bot Worker
 
 The tests and corpora live in `tools/discord/` (see the
-[Discord bot ADR](../adr/discord-bot.md)). They all run in
-`parsers.fuzz.test.ts`.
+[Discord bot ADR](../adr/discord-bot.md)). The tests run in
+`parsers.fuzz.test.ts` unless the entry names a separate file.
 
 - **Registration** (`parseRegistration` in `library-key.ts`). It reads a
   library's `POST /v1/libraries` body.
@@ -4338,8 +4346,27 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/frame/`.
   - Oracle: an independent reading of each message kind. Nothing the
     protocol doesn't name is kept.
-- **Shown text** (`plain` in `render.ts`). It makes outside text safe in a
-  Discord message.
+- **Public podcasts** (`podcastResults` and `podcastPage` in `podcasts.ts`).
+  They render show and episode cards from the catalog binding.
+  - Test and corpus: `podcasts.fuzz.test.ts`, `corpus/podcast/`.
+  - Oracle: a URL parser reconstructs the exact allowed Apple Podcasts and
+    Spotify episode addresses. A character scan checks the ids kept in the
+    menu. No feed, transcript or artwork field reaches the reply.
+- **Public covers and offers** (`coverRedirect` and `parseOffer` in
+  `public-media.ts`). They handle cover redirects and price replies from
+  Apple Books and Google Play.
+  - Test and corpus: `public-media.fuzz.test.ts`, `corpus/media/`.
+  - Oracle: a URL parser reconstructs each Internet Archive hop for the
+    requested cover. Independent field maps and whole-cent arithmetic
+    check the edition, format, store link and US price for a single match.
+- **Signed preview** (`replayCase` in `preview.ts`). It authorizes fixed
+  synthetic scenarios on the temporary preview Worker.
+  - Test and corpus: `preview.fuzz.test.ts`, `corpus/replay_gate/`.
+  - Oracle: independent checks require a POST for a complete known path,
+    the exact run credential and an unexpired deadline. Replay tests also
+    restrict follow-up lookups to work ids from the preceding public reply.
+- **Shown text** (`plain` in `render-parts.ts`). It makes outside text safe
+  in a Discord message.
   - Corpus: `corpus/text/`.
   - Oracle: a scan of the output that skips escaped characters. It finds no
     ASCII punctuation, line break, control or direction character.

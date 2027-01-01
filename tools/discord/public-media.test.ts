@@ -1,0 +1,373 @@
+// Worker-level tests with a closed fake network. No code path here uses a real
+// store, Discord token or reader identity.
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, vi } from "vitest";
+import { API, editAnswer, withCovers } from "./discord.ts";
+import { boundedBody, coverFile, parseOffer, publicOffers } from "./public-media.ts";
+import { message, type Message } from "./render.ts";
+import { seed } from "./test-support/fuzz.ts";
+
+/** A documented public ISBN in the Apple example, also used in the Google fixture. */
+const ISBN = "9780316069359";
+/** An audiobook ISBN with a valid checksum. */
+const AUDIO = "9781470380281";
+/** Image marker bytes for a JPEG fixture, without a copyrighted work. */
+const IMAGE = new Uint8Array([255, 216, 255, 224, 0, 2, 255, 217]);
+/** Outbound requests as observed on the fake transport. */
+const calls: { url: string; init: RequestInit }[] = [];
+/** A response or a network failure to deliver at the next fetch. */
+const replies: (Response | Error)[] = [];
+
+/**
+ * Creates an image response with a content type the browser could return.
+ *
+ * @param data - Binary fixture.
+ * @param type - Declared media type.
+ * @returns A response with a fresh stream.
+ */
+function image(data = IMAGE, type = "image/jpeg; charset=binary"): Response {
+  return new Response(data, { headers: { "Content-Type": type } });
+}
+
+/**
+ * Builds a reply that needs one thumbnail per given name.
+ *
+ * @param names - Filename references.
+ * @returns An editable message with a real selection row.
+ */
+function cards(...names: string[]): Message {
+  return {
+    ...message("Private reading list"),
+    flags: 0,
+    embeds: names.map((name) => ({
+      color: 123,
+      title: "A private book",
+      thumbnail: { url: "attachment://" + name },
+    })),
+    components: [
+      {
+        type: 1,
+        components: [{ type: 2, style: 2, label: "Details", custom_id: "private-handle" }],
+      },
+    ],
+  };
+}
+
+beforeEach(() => {
+  calls.length = 0;
+  replies.length = 0;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit): Promise<Response> => {
+    calls.push({ url, init });
+    const reply = replies.shift();
+    if (!reply) throw new Error("Unexpected network attempt");
+    if (reply instanceof Error) throw reply;
+    return reply;
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("bounded bodies", () => {
+  it("accepts exactly the cap and cancels the first oversized chunk", async () => {
+    assert.equal((await boundedBody(new Response(null), 1))?.byteLength, 0);
+    const body = new Request("https://discord.example.org/", { method: "POST", body: "book" });
+    assert.equal(new TextDecoder().decode(await boundedBody(body, 4)), "book");
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2]));
+        controller.enqueue(new Uint8Array([3, 4]));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    assert.equal(await boundedBody(new Response(stream), 3), undefined);
+    assert.equal(cancelled, true);
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe("Open Library covers", () => {
+  it("requests numeric IDs only, with no user-provided names or credentials", async () => {
+    for (const name of [
+      "cover-0.jpg",
+      "cover-01.jpg",
+      "cover-2147483648.jpg",
+      "cover-10.jpg?token=private",
+      "../img",
+      "https://example.org/a",
+    ])
+      assert.equal(await coverFile(name), undefined);
+    assert.equal(calls.length, 0);
+    replies.push(image());
+    const blob = await coverFile("cover-240727.jpg");
+    assert.ok(blob);
+    assert.equal(blob.type, "image/jpeg");
+    assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), IMAGE);
+    assert.equal(calls[0]?.url, "https://covers.openlibrary.org/b/id/240727-M.jpg?default=false");
+    assert.equal(calls[0]?.init.redirect, "manual");
+    assert.deepEqual(calls[0]?.init.headers, { "User-Agent": "Bookclerk (https://bookclerk.app)" });
+  });
+
+  it("follows only the matching padded file through both archive redirects with a common deadline", async () => {
+    const archive = seed("media", "archive.txt").trim();
+    const mirror = seed("media", "mirror.txt").trim();
+    replies.push(Response.redirect(archive, 302), Response.redirect(mirror, 302), image());
+    assert.ok(await coverFile("cover-12547191.jpg"));
+    assert.deepEqual(
+      calls.map((c) => c.url),
+      ["https://covers.openlibrary.org/b/id/12547191-M.jpg?default=false", archive, mirror],
+    );
+    for (const call of calls) {
+      assert.equal(call.init.signal, calls[0]?.init.signal);
+      assert.equal(call.init.redirect, "manual");
+      assert.deepEqual(call.init.headers, calls[0]?.init.headers);
+    }
+    replies.push(
+      Response.redirect(archive, 302),
+      Response.redirect(mirror.replace("12547191", "12547190"), 302),
+    );
+    assert.equal(await coverFile("cover-12547191.jpg"), undefined);
+    assert.equal(calls.length, 5);
+  });
+
+  it("declines failures, incompatible image types, oversized files and arbitrary redirects", async () => {
+    const responses = [
+      image(IMAGE, "text/html"),
+      image(IMAGE.slice(1)),
+      image(IMAGE.slice(0, -2)),
+      image(new Uint8Array(160 * 1024 + 1)),
+      new Response("Not found", { status: 404 }),
+      new Response("redirect", { status: 302 }),
+      Response.redirect("https://localhost/", 302),
+      new Error("Request timed out"),
+    ];
+    for (const response of responses) {
+      replies.push(response);
+      assert.equal(await coverFile("cover-240727.jpg"), undefined);
+    }
+    assert.equal(calls.length, responses.length);
+  });
+});
+
+describe("public store lookups", () => {
+  it("asks about valid catalog ISBNs only and keeps Google optional", async () => {
+    for (const isbn of [
+      undefined,
+      "123",
+      "9780316069350",
+      "9780316069359&user=person",
+      "1234567890128",
+    ]) {
+      assert.deepEqual(await publicOffers("ebook", isbn, "key"), []);
+    }
+    assert.deepEqual(await publicOffers(undefined, ISBN), []);
+    assert.deepEqual(await publicOffers("print", ISBN), []);
+    assert.equal(calls.length, 0);
+    replies.push(
+      new Response(seed("media", "book.json")),
+      new Response(seed("media", "apple.json")),
+    );
+    assert.deepEqual(await publicOffers("ebook", ISBN, " "), [
+      {
+        format: "ebook",
+        price: "US$11.99",
+        store: "Apple Books",
+        url: "https://books.apple.com/us/book/id395519191",
+      },
+    ]);
+    assert.deepEqual(await publicOffers("audio", AUDIO, "fake-test-key"), [
+      {
+        format: "audio",
+        price: "US$5.99",
+        store: "Apple Books",
+        url: "https://books.apple.com/us/audiobook/id1639989728",
+      },
+    ]);
+    assert.equal(calls.length, 2);
+    for (const { url, init } of calls) {
+      assert.ok(url.startsWith("https://itunes.apple.com/lookup?isbn="));
+      assert.ok(url.endsWith("&country=us&limit=2"));
+      assert.equal(init.headers, undefined);
+      assert.equal(init.redirect, "error");
+    }
+  });
+
+  it("sends the Google key to the fixed API only and never returns it in the store URL", async () => {
+    replies.push(
+      new Response(seed("media", "book.json")),
+      new Response(seed("media", "google.json")),
+    );
+    const offers = await publicOffers("ebook", ISBN, "fake-test-key");
+    assert.equal(offers.length, 2);
+    assert.deepEqual(offers[1], {
+      store: "Google Play",
+      format: "ebook",
+      url: "https://play.google.com/store/books/details?id=catalog_3-Y",
+      price: "US$8.99",
+    });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0]?.init.headers, undefined);
+    assert.equal(
+      calls[1]?.url,
+      "https://www.googleapis.com/books/v1/volumes?q=isbn:" + ISBN + "&country=US&maxResults=2",
+    );
+    assert.equal(calls[1]?.init.redirect, "error");
+    assert.deepEqual(calls[1]?.init.headers, { "X-Goog-Api-Key": "fake-test-key" });
+    assert.doesNotMatch(JSON.stringify(offers), /fake-test-key/);
+  });
+
+  it("preserves independent successes on malformed, unavailable or oversized replies", async () => {
+    for (const error of [
+      new Response("!"),
+      new Response(new Uint8Array(96 * 1024 + 1)),
+      new Response("error", { status: 503 }),
+      new Error("timeout"),
+    ]) {
+      replies.push(error, new Response(seed("media", "google.json")));
+      const result = await publicOffers("ebook", ISBN, "fake-test-key");
+      assert.equal(result.length, 1);
+      assert.equal(result[0]?.store, "Google Play");
+    }
+  });
+
+  it("rejects mismatched, ambiguous and unpriced rows, even with matching titles", () => {
+    const audio = seed("media", "apple.json");
+    const ebook = seed("media", "book.json");
+    const google = seed("media", "google.json");
+    for (const text of [
+      audio.replace("USA", "CAN"),
+      audio.replace("USD", "CAD"),
+      audio.replace("5.99", "-1"),
+      audio.replace("1639989728", "0"),
+      audio.replace("audiobook", "ebook"),
+      audio.replace('"wrapperType"', '"kind":"ebook","wrapperType"'),
+      audio.replace('"audiobook"', '"track","kind":"audiobook"'),
+      audio.replace("collectionPrice", "notPrice"),
+      audio.replace("collectionId", "trackId"),
+    ])
+      assert.equal(parseOffer(text, AUDIO, "audio", "apple"), undefined);
+    for (const text of [
+      "{}",
+      "null",
+      "unfinished{",
+      audio,
+      ebook.replace(/"resultCount":\s*1/, '"resultCount":2'),
+      ebook.replace('"price"', '"isbn":"wrong","price"'),
+      ebook.replace("11.99", "1.999"),
+    ])
+      assert.equal(parseOffer(text, ISBN, "ebook", "apple"), undefined);
+    for (const text of [
+      google.replace("FOR_SALE", "NOT_FOR_SALE"),
+      google.replace("US", "UK"),
+      google.replace(ISBN, AUDIO),
+      google.replace("catalog_3-Y", "id#secret"),
+      google.replace("ISBN_13", "ISBN_10"),
+      google.replace(
+        /"industryIdentifiers":\s*\[/,
+        '"industryIdentifiers":[{"type":"ISBN_13","identifier":"other"},',
+      ),
+      google.replace("8.99", "10001"),
+    ])
+      assert.equal(parseOffer(text, ISBN, "ebook", "google"), undefined);
+    assert.equal(parseOffer(google, ISBN, "audio", "google"), undefined);
+    assert.equal(parseOffer(ebook, ISBN, "print", "apple"), undefined);
+  });
+});
+
+describe("Discord multipart delivery", () => {
+  it("leaves normal JSON and direct trusted cover URLs untouched", async () => {
+    const original = {
+      ...cards(),
+      embeds: [{ title: "A", color: 1, thumbnail: { url: "https://covers.libro.fm/book.jpg" } }],
+    };
+    const upload = await withCovers(original);
+    assert.equal(upload.body, original);
+    assert.equal(upload.fallback, original);
+    assert.equal(calls.length, 0);
+  });
+
+  it("reuses duplicates, drops missing files and caps the upload at five requests", async () => {
+    const original = cards(
+      "cover-1.jpg",
+      "cover-2.jpg",
+      "cover-1.jpg",
+      "cover-3.jpg",
+      "cover-4.jpg",
+      "cover-5.jpg",
+      "cover-6.jpg",
+    );
+    const before = JSON.stringify(original);
+    replies.push(image(), new Response(null, { status: 404 }), image(), image(), image());
+    const { body, fallback } = await withCovers(original);
+    assert.equal(calls.length, 5);
+    assert.ok(body instanceof FormData);
+    assert.equal(body.get("files[4]"), null);
+    const json = body.get("payload_json");
+    assert.ok(typeof json === "string");
+    const payload = JSON.parse(json) as Message & {
+      attachments: { id: number; filename: string }[];
+    };
+    const names = ["cover-1.jpg", "cover-3.jpg", "cover-4.jpg", "cover-5.jpg"];
+    assert.deepEqual(
+      payload.attachments,
+      names.map((filename, id) => ({ id, filename })),
+    );
+    for (const [i, name] of names.entries()) {
+      const file = body.get("files[" + String(i) + "]");
+      assert.ok(file instanceof File);
+      assert.equal(file.name, name);
+      assert.equal(file.type, "image/jpeg");
+    }
+    assert.equal(payload.embeds?.[2]?.thumbnail?.url, "attachment://cover-1.jpg");
+    assert.equal(payload.embeds?.[1]?.thumbnail, undefined);
+    assert.equal(payload.embeds?.[6]?.thumbnail, undefined);
+    assert.doesNotMatch(JSON.stringify(fallback), /attachment:|cover-/);
+    assert.equal(JSON.stringify(original), before);
+    assert.doesNotMatch(JSON.stringify(calls), /private-handle|Private reading list/);
+  });
+
+  it("falls back to JSON if every cover is missing", async () => {
+    replies.push(new Response(null, { status: 404 }));
+    const upload = await withCovers(cards("cover-44.jpg"));
+    assert.equal(upload.body, upload.fallback);
+    assert.doesNotMatch(JSON.stringify(upload.body), /attachment:/);
+  });
+
+  it("switches to JSON when attachment permission is denied even on a retry", async () => {
+    replies.push(
+      image(),
+      new Response(null, { status: 404 }),
+      new Response(null, { status: 403 }),
+      new Response(null, { status: 204 }),
+    );
+    const result = await editAnswer("application", "test/only", cards("cover-77.jpg"), 1500);
+    assert.equal(result, "ok");
+    assert.equal(calls.length, 4);
+    assert.equal(calls[0]?.url, "https://covers.openlibrary.org/b/id/77-M.jpg?default=false");
+    for (const { url, init } of calls.slice(1)) {
+      assert.equal(url, API + "/webhooks/application/test%2Fonly/messages/@original");
+      assert.equal(init.method, "PATCH");
+      assert.equal(init.redirect, "manual");
+      assert.equal(new Headers(init.headers).get("Authorization"), null);
+    }
+    const multipart = calls[1]?.init;
+    assert.ok(multipart?.body instanceof FormData);
+    assert.equal(calls[2]?.init.body, multipart.body);
+    assert.equal(new Headers(multipart.headers).get("Content-Type"), null);
+    const request = new Request("https://discord.example.org/", {
+      method: "PATCH",
+      body: multipart.body,
+    });
+    assert.match(request.headers.get("Content-Type") ?? "", /^multipart\/form-data; boundary=/);
+    assert.ok((await request.formData()).has("files[0]"));
+    const fallback = calls[3]?.init;
+    assert.equal(new Headers(fallback?.headers).get("Content-Type"), "application/json");
+    assert.ok(typeof fallback?.body === "string");
+    assert.match(fallback.body, /private-handle/);
+    assert.doesNotMatch(fallback.body, /attachment:|files\[/);
+  });
+});

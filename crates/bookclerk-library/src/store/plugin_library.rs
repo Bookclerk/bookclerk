@@ -10,8 +10,8 @@ use std::collections::{BTreeSet, HashMap};
 use bookclerk_plugin_abi::activity::BookName;
 use bookclerk_plugin_abi::library::{CheckedHoldingQuery, CheckedPage};
 use bookclerk_plugin_abi::{
-    BookPage, BookSummary, DownloadEntry, DownloadFilter, DownloadPage, DownloadState, HoldingEntry,
-    HoldingPage, LibraryBook, LibraryEdition, LibraryName, LibraryNameKind, NamePage,
+    BookPage, BookSummary, DownloadEntry, DownloadFilter, DownloadPage, DownloadState,
+    HoldingEntry, HoldingPage, LibraryBook, LibraryEdition, LibraryName, LibraryNameKind, NamePage,
     PluginError, MAX_ACTIVITY_CURSOR_BYTES,
 };
 use bookclerk_resolve::{HoldingAccess, IdentifierScheme, MediaKind, WorkKind};
@@ -435,6 +435,7 @@ impl LibraryStore {
             names,
             editions: work.editions.into_iter().map(library_edition).collect(),
             held,
+            library_url: None,
         }))
     }
 
@@ -721,7 +722,13 @@ impl LibraryStore {
                 },
                 from,
                 query.page.limit,
-                |row| [row.listing_id.clone(), row.created_at.clone(), row.id.clone()],
+                |row| {
+                    [
+                        row.listing_id.clone(),
+                        row.created_at.clone(),
+                        row.id.clone(),
+                    ]
+                },
             )
             .await?;
         let listing_ids: Vec<String> = rows
@@ -830,7 +837,10 @@ mod tests {
 
     #[test]
     fn only_a_plain_https_cover_is_passed_on() {
-        let long = format!("https://covers.example/{}", "a".repeat(MAX_PUBLIC_URL_BYTES));
+        let long = format!(
+            "https://covers.example/{}",
+            "a".repeat(MAX_PUBLIC_URL_BYTES)
+        );
         for (url, passed) in [
             ("https://covers.example/1.jpg?size=500", true),
             ("https://covers.example/@home/1.jpg", true),

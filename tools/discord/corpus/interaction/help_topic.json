@@ -1,0 +1,18 @@
+{
+ "application_id": "123456789012345678",
+ "token": "aW50ZXJhY3Rpb24tdG9rZW4",
+ "user": {
+  "id": "200000000000000001",
+  "username": "reader",
+  "global_name": "A Reader",
+  "avatar": null
+ },
+ "type": 3,
+ "data": {
+  "custom_id": "help",
+  "component_type": 3,
+  "values": [
+   "podcasts"
+  ]
+ }
+}

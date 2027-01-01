@@ -352,6 +352,33 @@ fn a_match_asks_about_a_few_named_books_of_one_patron() {
 }
 
 #[test]
+fn selected_editions_have_bounded_offers_and_explicit_credit_eligibility() {
+    let mut ask = matched(1, true);
+    ask.books[0].format = Some("foreign".into());
+    assert!(check_match_query(&ask).is_err());
+    ask.books[0].format = Some("audio".into());
+    assert!(check_match_query(&ask).is_ok());
+    let offer = BookOffer {
+        audience: Some("member".into()),
+        credits: Some(1),
+        ..Default::default()
+    };
+    let mut answer = BookMatches {
+        books: vec![BookMatch {
+            offers: vec![offer; 6],
+            ..Default::default()
+        }],
+    };
+    assert!(check_book_matches(&answer, &ask).is_ok());
+    assert!(check_book_matches(&answer, &matched(1, true)).is_err());
+    answer.books[0].offers[0].audience = Some("public".into());
+    assert!(check_book_matches(&answer, &ask).is_err());
+    answer.books[0].offers[0].credits = None;
+    answer.books[0].offers.push(BookOffer::default());
+    assert!(check_book_matches(&answer, &ask).is_err());
+}
+
+#[test]
 fn a_match_answers_each_book_and_no_more_than_was_asked() {
     let answer = |change: fn(&mut BookMatch)| {
         let mut book = BookMatch {

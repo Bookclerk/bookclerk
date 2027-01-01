@@ -14,6 +14,8 @@ export interface RateLimiter {
  * secrets; until then the interactions route answers 503.
  */
 export interface Env {
+  /** Optional key for public Google Books offers. */
+  readonly GOOGLE_BOOKS_KEY?: string;
   /** The Discord application's public key, 64 hex digits. */
   readonly DISCORD_BOT_KEY?: string;
   /** The Discord application's id. */

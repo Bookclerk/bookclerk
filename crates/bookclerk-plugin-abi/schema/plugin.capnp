@@ -7979,6 +7979,9 @@ struct LibraryBook {
   # Whether an account, a branch or a patron here has it. The library also
   # knows books it does not have, such as one a patron wishes for.
   held @8 :Bool;
+  # Public HTTPS book page for this patron, only on a visible holding.
+  # Contains no sign-in token. Absent without a public web app.
+  libraryUrl @9 :Text $optional;
 }
 
 # Result union of `Library.get`. A book the library does not know, or the
@@ -8459,6 +8462,9 @@ struct MatchBook {
   genres @5 :Text $optional;
   # Its synopsis.
   description @6 :Text $optional;
+  # Selected edition format (audio, ebook or print). When supplied, only
+  # offers for this edition are returned.
+  format @7 :Text $optional;
 }
 
 # Params of `Discover.matches`.
@@ -8484,6 +8490,13 @@ struct BookOffer {
   currency @2 :Text;
   # The store's `https` page of the book.
   url @3 :Text $optional;
+  # Who may pay this price: public or member. Absent on older hosts.
+  audience @4 :Text $optional;
+  # Credits the store accepts for this edition for a linked member.
+  # Never the patron's balance. Absent without confirmed eligibility.
+  credits @5 :UInt32 $optional;
+  # When the store quoted this amount, in RFC 3339.
+  observedAt @6 :Text $optional;
 }
 
 # How one book goes with a patron.
@@ -8496,13 +8509,16 @@ struct BookMatch {
   # Whether the library has it where this patron can see it. Told by ASIN and
   # ISBN alone, so `false` can also mean it is there as another edition.
   held @2 :Bool;
-  # The lowest price the stores answered, at most one. Empty without
-  # `withOffers`, when no store answered a price, or when the patron may not
-  # see prices.
+  # Up to six quotes for the selected edition, or the best price alone
+  # without a selected format. Empty for holdings, without `withOffers`,
+  # when no store answered or when the patron may not see prices.
   offers @3 :List(BookOffer);
   # A store's public `https` address of an audio sample, when asked
   # `withOffers`. Never a part of the library's own copy.
   sampleUrl @4 :Text $optional;
+  # Public HTTPS book page for a visible holding. Requires library.books:read
+  # and a public web app. No sign-in token. For the asking patron only.
+  libraryUrl @5 :Text $optional;
 }
 
 # Success payload of `Discover.matches`.

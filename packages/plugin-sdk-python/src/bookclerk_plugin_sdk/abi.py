@@ -12312,6 +12312,9 @@ class LibraryBook(TypedDict):
         editions: Its editions the library knows.
         held: Whether an account, a branch or a patron here has it. The library also
             knows books it does not have, such as one a patron wishes for.
+        libraryUrl: Public HTTPS book page for this patron, only on a visible holding.
+            Contains no sign-in token. Absent without a public web app. Omitted when
+            absent (wire zero value).
     """
 
     workId: str
@@ -12323,6 +12326,7 @@ class LibraryBook(TypedDict):
     names: list[LibraryName]
     editions: list[LibraryEdition]
     held: bool
+    libraryUrl: NotRequired[str]
 
 
 class LibraryBookReplyOk(TypedDict):
@@ -13154,6 +13158,8 @@ class MatchBook(TypedDict):
         series: Its series, comma-separated. Omitted when absent (wire zero value).
         genres: Its genres, comma-separated. Omitted when absent (wire zero value).
         description: Its synopsis. Omitted when absent (wire zero value).
+        format: Selected edition format (audio, ebook or print). When supplied, only
+            offers for this edition are returned. Omitted when absent (wire zero value).
     """
 
     asin: NotRequired[str]
@@ -13163,6 +13169,7 @@ class MatchBook(TypedDict):
     series: NotRequired[str]
     genres: NotRequired[str]
     description: NotRequired[str]
+    format: NotRequired[str]
 
 
 class MatchQuery(TypedDict):
@@ -13191,12 +13198,22 @@ class BookOffer(TypedDict):
         currency: ISO 4217 code of the currency.
         url: The store's `https` page of the book. Omitted when absent (wire zero
             value).
+        audience: Who may pay this price: public or member. Absent on older hosts.
+            Omitted when absent (wire zero value).
+        credits: Credits the store accepts for this edition for a linked member. Never
+            the patron's balance. Absent without confirmed eligibility. Omitted when
+            absent (wire zero value).
+        observedAt: When the store quoted this amount, in RFC 3339. Omitted when absent
+            (wire zero value).
     """
 
     pluginKey: str
     priceCents: int
     currency: str
     url: NotRequired[str]
+    audience: NotRequired[str]
+    credits: NotRequired[int]
+    observedAt: NotRequired[str]
 
 
 class BookMatch(TypedDict):
@@ -13208,12 +13225,15 @@ class BookMatch(TypedDict):
         percent: How well the book goes with their taste, 0 to 100; 0 when not known.
         held: Whether the library has it where this patron can see it. Told by ASIN and
             ISBN alone, so `false` can also mean it is there as another edition.
-        offers: The lowest price the stores answered, at most one. Empty without
-            `withOffers`, when no store answered a price, or when the patron may not see
-            prices.
+        offers: Up to six quotes for the selected edition, or the best price alone
+            without a selected format. Empty for holdings, without `withOffers`, when no
+            store answered or when the patron may not see prices.
         sampleUrl: A store's public `https` address of an audio sample, when asked
             `withOffers`. Never a part of the library's own copy. Omitted when absent
             (wire zero value).
+        libraryUrl: Public HTTPS book page for a visible holding. Requires
+            library.books:read and a public web app. No sign-in token. For the asking
+            patron only. Omitted when absent (wire zero value).
     """
 
     known: bool
@@ -13221,6 +13241,7 @@ class BookMatch(TypedDict):
     held: bool
     offers: list[BookOffer]
     sampleUrl: NotRequired[str]
+    libraryUrl: NotRequired[str]
 
 
 class BookMatches(TypedDict):

@@ -182,6 +182,25 @@ learn it, and posting it in a server must be the patron's own choice.
     a search there. `scope:library` requires a confirmed link. Catalog results
     follow catalog order, with no club or personal preferences applied.
 
+22. **Open a selection privately.** A public work ID can be reused by
+    different readers. A fresh response belongs to the reader pressing
+    the control. Resolve their link again before showing their library's
+    answer. A private library result carries a short-lived sealed selection
+    for that patron. The library checks the current patron's access again.
+    A holding suppresses shopping links and may include a sign-in link to
+    the library's public HTTPS book page. Exact audiobook offers distinguish
+    connected member prices from public prices.
+23. **Keep podcast search separate.** The help forms follow the same rules
+    as their slash commands. `/podcasts` asks only the catalog's selected show
+    or episode collection. Its private details use public metadata and
+    approved directory links. The bot never needs feed credentials or media.
+24. **Fetch public media by catalog ID.** The Worker attaches a bounded
+    Open Library thumbnail when available. Public price lookups send only
+    the selected public edition's ISBN and storefront parameters to Apple
+    or Google. Google also receives the service key when configured. Search
+    text, library results and personal offers stay out of these requests.
+    Prices without reliable edition and currency evidence are omitted.
+
 ### How a book goes with a patron
 
 A library answers both questions through one host call,

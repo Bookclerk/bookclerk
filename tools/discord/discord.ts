@@ -1,6 +1,7 @@
 // The few calls the bot makes to Discord's HTTP API, and the sans-IO
 // reading of Discord's replies. No reply text is ever logged or passed on.
 
+import { coverFile } from "./public-media.ts";
 import { isSnowflake } from "./interactions.ts";
 import { isObject } from "./library-key.ts";
 import type { Message } from "./render.ts";
@@ -66,7 +67,7 @@ interface Reply {
  * @param method - HTTP method.
  * @param path - Path under {@link API}, already encoded.
  * @param options - What to send with it.
- * @param options.body - JSON body, for a method that has one.
+ * @param options.body - JSON object or prepared multipart upload.
  * @param options.botToken - The bot token, for calls that need it.
  * @param timeout - Time allowed for this request, in milliseconds.
  * @returns The reply.
@@ -82,13 +83,16 @@ async function send(
   const headers: Record<string, string> = {
     "User-Agent": "DiscordBot (https://bookclerk.app, 1)",
   };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (body !== undefined && !(body instanceof FormData))
+    headers["Content-Type"] = "application/json";
   if (botToken !== undefined) headers["Authorization"] = `Bot ${botToken}`;
   try {
     const response = await fetch(API + path, {
       method,
       headers,
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(body === undefined
+        ? {}
+        : { body: body instanceof FormData ? body : JSON.stringify(body) }),
       redirect: "manual",
       signal: AbortSignal.timeout(timeout),
     });
@@ -105,7 +109,7 @@ async function send(
  *
  * @param method - HTTP method.
  * @param path - Path under {@link API}, already encoded.
- * @param body - JSON body.
+ * @param body - JSON object or prepared multipart upload.
  * @param botToken - The bot token, for calls that need it.
  * @param timeout - Time allowed for this request, in milliseconds.
  * @returns How it ended.
@@ -267,6 +271,50 @@ export async function answeredMessage(
 }
 
 /**
+ * Prepares up to five public thumbnails once for all attempts to edit a reply.
+ * A lookup failure removes just that image. If Discord refuses an upload the
+ * text fallback drops every attachment reference and keeps all other controls.
+ *
+ * @param original - Rendered message with optional attachment thumbnails.
+ * @returns The best available body and its JSON-only fallback.
+ */
+export async function withCovers(
+  original: Message,
+): Promise<{ body: Message | FormData; fallback: Message }> {
+  const names = new Set<string>();
+  for (const embed of original.embeds ?? []) {
+    const url = embed.thumbnail?.url;
+    if (url?.startsWith("attachment://") && names.size < 5)
+      names.add(url.slice("attachment://".length));
+  }
+  if (!names.size) return { body: original, fallback: original };
+  const loaded = await Promise.all(
+    [...names].map(async (name) => ({ name, file: await coverFile(name) })),
+  );
+  const files = loaded.filter((row): row is { name: string; file: Blob } => row.file !== undefined);
+  const cleaned = (all: boolean): Message => ({
+    ...original,
+    embeds: (original.embeds ?? []).map((embed) => {
+      const { thumbnail, ...rest } = embed;
+      if (!thumbnail?.url.startsWith("attachment://")) return embed;
+      return !all && files.some((f) => thumbnail.url === "attachment://" + f.name) ? embed : rest;
+    }),
+  });
+  const fallback = cleaned(true);
+  if (!files.length) return { body: fallback, fallback };
+  const body = new FormData();
+  body.set(
+    "payload_json",
+    JSON.stringify({
+      ...cleaned(false),
+      attachments: files.map(({ name }, id) => ({ id, filename: name })),
+    }),
+  );
+  files.forEach(({ name, file }, id) => body.set("files[" + id + "]", file, name));
+  return { body, fallback };
+}
+
+/**
  * Replaces the bot's answer to an interaction. The interaction's token is
  * the authorization, so no bot token is sent.
  *
@@ -285,13 +333,21 @@ export async function editAnswer(
   message: Message,
   attemptMs?: number,
 ): Promise<Outcome> {
-  const edit = (): Promise<Outcome> =>
-    call("PATCH", answerPath(application, token), message, undefined, attemptMs);
-  let outcome = await edit();
+  const upload = await withCovers(message);
+  let body = upload.body;
+  const path = answerPath(application, token);
+  let outcome = await call("PATCH", path, body, undefined, attemptMs);
   for (const wait of EDIT_RETRY_MS) {
-    if (outcome !== "missing" && outcome !== "later") break;
-    await new Promise((done) => setTimeout(done, wait));
-    outcome = await edit();
+    if (outcome === "missing" || outcome === "later") {
+      await new Promise((done) => setTimeout(done, wait));
+    } else if (body instanceof FormData && (outcome === "forbidden" || outcome === "failed")) {
+      // A guild may allow embeds but refuse files. Use a remaining attempt
+      // immediately, including when a retry was the first to report this.
+      body = upload.fallback;
+    } else {
+      break;
+    }
+    outcome = await call("PATCH", path, body, undefined, attemptMs);
   }
   return outcome;
 }

@@ -71,6 +71,18 @@ export interface BookLine {
 
 /** A book with what the catalog knows to say about it. */
 export interface Book extends BookLine {
+  /** Public Open Library cover of a confirmed edition. */
+  readonly coverId?: number;
+  /** At most one representative per confirmed format, keeping its identifiers together. */
+  readonly editions?: readonly {
+    readonly format: "audio" | "ebook" | "print";
+    readonly asin?: string;
+    readonly isbn?: string;
+  }[];
+  /** Narrators credited on the chosen audio edition. */
+  readonly narrators?: readonly string[];
+  /** Duration of that recording. */
+  readonly minutes?: number;
   /** Its description as plain text, when one is known. */
   readonly description?: string;
   /** Its genres and subjects, the best source's first. */
@@ -393,7 +405,7 @@ export async function getBooks(
     if (id?.kind !== "work") return { ok: false, reason: "invalid" };
     works.push(id);
   }
-  return { ok: true, value: await readBooks(works, files) };
+  return { ok: true, value: await readBooks(works, files, true) };
 }
 
 /**
@@ -418,24 +430,103 @@ function audioIdentifiers(record: RecordAnswer): Pick<Book, "asin" | "isbn"> {
 }
 
 /**
+ * Read a bounded sample of editions, including the most useful audio link.
+ * A single detail may spend more reads. A list spends at most 30 in total.
+ */
+function editionKeys(work: RecordAnswer, limit: number): CatalogId[] {
+  const audio = work.audio ?? [];
+  const preferred = audio.find((a) => a.identifiers.some(([k]) => k === "asin")) ?? audio[0];
+  const ids = [...new Set([...(preferred ? [preferred.id] : []), ...(work.editions ?? [])])];
+  return ids.slice(0, limit).flatMap((value) => {
+    const id = parseId(value);
+    return id?.kind === "edition" ? [id] : [];
+  });
+}
+
+/**
+ * Use only confirmed edition links, never a title match or a possible edition.
+ * The legacy ASIN and ISBN can describe two different audio editions. Keep
+ * separate representatives so clients never send that pair as a single offer.
+ */
+function presentation(
+  record: RecordAnswer,
+  keys: readonly CatalogId[],
+  data: ReadonlyMap<string, RecordAnswer>,
+) {
+  type Edition = NonNullable<Book["editions"]>[number];
+  const formats = new Map<Edition["format"], Edition>();
+  const put = (format: Edition["format"], pairs: readonly [string, string][]) => {
+    const asin = pairs.find(([scheme]) => scheme === "asin")?.[1];
+    const isbn = pairs.find(([scheme]) => scheme === "isbn13" || scheme === "isbn")?.[1];
+    const old = formats.get(format);
+    if (old && (old.isbn || old.asin || (!asin && !isbn))) return false;
+    formats.set(format, { format, ...(asin ? { asin } : {}), ...(isbn ? { isbn } : {}) });
+    return true;
+  };
+  let coverId: number | undefined;
+  let minutes: number | undefined;
+  let narrators: string[] | undefined;
+  for (const key of keys) {
+    const id = formatId(key);
+    const entry = data.get(id);
+    if (entry?.type !== "edition" || !entry.data) continue;
+    const ed = entry.data as EditionData;
+    if (ed.work !== record.id) continue;
+    coverId ??= ed.covers.find((id) => Number.isSafeInteger(id) && id > 0);
+    const link = record.audio?.find((a) => a.id === id);
+    const format = entry.resolved?.media?.value ?? ed.media ?? (link ? "audio" : undefined);
+    if (
+      !format ||
+      !put(format, [...ed.identifiers, ...(link?.identifiers ?? [])]) ||
+      format !== "audio"
+    )
+      continue;
+    const seconds = entry.resolved?.seconds?.value ?? ed.recording?.seconds;
+    minutes = seconds ? Math.ceil(seconds / 60) : undefined;
+    narrators =
+      entry.resolved?.narrators?.map((n) => n.value) ?? ed.recording?.narrators.map((n) => n.name);
+  }
+  if (!formats.has("audio") && record.audio?.length) {
+    const audio =
+      record.audio.find((a) => a.identifiers.some(([k]) => k === "asin")) ?? record.audio[0]!;
+    put("audio", audio.identifiers);
+  }
+  return {
+    ...(formats.size ? { editions: [...formats.values()] } : {}),
+    ...(coverId ? { coverId } : {}),
+    ...(minutes ? { minutes } : {}),
+    ...(narrators?.length ? { narrators: narrators.slice(0, 6) } : {}),
+  };
+}
+
+/**
  * Reads works as books.
  *
  * @param ids - The works' ids.
  * @param files - The live files.
  * @returns The books with a title, in order.
  */
-async function readBooks(ids: readonly CatalogId[], files: BookFiles): Promise<Book[]> {
+async function readBooks(
+  ids: readonly CatalogId[],
+  files: BookFiles,
+  details = false,
+): Promise<Book[]> {
   const records = await recordsById(ids, files);
   const works = [...new Set(ids.map(formatId))].flatMap((id) => {
     const record = records.get(id);
     const data = workData(record);
     return record === undefined || data === undefined ? [] : [{ id, record, data }];
   });
-  const names = await authorNames(
-    works.map((w) => w.data),
-    files,
-  );
-  return works.map(({ id, record, data }) => {
+  const perWork = Math.min(12, Math.floor(30 / Math.max(1, works.length)));
+  const samples = works.map(({ record }) => (details ? editionKeys(record, perWork) : []));
+  const [names, editions] = await Promise.all([
+    authorNames(
+      works.map((w) => w.data),
+      files,
+    ),
+    recordsById(samples.flat(), files).catch(() => new Map<string, RecordAnswer>()),
+  ]);
+  return works.map(({ id, record, data }, index) => {
     const { resolved } = record;
     return {
       ...bookLine(id, data, names),
@@ -449,6 +540,7 @@ async function readBooks(ids: readonly CatalogId[], files: BookFiles): Promise<B
       ...(resolved?.published === undefined ? {} : { published: resolved.published.value }),
       audio: (record.audio?.length ?? 0) > 0,
       ...audioIdentifiers(record),
+      ...(details ? presentation(record, samples[index]!, editions) : {}),
     };
   });
 }

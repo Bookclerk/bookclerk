@@ -41,6 +41,10 @@ on:
       - "!tools/discord/corpus/replay_gate/**"
   workflow_dispatch:
     inputs:
+      podcast_replay:
+        description: "Include podcast search and detail assertions in a replay without deployment"
+        type: boolean
+        default: false
       replay:
         description: "Replay synthetic interactions through an ephemeral Worker without deployment"
         type: boolean
@@ -52,7 +56,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ inputs.replay && 'discord-search-replay' || 'discord-deploy' }}
+  group: ${{ (inputs.replay || inputs.podcast_replay) && 'discord-search-replay' || 'discord-deploy' }}
   cancel-in-progress: false
 
 # No job here may restore or save a cache
@@ -61,7 +65,7 @@ cache-mode: none
 
 jobs:
   replay:
-    if: github.event_name == 'workflow_dispatch' && inputs.replay
+    if: github.event_name == 'workflow_dispatch' && (inputs.replay || inputs.podcast_replay)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -85,6 +89,7 @@ jobs:
           if grep -q 'discord.com/api' "$file"; then exit 1; fi
       - name: Replay signed fixtures with the deployed CatalogBooks binding
         env:
+          PODCAST_REPLAY: ${{ inputs.podcast_replay && '1' || '0' }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
@@ -108,7 +113,7 @@ jobs:
 
   deploy:
     # A manual run from another branch would put unreviewed code live.
-    if: github.ref == 'refs/heads/main' && !inputs.replay
+    if: github.ref == 'refs/heads/main' && !inputs.replay && !inputs.podcast_replay
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -199,7 +204,9 @@ jobs:
             DISCORD_BOT_ID
             DISCORD_BOT_KEY
             DISCORD_BOT_TOKEN
+            ${{ secrets.DISCORD_GOOGLE_BOOKS_KEY && 'GOOGLE_BOOKS_KEY' || '' }}
         env:
+          GOOGLE_BOOKS_KEY: ${{ secrets.DISCORD_GOOGLE_BOOKS_KEY }}
           DISCORD_BOT_ID: ${{ secrets.DISCORD_BOT_ID }}
           DISCORD_BOT_KEY: ${{ secrets.DISCORD_BOT_KEY }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}

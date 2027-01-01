@@ -1,6 +1,6 @@
 {
   "generator": "tools/abi-layout",
-  "capnpVersion": "Cap'n Proto version 1.0.1",
+  "capnpVersion": "Cap'n Proto version 1.6.1",
   "files": [
     "plugin.capnp",
     "plugin_host.capnp"
@@ -2864,7 +2864,7 @@
       "name": "BookMatch",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 2,
+      "pointerCount": 3,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -2916,6 +2916,15 @@
             "kind": "text"
           },
           "offset": 1
+        },
+        {
+          "name": "libraryUrl",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
         }
       ]
     },
@@ -2976,7 +2985,7 @@
       "name": "BookOffer",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 3,
+      "pointerCount": 5,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -3015,6 +3024,33 @@
             "kind": "text"
           },
           "offset": 2
+        },
+        {
+          "name": "audience",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "credits",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
+        },
+        {
+          "name": "observedAt",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
         }
       ]
     },
@@ -13699,7 +13735,7 @@
       "name": "LibraryBook",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 7,
+      "pointerCount": 8,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -13795,6 +13831,15 @@
             "kind": "bool"
           },
           "offset": 16
+        },
+        {
+          "name": "libraryUrl",
+          "codeOrder": 9,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 7
         }
       ]
     },
@@ -14966,7 +15011,7 @@
       "name": "MatchBook",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 7,
+      "pointerCount": 8,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -15032,6 +15077,15 @@
             "kind": "text"
           },
           "offset": 6
+        },
+        {
+          "name": "format",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 7
         }
       ]
     },

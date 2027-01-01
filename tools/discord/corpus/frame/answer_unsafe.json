@@ -1,0 +1,1 @@
+{"type":"answer","nonce":"q1","answer":{"kind":"suits","held":false,"libraryUrl":"https://secret.home/books/id","offers":[{"amount":999,"currency":"USD","url":"https://localhost/secret?token=fake","audience":"member","store":"audible","credits":-1,"observedAt":"today"}]}}

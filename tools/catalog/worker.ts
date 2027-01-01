@@ -57,6 +57,12 @@ import {
   parseSearchRequest,
   type SearchRequest,
 } from "./search-request.ts";
+import {
+  podcastCard,
+  validSelection,
+  type PodcastCard,
+  type PodcastReply,
+} from "./podcast-reads.ts";
 import { pinPodcasts, type PodcastPair } from "./podcast-release.ts";
 import { MalformedSets, publishedSets } from "./episode-job.ts";
 import {
@@ -312,6 +318,8 @@ export interface Env extends BucketEnv {
   readonly BOOK_SEARCH?: string;
   /** Read-only catalog and episode set pin. Suspends podcast jobs while set. */
   readonly PODCAST_RELEASE?: string;
+  /** Optional immutable display pages bound to this release, used only by our private RPC. */
+  readonly PODCAST_DETAILS?: string;
   /** Selected public metadata releases, one per collection. */
   readonly FIELD_GENERATIONS?: Partial<Record<Collection, string | FieldRelease>>;
   /** Selected private title index. */
@@ -1133,18 +1141,32 @@ function podcastSearch(
 }
 
 /** Answers a search over podcast episodes. */
-const episodeSearch = podcastSearch(({ text, limit }, vector, sets, readRange, pair) => {
+const findEpisodes: Parameters<typeof podcastSearch>[0] = (
+  { text, limit },
+  vector,
+  sets,
+  readRange,
+  pair,
+) => {
   const episodes = sets.filter(({ name }) => ofEpisodes(name));
   if (episodes.length === 0) return undefined;
   return searchEpisodes(text, limit, vector, episodes, readRange, pair?.episodes ?? episodeCache);
-});
+};
+const episodeSearch = podcastSearch(findEpisodes);
 
 /** Answers a search over podcasts. */
-const showSearch = podcastSearch(({ text, limit }, vector, sets, readRange, pair) => {
+const findShows: Parameters<typeof podcastSearch>[0] = (
+  { text, limit },
+  vector,
+  sets,
+  readRange,
+  pair,
+) => {
   const set = sets.find(({ name }) => name === SHOWS_SET);
   if (set === undefined) return undefined;
   return searchPodcasts(text, limit, vector, set, readRange, pair?.shows ?? showCache);
-});
+};
+const showSearch = podcastSearch(findShows);
 
 /**
  * Answers the podcasts most like one. Which one is never logged.
@@ -2245,6 +2267,66 @@ export async function searchForWorker(
   return found === undefined ? { ok: false, reason: "not_loaded" } : { ok: true, value: found };
 }
 
+/** Search exactly one podcast collection with the same pinned sets and budgets as REST. */
+export async function searchPodcastsForWorker(
+  text: string,
+  kind: "show" | "episode",
+  limit: number,
+  env: Pick<Env, "SEARCH_WORDS" | "PODCAST_RELEASE">,
+  base: Deps,
+): Promise<BookReply<FoundEpisodes | FoundPodcasts>> {
+  const checked = checkSearch(text, limit);
+  if (!checked.ok || (kind !== "show" && kind !== "episode"))
+    return { ok: false, reason: "invalid" };
+  const deps = pinPodcasts(base, env.PODCAST_RELEASE);
+  try {
+    const live = await liveEpisodeSets(deps, deps.now());
+    if (live) {
+      const find = kind === "show" ? findShows : findEpisodes;
+      const found = await find(
+        checked.request,
+        searchVector(checked.request.text, env.SEARCH_WORDS),
+        live.sets,
+        deps.readRange,
+        await deps.podcastPair?.(),
+      );
+      if (found) return { ok: true, value: found };
+    }
+  } catch {
+    // Never include a query, bucket path or provider error in a service response.
+  }
+  return { ok: false, reason: "not_loaded" };
+}
+
+/** Resolve a user-selected listing in the same release as podcast search. */
+export async function podcastForWorker(
+  show: number,
+  episode: string | undefined,
+  after: string | undefined,
+  env: Pick<Env, "PODCAST_RELEASE" | "PODCAST_DETAILS">,
+  base: Deps,
+): Promise<PodcastReply<PodcastCard>> {
+  if (!validSelection(show, episode, after)) return { ok: false, reason: "invalid" };
+  const deps = pinPodcasts(base, env.PODCAST_RELEASE);
+  try {
+    const catalog = await livePodcastManifest(deps, deps.now());
+    if (catalog)
+      return await podcastCard(
+        show,
+        episode,
+        after,
+        catalog,
+        footers,
+        deps,
+        env.PODCAST_DETAILS,
+        env.PODCAST_RELEASE,
+      );
+  } catch {
+    // Storage errors may include the requested show number.
+  }
+  return { ok: false, reason: "not_loaded" };
+}
+
 /**
  * Book reads for Bookclerk's own Workers, reached only through a service
  * binding that names this entrypoint; no address leads here. It takes no
@@ -2252,6 +2334,20 @@ export async function searchForWorker(
  * before it calls (docs/adr/global-catalog.md#reads-by-our-own-workers).
  */
 export class CatalogBooks extends WorkerEntrypoint<Env> {
+  /** Ranked public podcast shows or episodes, kept separate from book search. */
+  searchPodcasts(
+    text: string,
+    kind: "show" | "episode",
+    limit: number,
+  ): Promise<BookReply<FoundEpisodes | FoundPodcasts>> {
+    return searchPodcastsForWorker(text, kind, limit, this.env, deployedDeps(this.env, this.ctx));
+  }
+
+  /** Show listing and one page or one selected episode, with private feed fields omitted. */
+  podcast(show: number, episode?: string, after?: string): Promise<PodcastReply<PodcastCard>> {
+    return podcastForWorker(show, episode, after, this.env, deployedDeps(this.env, this.ctx));
+  }
+
   /**
    * Books whose title starts with the typed text.
    *

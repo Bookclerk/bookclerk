@@ -5,7 +5,9 @@
   and `listings` ([Edition claims](global-catalog.md#edition-claims)), and
   `env.DISCOVER` gained `matches`
   ([How a book goes with a patron](discord-bot.md#how-a-book-goes-with-a-patron)),
-  the one lookup that answers prices and links, to a patron who may see them
+  the one lookup that answers store prices and links to a patron who may
+  see them. Both `books.get` and `matches` can also give a patron a public
+  book page for a visible holding with `library.books:read`
 - **Date:** 2026-12-23
 - **Related:** [Plugin activity bindings](plugin-activity-bindings.md),
   [Plugin consent scopes](plugin-consent-scopes.md),

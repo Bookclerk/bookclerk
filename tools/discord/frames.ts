@@ -53,8 +53,59 @@ export const PING = '{"type":"ping"}';
 /** The answer to {@link PING}. */
 export const PONG = '{"type":"pong"}';
 
+/**
+ * Whether a link is a credential-free public HTTPS address. No local
+ * suffixes, literal IP addresses, query strings or fragments cross here.
+ *
+ * @param value - The proposed URL.
+ * @returns Whether a store page or sample may use it.
+ */
+export function isOfferUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 500 || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return (
+    url.href === value &&
+    url.protocol === "https:" &&
+    url.username === "" &&
+    url.password === "" &&
+    !/[?#]/.test(value) &&
+    /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,63}$/.test(url.hostname) &&
+    !/\.(?:internal|invalid|local|localhost|lan|home|arpa|intranet|corp|test|onion|localdomain)$/.test(
+      url.hostname,
+    )
+  );
+}
+
+/**
+ * Whether a patron can be shown a library book link. Only the daemon
+ * can establish the configured public origin and verify the holding.
+ *
+ * @param value - The proposed book URL.
+ * @returns Whether the private detail may link to this page.
+ */
+export function isLibraryUrl(value: unknown): value is string {
+  if (!isOfferUrl(value)) return false;
+  const url = new URL(value);
+  return !url.hostname.endsWith(".example") && /^\/books\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname);
+}
+
+/** An edition's confirmed media kind. */
+export type Format = "audio" | "ebook" | "print";
+
 /** One book as the bot shows it. */
 export interface Book {
+  /** A short-lived sealed selection for this patron. Never a raw library id. */
+  readonly workId?: string;
+  /** Plain text about the work. */
+  readonly description?: string;
+  /** The place in the named series, as the source wrote it. */
+  readonly seriesPosition?: string;
+  /** Known edition formats. */
+  readonly formats?: readonly Format[];
+  /** Whether this is a holding visible to the patron. Private details only. */
+  readonly held?: boolean;
+  /** The configured public page of a visible holding. Private details only. */
+  readonly libraryUrl?: string;
   /** The title. */
   readonly title: string;
   /** Author names, possibly none. */
@@ -79,6 +130,8 @@ export interface BookList {
 
 /** A book of the global catalog that a library is asked about. */
 export interface AskedBook {
+  /** The selected edition's format. Its identifiers must refer to this edition. */
+  readonly format?: Format;
   /** Its title. */
   readonly title: string;
   /** Who wrote it, comma-separated. */
@@ -111,8 +164,24 @@ export interface Price {
   readonly url?: string;
 }
 
+/** A quote for the selected edition, for this patron only. */
+export interface Offer extends Price {
+  /** Storefront name without any account identifiers. */
+  readonly store: string;
+  /** Whether paying this amount requires a linked account. */
+  readonly audience: "public" | "member";
+  /** Confirmed redemption cost, never the reader's balance. */
+  readonly credits?: number;
+  /** When the store quoted this price, in RFC 3339. */
+  readonly observedAt?: string;
+}
+
 /** How one book goes with a patron. */
 export interface Suits {
+  /** The configured public page of a visible holding. */
+  readonly libraryUrl?: string;
+  /** At most six edition-specific quotes for an unheld work. */
+  readonly offers?: readonly Offer[];
   /** How well it goes with their taste, 0 to 100; absent when unknown. */
   readonly percent?: number;
   /** Whether their library has it. */
@@ -125,6 +194,8 @@ export interface Suits {
 
 /** What the Worker asks a library. */
 export type Question =
+  /** Look up a private selection, checking the patron's current access again. */
+  | { readonly kind: "detail"; readonly workId: string }
   | {
       /** How these books go with this patron's taste, roughly. */
       readonly kind: "tastes";
@@ -372,7 +443,7 @@ function isNames(value: unknown, max: number): value is string[] {
  *   of {@link COVER_HOSTS}.
  */
 export function isCover(value: unknown): value is string {
-  if (typeof value !== "string" || value.length > MAX_COVER || !URL.canParse(value)) return false;
+  if (!isOfferUrl(value) || value.length > MAX_COVER) return false;
   const url = new URL(value);
   return (
     url.href === value && url.origin === `https://${url.hostname}` && COVER_HOSTS.includes(url.host)
@@ -384,15 +455,36 @@ export function isCover(value: unknown): value is string {
  * rather than refused: a post without its cover beats no post.
  *
  * @param value - The book.
+ * @param personal - Whether the response is private to a patron.
  * @returns The book, or undefined without a title or with bad authors.
  */
-function parseBook(value: unknown): Book | undefined {
+function parseBook(value: unknown, personal: boolean): Book | undefined {
   if (!isObject(value)) return undefined;
   const { title, authors, narrators, series, minutes, cover } = value;
   if (!isText(title) || !isNames(authors, MAX_AUTHORS)) return undefined;
+  const { workId, description, formats, seriesPosition, held, libraryUrl } = value;
+  const media =
+    Array.isArray(formats) && formats.length <= 3
+      ? formats.filter(
+          (item): item is Format => item === "audio" || item === "ebook" || item === "print",
+        )
+      : [];
   return {
     title,
     authors,
+    ...(personal && typeof workId === "string" && /^[A-Za-z0-9_-]{44,91}$/.test(workId)
+      ? { workId }
+      : {}),
+    ...(personal &&
+    typeof description === "string" &&
+    description.length <= 3000 &&
+    VISIBLE.test(description)
+      ? { description }
+      : {}),
+    ...(personal && media.length ? { formats: [...new Set(media)] } : {}),
+    ...(personal && isText(series) && isText(seriesPosition) ? { seriesPosition } : {}),
+    ...(personal && typeof held === "boolean" ? { held } : {}),
+    ...(personal && held === true && isLibraryUrl(libraryUrl) ? { libraryUrl } : {}),
     ...(isNames(narrators, MAX_NARRATORS) && narrators.length > 0 ? { narrators } : {}),
     ...(isText(series) ? { series } : {}),
     ...(typeof minutes === "number" &&
@@ -409,15 +501,16 @@ function parseBook(value: unknown): Book | undefined {
  * Reads a list of books.
  *
  * @param json - The object with `books` and `more`.
+ * @param personal - Never forward private details in an announcement.
  * @returns The list, or undefined.
  */
-function parseBooks(json: Record<string, unknown>): BookList | undefined {
+function parseBooks(json: Record<string, unknown>, personal: boolean): BookList | undefined {
   const { books, more } = json;
   if (!Array.isArray(books) || books.length > MAX_BOOKS) return undefined;
   if (typeof more !== "number" || !Number.isSafeInteger(more) || more < 0) return undefined;
   const out: Book[] = [];
   for (const value of books as unknown[]) {
-    const book = parseBook(value);
+    const book = parseBook(value, personal);
     if (book === undefined) return undefined;
     out.push(book);
   }
@@ -452,7 +545,38 @@ function parsePrice(value: unknown): Price | undefined {
   if (typeof amount !== "number" || !Number.isSafeInteger(amount)) return undefined;
   if (amount < 0 || amount > MAX_AMOUNT) return undefined;
   if (typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency)) return undefined;
-  return { amount, currency, ...(isLink(url) ? { url } : {}) };
+  return { amount, currency, ...(isOfferUrl(url) ? { url } : {}) };
+}
+
+/**
+ * Reads a store quote without treating an unlabeled offer as a member price.
+ *
+ * @param value - A quote for the selected edition.
+ * @returns A confirmed price and any usable optional facts.
+ */
+function parseOffer(value: unknown): Offer | undefined {
+  if (!isObject(value)) return undefined;
+  const price = parsePrice(value);
+  const { store, audience, credits, observedAt } = value;
+  if (!price || !isText(store) || (audience !== "public" && audience !== "member"))
+    return undefined;
+  return {
+    ...price,
+    store,
+    audience,
+    ...(audience === "member" &&
+    typeof credits === "number" &&
+    Number.isSafeInteger(credits) &&
+    credits > 0 &&
+    credits <= 100
+      ? { credits }
+      : {}),
+    ...(typeof observedAt === "string" &&
+    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(observedAt) &&
+    Number.isFinite(Date.parse(observedAt))
+      ? { observedAt }
+      : {}),
+  };
 }
 
 /**
@@ -466,13 +590,21 @@ function parsePrice(value: unknown): Price | undefined {
 function parseSuits(json: Record<string, unknown>): Suits | undefined {
   const { percent, held, sample } = json;
   if (typeof held !== "boolean") return undefined;
-  const price = parsePrice(json["price"]);
+  const price = held ? undefined : parsePrice(json["price"]);
+  const { libraryUrl } = json;
+  const raw = json["offers"];
+  const offers =
+    !held && Array.isArray(raw) && raw.length <= 6
+      ? raw.map(parseOffer).filter((offer) => offer !== undefined)
+      : [];
   const known = Number.isInteger(percent) && Number(percent) >= 0 && Number(percent) <= 100;
   return {
     ...(known ? { percent: Number(percent) } : {}),
     held,
+    ...(held && isLibraryUrl(libraryUrl) ? { libraryUrl } : {}),
+    ...(offers.length > 0 ? { offers } : {}),
     ...(price === undefined ? {} : { price }),
-    ...(isLink(sample) ? { sample } : {}),
+    ...(isOfferUrl(sample) ? { sample } : {}),
   };
 }
 
@@ -486,7 +618,7 @@ function parseAnswer(value: unknown): Answer | undefined {
   if (!isObject(value)) return undefined;
   switch (value["kind"]) {
     case "books": {
-      const list = parseBooks(value);
+      const list = parseBooks(value, true);
       return list === undefined ? undefined : { kind: "books", ...list };
     }
     case "tastes": {
@@ -553,7 +685,7 @@ export function parseFrame(text: string): FromLibrary | undefined {
     case "unpair":
       return isSnowflake(json["guild"]) ? { type, id, guild: json["guild"] } : undefined;
     case "added": {
-      const list = parseBooks(json);
+      const list = parseBooks(json, false);
       if (list === undefined || list.books.length === 0 || !isSnowflake(json["guild"]))
         return undefined;
       return { type, id, guild: json["guild"], ...list };

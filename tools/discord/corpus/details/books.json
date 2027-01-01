@@ -20,6 +20,19 @@
    ],
    "published": "1965",
    "audio": true,
+   "editions": [
+    {
+     "format": "audio",
+     "asin": "B002V1OF70"
+    },
+    {
+     "format": "ebook",
+     "isbn": "9780441172719"
+    }
+   ],
+   "coverId": 5652,
+   "minutes": 430,
+   "narrators": ["A. Voice"],
    "asin": "B002V1OF70",
    "isbn": "9780441172719"
   },

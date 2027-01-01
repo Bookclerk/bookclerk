@@ -3487,6 +3487,10 @@ row of the same area approves its lookups too.
 one with its description as plain text, its editions, its series and people,
 and whether the library has it (`held`): it also knows books it does not
 have, such as one a patron wishes for. An episode answers its podcast.
+With `forPatron`, a held book can carry a `libraryUrl` for that patron.
+It opens the normal sign-in-protected book page. The daemon omits the link
+without authentication, a configured public HTTPS origin and public DNS
+answers. Never share the link in an announcement.
 An edition has a `coverUrl` when its store gave a public `https` address for
 its cover; the image itself stays with the store. `books.names` lists the
 `series`, `author` or `narrator` names of the library's books, whose `id` a
@@ -3599,19 +3603,29 @@ const [match] = (await env.DISCOVER?.matches?.({ patronId, books: [{ isbn, title
   goes with the patron's taste, in the order asked. A book needs a `title`;
   its `authors`, `series`, `genres` and `description` make the match better,
   and together the books' text takes at most 32 KiB. The answer is
-  `{ known, percent, held, offers, sampleUrl }` for each:
+  `{ known, percent, held, offers, sampleUrl?, libraryUrl? }` for each:
   - `percent` is the match the web app shows, 0 to 100. `known` is `false`
     while the patron has no taste of their own yet, or the library could not
     read the book's text in time. Asking again later may know it.
   - `held` says whether the library has the book where that patron may see
     it. It is told by ASIN and ISBN alone, so `false` can also mean another
     edition is here.
-  - With `withOffers` (at most 5 books, up to about 5 seconds), `offers` has
-    the lowest price as `{ pluginKey, priceCents, currency, url }`: the member
-    price where the patron has an account, else the list price. It is empty
-    for a patron who may not see prices, and leaves out a store that is slow:
-    asking again a little later may add its price. `sampleUrl` is a store's public
-    audio sample, never a part of the library's copy.
+  - A visible holding can include a private `libraryUrl` under the same
+    rules as `books.get`. The plugin needs `library.books:read` for that link.
+    A holding suppresses purchase offers.
+  - With `withOffers` (at most 5 books, up to about 5 seconds), `offers`
+    gives the lowest available price for a patron allowed to see prices.
+    Supplying `format` on the book requests up to six prices for that
+    specific edition. Send only its own ASIN or ISBN. The audiobook
+    stores answer `audio` when the store product matches. They supply no
+    quotes for `ebook` or `print`.
+  - A quote has `pluginKey`, `priceCents` in currency minor units,
+    `currency` and an optional `url`. The optional `audience` distinguishes
+    a `member` price at an active linked account in the store region from
+    a `public` price. `observedAt` dates the quote when known. `credits`
+    requires explicit confirmation for this account and edition. General
+    store terms alone leave it absent. A slow store can miss the deadline.
+    `sampleUrl` points to a store's public audio sample.
 - Only `matches` answers prices and links, and no answer says why a book was
   recommended.
 - Pages hold at most 48 books. A plugin can make 20 calls a minute on each

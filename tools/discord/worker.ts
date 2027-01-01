@@ -11,6 +11,7 @@
 // - DELETE /v1/libraries: a library deletes itself and everything of its own.
 // - GET /v1/connect: a library's WebSocket (frames.ts, library.ts).
 
+import { boundedBody as readCapped } from "./public-media.ts";
 import { inTime, kept, RESPONSE, type FirstAnswer } from "./answers.ts";
 import { onButton, onCommand } from "./bot.ts";
 import { onSuggest } from "./club.ts";
@@ -94,37 +95,6 @@ function json(value: unknown, status = 200, headers: Record<string, string> = {}
 /** The answer to a request over its rate limit. */
 function tooMany(): Response {
   return json({ error: "too_many_requests" }, 429, { "Retry-After": "60" });
-}
-
-/**
- * Reads a request body, stopping once it passes a cap.
- *
- * @param request - The request.
- * @param cap - Most bytes read.
- * @returns The bytes, or undefined when there are more than cap.
- */
-async function readCapped(request: Request, cap: number): Promise<Uint8Array | undefined> {
-  if (request.body === null) return new Uint8Array();
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.length;
-    if (length > cap) {
-      await reader.cancel();
-      return undefined;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(length);
-  let at = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, at);
-    at += chunk.length;
-  }
-  return bytes;
 }
 
 /**

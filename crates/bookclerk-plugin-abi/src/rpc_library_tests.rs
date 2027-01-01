@@ -196,8 +196,12 @@ fn a_match() -> BookMatch {
             price_cents: 1499,
             currency: "USD".into(),
             url: Some("https://shop.example/tide".into()),
+            audience: Some("member".into()),
+            credits: Some(1),
+            observed_at: Some("2026-12-21T10:00:00Z".into()),
         }],
         sample_url: Some("https://shop.example/tide.mp3".into()),
+        library_url: None,
     }
 }
 

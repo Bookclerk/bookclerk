@@ -1,6 +1,6 @@
 # Privacy
 
-Last changed 29 December 2026
+Last changed 1 January 2027
 
 Bookclerk is free software you run on your own computer. This page explains what information reaches the Bookclerk project when you visit this website{{#demo}}, try the live demo{{/demo}}, use our Discord bot or choose to share problem reports or usage check-ins from the app, what we do with it, and how long we keep it. We do not sell or share it for advertising, and nothing here tracks you from one site to another.
 
@@ -102,6 +102,8 @@ What we keep:
 - **For a linking code:** a scrambled form of the code. A code works for 10 minutes and is deleted within a day. So is a link or pairing that the library never confirmed.
 
 When you search your library, the bot sends your words and Discord user ID to that library and returns its answer through Discord. Without a linked library, `/search` uses the global catalog. You can also choose `scope:global` for one search. The catalog receives the search text without your Discord identity. A failed library search stays out of the catalog. When you link, your Discord name goes to that library too, so its owner sees whose link it is. A library also sends the bot the new books it posts in a paired server. We do not store or log what you searched for or which books came back. While the bot waits for the answer, at most 20 seconds, it keeps a note of who asked and where the answer goes. The people who run that library can see what you ask it. To stop abuse, Cloudflare counts how many commands each user sends in a minute. The bot does not keep that count.
+
+Podcast searches go to Bookclerk’s podcast catalog without your Discord identity. When you open a book, the bot can ask your linked library about your access, your match and store prices for you. Only you see this reply. The library can include a sign-in link to a book you have. The bot does not keep your prices or account details from stores. For global catalog covers the bot requests a cover number from Open Library and the Internet Archive. To look up a public price it can send the selected edition’s ISBN to Apple or Google. These requests do not include your search words, Discord identity or library details.
 
 Book clubs: once you link a library, your taste may help choose books in the servers where you use the bot. The bot asks your library how well a few books suit you and gets one word for each. It changes the order only when at least three people's answers count, never says whose they were, and keeps none of them. `/taste` turns this off. Suggested books come from Bookclerk's own book catalog, which gets what you typed but not who you are.
 

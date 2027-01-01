@@ -213,8 +213,13 @@ export async function readShowEpisodes(
   const key = root + episodesKey(show);
   const bytes = await bucket.get(key);
   if (bytes === undefined) return undefined;
+  return decodeShowEpisodes(bytes, show);
+}
+
+/** Decode one bounded gzip member and verify it belongs to this show. */
+export async function decodeShowEpisodes(bytes: Uint8Array, show: number): Promise<ShowEpisodes> {
   const held = parseShowEpisodes((await gunzip(bytes)) ?? "");
-  if (held?.show !== show) throw new Error(`${key} is malformed`);
+  if (held?.show !== show) throw new Error("malformed podcast episodes");
   return held;
 }
 

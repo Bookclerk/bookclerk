@@ -8,7 +8,7 @@
  */
 import { codeOf, namesOf, titleOf } from "./answers.js";
 import { sha256 } from "./connection.js";
-import { COVER_HOSTS, MAX_BOOKS, write } from "./frames.js";
+import { COVER_HOSTS, isOfferUrl, MAX_BOOKS, write, } from "./frames.js";
 import { oneLine } from "./settings.js";
 /** Editions looked up for one round of posts; the rest is only counted. */
 export const MAX_LOOKUPS = 40;
@@ -32,7 +32,9 @@ const MAX_MINUTES = 100_000;
  * @returns True for an address on one of {@link COVER_HOSTS}.
  */
 function isShown(cover) {
-    return (cover.length <= MAX_COVER && COVER_HOSTS.some((host) => cover.startsWith(`https://${host}/`)));
+    return (cover.length <= MAX_COVER &&
+        isOfferUrl(cover) &&
+        COVER_HOSTS.some((host) => cover.startsWith(`https://${host}/`)));
 }
 /**
  * A new book as the bot takes it.

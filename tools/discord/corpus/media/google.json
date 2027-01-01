@@ -1,0 +1,17 @@
+{
+  "totalItems": 1,
+  "items": [
+    {
+      "id": "catalog_3-Y",
+      "volumeInfo": {
+        "industryIdentifiers": [{ "type": "ISBN_13", "identifier": "9780316069359" }]
+      },
+      "saleInfo": {
+        "isEbook": true,
+        "saleability": "FOR_SALE",
+        "country": "US",
+        "retailPrice": { "currencyCode": "USD", "amount": 8.99 }
+      }
+    }
+  ]
+}

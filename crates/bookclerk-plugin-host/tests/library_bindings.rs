@@ -269,8 +269,10 @@ impl LibraryServices for EchoHost {
                     price_cents: 1499,
                     currency: "USD".into(),
                     url: None,
+                    ..BookOffer::default()
                 }],
                 sample_url: Some("https://shop.example/a.mp3".into()),
+                library_url: None,
             }],
         })
     }

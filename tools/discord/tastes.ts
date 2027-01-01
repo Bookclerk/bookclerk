@@ -3,11 +3,19 @@
 // members, and how one book goes with the person who asks. The library
 // compares, the bot only hears the result and keeps none of it.
 
-import { before, RESPONSE, say, type Context, type FirstAnswer } from "./answers.ts";
+import {
+  before,
+  GLOBAL_MS,
+  GLOBAL_EDIT_ATTEMPT_MS,
+  RESPONSE,
+  say,
+  type Context,
+  type FirstAnswer,
+} from "./answers.ts";
 import { lookUp, type BookDetails, type CatalogBook } from "./catalog.ts";
 import { editAnswer } from "./discord.ts";
-import { allowed, type Env } from "./env.ts";
-import { MAX_FRAME, type AskedBook, type Taste } from "./frames.ts";
+import { allowed } from "./env.ts";
+import { MAX_FRAME, type Format, type AskedBook, type Taste } from "./frames.ts";
 import type { Origin } from "./interactions.ts";
 import {
   CLUB_TEXT,
@@ -15,11 +23,11 @@ import {
   message,
   oneLine,
   refusedMessage,
-  suitsMessage,
+  detailMessage,
   TEXT,
   type Message,
 } from "./render.ts";
-import type { LibraryRow } from "./routing.ts";
+import { publicOffers } from "./public-media.ts";
 
 /**
  * Fewest members who must have an opinion on a book before it counts. With
@@ -58,7 +66,7 @@ export function askedBook(book: CatalogBook, details: BookDetails | undefined): 
     authors: book.authors,
     series: details?.series ?? "",
     genres: oneLine(details?.genres.slice(0, 8).join(", ") ?? "", 200),
-    description: details?.description ?? "",
+    description: oneLine(details?.description ?? "", 220),
   };
   return {
     title: book.title,
@@ -150,62 +158,100 @@ export async function clubTaste(
 }
 
 /**
- * Asks a person's library about one book.
- *
- * @param env - Bindings.
- * @param user - Who asks.
- * @param library - Their library.
- * @param found - The book and what the catalog knows about it.
- * @param found.book - The book.
- * @param found.details - What the catalog knows about it.
- * @returns The message to show.
+ * Select a single confirmed edition. Never carry an audiobook ASIN over
+ * to a different format, even when only one ISBN is known for the work.
  */
-async function suits(
-  env: Env,
-  user: string,
-  library: LibraryRow,
-  { book, details }: { book: CatalogBook; details: BookDetails | undefined },
-): Promise<Message> {
-  const [asked = { title: book.title }] = fitting([askedBook(book, details)]);
-  const question = { kind: "suits", book: asked } as const;
-  const answer = await env.LIBRARIES.getByName(library.id).exchange(user, question);
-  if (typeof answer === "string") return message(TEXT[answer]);
-  if (answer.kind === "refused") return refusedMessage(answer.reason);
-  return answer.kind === "suits"
-    ? suitsMessage(library.name, book, answer)
-    : refusedMessage("failed");
+function editionOf(details: BookDetails | undefined, format: Format | undefined) {
+  const edition = details?.editions?.find((e) => e.format === format);
+  if (edition) return edition;
+  if (format === "audio" || !format) return { asin: details?.asin, isbn: details?.isbn };
+  return { asin: undefined, isbn: undefined };
 }
 
 /**
- * The menu under recommended books: how one goes with the person who chose
- * it, whether they have it, and what it costs. Only they see the answer.
- *
- * @param context - Bindings and database.
- * @param origin - Who asks.
- * @param library - Their library, or undefined when they linked none.
- * @param work - The book's work id.
- * @returns The first answer, a note that the bot is working.
+ * A public work is always looked up again. Only the person pressing the
+ * control can receive additional information from their linked library.
  */
+async function selected(
+  context: Context,
+  origin: Origin,
+  work: string,
+  format: Format | undefined,
+  deadline: number,
+): Promise<Message> {
+  const { env, clubs, routing } = context;
+  const user = origin.user.id;
+  const [found, library] = await Promise.all([
+    lookUp(env, clubs, user, work),
+    before(deadline, () => routing.destination(user, origin.server?.guild), 4000),
+  ]);
+  if (!found) return message(CLUB_TEXT.noDetails);
+  const { book, details } = found;
+  if (format && !details?.formats?.includes(format)) return message(CLUB_TEXT.noDetails);
+  const selectedFormat = format ?? (details?.audio ? "audio" : details?.formats?.[0]);
+  const edition = editionOf(details, selectedFormat);
+  const cards = origin.server?.canPost !== false;
+  const render = (personal?: Parameters<typeof detailMessage>[2], offers?: BookDetails["offers"]) =>
+    detailMessage(
+      { book, details: details && offers ? { ...details, offers } : details },
+      cards,
+      personal,
+      selectedFormat,
+    );
+  if (library === "pending") return message(TEXT.linkPending);
+  if (!library)
+    return render(
+      undefined,
+      await publicOffers(selectedFormat, edition.isbn, env.GOOGLE_BOOKS_KEY),
+    );
+  const { asin: _asin, isbn: _isbn, ...common } = askedBook(book, details);
+  const [asked = { title: book.title }] = fitting([
+    {
+      ...common,
+      ...(selectedFormat ? { format: selectedFormat } : {}),
+      ...(edition.asin ? { asin: edition.asin } : {}),
+      ...(edition.isbn ? { isbn: edition.isbn } : {}),
+    },
+  ]);
+  const question = { kind: "suits", book: asked } as const;
+  const wait = Math.max(1, deadline - Date.now() - 2000);
+  const personal = { library: library.name };
+  const answer = await before(deadline, async () =>
+    env.LIBRARIES.getByName(library.id).exchange(user, question, wait, library.agreement),
+  ).catch(() => "offline" as const);
+  if (typeof answer === "string" || answer.kind !== "suits") return render(personal);
+  const offers = answer.held
+    ? undefined
+    : await publicOffers(selectedFormat, edition.isbn, env.GOOGLE_BOOKS_KEY);
+  if (
+    (await before(
+      deadline,
+      () => routing.linkedName(user, library.id, library.agreement),
+      2000,
+    )) === undefined
+  )
+    return message(TEXT.linkChanged);
+  return render({ ...personal, suits: answer }, offers);
+}
+
+/** Defer a fresh private reply, even if the control was on a public club card. */
 export async function onSuits(
   context: Context,
   origin: Origin,
-  library: LibraryRow | undefined,
   work: string,
+  format?: Format,
 ): Promise<FirstAnswer> {
-  const { env, clubs } = context;
-  if (library === undefined) return say(TEXT.noLink);
-  if (!(await allowed(env.LIMIT_COMMANDS, origin.user.id))) return say(TEXT.tooManyTries);
-  const answer = async (): Promise<Message> => {
-    const found = await lookUp(env, clubs, origin.user.id, work);
-    return found === undefined
-      ? message(CLUB_TEXT.noDetails)
-      : suits(env, origin.user.id, library, found);
-  };
+  const deadline = Date.now() + GLOBAL_MS;
+  if (
+    !(await before(deadline, () => allowed(context.env.LIMIT_COMMANDS, origin.user.id), 1000).catch(
+      () => false,
+    ))
+  )
+    return say(TEXT.tooManyTries);
   context.later(
-    answer()
-      // Whatever goes wrong, the note must not stay.
+    before(deadline, () => selected(context, origin, work, format, deadline))
       .catch(() => refusedMessage("failed"))
-      .then((shown) => editAnswer(origin.application, origin.token, shown)),
+      .then((shown) => editAnswer(origin.application, origin.token, shown, GLOBAL_EDIT_ATTEMPT_MS)),
   );
   return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
 }

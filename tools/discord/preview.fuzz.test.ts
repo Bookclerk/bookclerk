@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it, vi } from "vitest";
 import type { CatalogBooks } from "./catalog.ts";
-import { CASES, type Observation, type ReplayCase } from "./preview-cases.ts";
+import { CASES, PODCAST_CASES, type Observation, type ReplayCase } from "./preview-cases.ts";
 import { answeredMessage, editAnswer, postMessage, readTally, stillIn } from "./preview-discord.ts";
 import preview, { replayCase } from "./preview.ts";
 import { message } from "./render.ts";
@@ -24,6 +24,39 @@ const BOOK = {
 };
 /** A catalog that can satisfy the known positive checks. */
 const SERVICE: CatalogBooks = {
+  searchPodcasts: async (_text, kind) => ({
+    ok: true,
+    value: {
+      meaning: true,
+      ...(kind === "show"
+        ? { podcasts: [{ show: 555339, title: "Science Friday" }] }
+        : {
+            episodes: [
+              {
+                show: 197123,
+                id: "6fefe6c6582bdb7d",
+                title: "Making Radiolab",
+                podcast: "Radiolab",
+              },
+            ],
+          }),
+    },
+  }),
+  podcast: async (show, id) => ({
+    ok: true,
+    value: id
+      ? { show, title: "Radiolab", selected: { id, title: "Making Radiolab" } }
+      : {
+          show,
+          title: "Science Friday",
+          total: 942,
+          apple: 73329284,
+          episodes: Array.from({ length: 10 }, (_, i) => ({
+            id: String(i).padStart(16, "0"),
+            title: "Episode " + String(i),
+          })),
+        },
+  }),
   find: async (query) => ({
     ok: true,
     value: [query === "B009GG3Q82" ? { ...BOOK, title: "The Fourth House" } : BOOK],
@@ -110,6 +143,13 @@ describe("ephemeral Discord preview", () => {
     assert.equal(await replaySearch("", send(false), log), false);
     assert.equal(await replaySearch(KEY, send(false), log), true);
     assert.equal(logs.length, CASES.length);
+    const initial: string[] = [];
+    assert.equal(
+      await replaySearch(KEY, send(false), (line) => void initial.push(line), false),
+      true,
+    );
+    assert.equal(initial.length, CASES.length - PODCAST_CASES.length);
+    assert.ok(initial.every((line) => !PODCAST_CASES.some((name) => line.includes(name))));
     assert.ok(logs.some((line) => line.includes('"misses":5')));
     assert.equal(await replaySearch(KEY, send(true), log), false);
     for (const name of ["title", "theme", "series"])
@@ -170,6 +210,42 @@ describe("ephemeral Discord preview", () => {
       });
       const explicit = await probe("explicit");
       assert.deepEqual([explicit.blocked, explicit.ok], [true, false]);
+    } finally {
+      handler.mockRestore();
+    }
+  });
+
+  it("permits only the public work IDs just returned, even when details are optional", async () => {
+    const handler = vi.spyOn(worker, "handle");
+    const service = {
+      ...SERVICE,
+      books: vi.fn(async () => {
+        throw new Error("lost details");
+      }),
+    };
+    try {
+      for (const ids of [[], ["W" + "2".repeat(26)], [BOOK.id, "closed shelf"]]) {
+        handler.mockImplementationOnce(async (_, env) => {
+          assert.ok(env.CATALOG);
+          await env.CATALOG.search("the hobbit", 10);
+          await assert.rejects(env.CATALOG.books(ids), /blocked catalog call/);
+          return Response.json({ type: 5, data: { flags: 64 } });
+        });
+        const got = await probe("title", service);
+        assert.deepEqual([got.blocked, got.ok], [true, false]);
+      }
+      assert.equal(service.books.mock.calls.length, 0);
+      const got = await probe("title", service);
+      assert.deepEqual([got.blocked, got.ok, got.calls], [false, true, 2]);
+      assert.deepEqual(service.books.mock.calls, [[[BOOK.id]]]);
+      handler.mockImplementationOnce(async (_, env) => {
+        assert.ok(env.CATALOG);
+        await env.CATALOG.search("the hobbit", 10);
+        await env.CATALOG.books([BOOK.id]);
+        await assert.rejects(env.CATALOG.books([BOOK.id]), /blocked catalog call/);
+        return Response.json({ type: 5, data: { flags: 64 } });
+      });
+      assert.ok((await probe("title")).blocked);
     } finally {
       handler.mockRestore();
     }
@@ -259,6 +335,31 @@ describe("ephemeral Discord preview", () => {
         assert.equal(got.calls, 0);
     }
   });
+  it("fails post-deployment checks for a missing podcast service, unrelated shows or missing episode pages", async () => {
+    const broken = {
+      ...SERVICE,
+      searchPodcasts: async () => ({
+        ok: true,
+        value: { meaning: true, podcasts: [{ show: 1, title: "Science Friday" }], episodes: [] },
+      }),
+      podcast: async () => ({ ok: true, value: { show: 555339, title: "Science Friday" } }),
+    };
+    for (const name of PODCAST_CASES) {
+      assert.equal((await probe(name, broken)).ok, false);
+      assert.equal(
+        (
+          await probe(name, {
+            find: SERVICE.find,
+            suggest: SERVICE.suggest,
+            search: SERVICE.search,
+            books: SERVICE.books,
+          })
+        ).ok,
+        false,
+      );
+    }
+  });
+
   it("distinguishes absent records from invalid answers and service failures", async () => {
     const miss = await probe("asin", { ...SERVICE, find: async () => ({ ok: true, value: [] }) });
     assert.deepEqual([miss.ok, miss.miss], [true, true]);
@@ -290,7 +391,7 @@ describe("ephemeral Discord preview", () => {
     const title = await probe("title", service);
     assert.deepEqual(
       [title.ok, title.blocked, title.unloaded, title.calls],
-      [false, false, "titles", 2],
+      [false, false, "titles", 3],
     );
     const none = await probe("author", {
       ...service,

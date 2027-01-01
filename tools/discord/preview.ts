@@ -3,7 +3,7 @@
 // substitutes a local mailbox for all access to Discord, including webhook edits.
 
 import { inTime, RESPONSE, type FirstAnswer } from "./answers.ts";
-import { readBooks, readFound, type CatalogBooks } from "./catalog.ts";
+import { MAX_BOOKS, SUGGESTIONS, readBooks, readFound, type CatalogBooks } from "./catalog.ts";
 import { editAnswer as transport } from "./discord.ts";
 import type { Env } from "./env.ts";
 import { isWorkId } from "./interactions.ts";
@@ -59,9 +59,15 @@ export function replayCase(
 
 /** A private query that must never cross the catalog binding. */
 const PRIVATE = "closed shelf";
+/** A synthetic opaque library selection, never a public work identifier. */
+const HANDLE = "x".repeat(44);
 
 /** Public queries and a canary shared only by synthetic library cases. */
 const INPUT: Readonly<Record<ReplayCase, string>> = {
+  "podcast-search": "science friday",
+  "episode-search": "making radiolab",
+  "podcast-show": "show:555339",
+  "podcast-episode": "episode:197123:6fefe6c6582bdb7d",
   title: "the hobbit",
   author: "Jane Austen",
   series: "Harry Potter",
@@ -122,20 +128,31 @@ async function signed(name: ReplayCase, token: string): Promise<{ request: Reque
       : name === "library" || name === "private-field"
         ? "library"
         : undefined;
-  const data = {
-    name: suggest ? "nominate" : name === "recommend" ? "recommend" : "search",
-    options: [
-      {
-        name: suggest ? "book" : name === "recommend" ? "theme" : "query",
-        value: INPUT[name],
-        type: 3,
-        ...(suggest ? { focused: true } : {}),
-      },
-      ...(scope ? [{ name: "scope", value: scope, type: 3 }] : []),
-    ],
-  };
+  const selected = name === "podcast-show" || name === "podcast-episode";
+  const podcast = name === "podcast-search" || name === "episode-search";
+  const data = selected
+    ? { custom_id: "podcast", component_type: 3, values: [INPUT[name]] }
+    : {
+        name: podcast
+          ? "podcasts"
+          : suggest
+            ? "nominate"
+            : name === "recommend"
+              ? "recommend"
+              : "search",
+        options: [
+          {
+            name: suggest ? "book" : name === "recommend" ? "theme" : "query",
+            value: INPUT[name],
+            type: 3,
+            ...(suggest ? { focused: true } : {}),
+          },
+          ...(name === "episode-search" ? [{ name: "kind", value: "episode", type: 3 }] : []),
+          ...(scope ? [{ name: "scope", value: scope, type: 3 }] : []),
+        ],
+      };
   const body = JSON.stringify({
-    type: suggest ? 4 : 2,
+    type: selected ? 3 : suggest ? 4 : 2,
     application_id: APPLICATION,
     token,
     data,
@@ -220,6 +237,8 @@ class Trace {
   active: number | undefined;
   /** Catalog result count, or -1 when the response did not validate. */
   found = -1;
+  /** Only these exact public work ids can be sent in a single optional follow-up. */
+  works: readonly string[] = [];
   /** The selected library received the question. */
   asked = 0;
 
@@ -231,14 +250,21 @@ class Trace {
    */
   private expected(name: ReplayCase): keyof CatalogBooks | undefined {
     if (this.calls === 1) {
+      if (name === "podcast-search" || name === "episode-search") return "searchPodcasts";
+      if (name === "podcast-show" || name === "podcast-episode") return "podcast";
       if (name === "autocomplete" || name === "suggest-timeout") return "suggest";
       if (["asin", "asin-known", "isbn", "asin-control", "isbn-control"].includes(name))
         return "find";
       return "search";
     }
-    if (this.calls !== 2) return undefined;
-    if (name === "recommend") return this.found > 0 ? "books" : undefined;
-    return this.unloaded ? "suggest" : undefined;
+    if (this.calls === 2 && this.unloaded && name !== "recommend") return "suggest";
+    if (
+      this.calls !== (this.unloaded ? 3 : 2) ||
+      name === "autocomplete" ||
+      this.works.length === 0
+    )
+      return undefined;
+    return "books";
   }
 
   /**
@@ -288,10 +314,29 @@ class Trace {
           ) {
             this.meaning = value["meaning"];
             this.found = books.length;
+            this.works = books.map((b) => b.work);
             this.fieldsMatch =
               name === "exclude"
                 ? books.every((b) => /dune/i.test(b.title) && !/herbert/i.test(b.authors))
                 : books.length > 0 && books.every((b) => /herbert/i.test(b.authors));
+          }
+        } else if (method === "searchPodcasts" || method === "podcast") {
+          const value = isObject(reply) && reply["ok"] === true ? reply["value"] : undefined;
+          if (isObject(value)) {
+            const hits = value[name === "episode-search" ? "episodes" : "podcasts"];
+            if (
+              method === "searchPodcasts" &&
+              Array.isArray(hits) &&
+              typeof value["meaning"] === "boolean"
+            ) {
+              this.found = hits.length;
+              this.meaning = value["meaning"];
+            }
+            if (
+              method === "podcast" &&
+              !/\b(?:feed|guid|transcripts|enclosure|tags|artwork)":/iu.test(JSON.stringify(value))
+            )
+              this.found = 1;
           }
         } else if (method !== "books") {
           const books = readBooks(reply);
@@ -300,8 +345,10 @@ class Trace {
             isObject(reply) &&
             Array.isArray(reply["value"]) &&
             books.length === reply["value"].length
-          )
+          ) {
             this.found = books.length;
+            this.works = books.map((b) => b.work);
+          }
         }
         return reply;
       } finally {
@@ -310,10 +357,36 @@ class Trace {
       }
     };
     return {
-      search: (query, n) => call("search", query, () => real.search(query, n)),
-      suggest: (query, n) => call("suggest", query, () => real.suggest(query, n)),
+      searchPodcasts: (query, kind, n) =>
+        call(
+          "searchPodcasts",
+          n === 10 && kind === (name === "episode-search" ? "episode" : "show") ? query : "",
+          async () => real.searchPodcasts?.(query, kind, n),
+        ),
+      podcast: (show, id, after) =>
+        call(
+          "podcast",
+          after !== undefined
+            ? ""
+            : id === undefined
+              ? "show:" + String(show)
+              : "episode:" + String(show) + ":" + id,
+          async () => real.podcast?.(show, id, after),
+        ),
+      search: (query, n) =>
+        call("search", n === (name === "recommend" ? MAX_BOOKS : SUGGESTIONS) ? query : "", () =>
+          real.search(query, n),
+        ),
+      suggest: (query, n) =>
+        call("suggest", n === SUGGESTIONS ? query : "", () => real.suggest(query, n)),
       find: (query) => call("find", query, () => real.find(query)),
-      books: (ids) => call("books", INPUT[name], () => real.books(ids)),
+      books: (ids) => {
+        const permitted =
+          ids.length === this.works.length &&
+          ids.length <= MAX_BOOKS &&
+          this.works.every((work, i) => isWorkId(work) && work === ids[i]);
+        return call("books", permitted ? INPUT[name] : "", () => real.books(this.works));
+      },
     };
   }
 
@@ -344,7 +417,7 @@ class Trace {
             application,
             token,
             booksMessage("search", PRIVATE, {
-              books: [{ title: "Private fixture", authors: [] }],
+              books: [{ title: "Private fixture", authors: [], workId: HANDLE }],
               more: 0,
             }),
           );
@@ -398,6 +471,47 @@ function matches(
       : data.choices.length === 0;
   }
   const [reply] = messages;
+  if (name === "podcast-show" || name === "podcast-episode") {
+    if (
+      first.type !== RESPONSE.deferredUpdate ||
+      first.data !== undefined ||
+      messages.length !== 1 ||
+      !reply ||
+      trace.calls !== 1 ||
+      trace.found !== 1 ||
+      reply.embeds?.length !== 1 ||
+      JSON.stringify(reply).toLowerCase().includes(PRIVATE) ||
+      JSON.stringify(reply).includes(HANDLE)
+    )
+      return false;
+    const card = reply.embeds[0];
+    const controls = reply.components.flatMap((row) => row.components);
+    if (name === "podcast-episode")
+      return (
+        card?.title === "Making Radiolab" &&
+        !!card.description?.includes("Radiolab") &&
+        controls.some(
+          (entry) => entry.type === 2 && "custom_id" in entry && entry.custom_id === "show:197123",
+        )
+      );
+    return (
+      card?.title === "Science Friday" &&
+      !!card.description?.includes("942 indexed") &&
+      controls.some(
+        (entry) =>
+          entry.type === 3 &&
+          entry.custom_id === "podcast" &&
+          entry.options.length === 10 &&
+          entry.options.every((o) => /^episode:555339:[a-f0-9]{16}$/.test(o.value)),
+      ) &&
+      controls.some(
+        (entry) =>
+          entry.type === 2 &&
+          "url" in entry &&
+          entry.url === "https://podcasts.apple.com/podcast/id73329284",
+      )
+    );
+  }
   if (
     first.type !== RESPONSE.deferred ||
     !first.data ||
@@ -411,13 +525,36 @@ function matches(
   if (
     name !== "linked" &&
     name !== "private-field" &&
-    JSON.stringify(reply).toLowerCase().includes(PRIVATE)
+    (JSON.stringify(reply).toLowerCase().includes(PRIVATE) ||
+      JSON.stringify(reply).includes(HANDLE))
   )
     return false;
   switch (name) {
+    case "podcast-search":
+    case "episode-search": {
+      const menu = reply.components[0]?.components[0];
+      const show = name === "podcast-search";
+      return (
+        trace.calls === 1 &&
+        trace.found > 0 &&
+        reply.embeds?.length === 1 &&
+        !!reply.embeds[0]?.description?.includes(show ? "Science Friday" : "Making Radiolab") &&
+        menu?.type === 3 &&
+        menu.custom_id === "podcast" &&
+        menu.options.some((o) => o.value === INPUT[show ? "podcast-show" : "podcast-episode"])
+      );
+    }
     case "linked":
     case "private-field":
-      return text.includes("Private fixture") && text.includes(PRIVATE);
+      return (
+        text.includes(PRIVATE) &&
+        reply.embeds?.[0]?.title.includes("Private fixture") === true &&
+        reply.components.some((row) =>
+          row.components.some(
+            (c) => c.type === 3 && c.custom_id === "ld" && c.options[0]?.value === HANDLE,
+          ),
+        )
+      );
     case "offline":
     case "library-timeout":
       return text === TEXT.offline;
@@ -436,11 +573,30 @@ function matches(
         trace.meaning && trace.calls === 2 && trace.found > 0 && (reply.embeds?.length ?? 0) > 0
       );
     default: {
-      if (trace.calls !== 1 || trace.found < 0 || !text.includes("Global catalog")) return false;
-      if (name === "exclude") return trace.fieldsMatch && !/herbert/i.test(text);
-      if (name === "field-author") return trace.fieldsMatch && /herbert/i.test(text);
+      if (trace.found < 0 || !text.includes("Global catalog")) return false;
+      if (trace.found === 0)
+        return (
+          trace.calls === 1 &&
+          text.startsWith("Nothing in") &&
+          (name === "asin" || (name === "exclude" && trace.fieldsMatch))
+        );
+      const menu = reply.components.flatMap((row) => row.components).find((c) => c.type === 3);
+      if (
+        trace.calls > 2 ||
+        !reply.embeds?.length ||
+        menu?.custom_id !== "suits" ||
+        menu.options.length !== Math.min(SUGGESTIONS, trace.works.length) ||
+        menu.options.some((o, i) => o.value !== trace.works[i])
+      )
+        return false;
+      const visible = [
+        text,
+        ...reply.embeds.map((card) => card.title),
+        ...menu.options.map((o) => o.label + " " + (o.description ?? "")),
+      ].join("\n");
+      if (name === "exclude") return trace.fieldsMatch && !/herbert/i.test(visible);
+      if (name === "field-author") return trace.fieldsMatch && /herbert/i.test(visible);
       if (name === "theme" && !trace.meaning) return false;
-      if (trace.found === 0) return name === "asin" && text.startsWith("Nothing in");
       const expected = {
         title: "hobbit",
         author: "austen",
@@ -454,7 +610,7 @@ function matches(
         "asin-control": "fixture",
         "isbn-control": "fixture",
       };
-      return text.toLowerCase().includes(expected[name]);
+      return visible.toLowerCase().includes(expected[name]);
     }
   }
 }

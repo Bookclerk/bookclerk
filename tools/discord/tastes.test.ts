@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import type { CatalogBooks } from "./catalog.ts";
 import type { Env } from "./env.ts";
 import { MAX_FRAME, type AskedBook, type Suits } from "./frames.ts";
-import { CLUB_TEXT, confirmMessage, MAX_CONTENT, suitsMessage, TEXT } from "./render.ts";
+import { CLUB_TEXT, confirmMessage, detailMessage, MAX_CONTENT, TEXT } from "./render.ts";
 import { MEMBER_MS, Routing } from "./routing.ts";
 import { agreement, askedBook, fitting, MAX_ASKED, MAX_PER_LIBRARY } from "./tastes.ts";
 import {
@@ -128,7 +128,7 @@ describe("a club's recommendations", () => {
         title: "Lamp",
         asin: "B000000000",
         authors: "A. Writer",
-        series: "Shore",
+        series: "Shore #1",
         genres: "Lighthouses",
         description: "A keeper hides.",
       });
@@ -307,10 +307,17 @@ describe("how one book suits a person", () => {
     }[];
     const [menu] = rows.at(-1)?.components ?? [];
     assert.equal(menu?.custom_id, "suits");
-    assert.deepEqual(menu.options[1], { label: "2. Keeper", value: SHELF[1]?.id });
+    assert.deepEqual(menu.options[1], {
+      label: "2. Keeper",
+      value: SHELF[1]?.id,
+      description: "A. Writer · Shore #1",
+    });
 
     const first = choose(1, withCatalog(), member(0));
-    assert.equal((await first).data?.content, TEXT.noLink);
+    assert.deepEqual(await first, { type: 5, data: { flags: 64 } });
+    const unlinked = JSON.stringify(discord.at(-1)?.body);
+    assert.match(unlinked, /Keeper/);
+    assert.doesNotMatch(unlinked, /Maple Street|shop\.example|personal prices/);
     const answering = library.answer({
       kind: "suits",
       percent: 82,
@@ -323,15 +330,12 @@ describe("how one book suits a person", () => {
     assert.equal(user, ID.user);
     assert.ok(question.kind === "suits");
     assert.equal(question.book.asin, "B000000001");
-    assert.equal(
-      discord.at(-1)?.body.content,
-      [
-        String.raw`**Keeper** by A\. Writer`,
-        "A 82% match with your taste, says **Maple Street**.",
-        String.raw`Lowest price: \$12\.99 at [shop\.example](<https://shop.example/a%28b%29>)`,
-        String.raw`[Hear a sample from cdn\.example](<https://cdn.example/s.mp3>)`,
-      ].join("\n"),
-    );
+    const result = JSON.stringify(discord.at(-1)?.body);
+    assert.match(result, /Keeper/);
+    assert.match(result, /82%/);
+    assert.match(result, /12.*99 USD/);
+    assert.ok(result.includes("https://shop.example/a(b)"));
+    assert.ok(result.includes("https://cdn.example/s.mp3"));
   });
 
   it("says why it cannot tell", async () => {
@@ -344,20 +348,24 @@ describe("how one book suits a person", () => {
     assert.equal(last(), CLUB_TEXT.noDetails);
     const slow = await choose(0, withCatalog({ LIMIT_COMMANDS: SHUT }));
     assert.equal(slow.data?.content, TEXT.tooManyTries);
-    for (const [answer, shown] of [
-      [{ kind: "refused", reason: "not_allowed" }, /may not do this/],
-      [{ kind: "done" }, /went wrong/],
-      [{ kind: "refused", reason: "not_linked" }, /not linked/],
+    for (const answer of [
+      { kind: "refused", reason: "not_allowed" },
+      { kind: "done" },
+      { kind: "refused", reason: "not_linked" },
     ] as const) {
       const answering = library.answer(answer);
       await choose(0);
       await answering;
-      assert.match(last() ?? "", shown);
+      assert.match(last() ?? "", /couldn’t confirm availability/);
+      assert.doesNotMatch(
+        JSON.stringify(discord.at(-1)?.body),
+        /In your library|Open in my library|Member price/,
+      );
     }
     assert.deepEqual(await routing.librariesOf(ID.user), []);
     await link(routing, ID.user, (await FakeLibrary.register()).id);
     await choose(0);
-    assert.equal(last(), TEXT.offline);
+    assert.match(last() ?? "", /couldn’t confirm availability/);
   });
 
   it("asks a library for one book at a time", async () => {
@@ -385,17 +393,20 @@ describe("how one book suits a person", () => {
 
   it("fits in a message, whatever the library says", () => {
     const url = `https://shop.example/${"(".repeat(470)}`;
-    const book = { title: "*".repeat(200), authors: "_".repeat(200) };
-    const text = (suits: Suits): string => suitsMessage("*".repeat(80), book, suits).content;
+    const book = { title: "*".repeat(200), authors: "_".repeat(200), work: "W" + "0".repeat(26) };
+    const text = (suits: Suits): string =>
+      detailMessage({ book, details: undefined }, false, { library: "*".repeat(80), suits })
+        .content;
     const long = { amount: 1e8, currency: "XQZ" };
     for (const link_ of [url, `https://shop.example/${"a".repeat(470)}`])
       assert.ok(
         text({ held: false, price: { ...long, url: link_ }, sample: link_ }).length <= MAX_CONTENT,
       );
     assert.doesNotMatch(text({ held: false, sample: url }), /\]\(/);
-    assert.match(text({ held: true, price: long }), /in your library\.$/);
-    assert.match(text({ held: false, price: { amount: 500, currency: "JPY" } }), /¥500$/);
-    assert.match(text({ held: false, price: { amount: 0, currency: "USD" } }), /free$/);
+    assert.match(text({ held: true, price: long }), /In your library/);
+    assert.doesNotMatch(text({ held: true, price: long }), /XQZ/);
+    assert.match(text({ held: false, price: { amount: 500, currency: "JPY" } }), /¥500 JPY/);
+    assert.match(text({ held: false, price: { amount: 0, currency: "USD" } }), /Lowest price Free/);
   });
 });
 

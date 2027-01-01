@@ -180,14 +180,14 @@ export interface Answered {
 /**
  * Sends a signed interaction.
  *
- * @param type - 2 for a command, 3 for a button, 4 for typing.
+ * @param type - 2 for a command, 3 for a button, 4 for typing, 5 for submitting a form.
  * @param data - Its data.
  * @param from - Who sends it.
  * @param env - Bindings.
  * @returns The first answer.
  */
 export async function interact(
-  type: 2 | 3 | 4,
+  type: 2 | 3 | 4 | 5,
   data: Record<string, unknown>,
   from: From = {},
   env: Env = testEnv(),

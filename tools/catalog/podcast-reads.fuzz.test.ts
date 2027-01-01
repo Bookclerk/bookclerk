@@ -1,0 +1,95 @@
+// Independent arithmetic and character checks for the three fields addressing a verified slice.
+import assert from "node:assert/strict";
+import { it } from "vitest";
+import { episodeSpan, validSelection } from "./podcast-reads.ts";
+import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
+
+/** Check exactly the requested number of lowercase hexadecimal digits. */
+function hex(value: unknown, length: number) {
+  return (
+    typeof value === "string" &&
+    value.length === length &&
+    [...value].every((c) => "0123456789abcdef".includes(c))
+  );
+}
+
+/** Numeric inputs must be ordinary integers within a fixed inclusive range. */
+function integer(value: unknown, min: number, max: number) {
+  return typeof value === "number" && value % 1 === 0 && value >= min && value <= max;
+}
+
+/** Compare a decoded tuple with an independent reading, for both layouts. */
+function check(text: string) {
+  let row: unknown;
+  try {
+    row = JSON.parse(text);
+  } catch {
+    return;
+  }
+  for (const kind of ["shard", "show"] as const) {
+    const [offset, length, digest] = Array.isArray(row)
+      ? kind === "shard"
+        ? [...(row as unknown[])].reverse()
+        : (row as unknown[])
+      : [];
+    if (
+      Array.isArray(row) &&
+      row.length === 3 &&
+      integer(offset, 0, 67_108_864) &&
+      integer(length, 1, kind === "shard" ? 65_536 : 4_194_304) &&
+      hex(digest, 64)
+    ) {
+      assert.deepEqual(episodeSpan(row, kind), { offset, length, digest });
+    } else assert.throws(() => episodeSpan(row, kind), /episode/);
+  }
+}
+
+it("only accepts bounded podcast reads and one complete selection at a time", () => {
+  const corpus = seeds("podcast_details");
+  const fragments = [
+    '"',
+    "0",
+    "-1",
+    "[]",
+    "null",
+    "9",
+    "1.5",
+    "65537",
+    "4194305",
+    "67108865",
+    "/",
+    ",",
+    "e3",
+    "A",
+    "\n",
+  ];
+  for (const [, text] of corpus) check(text);
+  for (let seed = 1; seed <= 1500; seed++) {
+    const rand = rng(seed);
+    check(mutate(rand, choose(rand, corpus)[1], fragments));
+    const show = choose(rand, [
+      1,
+      0,
+      -1,
+      NaN,
+      1.1,
+      42,
+      Number.MAX_SAFE_INTEGER,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]);
+    const id = () =>
+      rand() < 0.35
+        ? undefined
+        : rand() < 0.3
+          ? "0123456789abcdef"
+          : mutate(rand, "0123456789abcdef", fragments);
+    const episode = id(),
+      after = id();
+    const keys = [episode, after].filter((v) => v !== undefined);
+    const accepted =
+      integer(show, 1, Number.MAX_SAFE_INTEGER) &&
+      keys.length <= 1 &&
+      keys.every((k) => hex(k, 16));
+    assert.equal(validSelection(show, episode, after), accepted);
+  }
+});

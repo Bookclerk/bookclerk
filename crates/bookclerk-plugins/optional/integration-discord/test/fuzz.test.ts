@@ -31,6 +31,7 @@ const ID = /^[\w-]{1,32}$/;
 /** The fields each question must have. */
 const QUESTIONS: Readonly<Record<string, Readonly<Record<string, RegExp>>>> = {
   search: { query: TEXT },
+  detail: { workId: /^[\w-]{44,91}$/ },
   recommend: {},
   tastes: {},
   suits: {},
@@ -124,10 +125,12 @@ function expectedFrame(text: string): unknown {
  */
 function expectedBook(value: unknown): object | undefined {
   if (Object.prototype.toString.call(value) !== "[object Object]") return undefined;
-  const names = "title authors series genres description asin isbn".split(" ");
+  const names = "title authors series genres description asin isbn format".split(" ");
   const has = Object.entries(value as object).filter(([name]) => names.includes(name));
   const good = has.every(([, text]) => typeof text === "string");
-  const book = Object.fromEntries(has) as { title?: string };
+  const book = Object.fromEntries(has) as { title?: string; format?: string };
+  if (book.format !== undefined && !["audio", "ebook", "print"].includes(book.format))
+    return undefined;
   return good && (book.title ?? "").length > 0 ? book : undefined;
 }
 

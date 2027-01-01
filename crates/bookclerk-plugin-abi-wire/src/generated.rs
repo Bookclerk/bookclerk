@@ -9290,6 +9290,11 @@ pub struct LibraryBook {
     /// knows books it does not have, such as one a patron wishes for.
     #[serde(default)]
     pub held: bool,
+    /// Public HTTPS book page for this patron, only on a visible holding.
+    /// Contains no sign-in token. Absent without a public web app.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_url: Option<String>,
 }
 
 /// Params of `Library.names`.
@@ -9837,6 +9842,11 @@ pub struct MatchBook {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Selected edition format (audio, ebook or print). When supplied, only
+    /// offers for this edition are returned.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
 }
 
 /// Params of `Discover.matches`.
@@ -9874,6 +9884,19 @@ pub struct BookOffer {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Who may pay this price: public or member. Absent on older hosts.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
+    /// Credits the store accepts for this edition for a linked member.
+    /// Never the patron's balance. Absent without confirmed eligibility.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<u32>,
+    /// When the store quoted this amount, in RFC 3339.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_at: Option<String>,
 }
 
 /// How one book goes with a patron.
@@ -9891,9 +9914,9 @@ pub struct BookMatch {
     /// ISBN alone, so `false` can also mean it is there as another edition.
     #[serde(default)]
     pub held: bool,
-    /// The lowest price the stores answered, at most one. Empty without
-    /// `withOffers`, when no store answered a price, or when the patron may not
-    /// see prices.
+    /// Up to six quotes for the selected edition, or the best price alone
+    /// without a selected format. Empty for holdings, without `withOffers`,
+    /// when no store answered or when the patron may not see prices.
     #[serde(default)]
     pub offers: Vec<BookOffer>,
     /// A store's public `https` address of an audio sample, when asked
@@ -9901,6 +9924,11 @@ pub struct BookMatch {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_url: Option<String>,
+    /// Public HTTPS book page for a visible holding. Requires library.books:read
+    /// and a public web app. No sign-in token. For the asking patron only.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_url: Option<String>,
 }
 
 /// Success payload of `Discover.matches`.
@@ -22174,6 +22202,9 @@ pub fn write_library_book(
         }
     }
     b.set_held(v.held);
+    if let Some(value) = &v.library_url {
+        b.set_library_url(value);
+    }
     Ok(())
 }
 
@@ -22201,6 +22232,7 @@ pub fn read_library_book(r: plugin_capnp::library_book::Reader<'_>) -> capnp::Re
             .map(|item| read_library_edition(item))
             .collect::<capnp::Result<Vec<_>>>()?,
         held: r.get_held(),
+        library_url: opt_text(r.get_library_url()?)?,
     })
 }
 
@@ -23581,6 +23613,9 @@ pub fn write_match_book(
     if let Some(value) = &v.description {
         b.set_description(value);
     }
+    if let Some(value) = &v.format {
+        b.set_format(value);
+    }
     Ok(())
 }
 
@@ -23598,6 +23633,7 @@ pub fn read_match_book(r: plugin_capnp::match_book::Reader<'_>) -> capnp::Result
         series: opt_text(r.get_series()?)?,
         genres: opt_text(r.get_genres()?)?,
         description: opt_text(r.get_description()?)?,
+        format: opt_text(r.get_format()?)?,
     })
 }
 
@@ -23653,6 +23689,15 @@ pub fn write_book_offer(
     if let Some(value) = &v.url {
         b.set_url(value);
     }
+    if let Some(value) = &v.audience {
+        b.set_audience(value);
+    }
+    if let Some(value) = v.credits {
+        b.set_credits(value);
+    }
+    if let Some(value) = &v.observed_at {
+        b.set_observed_at(value);
+    }
     Ok(())
 }
 
@@ -23667,6 +23712,9 @@ pub fn read_book_offer(r: plugin_capnp::book_offer::Reader<'_>) -> capnp::Result
         price_cents: r.get_price_cents(),
         currency: r.get_currency()?.to_string()?,
         url: opt_text(r.get_url()?)?,
+        audience: opt_text(r.get_audience()?)?,
+        credits: opt_num(r.get_credits()),
+        observed_at: opt_text(r.get_observed_at()?)?,
     })
 }
 
@@ -23691,6 +23739,9 @@ pub fn write_book_match(
     if let Some(value) = &v.sample_url {
         b.set_sample_url(value);
     }
+    if let Some(value) = &v.library_url {
+        b.set_library_url(value);
+    }
     Ok(())
 }
 
@@ -23710,6 +23761,7 @@ pub fn read_book_match(r: plugin_capnp::book_match::Reader<'_>) -> capnp::Result
             .map(|item| read_book_offer(item))
             .collect::<capnp::Result<Vec<_>>>()?,
         sample_url: opt_text(r.get_sample_url()?)?,
+        library_url: opt_text(r.get_library_url()?)?,
     })
 }
 

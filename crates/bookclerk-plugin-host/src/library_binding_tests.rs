@@ -34,6 +34,10 @@ impl FakeHost {
 
 #[async_trait]
 impl LibraryServices for FakeHost {
+    async fn public_book_url(&self, work_id: &str) -> Option<String> {
+        Some(format!("https://books.example.org/books/{work_id}"))
+    }
+
     async fn find_books(
         &self,
         _library: &LibraryStore,
@@ -114,6 +118,8 @@ impl LibraryServices for FakeHost {
         let book = BookMatch {
             known: true,
             percent: 83,
+            held: true,
+            library_url: self.public_book_url("held").await,
             ..BookMatch::default()
         };
         let extra = usize::from(self.greedy);
@@ -548,6 +554,38 @@ async fn a_page_with_more_than_asked_never_reaches_the_plugin() {
     ] {
         assert_eq!(err.unwrap().code, PluginErrorCode::Internal);
     }
+}
+
+#[tokio::test]
+async fn public_book_links_are_private_to_a_patrons_approved_books_binding() {
+    let (patron, host) = bindings(&["discover.matches:read"]).await;
+    let matched_book = host.matches(matched(patron)).await.unwrap();
+    assert_eq!(matched_book.books[0].library_url, None);
+    let (patron, host) = bindings(&["discover.matches:read", "library.books:read"]).await;
+    let matched_book = host.matches(matched(patron)).await.unwrap();
+    assert_eq!(
+        matched_book.books[0].library_url.as_deref(),
+        Some("https://books.example.org/books/held")
+    );
+    let book = host
+        .get(BookLookup {
+            book: held(),
+            for_patron: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(book.library_url, None);
+    let book = host
+        .get(BookLookup {
+            book: held(),
+            for_patron: Some(patron.to_string()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        book.library_url,
+        Some(format!("https://books.example.org/books/{}", book.work_id))
+    );
 }
 
 #[tokio::test]

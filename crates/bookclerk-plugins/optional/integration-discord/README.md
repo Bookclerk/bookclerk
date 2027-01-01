@@ -13,6 +13,7 @@ is in the [Discord bot ADR](../../../../docs/adr/discord-bot.md), and setup in
 | `src/connection.ts` | Registers the library once, and keeps one WebSocket open |
 | `src/frames.ts` | The protocol with the Worker, and the sans-IO parser for its messages |
 | `src/answers.ts` | Answers questions from Discord through the host's bindings |
+| `src/selections.ts` | Seals private book selections for one linked reader for 15 minutes |
 | `src/posts.ts` | Gathers new books into one post per server |
 | `src/store.ts` | The `DISCORD_STATE` database |
 | `src/settings.ts` | The settings |
@@ -27,7 +28,19 @@ is in the [Discord bot ADR](../../../../docs/adr/discord-bot.md), and setup in
   the Worker no longer knows the library, it registers again, and its links
   and servers have to be connected again.
 - Each question names a Discord id. The plugin asks the host which patron
-  that is, every time, and looks books up as that patron.
+  that is, every time, and looks books up as that patron. It checks the
+  link again before replying. Search enriches the first three rows with
+  bounded descriptions and known formats when the library responds quickly.
+  A detail selection opens only for that linked patron and reads the book
+  again. The plugin stores no search history or results.
+- Only a private detail can include a public library page. The host checks
+  the holding, configured HTTPS origin, public DNS and sign-in setting.
+  Where a public page is unavailable, the holding can still be confirmed.
+- For a selected audiobook, a private answer can include separate public
+  and member prices, with observation times when known. An active store
+  account linked to the reader is required for a member quote. A held
+  work has no purchase offers. The guest waits five seconds for prices,
+  then asks for the match without them.
 - An acquired book is noted, and every 15 minutes the noted books become one
   post per connected server. A post is sent until the Worker confirms it, for
   at most a day. The posts that wait longest for a try go first.

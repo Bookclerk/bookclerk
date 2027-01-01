@@ -12,14 +12,15 @@ import {
   type Context,
   type FirstAnswer,
 } from "./answers.ts";
-import { searchCatalog } from "./catalog.ts";
+import { bookDetails, searchCatalog } from "./catalog.ts";
+import { podcastDetail, podcastSearch } from "./podcasts.ts";
 import { onClubButton, onClubCommand } from "./club.ts";
 import { editAnswer } from "./discord.ts";
 import { recommendTheme } from "./recommend.ts";
 import { onSuits } from "./tastes.ts";
 import { allowed, type Env } from "./env.ts";
 import type { CodeKind } from "./frames.ts";
-import type { Button, Command, Origin } from "./interactions.ts";
+import { MAX_QUERY, type Button, type Command, type Origin } from "./interactions.ts";
 import { sha256 } from "./library-key.ts";
 import type { Asked, LibrarySocket } from "./library.ts";
 import {
@@ -27,11 +28,12 @@ import {
   catalogMessage,
   confirmMessage,
   EPHEMERAL,
+  helpMessage,
   librariesMessage,
   message,
   TEXT,
 } from "./render.ts";
-import { MAX_SERVERS, type LibraryRow, type Routing } from "./routing.ts";
+import { MAX_SERVERS, type LibraryRow } from "./routing.ts";
 
 /** Time to choose a library or hand a question to its object, in milliseconds. */
 const ROUTE_MS = 4000;
@@ -74,6 +76,7 @@ async function ask(
         application,
         token,
         user: user.id,
+        ...(origin.server?.canPost === false ? { cards: false } : {}),
         question,
         ...link,
       },
@@ -89,17 +92,59 @@ async function ask(
   );
 }
 
-/**
- * Picks the library a command goes to: the one paired with the server it
- * was typed in, if this person linked it, or else their default.
- *
- * @param routing - The database.
- * @param origin - Who asked, and where.
- * @returns The library, or undefined when they linked none.
- */
-async function route(routing: Routing, origin: Origin): Promise<LibraryRow | undefined> {
-  const linked = await routing.destination(origin.user.id, origin.server?.guild);
-  return linked === "pending" ? undefined : linked;
+/** Route an opaque result handle through its patron's current agreement. */
+async function libraryDetail(context: Context, origin: Origin, workId: string): Promise<void> {
+  const linked = await inTime(
+    context.routing.destination(origin.user.id, origin.server?.guild),
+    ROUTE_MS,
+  );
+  if (!linked || linked === "pending") {
+    await editAnswer(
+      origin.application,
+      origin.token,
+      message(linked === "pending" ? TEXT.linkPending : TEXT.noLink),
+    );
+    return;
+  }
+  await ask(
+    context,
+    origin,
+    linked.id,
+    { kind: "detail", workId },
+    { agreement: linked.agreement },
+  );
+}
+
+/** Fresh modal input uses the same routes and visibility as a slash command. */
+function prompt(form: "search" | "podcasts" | "recommend"): FirstAnswer {
+  const [title, label] = (
+    {
+      search: ["Find a book", "Title, author, series, ISBN or ASIN"],
+      podcasts: ["Find a podcast", "Show, host or topic"],
+      recommend: ["Recommend books", "Theme (shared in a book club)"],
+    } as const
+  )[form];
+  return {
+    type: RESPONSE.modal,
+    data: {
+      custom_id: "prompt:" + form,
+      title,
+      components: [
+        {
+          type: 18,
+          label,
+          component: {
+            type: 4,
+            custom_id: "query",
+            style: 1,
+            min_length: 1,
+            max_length: MAX_QUERY,
+            required: true,
+          },
+        },
+      ],
+    },
+  };
 }
 
 /**
@@ -142,7 +187,22 @@ async function privateAnswer(
     }
   }
   const result = await searchCatalog(env, clubs, user.id, server?.guild, command.query, deadline);
-  await editAnswer(application, token, catalogMessage(result), GLOBAL_EDIT_ATTEMPT_MS);
+  const cards = server?.canPost !== false;
+  const details =
+    cards && typeof result === "object"
+      ? await bookDetails(
+          env,
+          clubs,
+          result.books.map((b) => b.work),
+          deadline,
+        ).catch(() => undefined)
+      : undefined;
+  await editAnswer(
+    application,
+    token,
+    catalogMessage(result, details, cards),
+    GLOBAL_EDIT_ATTEMPT_MS,
+  );
 }
 
 /**
@@ -313,7 +373,12 @@ export async function onCommand(
     context.later(routing.seeMember(origin.server.guild, user));
   switch (command.name) {
     case "help":
-      return say(TEXT.help);
+      return {
+        type: RESPONSE.message,
+        data: helpMessage("books", origin.server?.canPost !== false),
+      };
+    case "podcasts":
+      return podcastSearch(context, origin, command.kind, command.query);
     case "addbot":
       return { type: RESPONSE.message, data: addBotMessage(origin.application) };
     case "link":
@@ -398,7 +463,28 @@ export async function onButton(
     case "pair":
       return confirm(context, origin, button);
     case "suits":
-      return onSuits(context, origin, await route(context.routing, origin), button.work);
+      return onSuits(context, origin, button.work, button.format);
+    case "podcast": {
+      const denied = await commandRefusal(context.env, origin.user.id);
+      return denied ?? podcastDetail(context, origin, button.show, button.episode, button.after);
+    }
+    case "form":
+      return prompt(button.form);
+    case "help":
+      return {
+        type: RESPONSE.update,
+        data: { ...helpMessage(button.topic, origin.server?.canPost !== false), flags: 0 },
+      };
+    case "detail": {
+      const denied = await commandRefusal(context.env, origin.user.id);
+      if (denied) return denied;
+      context.later(
+        libraryDetail(context, origin, button.workId).catch(() =>
+          editAnswer(origin.application, origin.token, message(TEXT.offline)),
+        ),
+      );
+      return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
+    }
     case "nominate": {
       const denied = await commandRefusal(context.env, origin.user.id);
       return denied ?? onClubButton(context, origin, button);

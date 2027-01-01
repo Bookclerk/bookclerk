@@ -8484,6 +8484,12 @@ export interface LibraryBook {
    * knows books it does not have, such as one a patron wishes for.
    */
   held: boolean;
+  /**
+   * Public HTTPS book page for this patron, only on a visible holding.
+   * Contains no sign-in token. Absent without a public web app.
+   * Omitted when absent (wire zero value).
+   */
+  libraryUrl?: string;
 }
 
 /**
@@ -9066,6 +9072,12 @@ export interface MatchBook {
    * Omitted when absent (wire zero value).
    */
   description?: string;
+  /**
+   * Selected edition format (audio, ebook or print). When supplied, only
+   * offers for this edition are returned.
+   * Omitted when absent (wire zero value).
+   */
+  format?: string;
 }
 
 /** Params of `Discover.matches`. */
@@ -9100,6 +9112,22 @@ export interface BookOffer {
    * Omitted when absent (wire zero value).
    */
   url?: string;
+  /**
+   * Who may pay this price: public or member. Absent on older hosts.
+   * Omitted when absent (wire zero value).
+   */
+  audience?: string;
+  /**
+   * Credits the store accepts for this edition for a linked member.
+   * Never the patron's balance. Absent without confirmed eligibility.
+   * Omitted when absent (wire zero value).
+   */
+  credits?: number;
+  /**
+   * When the store quoted this amount, in RFC 3339.
+   * Omitted when absent (wire zero value).
+   */
+  observedAt?: string;
 }
 
 /** How one book goes with a patron. */
@@ -9117,9 +9145,9 @@ export interface BookMatch {
    */
   held: boolean;
   /**
-   * The lowest price the stores answered, at most one. Empty without
-   * `withOffers`, when no store answered a price, or when the patron may not
-   * see prices.
+   * Up to six quotes for the selected edition, or the best price alone
+   * without a selected format. Empty for holdings, without `withOffers`,
+   * when no store answered or when the patron may not see prices.
    */
   offers: BookOffer[];
   /**
@@ -9128,6 +9156,12 @@ export interface BookMatch {
    * Omitted when absent (wire zero value).
    */
   sampleUrl?: string;
+  /**
+   * Public HTTPS book page for a visible holding. Requires library.books:read
+   * and a public web app. No sign-in token. For the asking patron only.
+   * Omitted when absent (wire zero value).
+   */
+  libraryUrl?: string;
 }
 
 /** Success payload of `Discover.matches`. */
