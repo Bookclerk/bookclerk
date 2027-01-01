@@ -717,7 +717,14 @@ export async function weighRows(
       : 0;
   // Global term and centroid pages reserve some of the request budget for routed reads.
   const replacements = sets[0]?.routed ? 256 : MAX_REPLACED;
-  const listed = most + (gone.some((own) => own !== undefined) ? replacements : 0) + titledRead;
+  // Refill copies from the existing replacement allowance. With no
+  // removals, bound additional title reads by the indexed title limit.
+  const extra = gone.some((own) => own !== undefined)
+    ? replacements
+    : titledRead === FEW_TITLED
+      ? TITLED_READ - FEW_TITLED
+      : 0;
+  const listed = most + titledRead + extra;
   type Hit = { set: number; row: number; share: number };
   const byWords: Hit[] = [];
   const byTitle: Hit[] = [];
@@ -758,8 +765,10 @@ export async function weighRows(
   // Extra titles can fill vacancies without expanding the read budget.
   const reserved = Math.min(titledRead, byTitle.length);
   const needed = most + reserved;
-  // Refill a deleted title from the title list even when there are many
+  // Refill a deleted or duplicate title from its list even with many
   // ordinary hits. Double the batch on each retry, sharing one global cap.
+  const titleCopies = new Set<bigint>();
+  let nonDeletedTitles = 0;
   let titlesRead = 0,
     wordsRead = 0,
     liveTitles = 0,
@@ -804,8 +813,14 @@ export async function weighRows(
       if (!place) throw new Error("missing search row");
       const own = (rows[place.index] as SearchRows).single(place.at);
       if (!own || gone[set]?.(own.key(0)) === true) continue;
-      if (partShare(share).level > 0) liveTitles++;
-      else liveWords++;
+      if (partShare(share).level > 0) {
+        nonDeletedTitles++;
+        if (sets[set]?.titles === "ranked" && titleCopies.size < MAX_TITLED) {
+          const book = own.work(0);
+          if (book?.title) titleCopies.add(book.copyKey);
+          liveTitles = titleCopies.size < MAX_TITLED ? titleCopies.size : nonDeletedTitles;
+        } else liveTitles = nonDeletedTitles;
+      } else liveWords++;
       weigh(set, own, () => share);
     }
   }
