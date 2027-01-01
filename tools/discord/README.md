@@ -102,7 +102,7 @@ can still return plain results.
 
 The Worker looks up a public ISBN in the US Apple storefront and optionally
 Google Books for ebooks. Set the optional Actions secret
-`DISCORD_GOOGLE_BOOKS_KEY` to enable the latter. A store link without a price
+`GOOGLE_BOOKS_KEY` to enable the latter. A store link without a price
 means no reliable quote was available. Global cover thumbnails are bounded
 JPEG attachments, fetched by numeric Open Library cover ID.
 
