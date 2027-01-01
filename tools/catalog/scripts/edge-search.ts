@@ -1,4 +1,5 @@
 /** Replay public book and podcast queries over the authenticated API. No user queries or credentials are logged. */
+import { checkRecords } from "./check-records.ts";
 import assert from "node:assert/strict";
 import { URL } from "node:url";
 import { readFileSync } from "node:fs";
@@ -130,6 +131,11 @@ try {
   await connect();
   let windowStart = performance.now(),
     used = 0;
+  if (podcasts) {
+    operation = "record prefix lookup";
+    await checkRecords(send);
+    used++;
+  }
   for (const phase of ["distinct", "warm", "concurrent"]) {
     operation = phase;
     const rows: Measurement[] = [];
