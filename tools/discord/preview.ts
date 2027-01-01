@@ -7,9 +7,10 @@ import { readBooks, readFound, type CatalogBooks } from "./catalog.ts";
 import { editAnswer as transport } from "./discord.ts";
 import type { Env } from "./env.ts";
 import type { Asked } from "./library.ts";
+import { isObject } from "./library-key.ts";
 import { CASES, type Observation, type ReplayCase } from "./preview-cases.ts";
 import { editAnswer, listen } from "./preview-discord.ts";
-import { booksMessage, EPHEMERAL, TEXT, type Message } from "./render.ts";
+import { booksMessage, CLUB_TEXT, EPHEMERAL, TEXT, type Message } from "./render.ts";
 import { handle, INTERACTIONS_PATH } from "./worker.ts";
 
 /** The entire preview environment. */
@@ -181,10 +182,29 @@ class Trace {
   catalogMs = 0;
   /** A forbidden call attempted to cross the service boundary. */
   blocked = false;
+  /** The ranked service explicitly reported an unloaded search snapshot. */
+  unloaded = false;
   /** Catalog result count, or -1 when the response did not validate. */
   found = -1;
   /** The selected library received the question. */
   asked = 0;
+
+  /**
+   * Which catalog read is allowed at this step.
+   *
+   * @param name - Fixed scenario.
+   * @returns The method, or undefined to block the call.
+   */
+  private expected(name: ReplayCase): keyof CatalogBooks | undefined {
+    if (this.calls === 1) {
+      if (name === "autocomplete" || name === "suggest-timeout") return "suggest";
+      if (["asin", "isbn", "asin-control", "isbn-control"].includes(name)) return "find";
+      return "search";
+    }
+    if (this.calls !== 2) return undefined;
+    if (name === "recommend") return this.found > 0 ? "books" : undefined;
+    return this.unloaded ? "suggest" : undefined;
+  }
 
   /**
    * Only known public fixtures may reach the real catalog.
@@ -200,15 +220,7 @@ class Trace {
       invoke: () => Promise<unknown>,
     ): Promise<unknown> => {
       this.calls++;
-      const expected =
-        name === "autocomplete" || name === "suggest-timeout"
-          ? "suggest"
-          : ["asin", "isbn", "asin-control", "isbn-control"].includes(name)
-            ? "find"
-            : name === "recommend" && this.calls === 2
-              ? "books"
-              : "search";
-      if (INPUT[name] === PRIVATE || query !== INPUT[name] || method !== expected) {
+      if (INPUT[name] === PRIVATE || query !== INPUT[name] || method !== this.expected(name)) {
         this.blocked = true;
         throw new Error("blocked catalog call");
       }
@@ -222,6 +234,9 @@ class Trace {
               value: [{ id: "W" + "0".repeat(26), title: "Fixture", authors: ["Reader"] }],
             }
           : await invoke();
+        if (method === "search")
+          this.unloaded =
+            isObject(reply) && reply["ok"] === false && reply["reason"] === "not_loaded";
         if (method !== "books")
           this.found = (method === "search" ? readFound(reply) : readBooks(reply))?.length ?? -1;
         return reply;
@@ -400,12 +415,24 @@ async function replay(name: ReplayCase, catalog: CatalogBooks): Promise<Response
         line({ ackMs });
         const first = await response.json<FirstAnswer>();
         await inTime(Promise.all(left), 22_000);
-        const ok =
+        const valid =
           response.status === (name === "unsigned" ? 401 : 200) &&
           matches(name, trace, first, messages);
+        const text = messages.length === 1 ? messages[0]?.content : undefined;
+        const unloaded = !trace.unloaded
+          ? "none"
+          : text === (name === "recommend" ? CLUB_TEXT.noTheme : TEXT.searchUnavailable)
+            ? "unavailable"
+            : trace.found > 0 &&
+                text?.startsWith("Found in **Global catalog") &&
+                text.split("\n")[0]?.includes("titles only")
+              ? "titles"
+              : "unexpected";
         line({
-          ok,
-          miss: trace.found === 0,
+          ok: valid && !trace.unloaded,
+          miss: (name === "asin" || name === "isbn") && trace.found === 0,
+          unloaded,
+          blocked: trace.blocked,
           calls: trace.calls,
           catalogMs: trace.catalogMs,
           ackMs,

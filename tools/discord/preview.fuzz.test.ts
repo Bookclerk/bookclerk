@@ -72,6 +72,8 @@ describe("ephemeral Discord preview", () => {
         const value = {
           ok: true,
           miss: input.endsWith("/asin"),
+          unloaded: "none",
+          blocked: false,
           calls: 1,
           catalogMs: 25,
           ackMs: 4,
@@ -158,6 +160,28 @@ describe("ephemeral Discord preview", () => {
       false,
     );
   });
+  it("distinguishes public title fallbacks from ranked success and unavailable themes", async () => {
+    const service = { ...SERVICE, search: async () => ({ ok: false, reason: "not_loaded" }) };
+    const title = await probe("title", service);
+    assert.deepEqual(
+      [title.ok, title.blocked, title.unloaded, title.calls],
+      [false, false, "titles", 2],
+    );
+    const none = await probe("author", {
+      ...service,
+      suggest: async () => ({ ok: true, value: [] }),
+    });
+    assert.deepEqual(
+      [none.ok, none.miss, none.unloaded, none.calls],
+      [false, false, "unavailable", 2],
+    );
+    const theme = await probe("recommend", service);
+    assert.deepEqual(
+      [theme.ok, theme.blocked, theme.unloaded, theme.calls],
+      [false, false, "unavailable", 1],
+    );
+  });
+
   it("finishes stalled searches and autocomplete", async () => {
     const results = await Promise.all([probe("timeout"), probe("suggest-timeout")]);
     assert.deepEqual(

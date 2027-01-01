@@ -149,6 +149,10 @@ and explicit global scope. Separate cases exercise linked and unavailable
 libraries, pending and failed lookups, timeouts and invalid signatures.
 An empty ISBN or ASIN response is reported under `misses`. Positive
 identifier controls use synthetic answers to check the rendering path.
+When ranked search reports `not_loaded`, `notLoaded` counts those replies,
+`titlesOnly` counts labeled fallbacks and `unavailable` counts rendered
+error messages. These still fail the ranked search check. `blocked` counts
+attempts to send an unexpected request across the service boundary.
 
 The log reports aggregate counts and first, p50, p95 and p99 timings in
 milliseconds. `ackMs` and `totalMs` measure elapsed time in the Worker,

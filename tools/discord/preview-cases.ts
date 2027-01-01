@@ -38,6 +38,10 @@ export interface Observation {
   readonly ok: boolean;
   /** Whether the global identifier resulted in a well-formed empty lookup. */
   readonly miss: boolean;
+  /** How the command handled an explicit not_loaded ranked response, if any. */
+  readonly unloaded: "none" | "titles" | "unavailable" | "unexpected";
+  /** Whether a forbidden service call was attempted. */
+  readonly blocked: boolean;
   /** Number of attempted catalog calls. */
   readonly calls: number;
   /** Time awaiting the catalog service, milliseconds. */

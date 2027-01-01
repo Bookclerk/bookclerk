@@ -54,10 +54,14 @@ async function measure(name: ReplayCase, secret: string, send: typeof fetch): Pr
   }
   const [head, tail, ...more] = text.trim().split("\n");
   if (firstMs === undefined || !head || !tail || more.length) throw new Error("incomplete");
-  const { ok, miss, calls, catalogMs, ackMs, totalMs } = JSON.parse(tail) as Observation;
+  const { ok, miss, unloaded, blocked, calls, catalogMs, ackMs, totalMs } = JSON.parse(
+    tail,
+  ) as Observation;
   if (
     typeof ok !== "boolean" ||
     typeof miss !== "boolean" ||
+    typeof blocked !== "boolean" ||
+    !["none", "titles", "unavailable", "unexpected"].includes(unloaded) ||
     ![calls, catalogMs, ackMs, totalMs].every((n) => Number.isSafeInteger(n) && n >= 0) ||
     (JSON.parse(head) as { ackMs: unknown }).ackMs !== ackMs
   )
@@ -65,6 +69,8 @@ async function measure(name: ReplayCase, secret: string, send: typeof fetch): Pr
   return {
     ok,
     miss,
+    unloaded,
+    blocked,
     calls,
     catalogMs,
     ackMs,
@@ -122,7 +128,8 @@ export async function replaySearch(
   for (const name of CASES) {
     const list = runs.get(name) ?? [];
     const attempts = PUBLIC_CASES.some((entry) => entry === name) ? 5 : 1;
-    const failures = attempts - list.filter((r) => r.ok).length;
+    const failures =
+      attempts - list.filter((r) => r.ok && !r.blocked && r.unloaded === "none").length;
     const misses = list.filter((r) => r.miss).length;
     const late = list.filter((r) => r.ackMs >= 2000 && name !== "suggest-timeout").length;
     log(
@@ -131,6 +138,10 @@ export async function replaySearch(
         attempts,
         failures,
         misses,
+        blocked: list.filter((r) => r.blocked).length,
+        notLoaded: list.filter((r) => r.unloaded !== "none").length,
+        titlesOnly: list.filter((r) => r.unloaded === "titles").length,
+        unavailable: list.filter((r) => r.unloaded === "unavailable").length,
         late,
         firstLineMs: summary(list.map((r) => r.firstMs)),
         wallMs: summary(list.map((r) => r.elapsedMs)),
