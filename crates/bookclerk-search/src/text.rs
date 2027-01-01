@@ -9,6 +9,19 @@ use tantivy::tokenizer::{
     AsciiFoldingFilter, Language, LowerCaser, RawTokenizer, Stemmer, TextAnalyzer, Token,
     TokenStream, Tokenizer,
 };
+use unicode_normalization::UnicodeNormalization;
+
+/// A complete filter value, as in the catalog's `fieldTerms`. Punctuation
+/// inside a series position distinguishes ordinals such as 1, 1.5 and 1-5.
+pub(crate) fn metadata_key(value: &str) -> String {
+    value.nfkc().collect::<String>().trim().to_lowercase()
+}
+
+/// A complete language code, retaining an unfamiliar label as one value.
+pub(crate) fn language_key(value: &str) -> String {
+    let key = metadata_key(value);
+    bookclerk_language::normalize_language(&key).unwrap_or(key)
+}
 
 /// Longest word kept, in characters. Longer runs are not names, and each
 /// would cost an index term of its own.
@@ -24,6 +37,42 @@ const NAME_GAP: usize = 8;
 
 /// Characters written inside a word that are not part of it.
 const APOSTROPHES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{2BC}', '`'];
+
+/// Scripts whose ordinary spelling need not put a space between words.
+fn unspaced(c: char) -> bool {
+    matches!(c, '\u{0e00}'..='\u{0eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')
+}
+
+/// Split an unspaced run into overlapping pairs so an interior word is searchable.
+/// Single characters remain searchable on their own.
+fn split_runs(text: String) -> String {
+    if !text.contains(unspaced) {
+        return text;
+    }
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !unspaced(c) {
+            out.push(c);
+            continue;
+        }
+        out.push(' ');
+        let mut last = c;
+        let mut paired = false;
+        while let Some(next) = chars.next_if(|ch| unspaced(*ch)) {
+            out.push(last);
+            out.push(next);
+            out.push(' ');
+            last = next;
+            paired = true;
+        }
+        if !paired {
+            out.push(c);
+            out.push(' ');
+        }
+    }
+    out
+}
 
 /// One word of a name and the other ways it may be typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,8 +133,20 @@ impl Folder {
 
     /// The words of one name, in order.
     pub(crate) fn pieces(&mut self, name: &str) -> Vec<Piece> {
-        let folded = self.fold(name);
+        self.split(name).0
+    }
+
+    /// A condition cannot silently lose part of its phrase to a word limit.
+    pub(crate) fn condition_words(&mut self, name: &str) -> Option<Vec<String>> {
+        let (pieces, omitted) = self.split(name);
+        (!omitted).then(|| pieces.into_iter().map(|piece| piece.word).collect())
+    }
+
+    /// Returns the indexed words and whether an oversized word was omitted.
+    fn split(&mut self, name: &str) -> (Vec<Piece>, bool) {
+        let folded = split_runs(self.fold(name));
         let mut pieces: Vec<Piece> = Vec::new();
+        let mut omitted = false;
         // How many letters the run of initials that ends the list holds.
         let mut initials = 0_usize;
         for chunk in folded.split(char::is_whitespace) {
@@ -101,11 +162,14 @@ impl Folder {
                 joined.push_str(&word);
                 if word.chars().count() > MAX_WORD_CHARS {
                     initials = 0;
+                    omitted = true;
                     continue;
                 }
                 let mut letters = word.chars();
-                let single =
-                    letters.next().is_some_and(char::is_alphabetic) && letters.next().is_none();
+                let single = letters
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() && !unspaced(c))
+                    && letters.next().is_none();
                 if single && initials > 0 {
                     if let Some(last) = pieces.last_mut() {
                         if last.word.chars().count() < MAX_WORD_CHARS {
@@ -131,7 +195,7 @@ impl Folder {
                 }
             }
         }
-        pieces
+        (pieces, omitted)
     }
 
     /// The words of one name without their other spellings.

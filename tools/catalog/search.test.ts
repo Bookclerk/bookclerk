@@ -741,3 +741,27 @@ it("refills a full page of duplicate aliases before ordinary word hits", async (
   );
   assert.equal(result.books.length, 10);
 });
+
+it("reads only the vacancy after discovering a duplicate among short title hits", async () => {
+  const set = live([
+    {
+      n: 1,
+      title: "Harbor",
+      authors: ["A. Moss"],
+      names: { editions: 10, titles: [], series: [] },
+    },
+    { n: 2, title: "Harbor", authors: ["A. Moss"], names: { editions: 8, titles: [], series: [] } },
+    ...Array.from({ length: 80 }, (_, i) => ({ n: 100 + i, title: "Other harbor " + i })),
+    ...FILLER,
+  ]);
+  let rows = 0;
+  const result = await find("Harbor", undefined, {
+    ...set,
+    readRange: async (path, offset, length) => {
+      if (path.endsWith("/works.bin")) rows += length / rowBytes(set.manifest.dims);
+      return set.readRange(path, offset, length);
+    },
+  });
+  assert.equal(rows, 2 + 40 + 1);
+  assert.equal(result.books.length, 10);
+});

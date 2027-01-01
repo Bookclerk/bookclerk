@@ -26,6 +26,8 @@
 #                          (tools/catalog/import-switch.ts). Unset, none does.
 #                          Run this workflow after changing it.
 #   CATALOG_PODCAST_DETAILS  Optional SHA-256 pin for Discord episode display pages
+#   CATALOG_FIELD_SETS  collection=generation pairs separated by commas, or off
+#   CATALOG_ROUTING     SHA-256.byte-count of the verified multi-shard book release, or off
 #   CATALOG_PODCAST_RELEASE  SHA-256 pin for the paired podcast catalog and search, or off
 #   CATALOG_BOOK_SEARCH  SHA-256 of the verified book search manifest, or off
 #   CATALOG_TITLE_INDEX    override the staged snapshot or set off for rollback
@@ -70,6 +72,18 @@ on:
           - verify-search
           - stage-podcasts
           - verify-podcasts
+          - stage-discovery
+          - verify-discovery
+          - usage
+          - sample
+        default: "off"
+      field_sets:
+        description: "For stage-discovery and stage-search. Comma-separated collection=generation selections"
+        type: string
+        default: "off"
+      routing:
+        description: "For stage-discovery and stage-search. SHA-256.byte-count of the staged routing manifest"
+        type: string
         default: "off"
       title_probe:
         description: "Benchmark two B2 searches (use plan to test the published snapshot)"
@@ -82,7 +96,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ (inputs.title_build == 'plan' || inputs.title_build == 'build') && 'catalog-titles' || (inputs.title_build == 'stage' || inputs.title_build == 'verify' || inputs.title_build == 'stage-search' || inputs.title_build == 'verify-search' || inputs.title_build == 'stage-podcasts' || inputs.title_build == 'verify-podcasts') && 'catalog-title-validation' || inputs.title_probe && 'catalog-title-rehearsal' || 'catalog-deploy' }}
+  group: ${{ (inputs.title_build == 'plan' || inputs.title_build == 'build') && 'catalog-titles' || (inputs.title_build == 'stage' || inputs.title_build == 'verify' || inputs.title_build == 'stage-search' || inputs.title_build == 'verify-search' || inputs.title_build == 'stage-podcasts' || inputs.title_build == 'verify-podcasts' || inputs.title_build == 'stage-discovery' || inputs.title_build == 'verify-discovery' || inputs.title_build == 'usage' || inputs.title_build == 'sample') && 'catalog-title-validation' || inputs.title_probe && 'catalog-title-rehearsal' || 'catalog-deploy' }}
   cancel-in-progress: false
 
 # No job here may restore or save a cache
@@ -91,7 +105,7 @@ cache-mode: none
 
 jobs:
   edge-titles:
-    if: github.event_name == 'workflow_dispatch' && (inputs.title_build == 'stage' || inputs.title_build == 'verify' || inputs.title_build == 'stage-search' || inputs.title_build == 'verify-search' || inputs.title_build == 'stage-podcasts' || inputs.title_build == 'verify-podcasts')
+    if: github.event_name == 'workflow_dispatch' && (inputs.title_build == 'stage' || inputs.title_build == 'verify' || inputs.title_build == 'stage-search' || inputs.title_build == 'verify-search' || inputs.title_build == 'stage-podcasts' || inputs.title_build == 'verify-podcasts' || inputs.title_build == 'stage-discovery' || inputs.title_build == 'verify-discovery' || inputs.title_build == 'usage' || inputs.title_build == 'sample')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -107,8 +121,11 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts && npm run typecheck
       - name: Compare authenticated responses through Cloudflare remote staging
-        if: inputs.title_build == 'stage' || inputs.title_build == 'stage-search' || inputs.title_build == 'stage-podcasts'
+        if: inputs.title_build == 'stage' || inputs.title_build == 'stage-search' || inputs.title_build == 'stage-podcasts' || inputs.title_build == 'stage-discovery'
         env:
+          FIELD_SETS: ${{ inputs.field_sets }}
+          ROUTING: ${{ inputs.routing }}
+          PODCAST_RELEASE: 59657fc42004e55f0fec2ae447407a7f4c79f59eda2b6b1f8e5881fa98100833
           MODE: ${{ inputs.title_build }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -120,6 +137,10 @@ jobs:
           script=scripts/edge-titles.ts
           if [[ "$MODE" == stage-search ]]; then script=scripts/edge-search.ts; fi
           if [[ "$MODE" == stage-podcasts ]]; then script=scripts/edge-search.ts; export REPLAY=podcasts; fi
+          if [[ "$MODE" == stage-discovery ]]; then script=scripts/edge-discovery.ts; fi
+          if [[ "$MODE" == stage-search || "$MODE" == stage-discovery ]]; then
+            node scripts/select-index.ts title-stage.toml
+          fi
           export STAGE_KEY="$(openssl rand -hex 32)"
           export TOKEN_SECRET="$(openssl rand -hex 32)"
           echo "::add-mask::$STAGE_KEY"
@@ -135,7 +156,7 @@ jobs:
           unset B2_KEY_ID B2_APPLICATION_KEY TOKEN_SECRET
           node_modules/.bin/wrangler dev --remote -c title-stage.toml --ip 127.0.0.1 --port 8787 \
             --var "STAGE_UNTIL:$(( ($(date +%s) + 900) * 1000 ))" \
-            --var PODCAST_RELEASE:59657fc42004e55f0fec2ae447407a7f4c79f59eda2b6b1f8e5881fa98100833 \
+            --var "PODCAST_RELEASE:$PODCAST_RELEASE" \
             --var BOOK_SEARCH:ed28e7b53f64d9917392cd5baacb8c994dffad59f143f38119fd2a6306087983 \
             --var TITLE_INDEX:titles/v2/7d00301aa9b6ca606f68dfd906d0bc20368beab51f05420701f281a63621339a > "$log" 2>&1 &
           pid=$!
@@ -146,10 +167,33 @@ jobs:
         run: node scripts/edge-titles.ts
       - name: Verify production book search
         if: inputs.title_build == 'verify-search'
+        env:
+          FIELD_SETS: ${{ vars.CATALOG_FIELD_SETS || 'off' }}
+          ROUTING: ${{ vars.CATALOG_ROUTING || 'off' }}
         run: node scripts/edge-search.ts
       - name: Verify production podcasts
         if: inputs.title_build == 'verify-podcasts'
         run: REPLAY=podcasts node scripts/edge-search.ts
+      - name: Verify selected production discovery sources
+        if: inputs.title_build == 'verify-discovery'
+        env:
+          FIELD_SETS: ${{ vars.CATALOG_FIELD_SETS || 'off' }}
+          ROUTING: ${{ vars.CATALOG_ROUTING || 'off' }}
+        run: node scripts/edge-discovery.ts
+      - name: Profile three fixed public workloads with normal authentication
+        id: sample
+        if: inputs.title_build == 'sample'
+        run: node scripts/edge-sample.ts
+      - name: Allow time for aggregate analytics
+        if: inputs.title_build == 'sample'
+        run: sleep 120
+      - name: Report aggregate Worker invocation counters and sampled costs
+        if: inputs.title_build == 'usage' || inputs.title_build == 'sample'
+        env:
+          SAMPLE_WINDOWS: ${{ steps.sample.outputs.windows }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/edge-usage.ts
 
   title-probe:
     if: github.event_name == 'workflow_dispatch' && (inputs.title_build == 'plan' || inputs.title_build == 'build' || (inputs.title_probe && inputs.title_build == 'off'))
@@ -306,6 +350,13 @@ jobs:
 
       # Builds the images from tools/catalog/Dockerfile and embed.Dockerfile
       # and pushes them to Cloudflare's registry on the way.
+      - name: Select verified routing and field generations
+        if: steps.settings.outputs.ready == 'true'
+        env:
+          FIELD_SETS: ${{ vars.CATALOG_FIELD_SETS || 'off' }}
+          ROUTING: ${{ vars.CATALOG_ROUTING || 'off' }}
+          PODCAST_RELEASE: ${{ steps.settings.outputs.podcasts || 'off' }}
+        run: node scripts/select-index.ts wrangler.toml
       - name: Deploy Worker
         id: deploy
         if: steps.settings.outputs.ready == 'true'

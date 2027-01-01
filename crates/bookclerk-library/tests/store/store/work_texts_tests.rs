@@ -124,6 +124,11 @@ async fn long_work_texts_are_stored_in_pieces_under_every_profile() {
 
 /// The editions `edition_updated` events name a new description of.
 async fn described_events(store: &LibraryStore) -> Vec<String> {
+    text_events(store, "description").await
+}
+
+/// The editions named in updates to a work's `field`.
+async fn text_events(store: &LibraryStore, field: &str) -> Vec<String> {
     uncapped(
         crate::entities::domain_events::Entity::find()
             .filter(crate::entities::domain_events::Column::EventType.eq("edition_updated"))
@@ -133,7 +138,7 @@ async fn described_events(store: &LibraryStore) -> Vec<String> {
     .unwrap()
     .iter()
     .map(|event| serde_json::from_str::<serde_json::Value>(&event.payload).unwrap())
-    .filter(|payload| payload["fields"] == serde_json::json!(["description"]))
+    .filter(|payload| payload["fields"] == serde_json::json!([field]))
     .map(|payload| payload["editionId"].as_str().unwrap().to_string())
     .collect()
 }
@@ -155,11 +160,26 @@ async fn a_new_description_of_a_held_work_is_announced_under_every_profile() {
             .unwrap();
         let first = described_events(&store).await;
         assert_eq!(first.len(), 1, "{name}");
-        // Other texts alone, and the same description, say nothing new.
+        // A subject-only change refreshes search once, without announcing
+        // a new description or repeating the event on a retry.
+        for _ in 0..2 {
+            store
+                .set_work_enrichment(&work_id, &describe(Some("Spice."), "Sand"))
+                .await
+                .unwrap();
+        }
+        assert_eq!(text_events(&store, "subjects").await, first, "{name}");
         store
-            .set_work_enrichment(&work_id, &describe(Some("Spice."), "Sand"))
+            .set_work_enrichment(
+                &work_id,
+                &WorkEnrichment {
+                    categories: Some("Science Fiction".into()),
+                    ..WorkEnrichment::default()
+                },
+            )
             .await
             .unwrap();
+        assert_eq!(text_events(&store, "categories").await, first, "{name}");
         assert_eq!(described_events(&store).await, first, "{name}");
         store
             .set_work_enrichment(&work_id, &describe(Some("Spice and sand."), "Sand"))

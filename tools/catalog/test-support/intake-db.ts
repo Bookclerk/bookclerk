@@ -13,6 +13,7 @@ interface TestEnv {
 
 /** Tables of the intake schema, emptied before each use. */
 const TABLES = [
+  "catalog_capacity",
   "contributor_keys",
   "fingerprint_asks",
   "fingerprint_ask_subjects",

@@ -4,7 +4,7 @@ import { changedHits, changedRows, itemKey, type FieldRelease } from "./field-up
 import { DISPLAY, COLLECTIONS, fieldRoot, displayRow, type Collection } from "./field-format.ts";
 export { DISPLAY, COLLECTIONS, fieldRoot, displayRow, type Collection } from "./field-format.ts";
 import { fieldLanguage, languageOfTag } from "./languages.ts";
-import { foldedWords, scriptTerms } from "./search-terms.ts";
+import { foldedWords, omittedWord, scriptTerms } from "./search-terms.ts";
 import type { RangeReader } from "./search.ts";
 
 /** Public metadata only. Addresses, credentials, intake records and raw transcripts have no fields. */
@@ -121,6 +121,11 @@ export function fieldTerms(field: PublicField, value: string): string[] {
     : scriptTerms(text, foldedWords);
   return words.filter(Boolean).map((word) => field + "\0" + word);
 }
+/** Refuse partial tokenization on input. Verbatim codes and dates have separate limits. */
+export function filterTerms(field: PublicField, value: string) {
+  return !exact.has(field) && omittedWord(value) ? [] : fieldTerms(field, value);
+}
+
 /** Validate the only inputs used to plan a search. */
 export function parseFields(body: string) {
   let input: unknown;
@@ -182,7 +187,7 @@ export function parseFields(body: string) {
     const field = PUBLIC_FIELDS.find((f) => f === name);
     if (!field || typeof text !== "string" || text.length > 256 || /[\u0000-\u001f]/u.test(text))
       return undefined;
-    const keys = fieldTerms(field, text);
+    const keys = filterTerms(field, text);
     if (!keys.length) return undefined;
     for (const key of keys) terms.add(key);
   }
@@ -224,26 +229,56 @@ export function fieldBlock(bytes: Uint8Array, at: number, count: number) {
   return { first, last, part, offset, length, size, cardinality };
 }
 
+/** Compare one complete posting digest with a query key. */
+function order(bytes: Uint8Array, at: number, key: Uint8Array) {
+  for (let j = 0; j < 16; j++) {
+    const diff = bytes[at + j]! - key[j]!;
+    if (diff) return diff;
+  }
+  return 0;
+}
+
+/** Fetch 20 KiB around the estimated position in a large, hash-sorted directory.
+ * Common terms can span many blocks. Use the estimate only when both ends
+ * prove that no block belonging to this key can be outside the slice.
+ */
+async function directory(
+  key: Uint8Array,
+  length: number,
+  read: (offset: number, size: number) => Promise<Uint8Array>,
+) {
+  const entries = length / ENTRY;
+  const width = 512;
+  if (entries > 2 * width) {
+    // Bytes 0 and 1 select the directory. The next two estimate the key's rank within it.
+    const rank = Math.floor((entries * (key[2]! * 256 + key[3]!)) / 65536);
+    const first = Math.min(Math.max(0, rank - width / 2), entries - width);
+    const page = await read(first * ENTRY, width * ENTRY);
+    if (page.length !== width * ENTRY) throw new Error("short field directory");
+    if (
+      (first === 0 || order(page, 0, key) < 0) &&
+      (first + width === entries || order(page, page.length - ENTRY, key) > 0)
+    )
+      return page;
+  }
+  const page = await read(0, length);
+  if (page.length !== length) throw new Error("short field directory");
+  return page;
+}
+
 /** Find the first posting block whose last row has not been passed. */
 function seek(bytes: Uint8Array, key: Uint8Array, start: number, count: number) {
   if (bytes.length % ENTRY || bytes.length > MAX_DIRECTORY) throw new Error("bad field directory");
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const compare = (i: number) => {
-    for (let j = 0; j < 16; j++) {
-      const diff = view.getUint8(i * ENTRY + j) - (key[j] ?? 0);
-      if (diff) return diff;
-    }
-    return 0;
-  };
   let lo = 0,
     hi = bytes.length / ENTRY;
   while (lo < hi) {
     const i = Math.floor((lo + hi) / 2),
-      order = compare(i);
-    if (order < 0 || (order === 0 && view.getUint32(i * ENTRY + 20) < start)) lo = i + 1;
+      comparison = order(bytes, i * ENTRY, key);
+    if (comparison < 0 || (comparison === 0 && view.getUint32(i * ENTRY + 20) < start)) lo = i + 1;
     else hi = i;
   }
-  if (lo * ENTRY === bytes.length || compare(lo) !== 0) return undefined;
+  if (lo * ENTRY === bytes.length || order(bytes, lo * ENTRY, key) !== 0) return undefined;
   const block = fieldBlock(bytes, lo * ENTRY, count);
   if (!block) throw new Error("bad posting range");
   return block;
@@ -330,6 +365,7 @@ export async function searchFields(
   release: string | FieldRelease,
   read: RangeReader,
   maps = new FieldMaps(),
+  capture?: (id: string, row: Uint8Array) => void,
 ) {
   const { terms, collection, cursor } = query;
   const generation = typeof release === "string" ? release : release.base + "~" + release.update;
@@ -357,6 +393,11 @@ export async function searchFields(
       ? changedHits(changed, keys, position, query.limit)
       : undefined;
   const limit = query.limit - (added?.results.length ?? 0);
+  if (capture && changed && added)
+    for (const item of added.results) {
+      const id = itemKey(item);
+      capture(id, changed.get(id)!.bytes.subarray(0, DISPLAY));
+    }
   if (added && !limit)
     return {
       generation,
@@ -383,14 +424,15 @@ export async function searchFields(
       )
         throw new Error("unsafe field directory");
       if (!length) return undefined;
-      const tag = String(index);
-      let dir = dirs.get(tag);
-      if (!dir) {
-        dir = read(root + prefix + ".idx", offset, length, size);
-        dirs.set(tag, dir);
-      }
-      const data = await dir;
-      if (data.length !== length) throw new Error("short field directory");
+      const data = await directory(key, length, (start, n) => {
+        const tag = index + "@" + start + "+" + n;
+        let dir = dirs.get(tag);
+        if (!dir) {
+          dir = read(root + prefix + ".idx", offset + start, n, size);
+          dirs.set(tag, dir);
+        }
+        return dir;
+      });
       return { prefix, key, data };
     }),
   );
@@ -435,7 +477,13 @@ export async function searchFields(
       pages[0]?.rows() ??
       Array.from({ length: Math.min(limit - hits.length, high - low + 1) }, (_, i) => low + i);
     for (const id of candidates) {
-      if (id >= low && id <= high && other.every((page) => page.has(id))) hits.push(id);
+      // The next sparse row can be millions of records away. No earlier
+      // row beyond this intersection is in the shortest sorted list.
+      if (id > high) {
+        start = id;
+        break;
+      }
+      if (id >= low && other.every((page) => page.has(id))) hits.push(id);
       if (hits.length === limit) {
         start = id + 1;
         break;
@@ -480,6 +528,8 @@ export async function searchFields(
         return offsets.map((i) => {
           const row = displayRow(bytes.subarray(i * DISPLAY, (i + 1) * DISPLAY), collection);
           if (!row) throw new Error("invalid field display");
+          if (capture && !changed?.has(itemKey(row)))
+            capture(itemKey(row), bytes.subarray(i * DISPLAY, (i + 1) * DISPLAY));
           return row;
         });
       }),

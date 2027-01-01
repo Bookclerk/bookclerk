@@ -1,0 +1,62 @@
+Dune	Dune
+Frank Herbert	Dune
+author:herbert	Dune
+title:Dune	Dune
+author:"Frank Herbert"	Dune
+isbn:978-0-441-17271-9	Dune
+978-0-441-17271-9	Dune
+narrator:"Michael Kramer"	The Eye of the World
+series:"The Wheel of Time"	The Eye of the World
+position:1	The Eye of the World
+position:1.5	Dune
+position:"１．５"	Dune
+position:5	-
+position:12	-
+position:123	The Hobbit
+title:dune -position:1	Dune
+title:dune -position:1.5	-
+title:hobbit -position:12	The Hobbit
+title:hobbit NOT position:123	-
+publishEr:orbit	The Eye of the World
+genre:"science fiction"	Dune
+subject:ecology	Dune
+media:audio	The Eye of the World
+audio	The Eye of the World
+title:eye -audio	-
+media:aud	-
+media:audiq	-
+language:eng	Dune
+language:English	Dune
+language:en-US	Dune
+English	Dune
+eng	Dune
+en	Dune
+title:dune -English	-
+title:dune -eng	-
+title:dune NOT en	-
+"small gods"	Small Gods
+title:small AND author:pratchett	Small Gods
+tolkien OR herbert	Dune|The Hobbit
+tolkien OR author:herbert	Dune|The Hobbit
+fantasy -abridged	The Hobbit
+fantasy NOT abridged	The Hobbit
+dune author:tolkien	-
+dune -author:abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz OR foundation	Foundation
+Asimof	Foundation
+tolk	The Hobbit
+dragon	Dragons
+les miserables	Les Misérables
+東京旅	東京旅行
+title:旅程	旅程の終わり
+planet	Dune
+spiderman	Spider-Man
+etranger	L'Étranger
+J. R. R. Tolkien	The Hobbit
+dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune -author:Herbert	-
+dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune -author:Herbert	-
+author:tolkien dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune	-
+dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune author:"Frank Herbert"	Dune
+fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy NOT abridged	The Hobbit
+fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy fantasy -abridged	The Hobbit
+dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune dune NOT author:Herbert	-
+-title:"Small Gods" small small small small small small small small small small small small small small small small small small small small small small small small small small small small small small small small	Small Town Gods

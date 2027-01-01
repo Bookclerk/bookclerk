@@ -233,7 +233,7 @@ function cut(text: string, most: number): Uint8Array {
  * @param author - The first author's name, or "".
  * @returns The key, 64 bits.
  */
-function copyKey(title: string, author: string): bigint {
+export function copyKey(title: string, author: string): bigint {
   // normalizeName cuts past MAX_NAME, so a longer name is compared as it is.
   const folded = [title, author].map((name) =>
     name.length > MAX_NAME ? name : (normalizeName(name) ?? name),
@@ -313,6 +313,17 @@ export class SearchRows {
       this.first + at,
       this.bytes.subarray(at * this.size, (at + 1) * this.size),
       this.dims,
+    );
+  }
+
+  /** A zero vector has no norm and contributes only lexical evidence. */
+  hasVector(row: number) {
+    if (row < 0 || row >= this.count) return false;
+    return (
+      new DataView(this.bytes.buffer, this.bytes.byteOffset, this.bytes.length).getFloat32(
+        row * this.size + ID_BYTES,
+        true,
+      ) > 0
     );
   }
 
@@ -453,6 +464,8 @@ function dot(query: Float32Array, vectors: Int8Array, at: number, dims: number):
 
 /** What `centers.bin` holds. */
 export interface Centers {
+  /** Exclusive ends when a routed subset skips disjoint clusters. Never serialized. */
+  readonly ends?: Uint32Array;
   /** First row of each cluster, then the number of works. */
   readonly starts: Uint32Array;
   /** Each cluster's center, one after another. */
@@ -494,7 +507,10 @@ export function writeCenters(centers: Centers): Uint8Array {
  * @returns What it holds, or undefined when its size is wrong, a scale is
  *   no number, or the clusters do not cover the works in order.
  */
-export function readCenters(bytes: Uint8Array, manifest: SearchManifest): Centers | undefined {
+export function readCenters(
+  bytes: Uint8Array,
+  manifest: Pick<SearchManifest, "clusters" | "sample" | "dims" | "works">,
+): Centers | undefined {
   const { clusters, sample, dims, works } = manifest;
   if (bytes.length !== centersBytes(manifest)) return undefined;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
@@ -707,6 +723,8 @@ function readPostings(list: Uint8Array, each: (row: number, weight: number) => b
  * @param totals - One total per work, added to here. A list that runs past
  *   its end or past the works stops there.
  * @param least - The least weight that counts.
+ * @param touched - Record each new nonzero row for sparse top-k selection.
+ * @param coverage - Fraction from 0 to 1 awarded for matching the stem alone.
  * @param strongest - Title variants precede ordinary words and contribute once per work.
  */
 export function addPostings(
@@ -714,12 +732,15 @@ export function addPostings(
   worth: number,
   totals: Float32Array,
   least = 0,
+  touched?: number[],
+  coverage = 0,
   strongest = false,
 ): void {
   readPostings(list, (row, weight) => {
     if (row >= totals.length) return false;
-    if (weight >= least) {
-      const value = (worth * weight) / 255;
+    if (weight >= least && weight && worth > 0) {
+      if (totals[row] === 0) touched?.push(row);
+      const value = (worth * (weight + coverage * (255 - weight))) / 255;
       totals[row] = strongest ? Math.max(totals[row]!, value) : totals[row]! + value;
     }
     return true;

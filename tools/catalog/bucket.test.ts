@@ -215,6 +215,16 @@ describe("bucketConfig", () => {
 });
 
 describe("b2Bucket", () => {
+  it("checks the staging bucket id before using any upload target", async () => {
+    const b2 = new FakeB2();
+    await assert.rejects(
+      b2Bucket({ ...CONFIG, bucketId: "other" }, b2).put("key", Uint8Array.of(0)),
+    );
+    assert.deepEqual(b2.calls, ["b2_authorize_account"]);
+    await b2Bucket({ ...CONFIG, bucketId: "bkt1" }, b2).put("key", Uint8Array.of(0));
+    assert.equal(b2.files.size, 1);
+  });
+
   it("writes, reads whole objects and ranges, and answers undefined for a missing key", async () => {
     const b2 = new FakeB2();
     const bucket = b2Bucket(CONFIG, b2);
@@ -538,7 +548,7 @@ describe("bucketBlocks", () => {
     times.addBucketRead(30);
     assert.equal(
       times.header(50),
-      'total;dur=50, cache;dur=3;desc="1", bucket;dur=70;desc="4", slowest;dur=40',
+      `total;dur=50, cache;dur=3;desc="1", bucket;dur=70;desc="4", slowest;dur=40, b2bytes;desc="${BLOCK + 1}"`,
     );
   });
 

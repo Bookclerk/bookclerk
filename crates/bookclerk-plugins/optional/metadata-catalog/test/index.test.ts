@@ -261,9 +261,23 @@ test("only a deliberate global command sends text and displays checked public fi
   };
   const original = globalThis.fetch;
   const sent: string[] = [];
+  const keys = new Set<string>();
+  let background = false;
   globalThis.fetch = async (input, init) => {
-    if (String(input).endsWith("/session"))
-      return Response.json({ token: "token", tier: "basic", expires_in: 3600 });
+    if (String(input).endsWith("/session")) {
+      const { key } = JSON.parse(String(init?.body)) as { key: string };
+      keys.add(key);
+      return Response.json({
+        token: keys.size === 1 ? "token" : "other",
+        tier: "basic",
+        expires_in: 3600,
+      });
+    }
+    if (String(input).endsWith("/lookup") || String(input).endsWith("/records")) {
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer other");
+      background = true;
+      return Response.json({ generation: "g", rows: {}, records: {} });
+    }
     assert.equal(String(input), "https://api.bookclerk.app/catalog/v1/search");
     assert.equal(new Headers(init?.headers).get("authorization"), "Bearer token");
     sent.push(String(init?.body));
@@ -284,6 +298,9 @@ test("only a deliberate global command sends text and displays checked public fi
       sent.map((body) => JSON.parse(body) as unknown),
       [{ text: "author:herbert", limit: 10 }],
     );
+    await metadata.lookup(lookupParams([{ scheme: "openLibraryWork", value: "OL1W" }]));
+    assert.ok(background);
+    assert.equal(keys.size, 2);
   } finally {
     globalThis.fetch = original;
   }

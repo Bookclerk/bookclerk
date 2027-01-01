@@ -25,19 +25,24 @@ const FOLDS: Readonly<Record<string, string>> = {
 };
 
 /**
- * A text's words folded, in order, repeats kept.
+ * Fold before limiting word lengths so strict predicates can detect dropped words.
  *
  * @param text - Any text.
  * @returns The words.
  */
-export function foldedWords(text: string): string[] {
+function foldedRuns(text: string): string[] {
   const folded = text
     .normalize("NFKD")
     .toLowerCase()
     // An apostrophe joins: "don't" and "dont" are one word.
     .replace(/[\p{M}'’]/gu, "")
     .replace(/[ßæœøđðłþı]/g, (c) => FOLDS[c] ?? c);
-  return (folded.match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => word.length <= MAX_WORD);
+  return folded.match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+/** Folded dictionary words in their original order, including repeats. */
+export function foldedWords(text: string): string[] {
+  return foldedRuns(text).filter((word) => word.length <= MAX_WORD);
 }
 
 /**
@@ -169,6 +174,12 @@ const UNSPACED =
  */
 export function podcastTerms(text: string): string[] {
   return scriptTerms(text, searchTerms);
+}
+
+/** A mandatory predicate must never silently lose an oversized word. Unspaced runs use pairs. */
+export function omittedWord(text: string) {
+  const spaced = text.normalize("NFKC").replace(UNSPACED, " ");
+  return foldedRuns(spaced).some((word) => word.length > MAX_WORD);
 }
 
 /** Tokenize unspaced runs separately without changing how neighboring words are indexed. */

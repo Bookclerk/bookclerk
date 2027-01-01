@@ -230,12 +230,21 @@ that takes none. There is no account, no email and no CAPTCHA:
   tries or a second of work in `workerd`. The work covers the time, so it
   cannot be done ahead and hoarded; the Worker accepts a time within five
   minutes of its own.
-- The answer is a `basic` token for an hour,
+- The default answer is a `basic` token for an hour,
   `{"token", "tier", "expires_in"}`. Its key id is the SHA-256 of the
   public key. A malformed body answers 400, and a stale time, missing work
   or bad signature answers 403, each with an `error` naming which.
-- The Worker stores nothing. The same body sent again gets a token for the
+- A normal sign-in stores nothing. The same body sent again gets a token for the
   same key id and so shares its rate limit.
+
+Clients using a dedicated API key can explicitly request a registered
+capacity grant at sign-in. Only these clients trigger a D1 read by the
+verified key id. All tiers share the same retrieval and ranking. The
+per-key rate and isolate concurrency limits are listed in the
+[operator guide](../../tools/catalog/README.md#api-search-capacity).
+The manual [workload sample](../../tools/catalog/README.md#measure-production-workload-costs)
+uses public fixtures and aggregate CPU counters for cost planning.
+No catalog queries from users are collected for this purpose.
 
 Reading needs no standing, so the plugin makes a new key pair for every
 sign-in, which is when its token ends or the host has put the idle plugin
@@ -644,8 +653,9 @@ way a person names them, in four methods:
 
 - `suggest(text, limit)`: works whose title starts with the typed text, with
   their authors. Works that read the same are offered once. If the authors
-  take more than 1.2 seconds to read, the titles are answered without them,
-  since Discord drops an answer to typing after 3 seconds.
+  take more than 100 ms to read or that optional lookup fails, the title
+  index still supplies choices. This leaves more time for a cold title lookup.
+  The bot caps the complete autocomplete operation at 1.8 seconds.
 - `find(text)`: the books a pasted ISBN, ASIN or catalog id names.
 - `search(text, limit)`: up to 50 works matching a title, author, series or theme
   ([Search](#search)), title and authors each, with a score.
@@ -716,15 +726,55 @@ own Workers.
 
 ### Search
 
-A theme such as "a lighthouse keeper's grief" names no title, so neither the
-identifiers nor the names find it. The search compares it with the works that
-have a description, about 2 million of the 42 million: the rest say too
-little to tell whether they fit. Three callers reach the same code
-(`search.ts`): `POST /catalog/v1/search` with `{"text", "limit"}` and a
-token, the MCP tool `search_books`, and our own Workers through
-`CatalogBooks`. A library keeps searching its own books itself.
+The authenticated `POST /catalog/v1/search` route, MCP's `search_books`
+and `CatalogBooks.search` share one planner (`unified-search.ts`). The
+REST body holds `text`, an optional `limit` from 1 to 50, and optional
+public metadata `fields`. Keep the private prefix lookup separate. A
+library keeps searching its own texts, audio and transcripts locally.
 
-**The score** is half words and half meaning:
+```json
+{
+  "text": "political intrigue on another planet",
+  "fields": { "language": "English", "media": "audio", "genre": "science fiction" },
+  "limit": 20
+}
+```
+
+**Interpretation** follows [library search](../internals/library-search.md).
+A reader can ask for `author:herbert`, `narrator:"Michael Kramer"`,
+`series:"Wheel of Time" position:1`, `"small gods"`, `tolkien OR herbert`
+or `fantasy -abridged`. The catalog also accepts public fields such as
+`translator:`, `award:`, `plot:` and `year:`. Only free text is sent
+to the embedding model. Alternatives, identifiers and field-only queries
+need no vector. For pasted descriptions over 32 words, the two parsers
+reserve space for explicit fields and exclusions before selecting free
+words. Even a trailing `-author:herbert` applies to every semantic hit.
+Ordinary quotations in the description remain prose.
+
+Tantivy, the library store and Tokio sit behind the library matcher. The
+catalog Worker bundles TypeScript without a separate Wasm compilation.
+Both implementations replay the same queries and expected books from
+`tools/catalog/corpus/book_query/shared.tsv`. This checks their common
+behavior while each uses its own index and retrieval budget.
+
+**Hard constraints** apply after candidate retrieval, including to
+meaning-only matches. A public work projection provides the title,
+aliases and confirmed edition facts for verification. Phrases stay inside
+one value. Required edition facts must hold on the same edition, together
+with any work-wide facts. Exclusions check all editions. An exceptionally
+large work keeps a bounded prefix of complete editions and cannot prove a
+negative condition. A missing or corrupt required projection fails closed.
+For exhaustive, cursor-based lookups across individual record types use
+the [field endpoint](../../tools/catalog/README.md#public-metadata-filters).
+
+**Ranking** prioritizes exact identifiers and whole titles. Author, series,
+narrator and alternate-title matches add decreasing weight. Names can match
+by a stem, prefix or a likely typing error. A strong name match gets 60%
+of the score and the hybrid ranking supplies the rest. On descriptive
+queries the hybrid score leads and names contribute a smaller bonus.
+A work can also be found by metadata alone when its vector is missing.
+
+**The hybrid score** combines words and meaning.
 
 - Words: what the search's words count for in the work's title, authors,
   series, genres and description, as a share of the most any text could
@@ -775,9 +825,9 @@ pinned release fails closed.
 - A set names its model's revision. When the search's vector comes from
   another revision, fails, or takes over 1.5 seconds, the words alone decide
   and the answer says `"meaning": false`.
-- Words are cut to English stems whatever the language. Other languages are
-  still found by whole words and by meaning; text without spaces between
-  words, such as Chinese, only by meaning.
+- Words are cut to English stems whatever the language. The public work
+  projection also indexes overlapping pairs in unspaced text, including
+  Chinese and Japanese.
 
 **Measured** on 22,402 Open Library works with 40 themes and
 bookclerk-a8m-1, leaving the subjects out of the text and counting a result
@@ -794,6 +844,57 @@ We did not use a hosted search or vector database: it would hold a second
 copy of the catalog at a monthly price, where these files cost cents. How
 many people rated a book (Open Library publishes the counts) could break
 ties later.
+
+**Sharded book search** extends the same ranking path to works with
+only titles, credits or other limited metadata. A deploy can select
+`SEARCH_ROUTING`, a manifest digest and byte count under
+`search/routed/v1/`. The Worker verifies the selection before any
+directory reads. The manifest and coarse centers can remain in the
+isolate. Shared range cache keys contain only immutable object ids
+and byte windows. Search text, users and responses stay out of them.
+
+- Stable work id partitions hold up to 65,536 rows each. The global
+  word directory resolves a stem or title to ordered shard-local
+  postings. Each search shares 4 MiB of postings across all layers.
+  It accumulates scores one physical shard at a time.
+- Short titles can score very highly for repeated words even when
+  a synopsis matches more clues. For a query of at least five distinct
+  stems without a matching indexed title, credit each matching stem
+  with three quarters of its inverse-frequency weight for presence
+  and use the stored BM25 weight for the remaining quarter. This
+  uses the same postings and candidate budget. Indexed title, series
+  and title-with-author hits keep the original ranking.
+- A coarse centroid directory chooses up to 16 groups of fine centers
+  across the generation. Their addresses point to work clusters.
+  At most 2 MiB of fine centers and 8,192 candidate rows in 24 clusters
+  enter semantic ranking. For pages of up to ten books, a matching
+  indexed name and ordinary postings for at least half the distinct
+  stems reduce this to two groups and two clusters. The decision uses
+  the term directory while the posting bodies load. Searches without
+  ordinary postings and generations with removals or replacements
+  keep the full budget. Lexical hits outside the clusters share the same
+  reranker. Six reads can run together, within a request ceiling
+  of 24 MiB and 900 ranges.
+- The offline builder reads public, vested records and reuses signed
+  int8 vectors. Private dependency links track affected works, people,
+  series and editions, including previous ownership. Direct edition
+  links survive the absence of a work even during compaction. A restored
+  work can use an edition only after checking its current owner. Replacements
+  and removals mask older rows in both retrieval paths. New or changed
+  embedding texts can be queued while the works answer by words.
+  For the edition claim fold, the builder identifies changed public
+  ids from successive record shards and emits the matching work and
+  edition metadata updates, including resolved credits and linked
+  series. An unlinked edition still advances the source checkpoint
+  under a new pin, so a later withdrawal produces a deletion without
+  consuming a work overlay. Unchanged rows in rewritten shards are
+  skipped. These builds have no access to unvested intake statements.
+- A base plus at most two small overlays share one manifest. The next
+  compaction walks the current snapshot and reuses completed shards
+  by input digest. Publication verifies each content object before the
+  manifest. A deploy selects one verified pin atomically. The previous
+  pin remains a rollback option. See the
+  [build and replay instructions](../../tools/catalog/README.md#building-and-selecting-sharded-book-search).
 
 ### Keeping the catalog current
 
@@ -1876,6 +1977,61 @@ transcripts they read for their patrons; embedding a transcript only once
 someone asks for the episode would come too late for the search that should
 have found it.
 
+#### Podcast passage search
+
+An episode vector averages several subjects together. A query about a
+short exchange may miss the episode entirely. The optional passage search
+ranks the passages directly and returns the highest scoring positive match
+per episode. It can find an episode without first finding its title or notes.
+
+`POST /catalog/v1/podcasts/moments/search` takes the authenticated
+`text` and optional `limit` of episode search. It answers `meaning: true`
+and `moments` with the public show number, episode id and cosine score.
+The optional `startMs` is the start of the WebVTT or SubRip cue or podcast
+JSON segment containing the passage's first word. Missing, malformed or
+backward times are omitted. Text is never returned. The endpoint returns
+503 without an approved snapshot and compatible query vector.
+
+The [offline builder](../../tools/catalog/README.md#searching-within-podcast-episodes)
+requires an independent release for every episode. Playback positions
+require separate approval. A feed link, an existing episode embedding and a
+library's contribution settings do not confer those permissions. The builder
+checks each source row and all newer removals. Each request checks the
+release manifest and exact episode generations afresh, so withdrawing the
+manifest or changing the episode sets disables the snapshot. The daily
+build leaves this feature off.
+
+One immutable snapshot holds up to four million passages in at most 8,192
+groups. Each row holds the 16-byte episode key, four bytes for an optional
+cue start and one signed byte per model dimension. At 384 dimensions, the
+reader takes at most 8,273,920 bytes of rows per search, plus the centers.
+It probes the nearest 40 nonempty groups, stops at 20,480 rows and reads
+four ranges at a time. It retains only the requested number of results.
+
+**Local evaluation.** We retained the original split of 124 development and
+147 held-out searches. Each names one known passage in different words.
+Adding 4,905 distinct episodes with 166,325 passages to the original 1,265
+episodes gave 212,262 passages from 6,170 episodes. We also tested with
+2,306,541 title-and-notes vectors as additional competitors. They stand
+in for episodes without transcripts. Counts below are out of 147. A
+matching passage means the labeled one or either adjacent passage.
+
+| Search | Episode first | Episode in first ten | First ten and matching passage |
+| --- | ---: | ---: | ---: |
+| Expanded passages, full scan | 83 | 113 | 86 |
+| Expanded passages, bounded search | 81 | 111 | 83 |
+| Expanded passages and additional competitors, full scan | 80 | 109 | 82 |
+| Expanded passages and additional competitors, bounded search | 67 | 97 | 67 |
+
+The expanded passage index had 420 groups. The larger trial had 4,970.
+The new sample supplied real starts for 149,001 passages in 4,305 episodes.
+For five earlier episodes the current reader produced different passages,
+so we omitted their times. New vectors used the original model's floating
+point graph on a local GPU. Its mean cosine against the native quantized
+runner on 128 prior passages was 0.9955. These are retrieval measurements
+on a partial sample. They do not measure network latency or establish
+accuracy over the full catalog. No trial data was released.
+
 #### Podcast search
 
 `POST /catalog/v1/podcasts/episodes/search` with `{"text", "limit"}` answers
@@ -1893,8 +2049,9 @@ keeps four bytes for each, and there are about 36 million episodes. So the
 episodes have several sets, named in `podcasts/search/manifest.json`: about
 ten of the first run, then one for each month.
 
-- A search takes the 40 groups nearest its vector out of all sets, up to
-  20,480 episodes, instead of the nearest ones of each. More sets therefore
+- A search for up to ten results takes the nearest 16 groups across
+  all sets, up to 8,192 episodes, plus 24 lexical candidates. Larger
+  pages allow 40 groups, 20,480 episodes and 40 lexical candidates. More sets therefore
   cost a page and a list for each word, and no more rows. A word counts by
   how many episodes of all sets hold it.
 - Only one set's four bytes an episode are held at a time.
@@ -1907,6 +2064,23 @@ ten of the first run, then one for each month.
   place of such rows.
 - At most 40 sets are live. Before that, after about two years, the sets are
   folded into new ones on a workstation.
+
+**Short pages.** Show searches for up to ten results take up to ten
+groups, 4,096 rows and 20 lexical candidates. Similar-show recommendations
+and larger pages retain the wider budget. This tuning applies equally to
+all API tiers and leaves the passage reader unchanged.
+
+On the recovered four episode sets and matched show set we compared
+three budgets over 2,452 labeled queries with saved vectors. The table
+compares the previous and selected budgets on the held-out portion.
+Reads count local ranges, including the first center load in each run.
+Bytes are medians in MiB. Hits count a labeled result anywhere in the
+first ten. Individual rankings can change.
+
+| Search | Queries | Previous hits | Selected hits | Median reads | Median MiB |
+| --- | ---: | ---: | ---: | --- | --- |
+| Episodes | 606 | 512 | 514 | 140 to 106 | 13.6 to 6.3 |
+| Shows | 632 | 632 | 632 | 59 to 37 | 5.0 to 2.5 |
 
 **The shows** have a set of their own, `shows`: there are more than a hundred
 episodes for each, which would crowd them out. The weekly run leaves the texts

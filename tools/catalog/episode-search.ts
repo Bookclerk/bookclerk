@@ -34,6 +34,22 @@ export const EPISODE_READS: SearchReads = {
   wordWorks: 40,
 };
 
+/** Shared across all episode sets for a normal ten-result page. */
+const EPISODE_PAGE: SearchReads = {
+  ...EPISODE_READS,
+  nearWorks: 8192,
+  nearClusters: 16,
+  wordWorks: 24,
+};
+
+/** Show search uses fewer rows. Similar-show recommendations retain their own wider search. */
+const SHOW_PAGE: SearchReads = {
+  ...BOOK_READS,
+  nearWorks: 4096,
+  nearClusters: 10,
+  wordWorks: 20,
+};
+
 /** Terms from which a search is a description of what is wanted, and no longer a name. */
 const LONG_SEARCH = 6;
 
@@ -205,7 +221,7 @@ export async function searchEpisodes(
         titles: "read" as const,
         ...(newer.length > 0 ? { gone: () => isGone(newer) } : {}),
       })),
-      EPISODE_READS,
+      wanted <= 10 ? EPISODE_PAGE : EPISODE_READS,
       EPISODE_WEIGHING,
     ),
     Promise.all(held.map(({ newer }) => isGone(newer))),
@@ -265,7 +281,7 @@ async function weighShows(
         titles: "indexed",
       },
     ],
-    BOOK_READS,
+    how === SHOW_WEIGHING && wanted <= 10 ? SHOW_PAGE : BOOK_READS,
     how,
   );
   const podcasts: FoundPodcast[] = [];

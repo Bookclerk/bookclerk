@@ -143,6 +143,7 @@ pub use binding_schema::{apply_binding_bootstrap, binding_bootstrap_plan};
 pub use bookclerk_keystore::CREDENTIAL_NAME as SYSTEMD_CREDENTIAL_NAME;
 pub use bookclerk_library_schema::host_events;
 pub use bookclerk_plugin_abi::{AdapterBackupOps, GuestSqlPolicy, SharedAdapterBackupOps};
+pub use bookclerk_resolve::clean_series_name;
 /// The data model's closed vocabularies, as the library's read types carry them.
 pub use bookclerk_resolve::{
     Abridgement, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, MediaKind, Reporter,

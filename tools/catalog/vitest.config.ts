@@ -25,6 +25,7 @@ const INTAKE_SCHEMA = [
   "0003_marks.sql",
   "0004_claims.sql",
   "0005_apple.sql",
+  "0006_capacity.sql",
 ]
   .map((name) => readFileSync(new URL(`migrations/${name}`, import.meta.url), "utf8"))
   .join("\n");
@@ -38,6 +39,8 @@ if (CRONS === undefined) throw new Error("wrangler.toml has no crons");
 /** Tests that run outside the Workers runtime. */
 const NODE_TESTS = [
   "field-pack.test.ts",
+  "unified-search.test.ts",
+  "routed-pack.test.ts",
   "title-pack.test.ts",
   "episode-search.test.ts",
   "inflate.fuzz.test.ts",

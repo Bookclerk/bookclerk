@@ -97,6 +97,8 @@ plugin. The design is in the
 | `episode-embed.ts` | Has a piece of such a file embedded and keeps its words and vectors as rows                      |
 | `episode-sets.ts` | The search sets of episodes and shows: their manifest, their files in pieces, and what a newer set takes from older ones |
 | `episode-search.ts` | Searches the episodes' sets at once, and the shows', and says what counts in each |
+| `moment-build.ts` | Checks publication grants against live episode rows and builds an optional passage index offline |
+| `moment-search.ts` | Checks the passage snapshot and finds the best matching cue per episode |
 | `show-about.ts` | What the episodes' sets say of each show for the shows' own: its hosts, whom it recommends and the middle of its episodes |
 | `search-languages.ts` | Guesses the language of a search and numbers the languages of rows |
 | `episode-set-build.ts` | Builds one of them from the rows |
@@ -385,6 +387,47 @@ in place. Upload the new files first. Switch the manifest together with the
 Worker and resume the daily build. Keep the old manifest and files for rollback.
 Version 2 search and scheduled builds refuse version 1 files.
 
+### Searching within podcast episodes
+
+`POST /catalog/v1/podcasts/moments/search` uses the episode search token,
+rate limits and JSON input. A search for words spoken in an episode can
+find it even if its title and notes omit those words. The response has
+`meaning: true` and a `moments` array with `show`, `id`, `score` and, when
+available and authorized, `startMs`. Resolve the episode through the
+ordinary episode listing. A missing release, stale snapshot or missing
+query vector returns 503. Ordinary episode search works independently.
+
+The endpoint is off until an operator publishes an approved release.
+Neither transcript ingestion nor a contribution enables it. To prepare one
+locally with the TypeScript modules in this directory, follow these steps.
+
+1. Use `parseEpisodeSets` on the matching catalog manifest. Keep the
+   source files and the release review on the local workstation. Verify
+   permission to index each episode's transcript and separately to publish
+   playback positions. A transcript link by itself grants neither.
+2. For those episodes only, use `transcriptPassages` from `transcript.ts`,
+   embed each passage locally as a document and use `quantize` from
+   `vector-files.ts`. Discard text after embedding. Keep each 32-digit
+   episode key, its int8 vector and the optional `startMs`. Use one model
+   revision throughout.
+3. Call `buildMoments` with those `passages`, the model's `revision`, an
+   unused `generation`, the parsed `sets`, a local byte-range `read` function
+   and a separate `grants` map from approved episode key to `MomentGrant`.
+   The grant names the source set, its generation and its zero-based row,
+   and states whether the review covers positions. Any missing grant,
+   mismatched key or subsequent removal stops the build.
+4. Test the returned `rows` and `centers` with `searchMoments` offline.
+   Only after approval and staging, store those bytes privately at
+   `momentPath(manifest, "rows")` and `momentPath(manifest, "centers")`.
+   Activate by writing the returned manifest as JSON at `MOMENTS_KEY` last.
+   Never upload grants, source transcripts or local evaluation data.
+
+Withdraw a release by removing its manifest. Reuse a previous manifest
+only if its permissions and source generations are still current. Every
+episode generation change requires review and a fresh snapshot. The
+[design and evaluation](../../docs/adr/global-catalog.md#podcast-passage-search)
+give the storage limits and the measured retrieval tradeoffs.
+
 To measure a dump sample, download an editions dump (or its first tens of
 megabytes) from Open Library and run:
 
@@ -410,6 +453,13 @@ author records are possible. The plugin compares names, aliases and
 pseudonyms locally. Without `titles`, use the original lookup rows and
 follow the complete cover run. Never request a single selected work.
 Older clients, other views and batches continue to use the original API.
+
+Cold isolates at the same location can share a successful check of the
+three public source versions. Only generation names are stored under
+the bucket, title root and five-minute window. The reader recomputes the
+root before using the entry and defers to any fresher local manifests.
+No request or response is stored in this check. Server-Timing includes
+whole manifest reads as well as block and range reads.
 
 ### GitHub Actions build
 
@@ -580,6 +630,205 @@ agreement with local ranking, including the local misses, and do not
 establish relevance on their own. The small samples make p99 the slowest
 observation. The timings include the preview proxy.
 
+## Ranked book search
+
+Send an authenticated `POST /catalog/v1/search` request to rank works
+by text and meaning with optional public filters. For example,
+
+```json
+{
+  "text": "political intrigue on another planet",
+  "fields": { "language": "English", "media": "audio", "genre": "science fiction" },
+  "limit": 20
+}
+```
+
+The answer holds `books` with id, title, authors and score, and `meaning`
+reports whether a compatible vector contributed. Use 1 to 50 for the
+limit. Explicit search, `search_books` and `CatalogBooks.search` understand
+`author:herbert`, `series:"Wheel of Time"`, `"small gods"`,
+`tolkien OR herbert` and `fantasy -abridged`. REST also accepts the same
+`fields` object described below. Conditions apply to all ranked hits,
+including semantic ones. Edition facts are kept together. A print
+edition in English and an audio edition in French cannot prove English
+audio is available. Exact ISBNs and product codes take priority even
+within alternatives. When merging name and semantic matches, a complete
+multiword author credit follows whole titles and precedes scattered name
+matches. A work with no title or author of its own can display those of
+a confirmed edition.
+
+Bare terms such as `audio` and `English` can match the format or language
+as well as names. Use `media:audio` or `language:English` to require those
+fields. Series positions match whole values, so `position:1` excludes
+`1.5`. An author prefix can find longer credits even when a shorter
+name matches exactly. Without a field index, a query such as
+`tolkien OR author:herbert` looks up both names in one lexical pass and
+checks the author restriction on the second alternative.
+
+For a description longer than 32 words, place `author:"Frank Herbert"`,
+`-abridged` or `NOT author:herbert` outside quoted prose. The planner
+reserves room for these conditions first and sends only the remaining
+prose to the embedding model. Quoted reviews and a dash on its own are
+ordinary text. An oversized condition cannot yield an unrestricted search.
+
+When the hybrid index returns a full page with semantic matches for
+at least four non-common words, free-text search keeps that ordering
+without expanding prefixes in the metadata index. This shortcut is
+disabled for explicit conditions, alternatives and pending changes.
+A word longer than the dictionary limit can still be searched by
+meaning. Every candidate is checked for replacement or deletion first.
+A required phrase or field cannot silently lose an oversized word.
+
+The Worker reads the work release from `FIELD_GENERATIONS.work`.
+An unconfigured generation supports free text and positive conditions
+provable from the title and author display row. Requests requiring
+other facts return 503. Malformed filters return 400. Per query the
+planner caps extra metadata reads at 320 requests and 8 MiB with six
+reads in flight. It never caches response bodies, search text or filters.
+
+### Building and selecting sharded book search
+
+Run these offline from `tools/catalog`. The input is a read-only, private
+snapshot of the published bucket, including its record layers and
+`vectors/manifest.json`. For the first base, use the original record
+snapshot that produced the seed. Seed vectors lack individual text
+hashes. Retain that snapshot and the previous release until rollback
+is no longer needed. Keep the output directory separate from the input.
+
+```sh
+node --max-old-space-size=6400 scripts/build-routed.ts base "$out" "$seed" bookclerk-a8m-1 "$queue"
+node scripts/build-routed.ts verify "$out" "$pin"
+node scripts/routed-replay.ts "$out" "$pin" "$reference" "$new_reference"
+```
+
+The build prints a pin with a SHA-256 and the manifest length. Verify
+the entire referenced graph before using that pin. For replay,
+`$reference` holds the unchanged generation d `search/manifest.json`,
+`queries.json` and `queries.f32`. It reports old first results retained,
+candidate range counts, bytes, response sizes, process CPU time and
+elapsed p50, p95 and p99 for the 56 public queries. File-read
+times separate the manifest, lexical directory, centers and work
+rows. The remainder includes decoding, scoring and scheduling. The
+optional final path receives the routing pin, public queries and top
+ten ids in edge replay order, using lexical results for numeric titles.
+These are local reader timings with saved query vectors. Review the output
+and check it in as `scripts/routed-book-replay.json`. Dispatch `stage-search`
+with the matching `routing` and optional `field_sets` to include inference,
+cache and B2 latency. The replay rejects a reference for a different pin.
+Use `verify-search` after deployment.
+
+For a separate plot check, [book-plots.json](scripts/book-plots.json)
+pairs 24 descriptions with one target work id each. Embed each
+description with the packed `bookclerk-a8m-1` model and look for that
+id in the first ten hybrid results. An alternate record for the
+same book counts as a miss. This is a small tuning set for known
+works, so it cannot establish general search quality.
+
+On the 42,132,697-work local release, the original ranking found
+1 of those 24 ids in the first ten. Giving distinct words more
+weight for descriptive searches found 10, including 4 in first place.
+For comparison, the 1,994,721-work generation d found 6. This change
+preserved the first result for all 56 public hybrid replay queries
+and the entire top ten for all 44 title queries in the local release.
+All runs here used the same packed query model.
+
+The initial build joins public person names and direct edition links,
+then partitions works by stable id before clustering and indexing.
+Reserve space for the serving files, scratch and checkpoints. Size the
+job against one partition and the source manifests first. The full
+seed alone has 42,132,697 vectors and 384 signed bytes per vector.
+Each invocation uses a new, private embedding queue file. An interrupted
+run can use the same output location and a fresh queue path. Completed
+shards are reused only for identical source projections, vectors and
+model settings. Preserve the `search/scratch/shards/v1/` checkpoints
+and `search/scratch/dependencies/v1/` links for future builds.
+
+For the normal edition contribution fold, use the published claim
+manifests in two read-only snapshots. The builder compares only the
+changed record shards. Identical entries under a new file name require
+no work. It rejects a missing successor manifest, backwards sequence or
+changes to other sources. It never reads pending claims or the intake
+database. Run this after the fold finishes and before old files retire.
+
+```sh
+node scripts/build-routed.ts claims "$out" "$next" bookclerk-a8m-1 "$queue" "$old" "$pin"
+```
+
+Keep the new queue and its adjacent files private. On success, pass
+each nonempty `$queue.work.jsonl` and `$queue.edition.jsonl` to the
+[metadata update builder](#apply-incremental-metadata-changes) for its
+collection. They contain complete replacements and removal markers.
+Work and edition replacements carry the credits of the current
+records. Edition rows also carry the linked work's series names.
+Discard partial outputs after an error and retry with a fresh queue path.
+For a change affecting only unlinked editions, `metadata: true` comes
+with a new routing pin. It advances the source snapshot without adding
+a work overlay. Select that pin with the edition update and use
+`$next` as the next comparison's old snapshot, so a later withdrawal
+can remove the edition. Only a result with `unchanged: true` keeps
+the previous pin and snapshot.
+Verify the generated releases in one preview before selecting them
+together. New releases remain operator-controlled.
+
+For batches spanning other published sources, write all changed public ids, one
+per line, to `$changes`, including removals, newly linked records and
+works with refreshed embeddings. Supply the snapshot of the selected
+pin as `$old` and the new complete snapshot as `$next`.
+
+```sh
+node scripts/build-routed.ts delta "$out" "$next" bookclerk-a8m-1 "$queue" "$old" "$pin" "$changes"
+node --max-old-space-size=6400 scripts/build-routed.ts compact "$out" "$next" bookclerk-a8m-1 "$queue" "$old" "$pin"
+```
+
+Use one of these commands per batch. Delta reads only the relevant
+dependency partitions, record and vector ranges. It projects both
+owners of moved editions and suppresses old rows for replacements
+and deletions. Include the work id when restoring a deleted work.
+The builder retains direct edition links through deletion and compaction,
+then checks each edition's current owner before restoring an alias.
+If an older base was built while the owner was absent, supply its
+current edition ids as well or compact from the restored snapshot.
+If the command reports `unchanged`, keep the last pin
+and its source snapshot. Compact after two overlays, for more than
+16,384 affected works, or sooner when replacement reads grow. Compaction
+walks the complete current snapshot, reuses unchanged shards and
+rebuilds the global directories. A changed vector seed requires a
+fresh matched base.
+
+The queue contains JSON lines with the 32-hex-digit work `id` and
+canonical format-4 `text` for missing or stale embeddings. Keep it
+private. Use the compatible embedding job only for those texts.
+A newer vector must carry the text hash used by `embed-changes.ts`.
+Until it does, each affected work remains searchable by words. No
+build command invokes inference or starts a scheduled job.
+
+Use the existing catalog B2 credentials only in a trusted build job.
+Passing `--b2` in place of `"$out"` for a build or verification uses
+private B2 objects, including the builder's scratch. To stage just the
+serving graph from a verified local build, run the following in the
+authorized staging job. The job can use `B2_KEY_ID` and
+`B2_APPLICATION_KEY`. On the build workstation, use Node's
+`--env-file` flag before the script path with a private file containing
+`KEY_ID`, `APP_KEY` and `BUCKET_ID`. The client checks the bucket
+name and supplied id at sign-in. Keep secret values out of arguments.
+
+```sh
+node scripts/build-routed.ts stage "$out" "$pin"
+node scripts/build-routed.ts verify --b2 "$pin"
+```
+
+Staging verifies each digest and byte count under `search/routed/v1/`,
+checks center coverage and samples rows and term pages with the
+production readers. It runs up to four transfers at a time and writes
+the manifest last. Rerunning safely reads back existing objects and
+uploads only missing ones. It leaves dependencies and queues
+on the builder. Select the verified `SEARCH_ROUTING` pin in the
+isolated preview first. After validation, deploy that single pin
+through the normal GitHub Actions release. It takes precedence over
+`BOOK_SEARCH`. Invalid pins fail closed. To roll back, redeploy the
+prior pin or remove the routed override to use the existing book
+selection. Retain the prior objects during this window.
+
 ## Public metadata filters
 
 Authenticated clients can explicitly POST JSON to `/catalog/v1/fields` with
@@ -605,9 +854,11 @@ Use work, edition, person, series, show or episode. See PUBLIC_FIELDS in
 [field-search.ts](field-search.ts) and the [projection](scripts/field-documents.ts).
 The service intersects up to six fields and twelve distinct normalized
 terms. The default page is ten hits, maximum twenty. Results follow build
-order. Words may occur in different values on the same record. Use a
-scheme-specific field such as isbn or asin to bind the identifier to its
-scheme. Numeric filters such as year accept integers or strings.
+order. Words may occur in different values on the same record. A
+multi-term work query also checks that edition-specific facts belong
+to one confirmed edition. Its cursor advances past rejected candidates.
+Use a scheme-specific field such as isbn or asin to bind the identifier
+to its scheme. Numeric filters such as year accept integers or strings.
 Episode guest and host use explicit credits. Notes are independently
 searchable. Transcript and captions filter link availability only.
 
@@ -631,15 +882,65 @@ lines contain show, episode (PublishedEpisode) and optional showTitle.
 Alternatively supply a local snapshot directory containing the matching
 manifests, records and, for episodes, feed files. Confirmed edition links
 supply alternate titles and series. Tentative work matches are ignored.
+For people and series, the builder reads reverse links from public works
+and editions. It indexes explicit author, translator and narrator credits
+and linked series positions. Only the Wikidata records and current change
+overlay can assert a public series ID, so the series projection skips the
+unrelated layers. JSONL exports may supply these as `names.roles`
+or `names.positions` after grouping by stable ID.
 Missing feed files yield no episodes. Check source coverage before release.
+If feed files are in another tree, set `FIELD_FEEDS` to its root containing
+`podcasts/episodes/`. The show list still comes exclusively from the
+snapshot argument. Verify that its state and feed IDs match before staging.
+
+For ranked search, build a **work** generation from the public records
+snapshot. The builder joins confirmed editions and person names. A JSONL
+replacement can carry `record`, `editions` and a `people` object mapping
+public person IDs to display names. Supply all linked records when replacing
+a work. Use `FIELD_WORKS` for a subset matched to a particular search
+release. It names the corresponding search export with 32-digit hex
+`id` keys. Missing selected works fail the build.
+
+```sh
+FIELD_WORKS=./search.escaped.jsonl node scripts/build-fields.ts work trial-2 ./snapshot ./trial-output
+```
+
+When a shared join is already available, `FIELD_JOINED=1` treats the input
+directory as 1,024 sorted gzip parts from `000.jsonl.gz` to `3ff.jsonl.gz`,
+partitioned by the high ten work ID bits. Each line holds `work`, `editions`
+and a `names` object keyed by person ID. With `FIELD_WAIT=1` the reader
+waits up to 30 minutes per part for an atomic rename by the producer.
+
+Keep `evidence-*.bin` and `corrections/` private alongside the posting
+files. The first value holds work facts, the rest separate edition facts.
+A row holds at most 4,096 values and 256 KiB. Truncation preserves complete
+values only. The index still includes every posting. A truncated row cannot
+prove an exclusion, and a required edition-specific combination must be
+present in the retained values. Use the edition collection to search all
+editions directly. Each immutable replacement points at a content-addressed
+projection. Select this generation in the same deployment as the matching
+book search. Stage and verify file sizes, ID coverage, fixture rankings,
+filtered results and deletion markers before selection. Roll both settings
+back together. Older work releases without evidence support single-term
+field queries. Multi-term work queries and ranked filters require evidence.
 
 The explicit --b2 output uses B2_KEY_ID and B2_APPLICATION_KEY for the
 private catalog. Run a single writer per fresh generation. Scratch goes
-under fields/scratch/v1 with a random run ID. Only owned scratch keys are
+under `fields/scratch/v1` and the work join uses `search/scratch/editions`
+with a random run ID. Only owned scratch keys are
 cleaned up. The writer stages fields/v1/<collection>/<generation>/ and
 writes sizes.bin last. A failed run may leave partial objects. Retry
 with a new generation. A full build processes one collection at a time.
-It has no resume checkpoint yet. Posting buffers can take up to 1 GiB.
+With local output, `FIELD_BATCHED=1` checkpoints an ordered projection of
+any collection. This is automatic for `FIELD_JOINED=1` work projections.
+Restart the same command with the same input to verify its source and
+reuse completed posting runs. The local `FIELD_RESERVE_GIB` setting checks
+a free-space floor before each batch, reduction and label merge. On a
+small staging volume, set `FIELD_PRUNE_RUNS=1` with `FIELD_BATCHED=1`.
+Each completed reduction then verifies its packed output before removing
+only its own temporary posting lists. A retry checks the same release
+files and finishes any interrupted cleanup. The direct B2 writer
+uses a fresh generation per run. Its posting buffers can take up to 1 GiB.
 Snapshot name and series maps require additional memory proportional to
 the source. Use pre-resolved JSONL for a smaller process.
 
@@ -647,7 +948,43 @@ Verify results and completeness before selecting a generation with the
 FIELD_GENERATIONS Worker variable. Roll back by restoring the old selection.
 Each collection uses a 768 KiB plus four byte directory map cached in the
 isolate. A query reads term directories, up to four rounds of blocks and
-grouped display rows. Contiguous postings need no extra block read.
+grouped display rows. On large directories it first reads 20 KiB near the
+estimated hash position. The boundary keys must prove that this covers every posting
+for the term. Otherwise it fetches the whole directory. Contiguous
+postings need no extra block read.
+
+### Checkpoint a large work projection
+
+The single-writer command suits smaller collections and subsets. For
+a complete work projection over the shared public join, use
+`scripts/build-field-batches.ts`. The inputs are the same 1,024 gzip
+files as `FIELD_JOINED=1`. Use a fresh output folder with private
+scratch storage. Each step below can restart with the same inputs and
+generation. The last argument reserves free disk space in GiB.
+
+```sh
+mkdir -p trial-output
+node scripts/build-field-batches.ts prepare trial-3 ./joined ./trial-output 0 1 20
+node scripts/build-field-batches.ts reduce trial-3 ./joined ./trial-output 0 1 20
+node scripts/build-field-batches.ts seal trial-3 ./joined ./trial-output 0 1 20
+```
+
+To run four producers, replace `0 1` with `0 4`, `1 4`, `2 4` and
+`3 4` in separate processes on the same volume. Wait for all producers
+before reducing. The reducers can split their 128 groups in the same
+way. Run one seal step at the end. A producer expects at most 65,535
+works per partition. It stores one digest per distinct term and compact
+16-bit row lists. Each reduction combines the lists in catalog order
+and writes the same posting format as the single-writer build.
+
+Checkpoints under `fields/scratch/batches/<generation>/` pin input
+digests, row counts and the fingerprints of the posting lists, display
+labels and evidence files. Retries skip completed partitions. A changed
+source needs a fresh generation. The seal step rechecks output
+fingerprints and joins the labels before writing `sizes.bin`. Stage only
+`fields/v1/work/<generation>/` in the private bucket. Exclude the input
+exports and scratch directory. Retain the latter until verification in
+case a build needs to be resumed.
 
 ### Apply incremental metadata changes
 
@@ -741,7 +1078,9 @@ For this seed the public field generations are
 the same source before selecting them alongside the release. Their
 generation names are separate from the manifest digest. Disable these
 two collections or restore the matching selections when rolling back.
-Only show and episode filters check the podcast pair.
+Both preview and deployment reject a mismatched release or overlay.
+To add a new pair, verify the fields and update the approved mapping in
+`scripts/select-index.ts`. Other collections can run independently.
 
 The episode page route uses only reviewed public pages under the same
 release prefix, if present. It returns 404 when a page is missing and
@@ -766,3 +1105,59 @@ Before enabling any live podcast job, remove the pin, verify the matching
 show state, search sets, feed state and original build rows, and review
 the waiting files and resource budget. A read-only snapshot alone
 cannot seed live imports. All scheduled imports default to off.
+
+### Measure production workload costs
+
+Run `catalog-deploy.yml` with `title_build=usage` to get the preceding
+15 minutes of aggregate Worker counters. For a controlled sample, use
+`title_build=sample` after activating a verified book index. This signs in
+as a normal reader. It sends 24 title lookups, 24 batches of eight public
+work prefixes and 24 thematic searches in separate windows. The final
+step reads aggregate Cloudflare analytics for those windows. No requests
+are made on behalf of users. The logs contain timings and counts only.
+
+Each CPU mean is the sum of CPU microseconds divided by 1,000 and by
+requests. The forecast requires the expected count with no errors for
+each measured Worker. Repeat when unrelated traffic or delayed analytics
+prevent a match. Include both the catalog and embedding Worker CPU for
+hybrid searches. A service binding adds no inbound request charge.
+
+The [Workers Standard rates](https://developers.cloudflare.com/workers/platform/pricing/)
+assume one account with its included usage available. The five scenarios
+use 2,500 installations over 30 days. Each installation's daily request
+total includes its hybrid calls. Add a million public searches per month
+and count 5,500 daily Discord lookups as hybrid calls. Compare the
+all-title, equal-mix and all-record estimates for the remaining calls.
+These are scenarios, since the live mix, cache reuse and size of each
+record batch can vary. Price ingestion, storage, D1, other Workers and
+build jobs separately.
+
+### API search capacity
+
+All keys use the same reader, ranking, filters and result limits. The existing
+basic, contributor and steward bindings allow 30, 300 and 1,200 calls per
+minute per key at a Cloudflare location. In addition a Worker isolate admits
+3, 6 or 12 simultaneous discovery requests per key, respectively. Saturation
+returns 429 with a one-second retry interval, while the minute limit returns
+60 seconds. These are local capacity controls and do not provide a global
+concurrency guarantee. A client should bound concurrency on its side too.
+
+Ordinary installations keep their short-lived anonymous read keys and do
+no entitlement read. To provision a higher-capacity API client, use a
+dedicated public key for the existing signed session protocol. An operator
+records its unpadded base64url SHA-256 key id, tier and absolute expiry in
+D1. Use a parameterized statement with the approved values.
+
+```sql
+INSERT INTO catalog_capacity (key_id, tier, expires)
+VALUES (?, ?, ?)
+ON CONFLICT (key_id) DO UPDATE SET tier=excluded.tier, expires=excluded.expires;
+```
+
+The API client sends `X-Catalog-Capacity: registered` on the signed
+session request. The service looks up the verified key id after validation.
+Unknown and expired keys receive basic access. A grant caps the lifetime
+of the signed token at its own expiry or one hour, whichever is earlier.
+To stop renewals delete the grant by key id. An already issued token remains
+valid until its stated expiry. Keep contribution keys separate. Billing,
+customer records and contractual uptime terms remain outside the Worker.

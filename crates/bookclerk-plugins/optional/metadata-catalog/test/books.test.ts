@@ -10,6 +10,7 @@ import type { Identifier, MediaKind, MetadataEditionsParams } from "@bookclerk/p
 import {
   MAX_SEARCH_WORKS,
   worksEach,
+  recordBatches,
   asksOf,
   editions,
   foldName,
@@ -975,4 +976,22 @@ test("title pages return identical metadata and never send the author or follow 
   );
   assert.deepEqual(seen[1]?.prefixes, seen[2]?.prefixes);
   assert.deepEqual(seen[1]?.prefixes, Object.keys(fixture("titles").rows as object));
+});
+
+test("a large covered batch fetches each distinct prefix exactly once", () => {
+  const ids = Array.from({ length: 51 }, (_, i) =>
+    catalogId("W", i.toString(16).padStart(5, "0").padEnd(32, "0")),
+  );
+  const related = Array.from({ length: 55 }, (_, i) =>
+    catalogId("W", (i + 1).toString(16).padStart(32, "0")),
+  );
+  const input = [...ids, ...related, ...ids].reverse();
+  const groups = recordBatches(input, "W");
+  assert.deepEqual(
+    groups.map((g) => g.length),
+    [105, 1],
+  );
+  assert.deepEqual(groups.flat(), [...new Set(input)].sort());
+  assert.equal(recordBatches(input, "E").length, 0);
+  assert.equal(recordBatches([], "W").length, 0);
 });

@@ -1,5 +1,20 @@
 /** Exercise the offline B2 builder and the Worker reader over the same bytes. */
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  FieldBatches,
+  batchFields,
+  GROUPS,
+  checkpoint,
+  groupStamp,
+  unpackRun,
+  splitRun,
+} from "./scripts/field-batches.ts";
+import { FieldMaps } from "./field-search.ts";
+import { unifiedSearch } from "./unified-search.ts";
+import { seeds, rng } from "./test-support/fuzz.ts";
 import { it } from "vitest";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import { FieldDocument, recordDocument, episodeDocument } from "./scripts/field-documents.ts";
@@ -131,6 +146,7 @@ it("spills sparse postings across chunks and serves dense spans from the directo
       const d = new FieldDocument("show", String(i), "show " + i);
       d.add("genre", "news");
       if (i % 2 === 0) d.add("host", "Alice");
+      if ([1, 20482, 24592, 27998].includes(i)) d.add("year", 2003);
       yield d;
     }
   }
@@ -159,6 +175,20 @@ it("spills sparse postings across chunks and serves dense spans from the directo
     sparse?.results.map((item) => item.id),
     ["26214", "26216"],
   );
+  // The first rare row misses. The next is more than four common blocks away.
+  const fields = { genre: "news", host: "Alice", year: "2003" };
+  const left = await searchFields(query("show", fields, 2), "batch", read);
+  assert.deepEqual(
+    left?.results.map((item) => item.id),
+    ["20482", "24592"],
+  );
+  assert.ok(left?.next);
+  const right = await searchFields(query("show", fields, 2, left.next), "batch", read);
+  assert.deepEqual(
+    right?.results.map((item) => item.id),
+    ["27998"],
+  );
+  assert.equal(right?.next, null);
 });
 it("matches explicitly disclosed generation flags without assuming undisclosed values", async () => {
   const files = new Map<string, Uint8Array>();
@@ -366,4 +396,184 @@ it("indexes omitted show flags as false and accepts localized capitalization", a
       [id],
     );
   }
+});
+
+it("resumes slots and reductions out of order, verifies all files then serves the ordinary format", async () => {
+  const path = mkdtempSync(join(tmpdir(), "field-join-"));
+  try {
+    const build = new FieldBatches(path, "batch", 2);
+    const doc = (n: number) => {
+      const key = Buffer.alloc(16);
+      key[0] = n;
+      const item = new FieldDocument("work", formatId({ kind: "work", bytes: key }), "Title " + n);
+      item.add("title", item.title);
+      item.add("identifier", item.id);
+      item.add("author", "Ann");
+      return item;
+    };
+    const source = Buffer.alloc(32, 7);
+    const stats = await build.prepare(1, source, [doc(3)]);
+    assert.deepEqual(await build.prepare(1, source, []), stats);
+    await assert.rejects(build.prepare(1, Buffer.alloc(32), []), /mismatch/);
+    await assert.rejects(build.reduce([1]), /incomplete/);
+    const prior = await build.prepare(0, source, [doc(1), doc(2)]);
+    await build.reduce([0, 3, 7]);
+    assert.throws(() => build.seal(), /incomplete/);
+    assert.equal(existsSync(join(build.root, "sizes.bin")), false);
+    await build.reduce(Array.from({ length: GROUPS }, (_, i) => GROUPS - 1 - i));
+    assert.throws(
+      () =>
+        build.seal(() => {
+          throw new Error("low space");
+        }),
+      /low space/,
+    );
+    assert.equal(existsSync(join(build.root, "sizes.bin")), false);
+    assert.deepEqual(build.seal(), { rows: 3, terms: prior.terms + stats.terms });
+    const read = async (key: string, offset: number, length: number) =>
+      readFileSync(join(path, key)).subarray(offset, offset + length);
+    const result = await searchFields(query("work", { author: "Ann" }), "batch", read);
+    assert.deepEqual(
+      result?.results.map((book) => book.title),
+      ["Title 1", "Title 2", "Title 3"],
+    );
+    const ranked = await unifiedSearch('title:"Title 3" author:Ann', 10, [], {
+      fields: "batch",
+      read,
+      maps: new FieldMaps(),
+      retrieve: undefined,
+      vector: async () => undefined,
+    });
+    assert.deepEqual(
+      ranked?.books.map((book) => book.title),
+      ["Title 3"],
+    );
+    const header = readFileSync(join(build.scratch, "0/done.bin"));
+    const stamp = readFileSync(join(build.scratch, "group-0.bin"));
+    assert.equal(checkpoint(header, 0)?.rows, 2);
+    assert.equal(groupStamp(stamp, 0)?.map.length, 6144);
+    for (let i = 0; i < 500; i++) {
+      const bad = Buffer.from(header);
+      bad.writeUInt32BE((i * 7919) >>> 0, (i % 5) * 4);
+      const restored = checkpoint(bad, 0);
+      if (restored) {
+        assert.equal(restored.slot, 0);
+        assert.ok(restored.rows > 0 && restored.rows < 65536);
+        assert.equal(restored.files, 1);
+        assert.equal(restored.runs.length, GROUPS);
+        assert.ok(restored.terms >= restored.rows);
+      }
+      const other = Buffer.from(stamp);
+      const at = (i * 17) % other.length;
+      other[at] = other[at]! ^ 0x80;
+      assert.equal(groupStamp(other, 0), undefined);
+    }
+    const shard = readdirSync(build.root).find((name) => name.endsWith(".idx"))!;
+    const group = Math.floor((parseInt(shard.slice(0, 3), 16) * GROUPS) / 4096);
+    const file = join(build.root, shard);
+    const content = readFileSync(file);
+    writeFileSync(file, "damaged");
+    await assert.rejects(build.reduce([group], true), /damaged/);
+    const run = join(build.scratch, "0", group + ".bin");
+    assert.equal(existsSync(run), true);
+    writeFileSync(file, content);
+    await build.reduce([group], true);
+    assert.equal(existsSync(run), false);
+    await build.reduce([group], true);
+    assert.equal(build.seal().rows, 3);
+    writeFileSync(join(build.root, "evidence-0.bin"), "damaged");
+    assert.throws(() => build.seal(), /digest/);
+  } finally {
+    rmSync(path, { recursive: true, force: true });
+  }
+});
+
+it("replays compact posting lists against an independent ordinal oracle", () => {
+  for (const [name, text] of seeds("field_batch"))
+    for (let i = 0; i < 500; i++) {
+      const bytes = Buffer.from(text.trim(), "hex");
+      const random = rng(i);
+      if (i) bytes[Math.floor(random() * bytes.length)] = Math.floor(random() * 256);
+      const count = bytes.readUInt16BE(16);
+      const ids = Array.from({ length: (bytes.length - 18) / 2 }, (_, j) =>
+        bytes.readUInt16BE(18 + 2 * j),
+      );
+      const valid =
+        bytes.readUInt16BE(0) < 16 &&
+        count === ids.length &&
+        ids.every((n, j) => n < 4 && (j === 0 || n > ids[j - 1]!));
+      const data = Buffer.concat([Buffer.alloc(128), bytes]);
+      data.writeUInt32BE(bytes.length, 0);
+      const part = [...splitRun(data)][0]!;
+      if (!i) assert.equal(valid, name === "one.hex" || name === "two.hex");
+      if (valid)
+        assert.deepEqual(
+          [...unpackRun(part, 0, 7, 4)].map(([, id]) => id),
+          ids.map((n) => n + 7),
+        );
+      else assert.throws(() => [...unpackRun(part, 0, 7, 4)]);
+      data.writeUInt32BE(bytes.length + 1, 0);
+      assert.throws(() => [...splitRun(data)]);
+    }
+});
+
+it("resumes a non-book projection without writing edition evidence", async () => {
+  const path = mkdtempSync(join(tmpdir(), "field-show-"));
+  try {
+    const row = new FieldDocument("show", "7", "The Journal");
+    row.add("title", "The Journal");
+    row.add("host", "Anne");
+    const run = () => batchFields(path, "pod", "show", [row], undefined, true);
+    const first = await run();
+    assert.equal(first.count, 1);
+    assert.deepEqual(await run(), first);
+    const files = new FieldBatches(path, "pod", 1, "show");
+    assert.equal(existsSync(join(files.root, "evidence-0.bin")), false);
+    const read = async (key: string, offset: number, length: number) =>
+      readFileSync(join(path, key)).subarray(offset, offset + length);
+    const result = await searchFields(query("show", { host: "Anne" }), "pod", read);
+    assert.deepEqual(result?.results, [{ id: "7", title: "The Journal" }]);
+    row.add("guest", "Jill");
+    await assert.rejects(run(), /source mismatch/);
+  } finally {
+    rmSync(path, { recursive: true, force: true });
+  }
+});
+
+it("accepts only unambiguous release pins and never emits configuration supplied as text", async () => {
+  const { configureIndex } = await import("./scripts/select-index.ts");
+  const original = '[vars]\nB2_BUCKET = "catalog"\n';
+  const pin = "a".repeat(64) + ".1500";
+  assert.equal(configureIndex(original, "off", "off"), original);
+  const pair = "59657fc42004e55f0fec2ae447407a7f4c79f59eda2b6b1f8e5881fa98100833";
+  const checked = configureIndex(
+    original,
+    "work=books~overlay-1~1024,show=public-pod-1,episode=public-pod-2",
+    pin,
+    pair,
+  );
+  assert.ok(checked.includes('work = { base = "books", update = "overlay-1", bytes = 1024 }'));
+  assert.ok(checked.includes('show = "public-pod-1"'));
+  assert.ok(checked.includes('episode = "public-pod-2"'));
+  for (const field of ["show=public-pod-1", "episode=public-pod-2"]) {
+    assert.throws(() => configureIndex(original, field, pin, "off"));
+    assert.throws(() => configureIndex(original, field, pin, "a".repeat(64)));
+    assert.throws(() => configureIndex(original, field + "~delta~1024", pin, pair));
+    assert.throws(() => configureIndex(original, field + "-other", pin, pair));
+    assert.ok(configureIndex(original, field, pin, pair).includes("FIELD_GENERATIONS"));
+  }
+  assert.ok(checked.includes('SEARCH_ROUTING = "' + pin + '"'));
+  for (const bad of [
+    "foo=1",
+    "work=one,work=two",
+    "work=../keys",
+    "work=1~abc~2",
+    "work=a\n[vars]",
+    "work=a~b~9999999",
+    "episode=abc,",
+    "series=a #",
+  ])
+    assert.throws(() => configureIndex(original, bad, pin));
+  assert.throws(() => configureIndex(original, "", pin + "\nother="));
+  assert.throws(() => configureIndex(checked, "work=second", pin));
 });

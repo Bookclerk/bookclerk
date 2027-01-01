@@ -1,5 +1,6 @@
 /** Compare complete public plugin answers through the real Cloudflare HTTP endpoints. */
 import assert from "node:assert/strict";
+import { timingsOf } from "./edge-connection.ts";
 import {
   CatalogClient,
   sessionBody,
@@ -21,6 +22,7 @@ let operation = "start";
 /** Exclude one-time sign-in and client pacing. Include full response transfer. */
 function reader(indexed: boolean) {
   const stats = { calls: 0, bytes: 0, ms: 0, hits: 0 };
+  let times: Record<string, number> = {};
   const client = new CatalogClient({
     ...(indexed && staging ? { workBits: 0 } : {}),
     fetch: async (url, init) => {
@@ -58,6 +60,10 @@ function reader(indexed: boolean) {
       const data = await response.arrayBuffer();
       stats.ms += Math.round(performance.now() - start);
       stats.calls++;
+      for (const [metric, n] of Object.entries(timingsOf(response))) {
+        times[metric] =
+          metric === "slowestMs" ? Math.max(times[metric] ?? 0, n) : (times[metric] ?? 0) + n;
+      }
       stats.bytes += data.byteLength;
       assert.match(response.headers.get("cache-control") ?? "", /no-store/);
       if (indexed) {
@@ -69,9 +75,10 @@ function reader(indexed: boolean) {
     },
   });
   return async (title: string, author: string) => {
+    times = {};
     Object.assign(stats, { calls: 0, bytes: 0, ms: 0, hits: 0 });
     const results = await search(client, { title, author });
-    return { results, metrics: { ...stats } };
+    return { results, metrics: { ...stats, ...times } };
   };
 }
 try {

@@ -26,6 +26,7 @@ subrequests = 200_000
 # learns the bucket's id. The bucket keeps only the last version of each
 # file (lifecycle rule), since manifests are rewritten in place.
 [vars]
+# SEARCH_ROUTING = "<verified digest>.<manifest bytes>"
 # ALIGN_BOOK_CLUSTERS = "on"
 # Optional PODCAST_DETAILS is the SHA-256 of a private display manifest bound to
 # PODCAST_RELEASE. Omit it to read only the episode pages in that release.

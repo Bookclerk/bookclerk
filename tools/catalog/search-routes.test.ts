@@ -6,18 +6,25 @@ import { describe, it } from "vitest";
 
 import { importSecret, signToken } from "./access.ts";
 import { MCP_VERSION, META_CAPABILITIES, META_VERSION } from "./mcp-request.ts";
-import { EPISODE_SETS_KEY, episodeSetsBytes, setPiecePath } from "./episode-sets.ts";
+import { rowBytes, TermFile, writeSearchRow } from "./search-files.ts";
+import { termHash } from "./search-terms.ts";
+import { routingKey } from "./search-routing.ts";
+import { EPISODE_SETS_KEY, episodeSetsBytes, setPiecePath, writeGone } from "./episode-sets.ts";
+import { buildMoments } from "./moment-build.ts";
+import { MOMENTS_KEY, momentPath } from "./moment-search.ts";
 import { SEARCH_FILES, SEARCH_MANIFEST_KEY, searchFilePath } from "./search-files.ts";
-import { FIELD_MAP, DISPLAY, ENTRY } from "./field-search.ts";
+import { FIELD_MAP, DISPLAY, ENTRY, fieldTerms } from "./field-search.ts";
+import { REF_BYTES } from "./book-evidence.ts";
 import { MAX_SEARCH } from "./search.ts";
 import { bucketRanges } from "./storage.ts";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
-import { REVISION, searchSet, vectorOf } from "./test-support/search-set.ts";
+import { DIMS, keyOf, REVISION, searchSet, vectorOf } from "./test-support/search-set.ts";
 import {
   EPISODE_SEARCH_PATH,
   FIELD_PATH,
   handle,
   MCP_PATH,
+  MOMENT_SEARCH_PATH,
   PODCAST_SEARCH_PATH,
   SEARCH_PATH,
   searchForWorker,
@@ -150,6 +157,110 @@ describe("POST /catalog/v1/search", () => {
     const answer = (await response.json()) as Answer;
     assert.equal(answer.meaning, true);
     assert.deepEqual(titles(answer).slice(0, 2), ["Tide", "After"]);
+  });
+
+  it("rejects invalid fields, and never drops a condition when metadata is unavailable", async () => {
+    for (const fields of [{ token: "x" }, {}, null, [], { language: 2 }]) {
+      const result = await post(SEARCH_PATH, { text: "grief", fields }, env(loss), depsOver(files));
+      assert.deepEqual([result.status, await result.json()], [400, { error: "invalid_filters" }]);
+    }
+    const unavailable = await post(
+      SEARCH_PATH,
+      { text: "grief", fields: { language: "English" } },
+      env(loss),
+      depsOver(files),
+    );
+    assert.equal(unavailable.status, 503);
+    const excluded = await post(
+      SEARCH_PATH,
+      { text: "grief -author:Ito" },
+      env(loss),
+      depsOver(files),
+    );
+    assert.equal(excluded.status, 503);
+    const named = await post(SEARCH_PATH, { text: "author:Ito" }, env(loss), depsOver(files));
+    assert.deepEqual(titles((await named.json()) as Answer), ["Tide"]);
+  });
+
+  it("checks the same work metadata for semantic and lexical results without exposing evidence", async () => {
+    const objects = new Map(files);
+    const root = "fields/v1/work/ranked/";
+    const id = "W00000000000000000000000001";
+    const encode = (value: string) => new TextEncoder().encode(value);
+    const sizes = new Uint8Array(FIELD_MAP);
+    const view = new DataView(sizes.buffer);
+    view.setUint32(FIELD_MAP - 4, 1);
+    for (const term of [
+      "identifier\0" + id.toLowerCase(),
+      ...fieldTerms("media", "audio"),
+      ...fieldTerms("media", "print"),
+      ...fieldTerms("language", "eng"),
+    ]) {
+      const key = new Uint8Array(await crypto.subtle.digest("SHA-256", encode(term)));
+      const index = new DataView(key.buffer).getUint16(0);
+      view.setUint32(index * 12 + 4, ENTRY);
+      view.setUint32(index * 12 + 8, ENTRY);
+      const entry = new Uint8Array(ENTRY);
+      entry.set(key.subarray(0, 16));
+      new DataView(entry.buffer).setUint32(32, 4);
+      const file = root + (index >>> 4).toString(16).padStart(3, "0") + ".idx";
+      assert.ok(!objects.has(file));
+      objects.set(file, entry);
+    }
+    objects.set(root + "sizes.bin", sizes);
+    const evidence = encode(
+      " " +
+        JSON.stringify([
+          id,
+          false,
+          [
+            { title: ["Tide"], author: ["Ann Ito"] },
+            { media: ["audio"], language: ["eng"] },
+            { media: ["print"], language: ["fre"] },
+          ],
+        ]),
+    );
+    objects.set(root + "evidence-0.bin", evidence);
+    const row = new Uint8Array(DISPLAY);
+    row.set(encode(JSON.stringify([id, "Tide"])));
+    const ref = new DataView(row.buffer, DISPLAY - REF_BYTES);
+    ref.setUint8(0, 1);
+    ref.setUint32(1, evidence.length - 1);
+    ref.setUint32(9, 1);
+    objects.set(root + "rows-0.bin", row);
+    const bindings = { ...env(loss), FIELD_GENERATIONS: { work: "ranked" } };
+    const request = (media: string) =>
+      post(
+        SEARCH_PATH,
+        { text: "grief", fields: { language: "English", media } },
+        bindings,
+        depsOver(objects),
+      );
+    const audio = await request("audio");
+    assert.equal(audio.status, 200);
+    assert.equal(audio.headers.get("cache-control"), "no-store");
+    const answer = (await audio.json()) as Answer;
+    assert.deepEqual(titles(answer), ["Tide"]);
+    assert.equal(answer.meaning, true);
+    assert.deepEqual(Object.keys(answer.books[0]!).sort(), ["authors", "id", "score", "title"]);
+    const print = await request("print");
+    assert.deepEqual(titles((await print.json()) as Answer), []);
+    const filter = (media: string) =>
+      post(
+        FIELD_PATH,
+        { collection: "work", fields: { language: "English", media } },
+        bindings,
+        depsOver(objects),
+      );
+    for (const media of ["audio", "print"]) {
+      const result = await filter(media);
+      assert.equal(result.status, 200);
+      const body = (await result.json()) as { results: unknown[] };
+      assert.deepEqual(body.results, media === "audio" ? [{ id, title: "Tide" }] : []);
+    }
+    objects.delete(root + "evidence-0.bin");
+    assert.equal((await request("audio")).status, 503);
+    assert.equal((await filter("audio")).status, 503);
   });
 
   it("keeps the same response with whole cluster cache fills enabled", async () => {
@@ -306,6 +417,120 @@ describe("bucketRanges", () => {
 });
 
 describe("the podcast search routes", () => {
+  it("searches released passages independently of episode words, and withdraws them immediately", async () => {
+    const revision = "4".repeat(32);
+    const words: SearchWordsService = {
+      vector: async () => ({ ok: true, model: "tiny", revision, vector: vectorOf({ 0: 1 }) }),
+    };
+    const number = (7n << 64n) + 1n;
+    const episode = keyOf(number);
+    const other = keyOf(number + 1n);
+    const own = searchSet([
+      { n: number, title: "Tide", near: { 1: 1 } },
+      { n: number + 1n, title: "Sky", near: { 1: 1 } },
+    ]);
+    const set = { name: "seed-00", about: 0, gone: 0, search: own.manifest };
+    const sets = [set];
+    const objects = new Map([[EPISODE_SETS_KEY, episodeSetsBytes({ sets, retired: [] })]]);
+    const file = own.files.get(searchFilePath(own.manifest.generation, "works"));
+    assert.ok(file);
+    objects.set(setPiecePath(set, "works", 0), file);
+    const deps = depsOver(objects);
+    const ask = (bindings = env(words)) =>
+      post(MOMENT_SEARCH_PATH, { text: "the printing press" }, bindings, deps);
+    assert.equal((await ask()).status, 503);
+    assert.equal(
+      (
+        await post(MOMENT_SEARCH_PATH, { text: "a" }, env(words), deps, {
+          authorization: "invalid",
+        })
+      ).status,
+      401,
+    );
+    assert.equal((await post(MOMENT_SEARCH_PATH, { text: "" }, env(words), deps)).status, 400);
+    const grant = { set: set.name, generation: set.search.generation, row: 0, positions: true };
+    const grants = new Map([
+      [episode, grant],
+      [other, { ...grant, row: 1, positions: false }],
+    ]);
+    const vector = (second: number) =>
+      Int8Array.from({ length: DIMS }, (_, i) => (i === 0 ? 100 : i === 1 ? second : 0));
+    const passages = [
+      { key: episode, vector: vector(60), startMs: 200 },
+      { key: episode, vector: vector(0), startMs: 25300 },
+      { key: other, vector: vector(75), startMs: 45 },
+    ];
+    const build = { generation: "trial", revision, sets, grants, passages, read: deps.readRange };
+    await assert.rejects(buildMoments({ ...build, passages: [] }), /unsupported/);
+    await assert.rejects(buildMoments({ ...build, grants: new Map() }), /no release/);
+    await assert.rejects(
+      buildMoments({ ...build, grants: new Map([["wrong", grant]]) }),
+      /invalid episode/,
+    );
+    await assert.rejects(
+      buildMoments({ ...build, grants: new Map([[episode, { ...grant, generation: "old" }]]) }),
+      /stale/,
+    );
+    await assert.rejects(
+      buildMoments({
+        ...build,
+        passages: [...passages, { key: episode, vector: new Int8Array(DIMS) }],
+      }),
+      /bad passage vector/,
+    );
+    await assert.rejects(
+      buildMoments({
+        ...build,
+        passages: [...passages, { key: episode, vector: vector(0), startMs: -1 }],
+      }),
+      /bad cue/,
+    );
+    await assert.rejects(
+      buildMoments({
+        ...build,
+        grants: new Map([
+          [episode, { ...grant, row: 1 }],
+          [other, grant],
+        ]),
+      }),
+      /different episode/,
+    );
+    const newer = { ...set, name: "2026-12", gone: 1 };
+    objects.set(setPiecePath(newer, "gone", 0), new Uint8Array(0));
+    await assert.rejects(buildMoments({ ...build, sets: [set, newer] }), /short episode/);
+    objects.set(setPiecePath(newer, "gone", 0), new Uint8Array(16));
+    await assert.rejects(
+      buildMoments({ ...build, sets: [set, { ...newer, gone: 2 }] }),
+      /unsorted episode/,
+    );
+    objects.set(setPiecePath(newer, "gone", 0), writeGone([episode.slice(0, 16)]));
+    await assert.rejects(buildMoments({ ...build, sets: [set, newer] }), /no longer live/);
+    const { manifest, centers, rows } = await buildMoments(build);
+    objects.set(momentPath(manifest, "centers"), centers);
+    objects.set(momentPath(manifest, "rows"), rows);
+    objects.set(MOMENTS_KEY, new TextEncoder().encode(JSON.stringify(manifest)));
+    const res = await ask();
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      meaning: true,
+      moments: [
+        { show: 7, id: episode.slice(16), score: 1, startMs: 25300 },
+        { show: 7, id: other.slice(16), score: 0.8 },
+      ],
+    });
+    assert.equal((await ask(env())).status, 503);
+    assert.equal((await ask(env(loss))).status, 503);
+    objects.delete(EPISODE_SETS_KEY);
+    assert.equal((await ask()).status, 503);
+    objects.set(EPISODE_SETS_KEY, episodeSetsBytes({ sets: [set, newer], retired: [] }));
+    assert.equal((await ask()).status, 503);
+    objects.set(EPISODE_SETS_KEY, episodeSetsBytes({ sets, retired: [] }));
+    objects.delete(MOMENTS_KEY);
+    assert.equal((await ask()).status, 503);
+    objects.set(MOMENTS_KEY, new Uint8Array([1]));
+    assert.equal((await ask()).status, 503);
+  });
+
   /**
    * A set of one show's episodes, published as the only set.
    *
@@ -508,4 +733,70 @@ it("pins the manifest, files and centers together for REST and Discord and never
       503,
     );
   }
+});
+
+it("serves one routed selection for REST and the Discord binding and never revives removed books", async () => {
+  const objects = new Map(files);
+  const bytes = (text: string) => new TextEncoder().encode(text);
+  const block = async (value: Uint8Array) => {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(value)));
+    const id = Array.from(digest, (n) => n.toString(16).padStart(2, "0")).join("");
+    objects.set(routingKey(id), value);
+    return { id, bytes: value.length };
+  };
+  const row = new Uint8Array(rowBytes(16));
+  writeSearchRow(
+    { title: "Atlas", authors: ["Ana"], id: new Uint8Array(16), vector: new Int8Array(16) },
+    row,
+  );
+  const terms = new TermFile();
+  terms.add(termHash("=atlas"), { works: 1, offset: 0, length: 8 });
+  const pages = terms.bytes();
+  const term = new Uint8Array(pages.length + 8);
+  term.set(pages);
+  term.set([0, 0, 2, 0, 0, 0, 0, 255], pages.length);
+  const base = {
+    rows: [await block(row)],
+    terms: [{ ...(await block(term)), pages: pages.length }],
+    replaces: [],
+    router: {
+      root: await block(new Uint8Array(48)),
+      leaves: await block(new Uint8Array(26)),
+      works: 1,
+      clusters: 1,
+      sample: 1,
+    },
+  };
+  const pin = async (layers: unknown[]) => {
+    const data = await block(
+      bytes(
+        JSON.stringify({ version: 1, model: "tiny", revision: "1".repeat(32), dims: 16, layers }),
+      ),
+    );
+    return { ...env(), SEARCH_ROUTING: data.id + "." + data.bytes };
+  };
+  const deps = depsOver(objects);
+  const selected = await pin([base]);
+  const rest = await post(SEARCH_PATH, { text: "Atlas" }, selected, deps);
+  assert.equal(rest.status, 200);
+  assert.equal(rest.headers.get("cache-control"), "no-store");
+  const discord = await searchForWorker("Atlas", 10, selected, deps);
+  assert.ok(discord.ok);
+  assert.equal(discord.value.books[0]?.title, "Atlas");
+  assert.deepEqual(await rest.json(), discord.value);
+  const deleted = await pin([
+    base,
+    { rows: [], terms: [], router: null, replaces: ["0".repeat(32)] },
+  ]);
+  assert.deepEqual(await searchForWorker("Atlas", 10, deleted, deps), {
+    ok: true,
+    value: { books: [], meaning: false },
+  });
+  assert.deepEqual(await searchForWorker("Atlas", 10, selected, deps), discord);
+  const bad = { ...selected, SEARCH_ROUTING: "../../manifest.json" };
+  assert.equal((await post(SEARCH_PATH, { text: "grief" }, bad, deps)).status, 503);
+  assert.deepEqual(await searchForWorker("grief", 10, bad, deps), {
+    ok: false,
+    reason: "not_loaded",
+  });
 });
