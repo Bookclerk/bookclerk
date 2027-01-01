@@ -322,7 +322,7 @@ describe("the podcast search routes", () => {
         near: { [4 + (i % 9)]: 1 },
       })),
     ]);
-    const set = { name, gone: 0, search: own.manifest };
+    const set = { name, gone: 0, about: 0, search: own.manifest };
     const objects = new Map([[EPISODE_SETS_KEY, episodeSetsBytes({ sets: [set], retired: [] })]]);
     for (const file of SEARCH_FILES)
       objects.set(
@@ -488,4 +488,24 @@ it("authorizes filters and serves JSON without returning any posting keys", asyn
   });
   objects.delete(root + "rows-0.bin");
   assert.equal((await post(FIELD_PATH, body, bindings, deps)).status, 503);
+});
+
+it("pins the manifest, files and centers together for REST and Discord and never falls back on a bad pin", async () => {
+  const bytes = files.get(SEARCH_MANIFEST_KEY)!;
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes)));
+  const pin = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+  const root = "book-search/v1/" + pin + "/";
+  const objects = new Map([...files].map(([path, value]) => [root + path, value]));
+  const deps = depsOver(objects);
+  const selected = { ...env(loss), BOOK_SEARCH: pin };
+  assert.equal((await post(SEARCH_PATH, { text: "grief" }, selected, deps)).status, 200);
+  assert.equal((await searchForWorker("grief", 5, selected, deps)).ok, true);
+  assert.equal((await post(SEARCH_PATH, { text: "grief" }, env(loss), deps)).status, 503);
+  for (const bad of ["../", "b".repeat(64)]) {
+    objects.set("book-search/v1/" + bad + "/" + SEARCH_MANIFEST_KEY, bytes);
+    assert.equal(
+      (await post(SEARCH_PATH, { text: "grief" }, { ...selected, BOOK_SEARCH: bad }, deps)).status,
+      503,
+    );
+  }
 });

@@ -1,0 +1,1 @@
+http://catalog.internal/podcasts/search/manifest.json

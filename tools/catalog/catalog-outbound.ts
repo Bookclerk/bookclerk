@@ -107,9 +107,13 @@ export async function servePodcastFile(
   return new Response(text);
 }
 
+/** Inputs to the offline show build. Only episode sets can provide summaries, removals and rows. */
+const ABOUT_KEY =
+  /^podcasts\/search\/(?:manifest\.json|(?:seed-\d{2}|\d{4}-\d{2})\/[a-z0-9-]{1,40}\/(?:about|gone|works)-\d{3}\.bin)$/;
+
 /** A folder of a month's embedded episodes or of the shows, or a file in it (episode-set-build.ts). */
 const FOUND_KEY =
-  /^podcasts\/found\/(?:\d{4}-\d{2}|shows)\/(?:\d{1,9}-[0-9a-f]{2}-\d{1,3}-\d{1,6}\.jsonl\.gz)?$/;
+  /^podcasts\/found\/(?:\d{4}-\d{2}|shows)\/(?:\d{1,9}-[0-9a-f]{2}-\d{1,3}-\d{1,6}(?:\.[0-9a-f]{64})?\.jsonl\.gz)?$/;
 
 /**
  * Parses what the build of the episodes' search asked for.
@@ -122,7 +126,7 @@ const FOUND_KEY =
 export function foundKey(method: string, url: string): string | undefined {
   if (method !== "GET" || !url.startsWith(`${CATALOG_ORIGIN}/`)) return undefined;
   const key = url.slice(CATALOG_ORIGIN.length + 1);
-  return FOUND_KEY.test(key) ? key : undefined;
+  return FOUND_KEY.test(key) || ABOUT_KEY.test(key) ? key : undefined;
 }
 
 /**

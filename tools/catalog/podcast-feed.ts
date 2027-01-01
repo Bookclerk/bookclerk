@@ -103,6 +103,8 @@ export interface FeedEpisode {
 export interface Feed {
   /** Its title. */
   readonly title: string;
+  /** Its language tag as written; absent when it names none. */
+  readonly language?: string;
   /** Whether it says it has ended. */
   readonly ended: boolean;
   /** Fewest minutes between two reads it asks for. */
@@ -216,6 +218,7 @@ const TEXT_ELEMENTS: ReadonlySet<string> = new Set([
   "guid",
   "pubdate",
   "ttl",
+  "language",
   "dc:date",
   "content:encoded",
   "sy:updateperiod",
@@ -481,6 +484,7 @@ export function parseFeed(xml: string): Feed | undefined {
   const { channel, rule } = reader;
   const title = line(channel.get("title")) || line(channel.get("itunes:title"));
   if (!reader.found || title === "") return undefined;
+  const language = line(channel.get("language"));
   const period = PERIOD_MINUTES.get(channel.get("sy:updateperiod")?.trim().toLowerCase() ?? "");
   const often = count(channel.get("sy:updatefrequency")) ?? 1;
   const ttl =
@@ -489,6 +493,7 @@ export function parseFeed(xml: string): Feed | undefined {
   const notes = ownNotes(drafts.map(({ lines }) => lines));
   return {
     title,
+    ...(language === "" ? {} : { language }),
     ended: reader.complete || says(channel.get("itunes:complete")),
     ...(ttl === undefined ? {} : { ttl }),
     ...(rule === undefined ? {} : { rule }),

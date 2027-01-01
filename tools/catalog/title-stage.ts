@@ -1,5 +1,15 @@
 /** Ephemeral Actions-only entry point. No contribution, import or administrative routes. */
-import worker, { SESSION_PATH, LOOKUP_PATH, RECORDS_PATH, type Env } from "./worker.ts";
+import worker, {
+  SESSION_PATH,
+  LOOKUP_PATH,
+  RECORDS_PATH,
+  SEARCH_PATH,
+  FIELD_PATH,
+  NAMES_PATH,
+  PODCAST_SEARCH_PATH,
+  EPISODE_SEARCH_PATH,
+  type Env,
+} from "./worker.ts";
 
 /** Separate from both production sign-in and the B2 keys. */
 interface Stage extends Env {
@@ -20,7 +30,16 @@ export function stageAllowed(
 ): boolean {
   if (
     method !== "POST" ||
-    ![SESSION_PATH, LOOKUP_PATH, RECORDS_PATH].includes(path) ||
+    ![
+      SESSION_PATH,
+      LOOKUP_PATH,
+      RECORDS_PATH,
+      SEARCH_PATH,
+      FIELD_PATH,
+      NAMES_PATH,
+      PODCAST_SEARCH_PATH,
+      EPISODE_SEARCH_PATH,
+    ].includes(path) ||
     !/^[1-9][0-9]{12}$/.test(until) ||
     !(now < Number(until)) ||
     !value ||

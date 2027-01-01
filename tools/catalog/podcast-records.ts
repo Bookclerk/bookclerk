@@ -25,7 +25,7 @@ import {
   type PodcastPause,
   type WorkData,
 } from "./records.ts";
-import { recordText } from "./work-texts.ts";
+import { plainDescription, recordText } from "./work-texts.ts";
 
 /** Labels of the ids a show is found by; each names a work. */
 export const PODCAST_LABELS = {
@@ -232,6 +232,16 @@ export async function showEntries(
     sounds: forms === undefined ? [] : [{ key: forms.phonetic, name: forms.normalized, kind, cid }],
     text: answer === undefined ? undefined : recordText(answer, new Map()),
   };
+}
+
+/**
+ * What a show says of itself besides its names, for its words.
+ *
+ * @param show - The show.
+ * @returns Its categories, then its description as plain text.
+ */
+export function showWords({ categories, description }: ExportShow): string {
+  return [...categories, plainDescription(description)].filter((part) => part !== "").join("\n");
 }
 
 /**

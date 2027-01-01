@@ -75,7 +75,7 @@ export function searchFilePath(generation: string, file: SearchFile): string {
   return `search/${generation}/${file}.bin`;
 }
 
-/** Bytes of a row before its vector: id, norm, two text lengths, two of padding, copy key. */
+/** Bytes of a row before its vector: id, norm, two text lengths, language, recommended, copy key. */
 const ROW_HEAD = 32;
 
 /** Bytes of a row for its title and authors. */
@@ -86,6 +86,12 @@ export const ROW_TITLE = 160;
 
 /** Bytes of a work id. */
 const ID_BYTES = 16;
+
+/** Where a row's language is. */
+const LANGUAGE = ID_BYTES + 6;
+
+/** Where a row says how often it is recommended. */
+const RECOMMENDED = ID_BYTES + 7;
 
 /** Where a row's copy key is. */
 const COPY_KEY = ID_BYTES + 8;
@@ -188,6 +194,10 @@ export interface SearchRow {
   readonly title: string;
   /** Its authors' names, as many as fit. */
   readonly authors: readonly string[];
+  /** Its language (languageByte); 0, as for books, when it says none. */
+  readonly language?: number;
+  /** How often other shows recommend a podcast, 0 to 255 (recommendedByte). */
+  readonly recommended?: number;
 }
 
 /**
@@ -259,6 +269,8 @@ export function writeSearchRow(row: SearchRow, into: Uint8Array): void {
   const authors = cut(names, room);
   into[ID_BYTES + 4] = title.length;
   into[ID_BYTES + 5] = authors.length;
+  into[LANGUAGE] = row.language ?? 0;
+  into[RECOMMENDED] = row.recommended ?? 0;
   view.setBigUint64(COPY_KEY, copyKey(row.title, row.authors[0] ?? ""), true);
   into.set(new Uint8Array(row.vector.buffer, row.vector.byteOffset, dims), ROW_HEAD);
   into.set(title, ROW_HEAD + dims);
@@ -336,6 +348,46 @@ export class SearchRows {
     return [...this.bytes.subarray(at, at + ID_BYTES)]
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
+  }
+
+  /**
+   * What a podcast's row says besides its text.
+   *
+   * @param row - Its place among these rows, from 0.
+   * @returns Its language (languageByte) and how often it is recommended
+   *   (recommendedByte), each 0 when unknown.
+   */
+  marks(row: number): { language: number; recommended: number } {
+    const at = row * this.size;
+    return {
+      language: this.bytes[at + LANGUAGE] ?? 0,
+      recommended: this.bytes[at + RECOMMENDED] ?? 0,
+    };
+  }
+
+  /**
+   * The stored vector, for rebuilding show summaries without decoding any text.
+   *
+   * @param row - Its place among these rows, from 0.
+   * @returns A view of the signed bytes, or undefined outside these rows.
+   */
+  storedVector(row: number): Int8Array | undefined {
+    if (row < 0 || row >= this.count || !Number.isInteger(row)) return undefined;
+    const from = this.bytes.byteOffset + row * this.size + ROW_HEAD;
+    return new Int8Array(this.bytes.buffer, from, this.dims);
+  }
+
+  /**
+   * A row's vector.
+   *
+   * @param row - Its place among these rows, from 0.
+   * @returns The vector scaled to length one; undefined when there is no such row.
+   */
+  vector(row: number): Float32Array | undefined {
+    const held = this.storedVector(row);
+    if (held === undefined) return undefined;
+    const unit = vectorUnit(held);
+    return Float32Array.from(held, (v) => v * unit);
   }
 
   /**
@@ -533,31 +585,62 @@ export function findTerm(
 }
 
 /**
- * Writes `terms.bin`.
- *
- * @param terms - Each stem's hash and entry, hashes distinct.
- * @returns The file: as many pages as keep every page within PAGE_ENTRIES.
+ * Collects `terms.bin`. A big set has tens of millions of terms, so they are
+ * held as numbers.
  */
-export function writeTerms(terms: readonly (readonly [TermHash, TermEntry])[]): Uint8Array {
-  // Pages start about two thirds full, so few sizes need a second try.
-  let pages = Math.max(1, Math.ceil((terms.length * 3) / (PAGE_ENTRIES * 2)));
-  for (;;) {
-    const held = new Uint32Array(pages);
-    for (const [hash] of terms) held[termPage(hash, pages)]!++;
-    if (held.every((n) => n <= PAGE_ENTRIES)) break;
-    pages = Math.ceil(pages * 1.1) + 1;
+export class TermFile {
+  /** Each term's hash and entry as five numbers, in the order a page holds them. */
+  private numbers = new Uint32Array(5 * 1024);
+  /** How many terms there are. */
+  private count = 0;
+
+  /**
+   * Adds a term.
+   *
+   * @param hash - Its hash; no two are the same.
+   * @param entry - What the table says of it.
+   */
+  add(hash: TermHash, { works, offset, length }: TermEntry): void {
+    if (5 * this.count === this.numbers.length) {
+      const wider = new Uint32Array(2 * this.numbers.length);
+      wider.set(this.numbers);
+      this.numbers = wider;
+    }
+    this.numbers.set([hash[0], hash[1], works, offset, length], 5 * this.count++);
   }
-  const out = new Uint8Array(pages * TERM_PAGE);
-  const view = new DataView(out.buffer);
-  for (const [hash, { works, offset, length }] of terms) {
-    const page = termPage(hash, pages) * TERM_PAGE;
-    const n = view.getUint32(page, true);
-    view.setUint32(page, n + 1, true);
-    [hash[0], hash[1], works, offset, length].forEach((value, i) =>
-      view.setUint32(page + TERM_HEAD + n * TERM_ENTRY + i * 4, value, true),
-    );
+
+  /**
+   * Writes the file.
+   *
+   * @returns Its bytes: as many pages as keep every page within PAGE_ENTRIES.
+   */
+  bytes(): Uint8Array {
+    const { count, numbers } = this;
+    const pageOf = (term: number, pages: number): number =>
+      termPage([numbers[5 * term] as number, 0], pages);
+    // Pages start about two thirds full, so few sizes need a second try.
+    let pages = Math.max(1, Math.ceil((count * 3) / (PAGE_ENTRIES * 2)));
+    for (;;) {
+      const held = new Uint32Array(pages);
+      for (let i = 0; i < count; i++) held[pageOf(i, pages)]!++;
+      if (held.every((n) => n <= PAGE_ENTRIES)) break;
+      pages = Math.ceil(pages * 1.1) + 1;
+    }
+    const out = new Uint8Array(pages * TERM_PAGE);
+    const view = new DataView(out.buffer);
+    for (let i = 0; i < count; i++) {
+      const page = pageOf(i, pages) * TERM_PAGE;
+      const n = view.getUint32(page, true);
+      view.setUint32(page, n + 1, true);
+      for (let k = 0; k < 5; k++)
+        view.setUint32(
+          page + TERM_HEAD + n * TERM_ENTRY + k * 4,
+          numbers[5 * i + k] as number,
+          true,
+        );
+    }
+    return out;
   }
-  return out;
 }
 
 /** One work of a posting list. */
@@ -591,14 +674,12 @@ export function writePostings(postings: Iterable<Posting>): number[] {
 }
 
 /**
- * Adds what a word counts for each work that holds it.
+ * Goes over the works of a posting list. One that runs past its end stops there.
  *
- * @param list - The posting list.
- * @param worth - What the word counts at most.
- * @param totals - One total per work, added to here. A list that runs past
- *   its end or past the works stops there.
+ * @param list - The list.
+ * @param each - Takes a work's row and weight; false ends it.
  */
-export function addPostings(list: Uint8Array, worth: number, totals: Float32Array): void {
+function readPostings(list: Uint8Array, each: (row: number, weight: number) => boolean): void {
   let row = 0;
   let at = 0;
   while (at < list.length) {
@@ -613,8 +694,41 @@ export function addPostings(list: Uint8Array, worth: number, totals: Float32Arra
       shift += 7;
     } while (byte > 127);
     row += gap;
-    if (row >= totals.length || at >= list.length) return;
-    totals[row]! += (worth * (list[at++] as number)) / 255;
+    if (at >= list.length || !each(row, list[at++] as number)) return;
     row++;
   }
+}
+
+/**
+ * Adds what a word counts for each work that holds it.
+ *
+ * @param list - The posting list.
+ * @param worth - What the word counts at most.
+ * @param totals - One total per work, added to here. A list that runs past
+ *   its end or past the works stops there.
+ * @param least - The least weight that counts.
+ */
+export function addPostings(
+  list: Uint8Array,
+  worth: number,
+  totals: Float32Array,
+  least = 0,
+): void {
+  readPostings(list, (row, weight) => {
+    if (row >= totals.length) return false;
+    if (weight >= least) totals[row]! += (worth * weight) / 255;
+    return true;
+  });
+}
+
+/**
+ * The works of a posting list.
+ *
+ * @param list - The list.
+ * @returns Their rows, rising.
+ */
+export function postingRows(list: Uint8Array): number[] {
+  const rows: number[] = [];
+  readPostings(list, (row) => rows.push(row) > 0);
+  return rows;
 }

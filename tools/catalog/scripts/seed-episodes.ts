@@ -44,6 +44,7 @@ import {
 import { isSetName, SHOWS_SET } from "../episode-sets.ts";
 import { cut } from "../feed-values.ts";
 import { TEXTS_COUNT_FILE, textsFile } from "../podcast-job.ts";
+import type { ShowFacts } from "../show-about.ts";
 import { quantize } from "../vector-files.ts";
 import { parseVectorLine } from "../vector-pack.ts";
 
@@ -79,6 +80,8 @@ interface Batch {
   readonly name: string;
   /** Keys that are gone before the batch. */
   readonly gone: readonly string[];
+  /** What the feeds say of their shows. */
+  readonly shows: readonly ShowFacts[];
   /** Each text's key, the text, and its row once there is a vector. */
   readonly items: readonly {
     readonly id: string;
@@ -107,17 +110,17 @@ async function* batches(root: string): AsyncGenerator<Batch> {
       return { id: showKey(show.show), text, row: (vector: string) => showRow(show, vector) };
     });
     // Older than anything an hourly run writes, so a newer row replaces it.
-    yield { name: "1-ff-0", gone: [], items };
+    yield { name: "1-ff-0", gone: [], shows: [], items };
     return;
   }
   for (const { key, name } of changesFiles(root)) {
-    const { gone, episodes } = changesWork(await readFile(join(root, key), "utf8"));
+    const { gone, shows, episodes } = changesWork(await readFile(join(root, key), "utf8"));
     const items = episodes.map((work) => ({
       id: work.key,
       text: episodeText(work.episode, work.show),
       row: (vector: string) => rowLine(work, vector),
     }));
-    yield { name, gone, items };
+    yield { name, gone, shows, items };
   }
 }
 
@@ -151,12 +154,13 @@ if (mode === "texts") {
     return Buffer.from(quantize(parsed.values).vector.buffer).toString("base64");
   };
   mkdirSync(join(folder, foundPrefix(set)), { recursive: true });
-  for await (const { name, gone, items } of batches(folder))
+  for await (const { name, gone, shows, items } of batches(folder))
     for (let piece = 0; piece * PIECE_EPISODES < Math.max(items.length, 1); piece++) {
       const own = items.slice(piece * PIECE_EPISODES, (piece + 1) * PIECE_EPISODES);
       const rows: string[] = [];
       for (const { id, row } of own) rows.push(row(await next(id)));
-      const head = JSON.stringify({ model, revision, gone: piece === 0 ? gone : [] });
+      const told = piece === 0 ? { gone, shows } : { gone: [] };
+      const head = JSON.stringify({ model, revision, ...told });
       writeFileSync(
         join(folder, foundPrefix(set), `${name}-${piece}.jsonl.gz`),
         gzipSync([head, ...rows, ""].join("\n")),

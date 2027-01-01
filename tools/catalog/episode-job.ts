@@ -8,20 +8,24 @@
 // them is not published.
 
 import type { CatalogBucket } from "./bucket.ts";
-import { monthOf } from "./episode-embed.ts";
+import { isFoundFile, monthOf } from "./episode-embed.ts";
+import { listKeys } from "./feed-parts.ts";
 import {
+  ALIKE_SET,
   EPISODE_SETS_KEY,
   episodeSetsBytes,
+  isSetName,
+  LATE_TRANSCRIPTS,
   MAX_SETS,
   parseEpisodeSet,
   parseEpisodeSets,
+  SET_FILES,
   setPieces,
   SHOWS_SET,
   withSets,
   type EpisodeSet,
   type EpisodeSets,
 } from "./episode-sets.ts";
-import { SEARCH_FILES } from "./search-files.ts";
 import { pollJob, readBounded, type ImportState } from "./wikidata-job-protocol.ts";
 import { daysOf, type PodcastDeps } from "./podcast-job.ts";
 
@@ -42,7 +46,7 @@ const AT_ONCE = 2;
 
 /** A piece of a set, as the job serves it. */
 const PIECE_FILE = new RegExp(
-  `^podcasts/search/(?:\\d{4}-\\d{2}|${SHOWS_SET})/\\d{4}-\\d{2}-\\d{2}/(?:${[...SEARCH_FILES, "gone"].join("|")})-\\d{3}\\.bin$`,
+  `^podcasts/search/(?:\\d{4}-\\d{2}|${SHOWS_SET}|${ALIKE_SET})/\\d{4}-\\d{2}-\\d{2}/(?:${SET_FILES.join("|")})-\\d{3}\\.bin$`,
 );
 
 /**
@@ -73,34 +77,84 @@ export function monthsBuilt(day: string): string[] {
 }
 
 /**
+ * Checks markers left by episode and transcript retries. A strictly later generation
+ * proves the job started after the row was written, even if copying took
+ * hours. The oldest missed build gets the first turn.
+ *
+ * @param day - The scheduled build day.
+ * @param live - Current catalog.
+ * @param keys - Keys under LATE_TRANSCRIPTS.
+ * @returns Source months due for catch-up, and markers safe to delete.
+ */
+export function lateMonths(
+  day: string,
+  live: EpisodeSets | undefined,
+  keys: readonly string[],
+): { due: string[]; expired: string[] } {
+  const due = new Map<string, string>();
+  const expired: string[] = [];
+  for (const key of keys) {
+    if (!key.startsWith(LATE_TRANSCRIPTS)) continue;
+    const [month = "", missed = "", ...rest] = key.slice(LATE_TRANSCRIPTS.length).split("/");
+    if (
+      rest.length > 0 ||
+      !/^\d{4}-\d{2}$/.test(month) ||
+      !isSetName(month) ||
+      daysOf(missed) === undefined ||
+      missed >= day ||
+      month >= missed.slice(0, 7)
+    )
+      continue;
+    const built = live?.sets.find(({ name }) => name === month)?.search.generation;
+    // The retry can be the first piece ever completed for that month.
+    if (built !== undefined && built > missed) expired.push(key);
+    else if (!due.has(month) || missed < (due.get(month) as string)) due.set(month, missed);
+  }
+  return {
+    due: [...due].sort((a, b) => a[1].localeCompare(b[1])).map(([month]) => month),
+    expired,
+  };
+}
+
+/**
  * Which sets a day's run builds.
  *
  * @param day - The day.
  * @param live - The live sets.
  * @param months - Those of the day's months (monthsBuilt) that have rows.
  * @param shows - Keys of all rows of shows.
+ * @param late - Source months with late rows, oldest retry first.
  * @returns The month's while it has episodes and today's is not live yet,
- *   the month before's when it was not built after its end, and the shows'
- *   when any was embedded since their set was built.
+ *   one missed closing build or late source month, and the shows' two
+ *   when the episodes or the files of show rows change.
  */
 export function setsDue(
   day: string,
   live: EpisodeSets | undefined,
   months: readonly string[],
   shows: readonly string[],
+  late: readonly string[] = [],
 ): string[] {
   const builtOn = (set: string): string | undefined =>
     live?.sets.find(({ name }) => name === set)?.search.generation;
   const month = monthBuilt(day);
-  // A seeded set may have another generation than a day; any rows are newer.
-  const since = (daysOf(builtOn(SHOWS_SET) ?? "") ?? 0) * 24;
-  const hourOf = (key: string): number => Number(/\/(\d+)-[^/]*$/.exec(key)?.[1] ?? NaN);
-  return [
-    ...months.filter((own) =>
-      own === month ? builtOn(own) !== day : (builtOn(own) ?? "") < `${month}-01`,
-    ),
-    ...(builtOn(SHOWS_SET) !== day && shows.some((key) => hourOf(key) >= since) ? [SHOWS_SET] : []),
-  ];
+  const due = months.filter((own) =>
+    own === month ? builtOn(own) !== day : (builtOn(own) ?? "") < `${month}-01`,
+  );
+  // At most two months per run. A failed closing build takes precedence.
+  const extra = late.find((name) => name < month && builtOn(name) !== day);
+  if (extra !== undefined && !due.some((name) => name !== month)) due.unshift(extra);
+  // Files accumulate. A late retry can add an older export than the last build.
+  const count = shows.filter(isFoundFile).length;
+  if (count > 0) {
+    const episodesChanged = due.length > 0;
+    for (const name of [SHOWS_SET, ALIKE_SET]) {
+      const set = live?.sets.find((row) => row.name === name);
+      if (set?.search.generation !== day && (episodesChanged || set?.showFiles !== count))
+        due.push(name);
+    }
+  }
+  return due;
 }
 
 /** A start the object posts to the job. */
@@ -138,14 +192,27 @@ export function parseEpisodeStart(text: string): EpisodeStart | undefined {
  *
  * @param names - The sets' names, untrusted.
  * @param day - The day.
- * @returns True for one or both of the month's and the shows', once each.
+ * @returns True for one or more of the months' and the shows', once each.
+ *   A single older month may catch up. The object checks its marker before copying.
  */
 function areBuildable(names: readonly unknown[], day: string): names is readonly string[] {
-  const allowed: readonly unknown[] = [...monthsBuilt(day), SHOWS_SET];
-  return (
-    names.length > 0 &&
-    names.every((name, i) => allowed.includes(name) && names.indexOf(name) === i)
-  );
+  if (names.length === 0 || names.length > 4) return false;
+  const month = monthBuilt(day);
+  let older = false;
+  return names.every((name, i) => {
+    if (names.indexOf(name) !== i) return false;
+    if (name === month || name === SHOWS_SET || name === ALIKE_SET) return true;
+    if (
+      older ||
+      typeof name !== "string" ||
+      !/^\d{4}-\d{2}$/.test(name) ||
+      !isSetName(name) ||
+      name >= month
+    )
+      return false;
+    older = true;
+    return true;
+  });
 }
 
 /**
@@ -162,7 +229,7 @@ export function parseMade(text: string): EpisodeSet[] | undefined {
   } catch {
     return undefined;
   }
-  if (!Array.isArray(value) || value.length > 3) return undefined;
+  if (!Array.isArray(value) || value.length > 4) return undefined;
   const sets = value.map(parseEpisodeSet).filter((set) => set !== undefined);
   const day = sets[0]?.search.generation ?? "";
   return sets.length === value.length &&
@@ -248,6 +315,15 @@ export async function episodeTick(state: EpisodeState, deps: PodcastDeps): Promi
   // The manifest was written, but the step's end was not saved.
   if (live.every((own) => own === generation)) return published;
   if (live.some((own) => own >= generation)) return fail("a newer set was published meanwhile");
+  const extra = made.find(
+    ({ name }) =>
+      name !== SHOWS_SET && name !== ALIKE_SET && !monthsBuilt(generation).includes(name),
+  );
+  if (extra !== undefined) {
+    const keys = await listKeys(bucket, `${LATE_TRANSCRIPTS}${extra.name}/`);
+    if (!lateMonths(generation, before, keys).due.includes(extra.name))
+      return fail("the job wrote malformed sets");
+  }
   const next = withSets(before, made);
   if (next.sets.sets.length > MAX_SETS) return fail("too many sets; fold them into a new seed");
 

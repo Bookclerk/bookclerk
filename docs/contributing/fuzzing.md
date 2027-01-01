@@ -3666,7 +3666,7 @@ The tests and corpora live in `tools/catalog/` (see the
   Test and corpus are `title-index.fuzz.test.ts` and `corpus/title_page/`.
   The independent checks bound offsets and lengths, check the requested
   prefix and scheme, and decode every accepted work and person id.
-- **Title staging authorization** (`stageAllowed` in `title-stage.ts`).
+- **Title, name, field, book and podcast search staging authorization** (`stageAllowed` in `title-stage.ts`).
   Test and corpus are `title-stage.fuzz.test.ts` and `corpus/title_stage/`.
   The oracle compares exact credentials, decimal deadlines and a separate
   list of allowed methods and paths, including at expiry.
@@ -3956,22 +3956,43 @@ The tests and corpora live in `tools/catalog/` (see the
     and spells the feeds of the others the same; the import's text is taken
     apart line by line and holds the same numbers. Every accepted pair
     survives that text.
+- **Episodes' transcripts** (`readTranscript`, `passagesOf` in
+  `transcript.ts`). A feed names their address and type, and anyone can write
+  both. They are WebVTT, SubRip, JSON, HTML or plain text, told apart by their
+  content.
+  - Test and corpus: `transcript.fuzz.test.ts`, `corpus/transcript/`.
+  - Oracle: known speech, written in each format apart from the reader, comes
+    back word for word. For any file, what is read has no control characters
+    and keeps its limits, and the passages follow each other and leave
+    nothing out.
+- **The embedding Container's answers** (`embedAnswer` in `embed-answer.ts`).
+  They are the vectors of texts from feeds anyone can write.
+  - Test and corpus: `embed-answer.fuzz.test.ts`, `corpus/embed_answer/`.
+  - Oracle: numbers put together from their bits, apart from the reader, are
+    the same, and an answer is taken exactly when all of them are there and
+    finite.
 - **Podcast search files** (`parseEpisodeSets` and `GoneKeys` in
   `episode-sets.ts`, `parseEpisodeStart`, `parseMade` and `isEpisodeOutput` in
   `episode-job.ts`, and `foundKey` in
   `catalog-outbound.ts`). They read the manifest of the episodes' search
   sets, the start the daily build's Container is posted and the sets it
   reports, the keys a set takes
-  from older ones, and what that Container asks the Worker for. The search
+  from older ones, and what that Container asks the Worker for: rows, the
+  sets' manifest, what a set says of its shows (`about`), its removals
+  (`gone`) and its episode rows (`works`) for offline similarity. The search
   files themselves are read by the code fuzzed above.
   - Test and corpus: `episode-sets.fuzz.test.ts`, `corpus/episode_sets/`,
-    `corpus/episode_start/`, `corpus/episode_made/`,
-    `corpus/episode_catalog_file/`.
+    `corpus/episode_sets_v1/`, `corpus/episode_start/`, `corpus/episode_made/`,
+    `corpus/episode_catalog_file/`, `corpus/late_transcripts/`.
   - Oracle: a check field by field accepts exactly the same manifests, whose
-    files add up to the sizes they state, and the same starts and results of
-    the sets a day may build; a reading of the URL by its parts
-    gives exactly the same key; and a list of gone keys holds exactly what a
-    plain set of them holds.
+    files add up to the sizes they state, the same names to rebuild from a
+    version 1 inventory, and the same starts and results of
+    the sets a day may build. A reading of the URL by its parts checks the
+    optional 64-digit hex digest on a transcript batch and gives exactly
+    the same key. A list of gone keys holds exactly what a
+    plain set of them holds. A separate calendar check confirms that only
+    markers for a closed source month and a missed build day can trigger
+    a catch-up. Only a newer published set retires a marker.
 - **Catalog file requests** (`catalogFileKey` in `catalog-outbound.ts`).
   The same job asks the Worker for the catalog's files over a host only its
   Container can reach. What it asks for decides which bucket object it
