@@ -663,3 +663,22 @@ it("orders author credits before maximum-weight incidental postings even at the 
     ],
   );
 });
+
+it("keeps lexical alternatives when many highly ranked titles are copies", async () => {
+  const set = live([
+    ...Array.from({ length: 60 }, (_, i) => ({
+      n: i + 1,
+      title: "Harbor",
+      authors: ["A. Moss"],
+      names: { editions: 40, titles: [], series: [] },
+      description: "A voyage across the ocean. ".repeat(30),
+    })),
+    { n: 99, title: "Other harbor", authors: ["B. Bush"] },
+    ...FILLER,
+  ]);
+  const result = await find("Harbor", undefined, set);
+  assert.deepEqual(
+    result.books.map((book) => book.title),
+    ["Harbor", "Other harbor"],
+  );
+});
