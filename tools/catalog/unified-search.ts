@@ -226,13 +226,32 @@ export async function unifiedSearch(
     Math.floor(Math.min(MAX_FOUND, Math.max(16, limit * 2)) / query.arms.length),
   );
   const exact = query.code ? fieldTerms(query.code.field, query.code.value) : undefined;
+  const only = query.arms.length === 1 ? query.arms[0] : undefined;
+  const prose =
+    only && filters.length && !exact && !only.required.length
+      ? [...new Set(only.words.filter((word) => !COMMON.has(word)))]
+      : [];
+  // For a filtered description, broad language and format postings can
+  // dominate every page and obscure the rare descriptive words. Retrieve
+  // small independent name, plot and description lists. Every candidate
+  // still has to prove all filters together before contributing a score.
   const pages = await Promise.all(
-    query.arms.map((arm) => lookup(exact ?? anchors(arm, filters), perArm, true)),
+    query.arms.map(async (arm) => {
+      if (prose.length < 4) return lookup(exact ?? anchors(arm, filters), perArm, true);
+      const end = prose.at(-1)!;
+      const [first, second] = prose.slice(0, -1).sort((a, b) => b.length - a.length);
+      const lists = await Promise.all([
+        lookup(anchors(arm, []), 8),
+        lookup(["plot\0" + first], 10),
+        lookup(["plot\0" + end], 10),
+        lookup(["description\0" + second, "description\0" + end], 20),
+      ]);
+      return lists.flat();
+    }),
   );
   const ids = new Set(pages.flat());
   // A broad edition predicate can split a rare name across many pages.
   // Probe the name alone too and require full proof below for every ID.
-  const only = query.arms.length === 1 ? query.arms[0] : undefined;
   if (fields && !exact && only?.words.length && only.words.length <= 3 && ids.size < limit) {
     const required = only.required.filter((t) => positional(t.field));
     if (filters.length || required.length < only.required.length) {
@@ -250,7 +269,12 @@ export async function unifiedSearch(
         .filter((id) => !ids.has(id))
         .map((id) => lookup(fieldTerms("identifier", id), 1)),
     );
-  if (fields && !exact && (only ? !ids.size : pages.some((rows) => !rows.length))) {
+  if (
+    fields &&
+    !exact &&
+    prose.length < 4 &&
+    (only ? !ids.size : pages.some((rows) => !rows.length))
+  ) {
     const other = query.arms.flatMap((arm, index) => {
       if (pages[index]?.length) return [];
       const words = [

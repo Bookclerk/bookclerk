@@ -504,3 +504,50 @@ it("probes a name separately when broad postings exhaust both pages on unprovabl
     );
   }
 });
+
+it("finds filtered descriptions and plots outside the routed semantic page without mixing editions", async () => {
+  const files = new Map<string, Uint8Array>();
+  const story = (n: number, field: "plot" | "description", words: string) => {
+    const item = doc(n, "Volume " + n, "A. Writer");
+    item.add(field, words);
+    item.add("genre", "science fiction");
+    item.parts.push({});
+    item.add("media", "audio");
+    item.add("language", n === 3 ? "fre" : "eng");
+    item.parts.push({});
+    item.add("media", "print");
+    item.add("language", "eng");
+    return item;
+  };
+  const q = "political intrigue on another planet";
+  const rows = [
+    story(1, "description", q),
+    story(2, "plot", "Political machinations on a distant planet"),
+    story(3, "plot", q),
+    story(4, "description", "A detective walks his dog."),
+  ];
+  await buildFields(memoryBucket(files), "work", "base", rows);
+  const sources = source(files);
+  const filters = parseFields(
+    JSON.stringify({
+      collection: "work",
+      fields: { language: "English", media: "audio", genre: "science fiction" },
+    }),
+  )!;
+  for (const semantic of [false, true]) {
+    sources.retrieve = semantic
+      ? async () => ({
+          meaning: true,
+          books: [{ id: id(3), title: "Wrong edition", authors: [], score: 1 }],
+        })
+      : undefined;
+    const found = await unifiedSearch(q, 10, filters.terms, sources);
+    assert.equal(found?.meaning, semantic);
+    assert.deepEqual(
+      found?.books.map((b) => b.id),
+      [id(1), id(2)],
+    );
+    const excluded = await unifiedSearch(q + " -title:Volume", 10, filters.terms, sources);
+    assert.deepEqual(excluded?.books, []);
+  }
+});
