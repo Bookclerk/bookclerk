@@ -911,6 +911,7 @@ export const CLUB_TEXT = {
   unknownBook: "The catalog no longer has that book. Give its title and its author instead.",
   catalogAway:
     "The catalog can't be reached right now. Try again later, or give the book's title and its author.",
+  unconfirmed: "I couldn't confirm that nomination. Check `/nominations` before trying again.",
   voting: "The vote is on. Nominations open again once the next read is picked.",
   full: `The list is full, with ${String(MAX_NOMINATIONS)} books. Someone has to withdraw one first.`,
   limit: `You have ${String(MAX_PER_PERSON)} books on the list, which is the most for one person. \`/withdraw\` one first.`,

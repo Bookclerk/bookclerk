@@ -218,6 +218,107 @@ async function titles(): Promise<string[]> {
 }
 
 describe("nominating", () => {
+  it("acknowledges a slow lookup privately and confirms the one write to the club list", async () => {
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const env = withCatalog({
+      CATALOG: {
+        ...CATALOG,
+        find: async (book) => {
+          await waiting;
+          return CATALOG.find(book);
+        },
+      },
+    });
+    const body = JSON.stringify({
+      type: 2,
+      application_id: ID.application,
+      token: "interaction-token",
+      guild_id: ID.guild,
+      channel_id: ID.channel,
+      member: { user: { id: ID.user, username: "reader" }, permissions: MEMBER.permissions },
+      authorizing_integration_owners: { 0: ID.guild },
+      data: { name: "nominate", options: [{ type: 3, name: "book", value: DUNE }] },
+    });
+    const left: Promise<unknown>[] = [];
+    const write = vi.spyOn(Clubs.prototype, "nominate");
+    const first = await handle(
+      new Request("https://discord.bookclerk.example/v1/interactions", {
+        method: "POST",
+        body,
+        headers: await sign(body),
+      }),
+      env,
+      { waitUntil: (work) => void left.push(work) },
+    );
+    assert.deepEqual(await first.json(), { type: 5, data: { flags: 64 } });
+    assert.equal(discord.length, 0);
+    assert.equal(write.mock.calls.length, 0);
+    release();
+    await Promise.all(left);
+    assert.equal(write.mock.calls.length, 1);
+    assert.deepEqual(await titles(), ["Dune"]);
+    assert.equal(discord.length, 1);
+    assert.match(discord[0]?.body.content ?? "", /^Nominated /);
+    assert.equal(
+      discord[0]?.line,
+      `PATCH /webhooks/${ID.application}/interaction-token/messages/@original`,
+    );
+  });
+
+  it("keeps a timed out button lookup from adding a stale book", async () => {
+    let finish!: (reply: unknown) => void;
+    const waiting = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const env = withCatalog({ CATALOG: { ...CATALOG, find: () => waiting } });
+    const write = vi.spyOn(Clubs.prototype, "nominate");
+    const first = await interact(3, { custom_id: `nominate:${DUNE}` }, MEMBER, env);
+    assert.deepEqual(first, { type: 5, data: { flags: 64 } });
+    assert.equal(discord[0]?.body.content, CLUB_TEXT.catalogAway);
+    finish(await CATALOG.find(DUNE));
+    assert.deepEqual(await titles(), []);
+    assert.equal(write.mock.calls.length, 0);
+    assert.equal(discord.length, 1);
+  });
+
+  it("bounds command and catalog limits and never submits an expired lookup", async () => {
+    const stalled = { limit: () => new Promise<never>(() => {}) };
+    const closed = withCatalog({ LIMIT_COMMANDS: stalled });
+    const denied = await interact(3, { custom_id: `nominate:${DUNE}` }, MEMBER, closed);
+    assert.equal(textOf(denied), TEXT.commandUnavailable);
+    let release!: () => void;
+    const gate = new Promise<{ success: boolean }>((resolve) => {
+      release = () => resolve({ success: true });
+    });
+    const blocked = withCatalog({ LIMIT_CLUB: { limit: () => gate } });
+    const count = vi.spyOn(Clubs.prototype, "countCall");
+    const first = await type("nominate", { book: DUNE }, MEMBER, blocked);
+    assert.deepEqual(first, { type: 5, data: { flags: 64 } });
+    assert.equal(discord[0]?.body.content, CLUB_TEXT.catalogAway);
+    release();
+    assert.deepEqual(await titles(), []);
+    assert.equal(count.mock.calls.length, 0);
+    assert.deepEqual(asked, []);
+  });
+
+  it("warns about an unconfirmed write without repeating it", async () => {
+    const write = vi
+      .spyOn(Clubs.prototype, "nominate")
+      .mockRejectedValueOnce(new Error("secret"))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const immediate = await type("nominate", { book: DUNE }, MEMBER, withCatalog());
+    assert.equal(textOf(immediate), CLUB_TEXT.unconfirmed);
+    assert.equal(immediate.data?.flags, 64 | 4);
+    const deferred = await type("nominate", { book: DUNE }, MEMBER, withCatalog());
+    assert.deepEqual(deferred, { type: 5, data: { flags: 64 } });
+    assert.equal(discord[0]?.body.content, CLUB_TEXT.unconfirmed);
+    assert.equal(discord.length, 1);
+    assert.equal(write.mock.calls.length, 2);
+  });
+
   it("works for someone with no linked library, and shows everyone the book", async () => {
     const answer = await type("nominate", { book: DUNE }, MEMBER, withCatalog());
     assert.equal(answer.type, 4);
