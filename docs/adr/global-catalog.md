@@ -861,7 +861,8 @@ deploy sets it from the Actions variable `CATALOG_SCHEDULED_IMPORTS`, so
 turning a source on or off is a changed variable and a run of
 `catalog-deploy.yml`, not a commit. It does not stop a run already going.
 `podcast-transcripts` is a part of `podcast-feeds` and does nothing without
-it.
+it. A [pinned podcast release](#pinning-podcast-search-to-its-source)
+overrides all three podcast switches.
 
 #### Cleanup
 
@@ -2870,6 +2871,14 @@ A recovered search set and its show catalog have one deployment pin.
 Even a search needing only the episode files first verifies both manifests.
 The show state named by the catalog is checked against the build inputs
 during staging. A different state would make unchanged shows look changed.
-The pin is confined to interactive reads and leaves the live import
-namespace alone. The [operator guide](../../tools/catalog/README.md#paired-podcast-release)
+Show pages read only the pinned namespace. A missing page returns 404.
+The hourly change list is unavailable while pinned, so a library keeps
+its live cursor. Show and episode metadata filters verify the pair and
+use their separately selected public projections. Book filters need no
+podcast reads.
+
+Any configured pin suspends new podcast imports, feed workflows, hub
+callbacks, embedding and transcript consumers. A pending import or search
+build stops at its next tick. The live files stay in place. Contributions
+can still vest in D1. The [operator guide](../../tools/catalog/README.md#paired-podcast-release)
 covers verification, release and rollback.

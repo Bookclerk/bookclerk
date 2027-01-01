@@ -32,6 +32,7 @@ import {
   type LibrivoxManifest,
 } from "./librivox-records.ts";
 import type { NameFile } from "./name-files.ts";
+import { NAME_KINDS } from "./names.ts";
 import {
   parsePodcastManifest,
   PODCAST_MANIFEST_KEY,
@@ -128,7 +129,7 @@ import {
 import type { TranscriptMessage } from "./transcript-embed.ts";
 import { textEmbedder, type TextEmbedder } from "./text-embedder.ts";
 import type { PodcastNotices } from "./podcast-notices.ts";
-import { importEnabled, type ImportSource } from "./import-switch.ts";
+import { importEnabled, podcastImportEnabled, type ImportSource } from "./import-switch.ts";
 import { startEmbedding, type EmbedParams } from "./embed-workflow.ts";
 import type { TextVectorsService } from "./episode-embed.ts";
 import { startOpenLibrary, type ImportStarter } from "./ol-schedule.ts";
@@ -309,7 +310,7 @@ export interface SearchWordsService {
 export interface Env extends BucketEnv {
   /** An immutable book set pinned by manifest SHA-256. Unset uses the legacy path. */
   readonly BOOK_SEARCH?: string;
-  /** Digest pin for the matching podcast catalog and episode sets. */
+  /** Read-only catalog and episode set pin. Suspends podcast jobs while set. */
   readonly PODCAST_RELEASE?: string;
   /** Selected public metadata releases, one per collection. */
   readonly FIELD_GENERATIONS?: Partial<Record<Collection, string | FieldRelease>>;
@@ -1046,6 +1047,12 @@ async function fields(request: Request, env: Env, deps: Deps): Promise<Response>
   const generation = env.FIELD_GENERATIONS?.[query.collection];
   if (!generation) return json({ error: "not_loaded" }, 503);
   try {
+    if (
+      (query.collection === "show" || query.collection === "episode") &&
+      deps.podcastPair &&
+      !(await deps.podcastPair())
+    )
+      return json({ error: "not_loaded" }, 503);
     const found = await searchFields(query, generation, deps.readRange, fieldMaps);
     return found ? json(found, 200) : json({ error: "invalid_cursor" }, 400);
   } catch {
@@ -1108,6 +1115,7 @@ function podcastSearch(
     const parsed = parseSearchRequest(body);
     if (!parsed.ok) return json({ error: parsed.reason }, 400);
     const live = await liveEpisodeSets(deps, deps.now());
+    if (!live) return reply("search not loaded\n", 503);
     const started = Date.now();
     const vector = searchVector(parsed.request.text, env.SEARCH_WORDS).finally(() => {
       if (deps.times) deps.times.embedding = Date.now() - started;
@@ -1115,7 +1123,7 @@ function podcastSearch(
     const found = await find(
       parsed.request,
       vector,
-      live?.sets ?? [],
+      live.sets,
       deps.readRange,
       await deps.podcastPair?.(),
     );
@@ -1247,6 +1255,8 @@ async function changedPodcasts(request: Request, env: Env, deps: Deps): Promise<
   if (body instanceof Response) return body;
   const after = parseChangedRequest(body);
   if (after === undefined) return json({ error: 'expected {"after": <hour>}' }, 400);
+  // A frozen snapshot cannot advance a library's hourly feed cursor.
+  if (deps.podcastPair) return reply("podcast changes unavailable for this snapshot\n", 503);
   const changed = await changedAfter(deps.bucket, after);
   return changed === undefined ? reply("no podcast was checked yet\n", 503) : json(changed, 200);
 }
@@ -1266,10 +1276,17 @@ async function podcastEpisodes(request: Request, env: Env, deps: Deps): Promise<
   const asked = parseEpisodesRequest(body);
   if (asked === undefined)
     return json({ error: 'expected {"show": <number>, "after"?: <id>, "limit"?: 1 to 200}' }, 400);
-  const held = await readShowEpisodes(deps.bucket, asked.show);
-  return held === undefined
-    ? json({ error: "no episodes of this show" }, 404)
-    : json(episodesPage(held, asked), 200);
+  try {
+    const pair = await deps.podcastPair?.();
+    if (deps.podcastPair && !pair) return reply("podcast snapshot unavailable\n", 503);
+    const held = await readShowEpisodes(deps.bucket, asked.show, pair?.root);
+    return held === undefined
+      ? json({ error: "no episodes of this show" }, 404)
+      : json(episodesPage(held, asked), 200);
+  } catch {
+    // The bucket key in a read error identifies the show a library asked for.
+    return reply("episode page unavailable\n", 503);
+  }
 }
 
 /**
@@ -1287,11 +1304,13 @@ async function names(request: Request, env: Env, deps: Deps): Promise<Response> 
   if (body instanceof Response) return body;
   const parsed = parseNameRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const podcast = parsed.request.kind === NAME_KINDS.podcast;
   const [manifest, podcasts] = await Promise.all([
     liveManifest(deps.bucket, now),
-    livePodcastManifest(deps, now),
+    podcast ? livePodcastManifest(deps, now) : undefined,
   ]);
-  if (manifest === undefined) return reply("catalog not loaded\n", 503);
+  if (manifest === undefined || (podcast && deps.podcastPair && !podcasts))
+    return reply("catalog not loaded\n", 503);
   const found = await lookupNames(
     parsed.request,
     namesManifest(parsed.request, manifest, podcasts),
@@ -1883,7 +1902,7 @@ async function hubNotice(request: Request, url: URL, env: Env): Promise<Response
   const address = await readNotice(await signingKey(env), url.pathname);
   await request.body?.cancel();
   if (address === undefined) return reply("not found\n", 404);
-  if (env.PODCAST_NOTICES === undefined || !importEnabled(env.SCHEDULED_IMPORTS, "podcast-feeds"))
+  if (env.PODCAST_NOTICES === undefined || !podcastImportEnabled(env, "podcast-feeds"))
     return reply("gone\n", 410);
   // A hub may be anyone's, so one that calls without end is not listened to.
   const { success } = await env.LIMIT_BASIC.limit({ key: `podcast-notice:${address.show}` });
@@ -2064,7 +2083,7 @@ export default {
       return;
     }
     if (controller.cron === FEED_CRON) {
-      if (env.PODCAST_FEEDS !== undefined && importEnabled(env.SCHEDULED_IMPORTS, "podcast-feeds"))
+      if (env.PODCAST_FEEDS !== undefined && podcastImportEnabled(env, "podcast-feeds"))
         await startFeedRun({ PODCAST_FEEDS: env.PODCAST_FEEDS }, controller.scheduledTime);
       return;
     }
@@ -2076,7 +2095,7 @@ export default {
         await settleApple(env.INTAKE, Math.floor(controller.scheduledTime / 1000)).catch(
           console.error,
         );
-      const outcome = importEnabled(env.SCHEDULED_IMPORTS, "podcast-index")
+      const outcome = podcastImportEnabled(env, "podcast-index")
         ? await env.PODCAST_IMPORT.getByName("podcast-index").check()
         : "off";
       console.log(JSON.stringify({ import: "podcast-index", outcome }));
@@ -2085,7 +2104,7 @@ export default {
     if (controller.cron === EPISODE_CRON) {
       // The feed checks find the episodes, so one switch turns both on.
       if (env.EPISODE_SEARCH === undefined) return;
-      const outcome = importEnabled(env.SCHEDULED_IMPORTS, "podcast-feeds")
+      const outcome = podcastImportEnabled(env, "podcast-feeds")
         ? await env.EPISODE_SEARCH.getByName("episode-search").check(
             new Date(controller.scheduledTime).toISOString().slice(0, 10),
           )
@@ -2120,10 +2139,10 @@ export default {
   // are dropped, and the files they name wait in the bucket. The transcripts
   // have a switch of their own.
   async queue(batch: MessageBatch<EmbedMessage | TranscriptMessage>, env: Env): Promise<void> {
-    const { EMBED_QUEUE: queue, SCHEDULED_IMPORTS: setting } = env;
+    const { EMBED_QUEUE: queue } = env;
     const vectors = textEmbedder(env.TEXT_EMBEDDER);
-    const on = importEnabled(setting, "podcast-feeds");
-    const transcripts = importEnabled(setting, "podcast-transcripts");
+    const on = podcastImportEnabled(env, "podcast-feeds");
+    const transcripts = podcastImportEnabled(env, "podcast-transcripts");
     const tools =
       !on || queue === undefined || vectors === undefined
         ? undefined

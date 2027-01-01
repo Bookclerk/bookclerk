@@ -35,7 +35,7 @@ import {
 } from "./feed-parts.ts";
 import { FEED_PARTS } from "./feed-state.ts";
 import { importSecret } from "./access.ts";
-import { importEnabled } from "./import-switch.ts";
+import { podcastImportEnabled } from "./import-switch.ts";
 import type { ImportEnv } from "./import-workflow.ts";
 import { noticePath } from "./podcast-hubs.ts";
 import type { HubNotices, PodcastNotices } from "./podcast-notices.ts";
@@ -96,6 +96,8 @@ export interface FeedEnv extends ImportEnv {
   readonly CATALOG_HOST?: string;
   /** The sources whose scheduled import is on (import-switch.ts). */
   readonly SCHEDULED_IMPORTS?: string;
+  /** Suspend even an already queued feed workflow when a snapshot is selected. */
+  readonly PODCAST_RELEASE?: string;
   /** The key that signs the addresses hubs call. */
   readonly TOKEN_SECRET: string;
 }
@@ -233,6 +235,7 @@ export class PodcastFeeds extends WorkflowEntrypoint<FeedEnv, unknown> {
     event: Readonly<WorkflowEvent<unknown>>,
     step: WorkflowStep,
   ): Promise<unknown> {
+    if (this.env.PODCAST_RELEASE !== undefined) return "pinned";
     const run = parseFeedRun(event.payload);
     if (run === undefined) throw new Error("the feed run's parameters are malformed");
     const { hour, part } = run;
@@ -254,7 +257,7 @@ export class PodcastFeeds extends WorkflowEntrypoint<FeedEnv, unknown> {
       embedding: this.env.TEXT_EMBEDDER === undefined ? undefined : this.env.EMBED_QUEUE,
       transcripts:
         this.env.TEXT_EMBEDDER !== undefined &&
-        importEnabled(this.env.SCHEDULED_IMPORTS, "podcast-transcripts")
+        podcastImportEnabled(this.env, "podcast-transcripts")
           ? this.env.TRANSCRIPT_QUEUE
           : undefined,
       lease: (...lease) => claims.lease(...lease),

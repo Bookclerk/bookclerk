@@ -4,6 +4,8 @@ import worker, {
   LOOKUP_PATH,
   RECORDS_PATH,
   SEARCH_PATH,
+  FIELD_PATH,
+  NAMES_PATH,
   PODCAST_SEARCH_PATH,
   EPISODE_SEARCH_PATH,
   type Env,
@@ -33,6 +35,8 @@ export function stageAllowed(
       LOOKUP_PATH,
       RECORDS_PATH,
       SEARCH_PATH,
+      FIELD_PATH,
+      NAMES_PATH,
       PODCAST_SEARCH_PATH,
       EPISODE_SEARCH_PATH,
     ].includes(path) ||

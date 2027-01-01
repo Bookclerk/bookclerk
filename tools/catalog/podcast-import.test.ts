@@ -38,6 +38,7 @@ function fakeObject(live?: string): {
   const storage = new Map<string, unknown>();
   const calls: string[] = [];
   const self = Object.assign(Object.create(PodcastImport.prototype) as object, {
+    env: {},
     ctx: {
       storage: {
         get: async (key: string) => storage.get(key),
@@ -75,6 +76,22 @@ const EXPORT = { "last-modified": "Sat, 26 Dec 2026 23:27:01 GMT" };
 const check = PodcastImport.prototype.check;
 
 describe("Podcast Index import object", () => {
+  it("stops the old job at its next tick and declines starts while pinned", async () => {
+    const o = fakeObject("2026-12-19");
+    assert.equal(await check.call(o.self, dated(EXPORT)), "started");
+    Object.assign(o.self, { env: { PODCAST_RELEASE: "a".repeat(64) } });
+    assert.equal(await check.call(o.self, dated(EXPORT)), "pinned");
+    await o.self.tick();
+    await o.self.tick();
+    assert.deepEqual(o.calls.slice(3), ["stop"]);
+    assert.deepEqual(o.storage.get("run"), {
+      phase: "failed",
+      generation: "2026-12-26",
+      error: "podcast release pinned",
+      ended: true,
+    });
+  });
+
   it("starts a run for a new export, named after its day, and polls it", async () => {
     const o = fakeObject("2026-12-19");
     assert.equal(await check.call(o.self, dated(EXPORT)), "started");
@@ -111,6 +128,12 @@ describe("Podcast Index import object", () => {
       new Request("http://catalog.internal/manifest.json"),
     );
     assert.equal(reply.status, 404);
+    Object.assign(proxy, { env: { PODCAST_RELEASE: "a".repeat(64) } });
+    const blocked = await ContainerProxy.prototype.fetch.call(
+      proxy,
+      new Request("http://catalog.internal/podcasts/manifest.json"),
+    );
+    assert.equal(blocked.status, 503);
   });
 });
 

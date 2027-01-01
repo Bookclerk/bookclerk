@@ -12,6 +12,8 @@ it("allows only the read-only preview routes with a matching live credential", (
     "/catalog/v1/lookup",
     "/catalog/v1/records",
     "/catalog/v1/search",
+    "/catalog/v1/fields",
+    "/catalog/v1/names",
     "/catalog/v1/podcasts/search",
     "/catalog/v1/podcasts/episodes/search",
   ];
@@ -62,6 +64,10 @@ it("allows only the read-only preview routes with a matching live credential", (
       until.length === 13 &&
       deadline > now;
     assert.equal(allowed, expected);
-    if (i < corpus.length) assert.equal(allowed, name === "valid.json" || name === "search.json");
+    if (i < corpus.length)
+      assert.equal(
+        allowed,
+        ["valid.json", "search.json", "fields.json", "names.json"].includes(name),
+      );
   }
 });
