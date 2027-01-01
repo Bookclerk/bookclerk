@@ -32,14 +32,15 @@ async function metrics(scriptName: string, fields: string) {
 }
 for (const script of ["bookclerk-catalog", "bookclerk-search-words"]) {
   try {
-    const common = "sum {requests errors subrequests} quantiles {cpuTimeP50 cpuTimeP99}";
+    const common =
+      "sum {requests errors subrequests cpuTimeUs} quantiles {cpuTimeP50 cpuTimeP95 cpuTimeP99}";
     const rows =
       (await metrics(
         script,
-        common.replace("cpuTimeP99", "cpuTimeP95 cpuTimeP99") + " avg {cpuTime}",
+        common.replace("cpuTimeUs}", "cpuTimeUs startupCpuTimeUs gcTimeUs}"),
       )) ??
-      (await metrics(script, common.replace("cpuTimeP99", "cpuTimeP95 cpuTimeP99"))) ??
-      (await metrics(script, common));
+      (await metrics(script, common)) ??
+      (await metrics(script, common.replace(" cpuTimeUs", "")));
     const row = rows?.[0];
     if (!row)
       console.log(
@@ -53,9 +54,8 @@ for (const script of ["bookclerk-catalog", "bookclerk-search-words"]) {
     else {
       const output: Record<string, number> = {};
       for (const [section, fields] of Object.entries({
-        sum: ["requests", "errors", "subrequests"],
+        sum: ["requests", "errors", "subrequests", "cpuTimeUs", "startupCpuTimeUs", "gcTimeUs"],
         quantiles: ["cpuTimeP50", "cpuTimeP95", "cpuTimeP99"],
-        avg: ["cpuTime"],
       })) {
         for (const name of fields) {
           const n = row[section]?.[name];
