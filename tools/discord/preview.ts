@@ -80,7 +80,9 @@ const INPUT: Readonly<Record<ReplayCase, string>> = {
   explicit: "dune",
   "field-author": "author:herbert",
   "field-series": 'series:"The Wheel of Time"',
-  exclude: 'title:"Dune" -author:herbert',
+  // A title can be matched through an alternate edition that is absent
+  // from the displayed title. Exercise both predicates on author credits.
+  exclude: "author:herbert -author:frank",
   linked: PRIVATE,
   "private-field": `title:"${PRIVATE}" -author:reader`,
   "library-timeout": PRIVATE,
@@ -316,9 +318,19 @@ class Trace {
             this.found = books.length;
             this.works = books.map((b) => b.work);
             this.fieldsMatch =
-              name === "exclude"
-                ? books.every((b) => /dune/i.test(b.title) && !/herbert/i.test(b.authors))
-                : books.length > 0 && books.every((b) => /herbert/i.test(b.authors));
+              books.length > 0 &&
+              books.every((b) => /herbert/i.test(b.authors)) &&
+              // Also check credits beyond the display limit. An incidental
+              // mention of Frank in a title or synopsis is not an author.
+              (name !== "exclude" ||
+                value["books"].every(
+                  (b: unknown) =>
+                    isObject(b) &&
+                    Array.isArray(b["authors"]) &&
+                    b["authors"].every(
+                      (a: unknown) => typeof a === "string" && !/\bfrank\b/i.test(a),
+                    ),
+                ));
           }
         } else if (method === "searchPodcasts" || method === "podcast") {
           const value = isObject(reply) && reply["ok"] === true ? reply["value"] : undefined;
@@ -575,11 +587,7 @@ function matches(
     default: {
       if (trace.found < 0 || !text.includes("Global catalog")) return false;
       if (trace.found === 0)
-        return (
-          trace.calls === 1 &&
-          text.startsWith("Nothing in") &&
-          (name === "asin" || (name === "exclude" && trace.fieldsMatch))
-        );
+        return trace.calls === 1 && text.startsWith("Nothing in") && name === "asin";
       const menu = reply.components.flatMap((row) => row.components).find((c) => c.type === 3);
       if (
         trace.calls > 2 ||
@@ -594,8 +602,8 @@ function matches(
         ...reply.embeds.map((card) => card.title),
         ...menu.options.map((o) => o.label + " " + (o.description ?? "")),
       ].join("\n");
-      if (name === "exclude") return trace.fieldsMatch && !/herbert/i.test(visible);
-      if (name === "field-author") return trace.fieldsMatch && /herbert/i.test(visible);
+      if (name === "field-author" || name === "exclude")
+        return trace.fieldsMatch && /herbert/i.test(visible);
       if (name === "theme" && !trace.meaning) return false;
       const expected = {
         title: "hobbit",

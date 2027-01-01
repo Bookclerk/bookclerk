@@ -207,6 +207,11 @@ Open Library seed returned *The Hobbit* for ISBN `9780261102217` and
 *The Fourth House* for ASIN `B009GG3Q82`. Both must match. The same
 seed lacked `B08G9PRS1K`, so an informative miss is expected there.
 Separate synthetic identifier controls check the rendering path.
+The exclusion replay requires results for `author:herbert -author:frank`.
+The cards must show a matching author and every returned credit is checked
+for the excluded name, including those beyond the display limit. The
+catalog discovery replay covers title restrictions with excluded authors.
+A match can be through an alternate title or edition.
 When ranked search reports `not_loaded`, `notLoaded` counts those replies,
 `titlesOnly` counts labeled fallbacks and `unavailable` counts rendered
 error messages. These still fail the ranked search check. `blocked` counts

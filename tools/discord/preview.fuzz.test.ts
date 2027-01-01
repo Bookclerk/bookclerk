@@ -65,7 +65,13 @@ const SERVICE: CatalogBooks = {
   search: async (text) => ({
     ok: true,
     value: {
-      books: [text === "author:herbert" ? { ...BOOK, authors: ["Frank Herbert"] } : BOOK],
+      books: [
+        text === "author:herbert"
+          ? { ...BOOK, authors: ["Frank Herbert"] }
+          : text === "author:herbert -author:frank"
+            ? { ...BOOK, authors: ["Herbert Strang"] }
+            : BOOK,
+      ],
       meaning: true,
     },
   }),
@@ -418,6 +424,21 @@ describe("ephemeral Discord preview", () => {
     assert.equal((await probe("field-author", plain)).ok, false);
     const excluded = { ...SERVICE, search: async () => SERVICE.search("author:herbert", 10) };
     assert.equal((await probe("exclude", excluded)).ok, false);
+    assert.equal((await probe("exclude", plain)).ok, false);
+    const selection = async (authors?: string[]) =>
+      probe("exclude", {
+        ...SERVICE,
+        search: async () => ({
+          ok: true,
+          value: {
+            meaning: false,
+            books: authors ? [{ ...BOOK, title: "Frank in London", authors }] : [],
+          },
+        }),
+      });
+    assert.equal((await selection()).ok, false);
+    assert.equal((await selection(["Herbert Strang"])).ok, true);
+    assert.equal((await selection(["Herbert Strang", "A", "B", "C", "Frank Hampton"])).ok, false);
     const titles = {
       ...SERVICE,
       suggest: async () => ({ ok: true, value: [{ ...BOOK, authors: [] }] }),
