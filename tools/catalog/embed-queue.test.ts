@@ -35,9 +35,10 @@ const MODEL: TextVectorsService = {
  * A changes file.
  *
  * @param count - Its new episodes.
+ * @param page - Optional transcript address.
  * @returns Its bytes.
  */
-function change(count: number): Uint8Array {
+function change(count: number, page?: string): Uint8Array {
   const episodes = Array.from({ length: count }, (_, i) => ({
     id: i.toString(16).padStart(16, "0"),
     guid: `g${i}`,
@@ -45,6 +46,7 @@ function change(count: number): Uint8Array {
     notes: "",
     kind: "full",
     explicit: false,
+    ...(page === undefined ? {} : { tags: { transcripts: [{ page, type: "text/vtt" }] } }),
   }));
   return new TextEncoder().encode(
     `${JSON.stringify({ show: 7, title: "Show", episodes, removed: [] })}\n`,
@@ -123,6 +125,51 @@ describe("the queue of files to embed", () => {
     // A message that comes twice finds the file gone.
     assert.deepEqual(await deliver({ file, piece: 0 }, tools), ["ack"]);
     assert.deepEqual([sent.length, [...objects.keys()].sort()], [1, rows]);
+  });
+
+  it("keeps a retried change and its transcript in their source month across midnight", async () => {
+    const hour = Date.UTC(2026, 11, 31, 22) / 3_600_000;
+    const file = changesKeys(hour, 1, 0).changes;
+    const later = changesKeys(hour + 1, 1, 0).changes;
+    const objects = new Map([
+      [file, change(1, "https://example.org/1.vtt")],
+      [later, change(1)],
+    ]);
+    const { queue } = memoryQueue();
+    const bucket = memoryBucket(objects);
+    const tools = {
+      bucket,
+      queue,
+      vectors: MODEL,
+      transcripts: true,
+      clock: () => (hour + 1) * 3_600_000,
+    };
+    const message = { file, piece: 0 };
+    const failed: TextVectorsService = {
+      embed: async () => ({ ok: false, reason: "unavailable" }),
+    };
+    assert.deepEqual(await deliver(message, { ...tools, vectors: failed }), ["retry"]);
+    assert.deepEqual(await deliver({ file: later, piece: 0 }, tools), ["ack"]);
+    const marker = "podcasts/late-transcripts/2026-12/2027-01-01";
+    const clock = () => Date.UTC(2027, 0, 1, 4, 40);
+    const retry = { ...tools, clock };
+    const broken = {
+      ...bucket,
+      put: async (key: string, bytes: Uint8Array) => {
+        if (key === marker) throw new Error("marker unavailable");
+        await bucket.put(key, bytes);
+      },
+    };
+    assert.deepEqual(await deliver(message, { ...retry, bucket: broken }), ["retry"]);
+    assert.ok(objects.has(file));
+    assert.deepEqual(await deliver(message, retry), ["ack"]);
+    assert.deepEqual(foundOrder([...objects.keys()]), [
+      `podcasts/found/2026-12/${hour}-01-0-0.jsonl.gz`,
+      `podcasts/found/2026-12/${hour + 1}-01-0-0.jsonl.gz`,
+    ]);
+    assert.ok(objects.has(marker));
+    assert.ok(!objects.has(file));
+    assert.ok(objects.has(`podcasts/transcripts/${hour + 6}/2026-12_${hour}-01-0_0-0.jsonl`));
   });
 
   it("keeps weekly export order when an old file is requeued after a newer one finishes", async () => {

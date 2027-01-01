@@ -186,11 +186,11 @@ describe("changes waiting to be embedded", () => {
     });
     const key = changesKeys(HOUR, 1, 0).changes;
     const { service, batches } = fakeModel();
-    const first = await embedPiece(bucket, key, 0, HOUR, service, true);
+    const first = await embedPiece(bucket, key, 0, () => HOUR * 3_600_000, service, true);
     assert.deepEqual(first, { embedded: PIECE_EPISODES, more: true });
     assert.ok(objects.has(key));
     assert.ok(batches.every((batch) => batch.length === EMBED_BATCH));
-    assert.deepEqual(await embedPiece(bucket, key, 1, HOUR, service, true), {
+    assert.deepEqual(await embedPiece(bucket, key, 1, () => HOUR * 3_600_000, service, true), {
       embedded: 1,
       more: false,
     });
@@ -212,7 +212,7 @@ describe("changes waiting to be embedded", () => {
     assert.deepEqual([bytes.length, bytes[0]], [16, 127]);
     assert.deepEqual(kept(objects, `${at}-1.jsonl.gz`)[0], { ...MADE, gone: [] });
     // Done again after its file was deleted, a piece does nothing.
-    assert.deepEqual(await embedPiece(bucket, key, 1, HOUR, service, true), {
+    assert.deepEqual(await embedPiece(bucket, key, 1, () => HOUR * 3_600_000, service, true), {
       embedded: 0,
       more: false,
     });
@@ -229,7 +229,14 @@ describe("changes waiting to be embedded", () => {
     const { bucket, objects } = withChanges({
       1: change(65, 1, { tags, language: "nb-NO" }) + change(66, 0, { tags: {} }),
     });
-    await embedPiece(bucket, changesKeys(HOUR, 1, 0).changes, 0, HOUR, fakeModel().service, true);
+    await embedPiece(
+      bucket,
+      changesKeys(HOUR, 1, 0).changes,
+      0,
+      () => HOUR * 3_600_000,
+      fakeModel().service,
+      true,
+    );
     const [head, row] = kept(objects, `podcasts/found/2026-12/${HOUR}-01-0-0.jsonl.gz`);
     assert.deepEqual(head?.["shows"], [
       { show: 65, hosts: ["Bo Host"], recommends: ["g-1", "a.example/x"] },
@@ -247,7 +254,14 @@ describe("changes waiting to be embedded", () => {
   it("need no model when episodes only went", async () => {
     const { objects, bucket } = withChanges({ 1: change(2, 0, { replaced: true }) });
     const refuse: TextVectorsService = { embed: () => Promise.reject(new Error("asked")) };
-    await embedPiece(bucket, changesKeys(HOUR, 1, 0).changes, 0, HOUR, refuse, true);
+    await embedPiece(
+      bucket,
+      changesKeys(HOUR, 1, 0).changes,
+      0,
+      () => HOUR * 3_600_000,
+      refuse,
+      true,
+    );
     const lines = kept(objects, `podcasts/found/2026-12/${HOUR}-01-0-0.jsonl.gz`);
     assert.deepEqual(lines, [{ gone: [episodeKey(2, "")], shows: [] }]);
   });
@@ -259,7 +273,7 @@ describe("changes waiting to be embedded", () => {
       line.episodes = line.episodes.map((episode) => ({ ...episode, tags }));
       const { objects, bucket } = withChanges({ 1: `${JSON.stringify(line)}\n` });
       const file = changesKeys(HOUR, 1, 0).changes;
-      await embedPiece(bucket, file, 0, HOUR, fakeModel().service, transcripts);
+      await embedPiece(bucket, file, 0, () => HOUR * 3_600_000, fakeModel().service, transcripts);
       const left = [...objects.keys()].filter((key) => key.startsWith("podcasts/transcripts/"));
       assert.equal(left.length, transcripts ? 1 : 0);
     }
@@ -288,10 +302,13 @@ describe("changes waiting to be embedded", () => {
       ],
     ];
     for (const [embed, why] of answers)
-      await assert.rejects(embedPiece(bucket, key, 0, HOUR, { embed }, true), why);
+      await assert.rejects(
+        embedPiece(bucket, key, 0, () => HOUR * 3_600_000, { embed }, true),
+        why,
+      );
     assert.deepEqual([...objects.keys()], [key]);
     await assert.rejects(
-      embedPiece(bucket, "podcasts/x", 0, HOUR, fakeModel().service, true),
+      embedPiece(bucket, "podcasts/x", 0, () => HOUR * 3_600_000, fakeModel().service, true),
       /no changes/,
     );
   });

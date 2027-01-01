@@ -337,6 +337,11 @@ the first list. Give that set the day as its generation (`YYYY-MM-DD`), and
 copy `podcasts/found/shows/` to the bucket too: the daily build makes the
 shows' sets again from all of its rows.
 
+For subsequent feed changes the source hour determines the month of the
+episode and any transcript enrichment. A retry after the closing build
+leaves a marker under `podcasts/late-transcripts/`. Keep that prefix
+until the scheduler confirms a later build covered the missed rows.
+
 Copy `<out>/podcasts/search/` to the bucket, its `manifest.json` last: it puts
 the sets live. The order for a first run is `podcasts/search/`, then
 `podcasts/episodes/`, then `podcasts/feeds/`.

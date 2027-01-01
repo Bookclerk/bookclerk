@@ -3982,8 +3982,8 @@ The tests and corpora live in `tools/catalog/` (see the
     the sets a day may build; a reading of the URL by its parts
     gives exactly the same key; and a list of gone keys holds exactly what a
     plain set of them holds. A separate calendar check confirms that only
-    markers for a live closed month and a missed build day can trigger a
-    catch-up or be retired.
+    markers for a closed source month and a missed build day can trigger
+    a catch-up. Only a newer published set retires a marker.
 - **Catalog file requests** (`catalogFileKey` in `catalog-outbound.ts`).
   The same job asks the Worker for the catalog's files over a host only its
   Container can reach. What it asks for decides which bucket object it

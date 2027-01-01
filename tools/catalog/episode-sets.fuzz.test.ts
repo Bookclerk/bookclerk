@@ -295,24 +295,27 @@ function keyOracle(url: string): string | undefined {
 }
 
 describe("episode sets fuzz", () => {
-  it("accepts only known closed months marked before today's build", () => {
+  it("accepts only closed months marked before today's build", () => {
     const live = {
       sets: [{ name: "2026-11", gone: 0, about: 0, search: emptySearch("2026-12-03") }],
       retired: [],
     };
     const check = (key: string): void => {
-      const prefix = "podcasts/late-transcripts/2026-11/";
-      const day = key.slice(prefix.length);
+      const [folder, kind, month = "", day = "", ...rest] = key.split("/");
       const valid =
-        key.startsWith(prefix) &&
+        folder === "podcasts" &&
+        kind === "late-transcripts" &&
+        !rest.length &&
+        isMonth(month, true) &&
+        month < day.slice(0, 7) &&
         buildable(day).length > 0 &&
-        day >= "2026-12-01" &&
         day < "2027-01-02";
+      const expired = valid && month === "2026-11" && day < "2026-12-03";
       assert.deepEqual(
         lateMonths("2027-01-02", live, [key]),
         {
-          due: valid && day >= "2026-12-03" ? ["2026-11"] : [],
-          expired: valid && day < "2026-12-03" ? [key] : [],
+          due: valid && !expired ? [month] : [],
+          expired: expired ? [key] : [],
         },
         key,
       );

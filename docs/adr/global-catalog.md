@@ -1722,7 +1722,9 @@ never through the parts themselves.
   [search over shows](#podcast-search).
 - What was embedded is kept as files of rows under
   `podcasts/found/<month>/`: each episode's words and vector, and the ids of
-  episodes that went or changed. Only then is the file of changes deleted, so
+  episodes that went or changed. The source hour sets the month even on
+  retries. A file that finishes after midnight or spans two months therefore
+  keeps its place before newer changes. Only then is the file of changes deleted, so
   what failed, or came while no model was bound, waits for the next hour.
 - A message is one piece of a file, at most 512 episodes. Its consumer sends
   the next piece as a message of its own, so different files do not wait for
@@ -1823,7 +1825,7 @@ a sample of 1,293:
 - a transcript in another language than the show's that is not about the
   episode either, such as speech recognized as the wrong language.
 
-If a transcript arrives after its source month's closing build began, the
+If an episode or transcript arrives after its source month's closing build began, the
 consumer marks the missed build day under `podcasts/late-transcripts/`
 before deleting the waiting file. Retries share a marker per source month
 and build day. A later daily build revisits the closed month and both shows'
@@ -1973,8 +1975,10 @@ before publishing version 2. The search over books is as it was.
 (`episode-import.ts`, `scripts/episode-job.ts`) that builds the running
 month's set again from its rows, and that of the month before on the first.
 Should that last build fail, the next two days' builds make it up.
-Otherwise up to one closed month with late transcripts joins a run, oldest
-missed build first. The object verifies the marker before accepting a month
+Otherwise up to one closed month with late rows joins a run, oldest
+missed build first. A first row arriving for a previously empty month
+creates a set before the newer months, so their removals still apply.
+The object verifies the marker before accepting a month
 outside the calendar window from the Container.
 It rebuilds both show sets whenever a month's set is due or new files of
 shows arrive. The show files accumulate, so comparing their count with

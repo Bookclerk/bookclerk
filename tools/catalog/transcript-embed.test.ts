@@ -72,7 +72,7 @@ async function embedded(pages: readonly (string | undefined)[]): Promise<Map<str
   }));
   const line = { show: 7, title: "Show", language: "en", episodes, removed: [] };
   const objects = new Map([[CHANGES, new TextEncoder().encode(`${JSON.stringify(line)}\n`)]]);
-  await embedPiece(memoryBucket(objects), CHANGES, 0, HOUR, model(), true);
+  await embedPiece(memoryBucket(objects), CHANGES, 0, () => HOUR * 3_600_000, model(), true);
   return objects;
 }
 

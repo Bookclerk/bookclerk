@@ -9,7 +9,7 @@
 
 import type { CatalogBucket } from "./bucket.ts";
 import type { ChangedShow, PublishedEpisode } from "./feed-check.ts";
-import { SHOWS_SET } from "./episode-sets.ts";
+import { EPISODE_MINUTE, LATE_TRANSCRIPTS, SHOWS_SET } from "./episode-sets.ts";
 import { getText, listKeys } from "./feed-parts.ts";
 import { cut } from "./feed-values.ts";
 import { daysOf } from "./podcast-job.ts";
@@ -323,12 +323,31 @@ export async function waitingChanges(bucket: CatalogBucket): Promise<string[]> {
 }
 
 /**
+ * Marks rows written after their source month's closing build began.
+ * A retry during a catch-up build must leave a newer marker. Always call
+ * after the rows are durable, before acknowledging the input file.
+ *
+ * @param bucket - The catalog bucket.
+ * @param month - The rows' source month.
+ * @param now - Current time in milliseconds since the Unix epoch.
+ */
+export async function markLateRows(
+  bucket: CatalogBucket,
+  month: string,
+  now: number,
+): Promise<void> {
+  const day = new Date(now - EPISODE_MINUTE * 60_000).toISOString().slice(0, 10);
+  if (month < day.slice(0, 7))
+    await bucket.put(`${LATE_TRANSCRIPTS}${month}/${day}`, Uint8Array.of(1));
+}
+
+/**
  * Embeds one piece of a changes file and keeps it; the last piece deletes
  * the file.
  *
  * The piece is gzipped JSON lines at
  * `podcasts/found/<month>/<hour>-<part>-<round>-<piece>.jsonl.gz`, under the
- * month of the run, so that a month is complete once it is over: first
+ * month of the original change even on a late retry. First
  * what made the vectors, with the keys that are gone and what the feeds say
  * of their shows in the first piece, then an EmbeddedEpisode a line. The
  * episodes that have a transcript are left for a later hour
@@ -337,7 +356,7 @@ export async function waitingChanges(bucket: CatalogBucket): Promise<string[]> {
  * @param bucket - The catalog bucket.
  * @param key - The file.
  * @param piece - The piece, from 0.
- * @param now - The hour of the run that embeds it, hours since the Unix epoch.
+ * @param clock - The time in milliseconds, for late rows and queued transcripts only.
  * @param service - The model.
  * @param transcripts - Whether episodes' transcripts are read at all; without
  *   it none are left for later.
@@ -349,12 +368,13 @@ export async function embedPiece(
   bucket: CatalogBucket,
   key: string,
   piece: number,
-  now: number,
+  clock: () => number,
   service: TextVectorsService,
   transcripts: boolean,
 ): Promise<{ embedded: number; more: boolean }> {
   const [, hour = "", name = ""] = CHANGES_FILE.exec(key) ?? [];
   if (name === "") throw new Error(`${key} is no changes file`);
+  const set = monthOf(Number(hour));
   const text = await getText(bucket, key);
   if (text === undefined) return { embedded: 0, more: false };
   const { gone, shows, episodes } = changesWork(text);
@@ -366,17 +386,19 @@ export async function embedPiece(
   );
   const head = { ...made, ...(piece === 0 ? { gone, shows } : { gone: [] }) };
   const lines = own.map((work, i) => rowLine(work, vectors[i] ?? ""));
-  if (own.length > 0 || (piece === 0 && gone.length + shows.length > 0))
+  if (own.length > 0 || (piece === 0 && gone.length + shows.length > 0)) {
     await bucket.put(
-      `${foundPrefix(monthOf(now))}${hour}-${name}-${piece}.jsonl.gz`,
+      `${foundPrefix(set)}${hour}-${name}-${piece}.jsonl.gz`,
       await gzip([JSON.stringify(head), ...lines, ""].join("\n")),
     );
+    await markLateRows(bucket, set, clock());
+  }
   if (transcripts && made !== undefined)
     await leaveTranscripts(
       bucket,
       {
-        due: now,
-        set: monthOf(now),
+        due: Math.floor(clock() / 3_600_000),
+        set,
         from: `${hour}-${name}`,
         piece,
         files: PIECE_EPISODES / FILE_TRANSCRIPTS,
