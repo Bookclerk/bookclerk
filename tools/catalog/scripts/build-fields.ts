@@ -262,10 +262,18 @@ async function stage(folder: string, generation: string, collection: Collection,
   mkdirSync(folder, { recursive: true });
   const reserve = Number(process.env["FIELD_RESERVE_GIB"] ?? "0");
   if (!Number.isSafeInteger(reserve) || reserve < 0) throw new Error("invalid scratch floor");
-  return batchFields(folder, generation, collection, docs, () => {
-    const fs = statfsSync(folder);
-    if (fs.bavail * fs.bsize < reserve * 1024 ** 3) throw new Error("insufficient scratch reserve");
-  });
+  return batchFields(
+    folder,
+    generation,
+    collection,
+    docs,
+    () => {
+      const fs = statfsSync(folder);
+      if (fs.bavail * fs.bsize < reserve * 1024 ** 3)
+        throw new Error("insufficient scratch reserve");
+    },
+    process.env["FIELD_PRUNE_RUNS"] === "1",
+  );
 }
 try {
   console.log(

@@ -1,6 +1,6 @@
 /** Exercise the offline B2 builder and the Worker reader over the same bytes. */
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -380,6 +380,14 @@ it("resumes slots and reductions out of order, verifies all files then serves th
     assert.throws(() => build.seal(), /incomplete/);
     assert.equal(existsSync(join(build.root, "sizes.bin")), false);
     await build.reduce(Array.from({ length: GROUPS }, (_, i) => GROUPS - 1 - i));
+    assert.throws(
+      () =>
+        build.seal(() => {
+          throw new Error("low space");
+        }),
+      /low space/,
+    );
+    assert.equal(existsSync(join(build.root, "sizes.bin")), false);
     assert.deepEqual(build.seal(), { rows: 3, terms: prior.terms + stats.terms });
     const read = async (key: string, offset: number, length: number) =>
       readFileSync(join(path, key)).subarray(offset, offset + length);
@@ -419,6 +427,19 @@ it("resumes slots and reductions out of order, verifies all files then serves th
       other[at] = other[at]! ^ 0x80;
       assert.equal(groupStamp(other, 0), undefined);
     }
+    const shard = readdirSync(build.root).find((name) => name.endsWith(".idx"))!;
+    const group = Math.floor((parseInt(shard.slice(0, 3), 16) * GROUPS) / 4096);
+    const file = join(build.root, shard);
+    const content = readFileSync(file);
+    writeFileSync(file, "damaged");
+    await assert.rejects(build.reduce([group], true), /damaged/);
+    const run = join(build.scratch, "0", group + ".bin");
+    assert.equal(existsSync(run), true);
+    writeFileSync(file, content);
+    await build.reduce([group], true);
+    assert.equal(existsSync(run), false);
+    await build.reduce([group], true);
+    assert.equal(build.seal().rows, 3);
     writeFileSync(join(build.root, "evidence-0.bin"), "damaged");
     assert.throws(() => build.seal(), /digest/);
   } finally {
@@ -461,7 +482,7 @@ it("resumes a non-book projection without writing edition evidence", async () =>
     const row = new FieldDocument("show", "7", "The Journal");
     row.add("title", "The Journal");
     row.add("host", "Anne");
-    const run = () => batchFields(path, "pod", "show", [row]);
+    const run = () => batchFields(path, "pod", "show", [row], undefined, true);
     const first = await run();
     assert.equal(first.count, 1);
     assert.deepEqual(await run(), first);

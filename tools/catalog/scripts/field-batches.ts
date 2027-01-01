@@ -1,7 +1,15 @@
 /** Parallel, restartable book projections for an offline builder on a private scratch volume. */
 import { Buffer } from "node:buffer";
 import { createHash, hash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { EVIDENCE_PART } from "../book-evidence.ts";
 import { DISPLAY, FIELD_MAP, ROWS, fieldRoot, type Collection } from "../field-search.ts";
@@ -302,15 +310,27 @@ export class FieldBatches {
     return stamp.map;
   }
 
+  /** Reclaim only this group's intermediate lists after verifying its durable posting files. */
+  private release(group: number, source: Buffer) {
+    if (!this.reduction(group, source, true)) throw new Error("incomplete field reduction");
+    for (let slot = 0; slot < this.count; slot++) {
+      const file = join(this.scratch, String(slot), group + ".bin");
+      if (existsSync(file)) unlinkSync(file);
+    }
+  }
+
   /** Pack independent posting groups in parallel after every input slot has a checkpoint. */
-  async reduce(groups: Iterable<number>) {
+  async reduce(groups: Iterable<number>, prune = false) {
     const { batches, signature } = this.manifest();
     const sizes = Buffer.alloc(FIELD_MAP);
     const content = Buffer.allocUnsafe(EVIDENCE_PART);
     for (const group of groups) {
       if (!Number.isInteger(group) || group < 0 || group >= GROUPS)
         throw new Error("invalid field group");
-      if (this.reduction(group, signature, false)) continue;
+      if (this.reduction(group, signature, false)) {
+        if (prune) this.release(group, signature);
+        continue;
+      }
       const runs = batches.map((batch) => [
         ...splitRun(
           this.read(
@@ -347,11 +367,12 @@ export class FieldBatches {
       const map = sizes.subarray(group * MAP_BYTES, (group + 1) * MAP_BYTES);
       const body = Buffer.concat([header, signature, hash.digest(), counts, map]);
       put(join(this.scratch, "group-" + group + ".bin"), Buffer.concat([body, digest(body)]));
+      if (prune) this.release(group, signature);
     }
   }
 
   /** Verify all published bytes, join display rows, and write the readiness marker last. */
-  seal() {
+  seal(available: () => void = () => {}) {
     const { batches, signature, rows, terms } = this.manifest();
     const sizes = Buffer.alloc(FIELD_MAP);
     for (let g = 0; g < GROUPS; g++) {
@@ -363,6 +384,7 @@ export class FieldBatches {
     let used = 0,
       part = 0;
     for (const batch of batches) {
+      available();
       for (const [i, key] of batch.evidence.entries())
         this.read(
           join(this.root, "evidence-" + (batch.slot * FILES + i) + ".bin"),
@@ -424,6 +446,7 @@ export async function batchFields(
   collection: Collection,
   documents: AsyncIterable<FieldDocument> | Iterable<FieldDocument>,
   available: () => void = () => {},
+  prune = false,
 ) {
   const prepare = new FieldBatches(folder, generation, 65535, collection);
   let count = 0,
@@ -459,9 +482,9 @@ export async function batchFields(
       yield group;
     }
   }
-  await packer.reduce(groups());
+  await packer.reduce(groups(), prune);
   available();
-  const finished = packer.seal();
+  const finished = packer.seal(available);
   if (finished.rows !== rows) throw new Error("field batch size mismatch");
   return { collection, generation, count: rows, terms: finished.terms, batches: count };
 }

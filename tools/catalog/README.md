@@ -600,7 +600,11 @@ With local output, `FIELD_BATCHED=1` checkpoints an ordered projection of
 any collection. This is automatic for `FIELD_JOINED=1` work projections.
 Restart the same command with the same input to verify its source and
 reuse completed posting runs. The local `FIELD_RESERVE_GIB` setting checks
-a free-space floor before each batch and reduction. The direct B2 writer
+a free-space floor before each batch, reduction and label merge. On a
+small staging volume, set `FIELD_PRUNE_RUNS=1` with `FIELD_BATCHED=1`.
+Each completed reduction then verifies its packed output before removing
+only its own temporary posting lists. A retry checks the same release
+files and finishes any interrupted cleanup. The direct B2 writer
 uses a fresh generation per run. Its posting buffers can take up to 1 GiB.
 Snapshot name and series maps require additional memory proportional to
 the source. Use pre-resolved JSONL for a smaller process.

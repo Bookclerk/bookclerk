@@ -64,5 +64,5 @@ if (action === "prepare") {
   }
 } else {
   available();
-  console.log(JSON.stringify(build.seal()));
+  console.log(JSON.stringify(build.seal(available)));
 }
