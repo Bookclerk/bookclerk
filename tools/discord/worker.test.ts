@@ -135,6 +135,20 @@ describe("interactions", () => {
     assert.equal(pressed.data?.content, TEXT.tooManyTries);
   });
 
+  it("answers privately before searching when the command limit cannot be checked", async () => {
+    const env = testEnv({
+      LIMIT_COMMANDS: {
+        limit: async () => {
+          throw new Error("unavailable");
+        },
+      },
+    });
+    const answer = await type("search", { query: "private" }, {}, env);
+    assert.equal(answer.type, 4);
+    assert.equal(answer.data?.flags, EPHEMERAL | SUPPRESS_EMBEDS);
+    assert.equal(answer.data?.content, TEXT.commandUnavailable);
+  });
+
   it("defines each command so that Discord's own form of it is understood", () => {
     for (const command of COMMANDS) {
       assert.ok(command.description.length <= 100, command.name);

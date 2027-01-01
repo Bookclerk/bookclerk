@@ -27,6 +27,9 @@ import { MAX_SERVERS, type LibraryRow, type Routing } from "./routing.ts";
 /** Time to choose a library or hand a question to its object, in milliseconds. */
 const ROUTE_MS = 4000;
 
+/** The command limit is the only service call before acknowledging a search. */
+const COMMAND_LIMIT_MS = 1000;
+
 /** Deadline in milliseconds for all global reads, leaving time to edit the reply. */
 const CATALOG_MS = 14_000;
 
@@ -264,7 +267,11 @@ export async function onCommand(
 ): Promise<FirstAnswer> {
   const { env, routing } = context;
   const user = origin.user.id;
-  if (!(await allowed(env.LIMIT_COMMANDS, user))) return say(TEXT.tooManyTries);
+  const permitted = await inTime(allowed(env.LIMIT_COMMANDS, user), COMMAND_LIMIT_MS).catch(
+    () => undefined,
+  );
+  if (permitted === undefined) return say(TEXT.commandUnavailable);
+  if (!permitted) return say(TEXT.tooManyTries);
   // Discord tells the bot of no other way who belongs to a club.
   if (origin.server?.installed === true && command.name !== "forget" && command.name !== "taste")
     context.later(routing.seeMember(origin.server.guild, user));

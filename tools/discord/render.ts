@@ -424,6 +424,7 @@ export const TEXT = {
   serverCode: "That code pairs a server. Use it with `/pair` in the channel for new books.",
   patronCode: "That code links a person. Use it with `/link`.",
   tooManyTries: "Too many tries. Wait a minute, then try again.",
+  commandUnavailable: "I couldn't check the command limit. Try again later.",
   linkPending:
     "Your library link is still being confirmed. Try again shortly, or choose Global catalog.",
   searchUnavailable: "I couldn't complete that search right now. Try again later.",
