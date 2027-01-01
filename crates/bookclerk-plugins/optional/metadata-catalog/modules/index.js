@@ -15,8 +15,10 @@ import { contribute } from "./contribute.js";
 import { Intake, signerOf } from "./intake.js";
 import { ProviderFailure } from "./protocol.js";
 import { RUN_MS } from "./walk.js";
-/** The isolate's connection, so its calls share one sign-in. */
+/** Private prefix lookups share the isolate's background sign-in. */
 const client = new CatalogClient({ fetch: (url, init) => fetch(url, init) });
+/** Keep the bearer used for explicit public text separate from automatic prefix lookups. */
+const publicSearch = new CatalogClient({ fetch: (url, init) => fetch(url, init) });
 /**
  * Runs `call`, turning a `ProviderFailure` into a `PluginError` with its code.
  *
@@ -204,7 +206,7 @@ export class Cli extends CliEntrypoint {
                 },
             };
         }
-        const answer = await guarded(() => client.search(query, Number(limit)));
+        const answer = await guarded(() => publicSearch.search(query, Number(limit)));
         return {
             exitCode: 0,
             stdout: JSON.stringify(answer) + "\n",

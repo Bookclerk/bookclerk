@@ -608,6 +608,8 @@ This command sends the text you type to `api.bookclerk.app`. It returns ranked
 JSON with work ids, titles, authors, scores and a `meaning` flag indicating
 whether the service used semantic search. Ask for 1 to 50 works. Automatic
 metadata lookups never use this command or send your library's search text.
+The command uses its own short-lived sign-in so the service never receives
+public queries and background prefixes under the same key.
 
 | Plugin | Answers | Reaches |
 | --- | --- | --- |
