@@ -644,8 +644,9 @@ way a person names them, in four methods:
 
 - `suggest(text, limit)`: works whose title starts with the typed text, with
   their authors. Works that read the same are offered once. If the authors
-  take more than 1.2 seconds to read, the titles are answered without them,
-  since Discord drops an answer to typing after 3 seconds.
+  take more than 100 ms to read or that optional lookup fails, the title
+  index still supplies choices. This leaves more time for a cold title lookup.
+  The bot caps the complete autocomplete operation at 1.8 seconds.
 - `find(text)`: the books a pasted ISBN, ASIN or catalog id names.
 - `search(text, limit)`: up to 50 works matching a title, author, series or theme
   ([Search](#search)), title and authors each, with a score.

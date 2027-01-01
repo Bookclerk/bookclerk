@@ -221,8 +221,8 @@ describe("suggestBooks", () => {
       readBlock: (path, i, size, count) =>
         path.includes("records") ? new Promise(() => {}) : readBlock(path, i, size, count),
     };
-    assert.ok(AUTHORS_MS < 3000);
-    const got = await suggestBooks("tide", 10, slow, 5);
+    assert.ok(AUTHORS_MS <= 100);
+    const got = await suggestBooks("tide", 10, slow);
     assert.ok(got.ok);
     assert.deepEqual(
       got.value.map((b) => [b.title, b.authors]),
@@ -296,7 +296,7 @@ describe("suggestBooks", () => {
     );
   });
 
-  it("reports a failed read", async () => {
+  it("retains titles after a failed optional read but requires the title index", async () => {
     const broken: BookFiles = {
       ...live(),
       readBlock: async (path, i, size, count) => {
@@ -304,7 +304,33 @@ describe("suggestBooks", () => {
         return readBlock(path, i, size, count);
       },
     };
-    await assert.rejects(suggestBooks("tide", 10, broken), /bucket/);
+    const got = await suggestBooks("tide", 10, broken);
+    assert.ok(got.ok);
+    assert.deepEqual(
+      got.value.map(({ title }) => title),
+      ["Tide Clock", "Tidewater"],
+    );
+    await assert.rejects(
+      suggestBooks("tide", 10, {
+        ...live(),
+        readBlock: async () => {
+          throw new Error("bucket");
+        },
+      }),
+      /bucket/,
+    );
+  });
+
+  it("starts no author reads once the optional time is spent", async () => {
+    const got = await suggestBooks("tide", 10, live(), 0);
+    assert.ok(got.ok);
+    assert.deepEqual(
+      got.value.map(({ title, authors }) => [title, authors]),
+      [
+        ["Tide Clock", []],
+        ["Tidewater", []],
+      ],
+    );
   });
 
   it("answers nothing for a title it lacks and refuses text with no letters", async () => {
