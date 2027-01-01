@@ -24,6 +24,7 @@ import {
   parseRows,
   parseSession,
   parseTitleRecords,
+  parseSearch,
   type CatalogRecord,
 } from "../src/protocol.ts";
 
@@ -522,6 +523,29 @@ test("a title expansion contains unique works and people drawn from the response
           record,
           (raw as Record<string, unknown>[]).filter((item) => item["id"] === id),
         );
+    }
+  });
+  assert.ok(accepted > 0);
+});
+
+test("global results are one bounded ranked page of genuine work ids and scores", async () => {
+  const accepted = await drive("search_answer", (input) => {
+    const page = parseSearch(input, 10);
+    const raw = input as { meaning: unknown; books: Record<string, unknown>[] };
+    assert.equal(typeof page.meaning, "boolean");
+    assert.equal(page.meaning, raw.meaning);
+    assert.ok(Array.isArray(raw.books));
+    assert.ok(page.books.length <= 10);
+    assert.equal(page.books.length, raw.books.length);
+    assert.equal(new Set(page.books.map((hit) => hit.id)).size, page.books.length);
+    for (const [i, hit] of page.books.entries()) {
+      assert.match(hit.id, /^W[0-7][0123456789ABCDEFGHJKMNPQRSTVWXYZ]{25}$/);
+      assert.equal(hit.id, raw.books[i]?.id);
+      assert.equal(hit.score, raw.books[i]?.score);
+      assert.ok(Number.isFinite(hit.score) && hit.score >= 0 && hit.score <= 1);
+      checkText(hit.title, 8192, "title");
+      assert.ok(hit.authors.length <= 64);
+      for (const name of hit.authors) checkText(name, 800, "author");
     }
   });
   assert.ok(accepted > 0);

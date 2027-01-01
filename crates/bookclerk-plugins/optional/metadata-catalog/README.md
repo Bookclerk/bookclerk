@@ -5,9 +5,16 @@ the `bookclerk-catalog` Worker in [`tools/catalog`](../../../../tools/catalog/RE
 It runs in `workerd` and reaches only `api.bookclerk.app`. The design is in
 the [global catalog ADR](../../../../docs/adr/global-catalog.md).
 
-> [!NOTE]
-> The service is not deployed yet, so calls fail as unavailable. The
-> plugin is tested against the Worker's own code.
+For a deliberate global search, run this command with the plugin enabled.
+
+```sh
+bookclerk plugins catalog search --query "a mystery aboard a spaceship" --limit 10
+```
+
+This command sends the text you type to `api.bookclerk.app`. It returns ranked
+JSON with work ids, titles, authors, scores and a `meaning` flag indicating
+whether the service used semantic search. Ask for 1 to 50 works. Automatic
+metadata lookups never use this command or send your library's search text.
 
 ## What it answers
 
@@ -33,7 +40,7 @@ the [global catalog ADR](../../../../docs/adr/global-catalog.md).
 
 ## What the catalog learns
 
-- A request carries only 20-bit prefixes of hashed identifiers and of
+- A metadata request carries only 20-bit prefixes of hashed identifiers and of
   catalog ids, never the identifiers, a title or a name.
 - One identifier of a book is asked at a time, and another only when the
   first is unknown. A call for a plot or an author repeats the requests of

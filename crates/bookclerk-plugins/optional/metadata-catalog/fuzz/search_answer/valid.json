@@ -1,0 +1,12 @@
+{
+  "meaning": true,
+  "books": [
+    {
+      "id": "W00000000000000000000000001",
+      "title": "Dune",
+      "authors": ["Frank Herbert"],
+      "score": 0.92
+    },
+    { "id": "W00000000000000000000000002", "title": "Dune Messiah", "authors": [], "score": 0.72 }
+  ]
+}

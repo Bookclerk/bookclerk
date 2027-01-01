@@ -64,11 +64,15 @@ mock.module("@bookclerk/plugin-sdk/workerd", {
   namedExports: {
     BookclerkEntrypoint: Entrypoint,
     MetadataEntrypoint: Entrypoint,
+    CliEntrypoint: Entrypoint,
+    cliArgs: ({ args }: { args: { name: string; value: string }[] }) =>
+      Object.fromEntries(args.map(({ name, value }) => [name, value])),
+    jsonPayload: (value: unknown) => value,
     PluginError,
     normalizeLanguage: languageOf,
   },
 });
-const { Metadata, default: Plugin } = await import("../src/index.ts");
+const { Metadata, Cli, default: Plugin } = await import("../src/index.ts");
 
 // Every sign-in here finds its proof at the first try: the real work takes
 // seconds in Node, and client.test.ts checks it.
@@ -221,4 +225,66 @@ test("the schedule contributes unless it is off or lacks a part it needs", async
   kv = new Map();
   await assert.rejects(fired({ LIBRARY: { fingerprints: broken, listings } }), /disk/);
   assert.deepEqual(sent(), [claims]);
+});
+
+test("only a deliberate global command sends text and displays checked public fields", async () => {
+  const cli = new Cli({} as never, ENV);
+  assert.match((await cli.describe()).commands[0]!.about ?? "", /global catalog/);
+  const start = seen.length;
+  for (const [command, query, limit] of [
+    ["lookup", "Dune", "2"],
+    ["search", "??", "2"],
+    ["search", "a".repeat(1601), "2"],
+    ["search", "Dune", "51"],
+    ["search", "Dune", "1.5"],
+    ["search", "Dune", "0"],
+  ] as const) {
+    const result = await cli.invoke({
+      command,
+      args: [
+        { name: "query", value: query },
+        { name: "limit", value: limit },
+      ],
+    });
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.stdout, "");
+    assert.equal(result.payload.payload.byteLength, 0);
+    assert.ok(!result.stderr.includes(query));
+  }
+  assert.equal(seen.length, start);
+  mock.timers.setTime(START + 300_000);
+  const hit = {
+    id: "W00000000000000000000000001",
+    title: "Dune",
+    authors: ["Frank Herbert"],
+    score: 1,
+  };
+  const original = globalThis.fetch;
+  const sent: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith("/session"))
+      return Response.json({ token: "token", tier: "basic", expires_in: 3600 });
+    assert.equal(String(input), "https://api.bookclerk.app/catalog/v1/search");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer token");
+    sent.push(String(init?.body));
+    return Response.json({
+      meaning: false,
+      books: [{ ...hit, private: "discard" }],
+      extra: "discard",
+    });
+  };
+  try {
+    const result = await cli.invoke({
+      command: "search",
+      args: [{ name: "query", value: "author:herbert" }],
+    });
+    assert.equal(result.exitCode, 0);
+    assert.deepEqual(JSON.parse(result.stdout), { meaning: false, books: [hit] });
+    assert.deepEqual(
+      sent.map((body) => JSON.parse(body) as unknown),
+      [{ text: "author:herbert", limit: 10 }],
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
 });

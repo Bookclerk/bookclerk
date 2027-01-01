@@ -236,3 +236,32 @@ test("requests keep under the service's rate, and too long a queue is refused", 
   for (let i = 0; i <= BURST; i++) await timed.rows(KEY);
   assert.ok(Date.now() - start >= SPACING_MS - 50);
 });
+
+test("global search retries stale authorization once, checks every hit and rejects repeated ids", async () => {
+  const hit = { id: "W00000000000000000000000001", title: "Dune", authors: [], score: 0.8 };
+  let books: unknown[] = [hit];
+  const { client, seen } = service((request, count) =>
+    request.path === PATHS.search
+      ? count === 1
+        ? new Response("", { status: 401 })
+        : Response.json({ books, meaning: true })
+      : undefined,
+  );
+  assert.deepEqual(await client.search("Dune", 1), { books, meaning: true });
+  assert.deepEqual(
+    seen.map((row) => row.token),
+    [undefined, "token-1", undefined, "token-2"],
+  );
+  for (const invalid of [
+    [hit, hit],
+    [{ ...hit, id: "wrong" }],
+    [{ ...hit, score: 2 }],
+    [{ ...hit, authors: [{}] }],
+    [{ ...hit, title: "" }],
+  ]) {
+    books = invalid;
+    await fails(client.search("Dune", 2), "unavailable", /search/);
+  }
+  books = [hit, { ...hit, id: "W00000000000000000000000002" }];
+  await fails(client.search("Dune", 1), "unavailable", /search/);
+});

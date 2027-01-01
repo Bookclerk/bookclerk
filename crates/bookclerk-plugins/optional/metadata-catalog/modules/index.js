@@ -1,13 +1,13 @@
 /**
  * Global catalog provider (workerd guest).
  *
- * Exports the `metadata` entrypoint `plugin.toml` declares. The work happens
+ * Exports the `metadata` and `cli` entrypoints `plugin.toml` declares. The work happens
  * in `books.ts`, `client.ts` and `protocol.ts`; this module only keeps the
  * connection and adapts typed failures to `PluginError`. Its schedule runs
  * `claims.ts` and `contribute.ts`, which share neither connection nor key
  * with the lookups.
  */
-import { BookclerkEntrypoint, MetadataEntrypoint, PluginError, normalizeLanguage, } from "@bookclerk/plugin-sdk/workerd";
+import { BookclerkEntrypoint, CliEntrypoint, cliArgs, jsonPayload, MetadataEntrypoint, PluginError, normalizeLanguage, } from "@bookclerk/plugin-sdk/workerd";
 import { editions, lookup, passages, person, search } from "./books.js";
 import { claimListings } from "./claims.js";
 import { CatalogClient } from "./client.js";
@@ -159,5 +159,57 @@ export default class CatalogPlugin extends BookclerkEntrypoint {
             }
         if (failures.length > 0)
             throw failures[0];
+    }
+}
+/** Explicit global discovery, separate from the host's private metadata calls. */
+export class Cli extends CliEntrypoint {
+    /** Explain the destination before a user enters any text. */
+    async describe() {
+        return {
+            commands: [
+                {
+                    name: "search",
+                    about: "Send a query to Bookclerk’s global catalog and print ranked books as JSON",
+                    args: [
+                        { name: "query", long: "query", kind: "string", required: true, positional: false },
+                        {
+                            name: "limit",
+                            long: "limit",
+                            kind: "string",
+                            required: false,
+                            positional: false,
+                            default: "10",
+                        },
+                    ],
+                },
+            ],
+        };
+    }
+    /** Reject malformed arguments before signing in or sending any query. */
+    async invoke(params) {
+        const { query, limit = "10" } = cliArgs(params);
+        if (params.command !== "search" ||
+            !query ||
+            query.length > 1600 ||
+            !/[\p{L}\p{N}]/u.test(query) ||
+            !/^(?:[1-9]|[1-4][0-9]|50)$/.test(limit)) {
+            return {
+                exitCode: 2,
+                stdout: "",
+                stderr: "Expected search --query TEXT [--limit 1..50]\n",
+                payload: {
+                    schemaVersion: 1,
+                    mediaType: "application/octet-stream",
+                    payload: new Uint8Array(),
+                },
+            };
+        }
+        const answer = await guarded(() => client.search(query, Number(limit)));
+        return {
+            exitCode: 0,
+            stdout: JSON.stringify(answer) + "\n",
+            stderr: "",
+            payload: jsonPayload(answer),
+        };
     }
 }
