@@ -33,9 +33,9 @@ export interface Item {
   readonly action: ButtonComponent;
 }
 
-/** Metadata for a search page or a complete recommendation list. */
+/** Metadata for a series page or a complete recommendation list. */
 export interface BookPage {
-  /** Private search or public recommendation heading. */
+  /** Series or recommendation heading. */
   readonly title: string;
   /** Ranked books, or up to 25 series members in reading order. */
   readonly menu: MenuComponent;
@@ -114,11 +114,10 @@ function books(page: BookPage) {
   const through = String(offset + rows.length);
   const range = rows.length === 1 ? through : String(offset + 1) + "–" + through;
   const actions: ButtonComponent[] = [];
-  const step = series ? SERIES_PAGE : 3;
-  const prefix = series ? "volumes:" : theme ? "ideas:" : "page:";
-  if (menu.custom_id === "suits" && offset > 0)
-    actions.push(button("Previous", prefix + String(offset - step)));
-  if (menu.custom_id === "suits" && offset + rows.length < count)
+  const step = SERIES_PAGE;
+  const prefix = "volumes:";
+  if (series && offset > 0) actions.push(button("Previous", prefix + String(offset - step)));
+  if (series && offset + rows.length < count)
     actions.push(button("Next", prefix + String(offset + step)));
   if (club) actions.push({ type: 2, style: 1, label: "Nominate…", custom_id: "propose" });
   const controls: ActionRow[] = actions.length ? [{ type: 1, components: actions }] : [];

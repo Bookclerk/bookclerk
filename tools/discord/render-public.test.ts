@@ -25,9 +25,7 @@ const details = {
 /** The sole callback carries the public ID and starts a private lookup on click. */
 const access = {
   type: 1,
-  components: [
-    { type: 2, style: 1, label: "My access & prices", custom_id: "details:" + book.work },
-  ],
+  components: [{ type: 2, style: 1, label: "Check pricing", custom_id: "details:" + book.work }],
 };
 
 describe("public book card", () => {

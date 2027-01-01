@@ -1,6 +1,7 @@
 // Independent arithmetic and character checks for the three fields addressing a verified slice.
 import assert from "node:assert/strict";
 import { it } from "vitest";
+import { artworkFeed } from "./podcast-artwork.ts";
 import { episodeSpan, podcastCover, validSelection } from "./podcast-reads.ts";
 import { choose, mutate, rng, seed as fixture, seeds } from "./test-support/fuzz.ts";
 
@@ -128,6 +129,40 @@ it("strips CDN parameters and rejects attempts to pass a publisher's site as a c
     assert.equal(url.origin + url.pathname, result);
     assert.equal(url.href, result);
     assert.ok([".jpg", ".png", ".jpeg"].some((suffix) => url.pathname.endsWith(suffix)));
+  }
+});
+
+it("limits on-demand feed reads to canonical, uncredentialed RSS addresses", () => {
+  const base = JSON.parse(fixture("podcast_details", "feed.json")) as string;
+  assert.equal(artworkFeed(base), base);
+  for (let seed = 1; seed <= 1500; seed++) {
+    const input = mutate(rng(seed), base, [
+      "..",
+      "@",
+      ":",
+      "?",
+      "//",
+      "\\",
+      "%2F",
+      "localhost",
+      "%40",
+      "\u0000",
+      "sn",
+      "_",
+      "#",
+      "private",
+      "127.0.0.1",
+      ":443",
+      "[::1]",
+    ]);
+    const kept = artworkFeed(input);
+    if (!kept) continue;
+    const url = new URL(kept);
+    assert.equal(url.origin, "https://feeds.twit.tv");
+    assert.equal(input, kept);
+    assert.equal(kept, url.origin + url.pathname);
+    assert.equal(kept, url.href);
+    assert.match(url.pathname, /^\/[a-z0-9_-]+\.xml$/);
   }
 });
 

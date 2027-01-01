@@ -3,7 +3,8 @@
 The `bookclerk-discord` Worker is the hosted half of Bookclerk's Discord
 bot. Discord posts commands to it, and each library's Discord plugin holds a
 WebSocket open to it, so a library needs no public address. The design is in
-the [Discord bot ADR](../../docs/adr/discord-bot.md).
+the [Discord bot ADR](../../docs/adr/discord-bot.md) and
+[Sharing catalog results in Discord](../../docs/adr/discord-catalog-results.md).
 
 > [!NOTE]
 > A library links through the
@@ -30,6 +31,7 @@ the [Discord bot ADR](../../docs/adr/discord-bot.md).
 | `render*.ts` | Help topics, book cards, detail views, store links and escaping |
 | `discovery-layout.ts` | Components V2 lists, private detail panels and plain text fallbacks |
 | `render-public.ts`, `series.ts` | One shared work or series and private follow-up actions |
+| `price-key.ts` | Matching a shared title and author to a catalog work without a library handle |
 | `podcasts.ts`, `podcast-cover.ts` | Show and episode results, detail controls and approved artwork |
 | `apple-episodes.ts` | Recent episodes for a public show without indexed episodes |
 | `public-media.ts` | Bounded thumbnail attachments and public ISBN price lookups |
@@ -87,21 +89,25 @@ supersedes these offers. Both questions wait in memory only.
 ## Browse on Discord
 
 Open `/help` and choose **Book**, **Series**, **Podcasts** or **Recommend**.
-The forms use the same rules as the commands.
+Submitting a search form shares the lookup. To keep it private, use the slash
+command with `private:true`.
 
 ### Who sees each command in a server?
 
-| Command | What the channel sees | What only you see |
+`/book`, `/series`, `/podcasts`, `/recommend`, `/nominations` and `/picks`
+share the lookup by default. Add `private:true` to any of the six to
+keep it between you and the bot. This applies even to personal picks.
+
+| Command | What the channel sees by default | What only you see |
 | --- | --- | --- |
 | `/help`, `/addbot` | The starter guide or invite | Help topics and forms you open |
-| `/book` | The query and one work, including public store links and prices | **My access & prices** checks your own library and accounts |
+| `/book` | The query and one match from your linked library or the global catalog | **Check pricing** checks your own library and accounts |
 | `/series` | One matching series with books in reading order, or the best matching book | Later pages and books opened from the cards or menu |
-| **Private search** in `/help` | Nothing | All scopes, results, pages and selections |
 | `/podcasts` | The search and first results for shows or episodes | Show details, episode lists and episode details |
-| `/recommend` | Your query and up to five suggestions | The form, book details and **My private picks** |
+| `/recommend` | Your query and up to five catalog suggestions, or up to five library picks when you omit the query | Details you open |
 | `/nominate`, `/withdraw` | Accepted changes | Autocomplete, refusals and status checks |
 | `/nominations`, `/picks` | The shortlist or previous picks | Empty-list notices |
-| `/vote`, `/pick` | The poll and the announced winner | Manager controls and preliminary counts |
+| `/vote`, `/pick` | The poll and the announced winner | Selection menus and preliminary counts |
 | `/pair`, `/unpair`, `/clearclub` | No setup messages | Codes, confirmations and results |
 | `/link`, `/unlink`, `/libraries`, `/default`, `/taste`, `/forget` | Nothing | All account actions and replies |
 
@@ -110,25 +116,28 @@ A public command can be visible even if you installed the bot just for
 your account. Discord can keep that reply private when the server hasn't installed
 the bot and you lack [Use External Apps](https://docs.discord.com/developers/topics/permissions).
 Only a server installation enables club preferences and nominations.
-Running `/recommend` without a query in a server opens a form that asks
-for one. For personal recommendations, open `/help` and choose
-**Link your library**. Tap **My private picks**. In a DM with the bot,
-`/recommend` without a query still opens your private picks.
+Use `/recommend private:true` without a query for private library
+picks. A private lookup does not change who sees a subsequent nomination.
 
 ### Books
 
-Use `/book` to share the best catalog match with everyone in the
-conversation. This command always requests a public reply, even if a
-reader linked a library. Select **My access & prices** to check your
-own library privately. The original card stays the same for everyone.
+`/book` opens the strongest match immediately. Each recommendation
+card can include a cover, series and position, formats and a short
+description. Select a title from the menu or choose **Details** for a
+private reply. The original list stays the same for everyone.
 
-Recommendations show up to five books together. Private catalog search shows
-three cards per page. Use **Next** and **Previous** to page privately.
-The bot reads the work IDs from the original menu without repeating
-the search. Each card can include a cover, series and position, formats
-and a short description. Choose **Details** beside a book or select one
-from the menu. Every selection starts a separate private reply so a
-slow lookup cannot replace a newer choice.
+Global catalog cards can show public prices and store links. Shared
+library results include book metadata only. They omit the library name,
+local selection handles, holdings, prices and library links. Sharing a
+title or a set of personal suggestions can still reveal reading interests.
+
+**Check pricing** always opens privately for the reader who presses it.
+For a catalog work, the bot looks up its public ID. For a shared library
+result, it searches the public catalog with a normalized prefix of the
+displayed title. It checks the **full** normalized title and author credit
+against the checksum on the control. A missing or mismatched credit
+cannot produce an offer. The bot never uses another reader's library
+selection to answer.
 
 One detail view covers all known formats. The series and position
 sit beside the cover with the author. Separate text blocks show
@@ -149,8 +158,9 @@ patron. The plugin checks them again on `detail`. Update both Bookclerk
 and the Discord plugin for these features. Older libraries can still
 return plain results.
 
-Store buttons are grouped and labeled by format. If the reader doesn't
-own the book, the Worker can check an audiobook ISBN and an ebook ISBN
+Store buttons are grouped and labeled by format. For public catalog
+cards or a private lookup without a confirmed holding, the Worker
+can check an audiobook ISBN and an ebook ISBN
 in parallel in the US Apple storefront. Set the optional Actions secret
 `GOOGLE_BOOKS_KEY` to also check ebooks with Google Books. Each quote
 requires a match for that format. When a price is unavailable, the bot
@@ -171,37 +181,46 @@ plain text and controls at the same destination.
 Use `/podcasts` to search shows or choose `kind:episode` to search episodes.
 Both searches go to the public podcast catalog, even with a linked
 library. Discord can display artwork from approved hosts, including
-TWiT's separate audio and video covers. The Worker never fetches the
-images.
+TWiT's separate audio and video covers. If neither an episode nor its
+show has usable artwork, the catalog can check the public feed it has
+on file for that show. Only approved HTTPS feed hosts and paths qualify.
+It checks up to three visible shows in a preview or one on a detail
+page. Each read allows 256 KiB, 1.2 seconds and one redirect to another
+approved address. The catalog reuses public artwork for seven days
+and delays retries after a miss by ten minutes. The bot gives Discord
+validated image URLs without fetching the images itself.
 
 Open a show for its directory links and indexed episodes. If it has no
 indexed episodes and has an Apple Podcasts ID, the deployed bot can
 request the ten most recent episodes on demand. It sends only that
 public show number and fixed lookup parameters to `itunes.apple.com`.
 Selecting an episode from this list checks the directory again. This
-doesn't add episodes to catalog searches. The bot never reads the
-publisher's feed or downloads transcripts.
+doesn't add episodes to catalog searches. No transcript is downloaded.
 
 ## Book search
 
-Try `/book` with a title, author, series name or description. Pasted
-ISBNs, ASINs and catalog work or edition IDs use identifier lookup.
+Try `/book` with a title or author. By default the bot asks a linked
+library, preferring the server's paired library if you linked it,
+then your default library. Without a link it asks the global catalog.
+Use `scope:library` to require a link or `scope:global` to go straight
+to the catalog. Neither option changes the audience. For example,
+`/book query:Dune scope:library private:true` keeps a library lookup private.
+
+A pending link or a failed link check blocks automatic fallback.
+A miss, refusal, timeout or offline library keeps the search out of
+the global catalog. Changing links invalidates outstanding requests
+on the old link. Check `/libraries` before trying again.
+
+In the global catalog, ISBNs, ASINs and catalog work or edition IDs
+use identifier lookup.
 `/series` accepts a series name or a book such as `Golden Son`. It can
-follow a ranked search with one metered series field query. Up to five
+follow a ranked search with one metered series field query. Asking for
+a specific trilogy or tetralogy limits which volumes qualify. Conflicting
+authors, boxed sets and duplicate positions are filtered out. Up to five
 books appear together with their own covers, format labels, excerpts
 and **Details** buttons. **Next** and **Previous** open a private page.
 The menu lists up to 25 distinct books, with unknown positions last.
 If membership is uncertain, the best general book match appears instead.
-
-To browse privately, choose **Link your library** in `/help`, then
-**Private search**. Automatic search uses the linked paired library
-or your default. Without a link it uses the global catalog. You can
-also choose **Global catalog** or require a library. A pending link
-blocks automatic fallback. A failed library search stays out of the
-catalog. Changing links invalidates pending searches and personal
-recommendations on the old link. Check `/libraries` before trying again.
-The previous `/search` interaction is still understood privately during
-the command rollout.
 
 Global searches and recommendations share limits. A cold search may
 take up to 18.5 seconds. The bot allows 19 seconds in total for routing,
@@ -210,7 +229,8 @@ late, the bot can still show the recommended titles and authors.
 
 ### Recommendations from a catalog query
 
-`/recommend query` accepts titles, authors, identifiers, field filters
+`/recommend query:funny sci-fi` is one example. The `query` option
+accepts titles, authors, identifiers, field filters
 and descriptions. The bot sends the original text to unified search
 with a separate recommendation option. Only the catalog expands a few
 complete phrases such as `snarky space travel`, `funny sci-fi` and
@@ -244,14 +264,18 @@ These adjustments apply only to recommendations from the global catalog.
 ## Book clubs
 
 These commands work in any server the bot was added to. Nobody has to link a
-library, and the server needs no pairing.
+library, and the server needs no pairing. Discord enforces the server's
+command permissions. The bot registers **Manage Server** as the default
+for `/pair`, `/unpair`, `/vote`, `/pick` and `/clearclub`. Server administrators
+can change those permissions in Discord. The bot does not repeat the
+member role check on a command, button or menu.
 
-| Command | Who | What it does |
+| Command | Default access | What it does |
 | --- | --- | --- |
 | `/nominate` | Everyone | Puts a book on the server's list. Suggests books of the global catalog while typing; an ISBN or ASIN works too, and so does a title with its author |
 | `/nominations` | Everyone | Shows the list |
 | `/recommend` with a query | Everyone | Suggests up to five books from the global catalog, taking the club's past choices and members' tastes into account. Choose **Nominate…**, select a book and submit it to the club. Opening **Details** is private |
-| `/withdraw` | Everyone | Takes back one's own book. Someone who manages the server can take off any |
+| `/withdraw` | Everyone | Takes back only your own nomination, before it enters a poll |
 | `/picks` | Everyone | Shows what the server picked before |
 | `/taste` | Everyone, anywhere | Chooses whether one's taste may help clubs choose; on unless turned off |
 | `/vote` | Manage Server | Closes nominations and posts a Discord poll for 1 to 32 days, 3 by default |
@@ -264,8 +288,8 @@ round.
 
 The catalog is reached through the `CATALOG` binding, so the
 `bookclerk-catalog` Worker has to exist before the bot is deployed. When the
-catalog doesn't answer, nothing is suggested, `/recommend` finds no books,
-and books are nominated by title and author.
+catalog doesn't answer, catalog suggestions are unavailable. You can
+still nominate books by title and author or request linked library picks.
 
 ## Develop
 
@@ -293,22 +317,23 @@ Select **podcast_replay** to include real show and episode reads after
 deploying the catalog methods and paired metadata. This also disables
 deployment. The gate checks selection IDs and rejects an unrelated detail
 lookup even when the search succeeded. With podcasts enabled the replay
-has 90 cases, including 13 public cases in each of five rounds, 21
+has 90 cases, including 13 public catalog probes in each of five rounds, 21
 single-run controls and four podcast checks.
 
 The runner sends only fixed case names to Wrangler on loopback. A random
 run credential expires in 15 minutes. Five rounds cover global title,
-author, series, theme, recommendation, nomination autocomplete, ISBN, ASIN
+author, series, description, recommendation, nomination autocomplete, ISBN, ASIN
 and explicit global scope. Run with the public work fields enabled for
-the author filter, quoted series and author exclusion checks. Both theme
-cases require semantic retrieval.
+the author filter, quoted series and author exclusion checks. Both
+description and recommendation cases require semantic retrieval.
 
 A related-title control checks that `red rising` returns five Pierce Brown
 books in order. Only the fixed second query for the same author and the
 exact public work IDs selected from both responses can reach the catalog.
 
 The `/book` check expects just the strongest match for `The Hobbit`
-and its private access button. The `/series` check resolves `Golden Son`
+and its **Check pricing** button in the shared result. Other book
+probes request `private:true`. The `/series` check resolves `Golden Son`
 and checks five separate cards for Red Rising in reading order.
 
 Three more controls run `snarky space travel`, `funny sci-fi` and
@@ -385,8 +410,9 @@ Without any of the settings below it posts a notice and deploys nothing.
 4. It waits until `/v1/interactions` refuses an unsigned request.
 5. Adding the bot to a server asks for View Channel, Send Messages, Embed
    Links, Attach Files, Create Polls and Read Message History. The bot uses
-   Attach Files for global catalog covers. If Discord refuses an upload, the
-   bot retries without the covers and keeps the controls. Pairing still works.
+   Attach Files for global catalog covers. If Discord refuses an upload,
+   the bot can retry with public cover URLs and keep the controls.
+   Pairing still works.
    `/pick` uses Read Message History to read the votes. Adding the bot to a
    person's own account asks only for its commands. Then it registers `COMMANDS`
    (`commands.ts`), replacing the ones Discord has. Someone who added the bot

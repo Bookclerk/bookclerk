@@ -238,41 +238,53 @@ API coverage notes:
 
 ## Discord
 
-Use `/book` to share one book with everyone in the conversation. Try
-a title, author, series, ISBN or ASIN. It always uses the global
-catalog, even if you linked a library. The card shows the best match
-with its available formats and public store links. Choose **My access
-& prices** to check your library and connected prices privately.
+> [!IMPORTANT]
+> `/book`, `/series`, `/recommend`, `/podcasts`, `/nominations` and
+> `/picks` share the lookup with everyone in the conversation by
+> default. Add `private:true` to show the result only to you.
+> This includes recommendations from your own library.
+
+Use `/book query:Dune` to see one match from your linked library.
+Without a link, the bot searches the global catalog. Use
+`/book query:Dune scope:global` to search the catalog even when
+linked. Try a title, author, series, ISBN or ASIN. Choose
+**Check pricing** for a private reply about your access and store prices.
 
 Try `/series` with a series name or a book such as `Golden Son`. The
-channel sees one series with up to five books in reading order. Choose
+bot shows one series with up to five books in reading order. Choose
 **Next** for a private page, or pick any book from the menu for
-private details. If no series can be confirmed, the bot shows
-the best matching book instead.
+private details. Ask for `Red Rising Trilogy` to see just the trilogy.
+If no series can be confirmed, the bot shows the best matching book
+instead.
 
-Use `/recommend` with any catalog query. Try `funny sci-fi`,
-`author:herbert` or `Red Rising`. The bot shows up to five books together. For a strong title
-match, it looks for other books by that author and favors sequels in
-reading order. You can use this command without linking a library.
+Try `/recommend query:funny sci-fi`, `/recommend query:author:herbert`
+or `/recommend query:Red Rising`. The bot shows up to five catalog
+books together. For a strong title match, it looks for other books by
+that author and favors sequels in reading order. With a query, you can
+use this command without linking a library. With no query, it shares
+up to five picks from your linked library. Use `/recommend private:true`
+to see those picks privately.
 
 > [!NOTE]
-> In a server, your query and suggestions can appear in the channel
-> even when you installed the bot just for yourself. If you leave the
-> query blank, the bot asks for one before posting. Discord can keep
-> the reply private if the server hasn't installed the bot and you lack
+> A result can appear in a server channel even when you installed the
+> bot just for yourself. Discord can keep the reply private if the
+> server hasn't installed the bot and you lack
 > [Use External Apps](https://docs.discord.com/developers/topics/permissions).
 > Selecting a recommendation opens its details privately.
 
 Use `/podcasts` to find shows, or choose **Episodes** to search episodes.
 The audio and video versions of a show such as *Security Now* can have
-different covers. Open the version you want for its directory links
-and indexed episodes. If Bookclerk hasn't indexed any episodes, the
-bot can ask Apple Podcasts for up to ten recent ones using the public
-show number. These appear on the show page only. In a server, the
-channel sees your podcast search and the initial results. Show and
-episode details open privately. You can also use the forms in `/help`.
-The guide and the invitation from `/addbot` are shared. Help topics,
-account and setup commands are private.
+different covers. When artwork is missing, the catalog can look for
+it in the show's public feed. Open the version you want for its
+directory links and indexed episodes. If Bookclerk hasn't indexed any
+episodes, the bot can ask Apple Podcasts for up to ten recent ones
+using the public show number. These appear on the show page only.
+Show and episode details open privately.
+
+The starter guide in `/help` and the invitation from `/addbot` are
+shared. Help topics, account settings and setup commands open privately.
+Submitting a search form from the guide shares the results. For a
+private lookup, use the slash command with `private:true`.
 
 The Discord plugin connects your library to the Bookclerk bot. Patrons can
 search the library and see their recommendations in Discord, and a server can
@@ -288,7 +300,7 @@ hear of new books. It is a TypeScript plugin that runs in `workerd`, in
 
 1. Approve the plugin in **Settings → Plugins**. Two permissions are optional.
    The bot needs access to library recommendations to show each patron
-   their private picks. Without the permission to see
+   their picks. Without the permission to see
    how well any book goes with each patron's taste, the bot can't tell how a
    book suits someone, and nobody's taste counts for a book club. The plugin
    connects out to `discord.bookclerk.app`, so your library needs no
@@ -315,19 +327,15 @@ Each patron links their own Discord account:
    direct message.
 3. Check that the bot names the right library, and confirm.
 
-In `/help`, choose **Link your library** and **Private search** to find
-books privately in your library or the global catalog. To see what your library
-recommends, open `/help`, choose **Link your library** and tap
-**My private picks**. In a direct message with the bot, you can also
-run `/recommend` without a query. Only you see these answers. They
-stay in direct messages and disappear after a while elsewhere.
-The bot answers commands and ignores plain messages.
+Use `/book query:Dune scope:library private:true` to look only in your
+library and keep the result private. The `scope` option chooses where
+to look. The `private` option chooses who sees the result. The bot
+answers commands and ignores plain messages.
 
-Someone who uses two libraries links both and picks a default. A server's
-paired library takes precedence if you linked it. Choose **Global catalog (private)**
-under **Search in** to search outside your library once, or **My library only**
-to require a link. If a library is offline, the bot tells you and keeps
-the search out of the catalog.
+Link each library you use. Check `/libraries` and use `/default` to
+choose one. A server's paired library takes precedence if you linked
+it. If a link is pending, a library is offline or it finds no match,
+the bot keeps the search out of the global catalog.
 
 Choose **Details** beside a book or pick one from the menu. Each card
 shows the series, position, formats and a short description when known.
@@ -335,8 +343,15 @@ One page brings together the available formats, narrators and recording
 length. Expand **Full synopsis** to read more or **Edition details** for
 publisher, date, language and length when available.
 
+Shared library cards show the book information without your library
+name, ownership status, personal prices or library links. The titles
+can still reveal what interests you. When someone chooses
+**Check pricing** on a shared library card, the bot looks up the displayed
+title in the public catalog and checks that the title and author match.
+Each reader gets their own answer. Catalog cards can show public store prices.
+
 Only you see how the book matches your taste, whether your library has
-it and any prices or samples available to you. If you own it and your
+it and any personal prices or samples. If you own it and your
 library provides a public HTTPS link, choose **Open in my library**.
 If the library has the book but no public address, open Bookclerk and
 search for the title. For other books, store links are grouped by
@@ -353,10 +368,14 @@ to their own account, where it works in every conversation.
 
 ### Connect a server
 
+Bookclerk sets **Manage Server** as the default permission for `/pair`,
+`/unpair`, `/vote`, `/pick` and `/clearclub`. Server administrators can
+change who may use each command in Discord's integration settings.
+
 1. Open the plugin's page under **Settings → Plugins** and choose **Get a
    code** under **Connect to this library**.
-2. In the server's channel for new books, type `/pair` and the code. This
-   takes Discord's **Manage Server** permission. The bot itself needs **View
+2. In the server's channel for new books, type `/pair` and the code.
+   Confirm the library name. The bot itself needs **View
    Channel**, **Send Messages** and **Embed Links** in that channel. A library
    can have up to 10 servers.
 3. To have new books posted there, turn on `post_new_books`:
@@ -379,20 +398,23 @@ who is in it. A post names no patron.
 
 Install the bot on the server to use nominations, voting and club
 preferences. Nobody has to link a library and the server needs no pairing.
-The channel sees successful nominations and withdrawals, the shortlist,
-past picks, polls and winners. Empty lists, refusals, the manager's
-controls and preliminary counts stay private.
+The channel sees successful nominations and withdrawals, polls and
+winners. Empty lists, refusals, selection menus and preliminary counts
+stay private.
 
 1. Members type `/nominate` and choose a book from the suggestions. For a book
-   that is not suggested they give its title and author. `/nominations` shows
-   the list, and `/withdraw` takes a book back. One person can have up to 3
-   books on it. For ideas, try `/recommend` with a theme such as
-   `cozy mystery`. Choose **Nominate…**, select one of up to five books
+   that is not suggested they give its title and author. `/nominations`
+   shares the list. Use `/nominations private:true` to check it privately.
+   Only the person who nominated a book can use `/withdraw` to take it
+   back before it enters a poll. One person can have up to 3 books on
+   the list. For ideas, try `/recommend query:cozy mystery`.
+   Choose **Nominate…**, select one of up to five books
    and submit the form to add it to the club's list.
-2. Someone with **Manage Server** types `/vote`. Nominations close and the bot
-   posts a Discord poll. It needs **Create Polls** in that channel.
-3. The same person types `/pick` to see how the poll stands and to announce
-   the next read. Nominations then open again. `/picks` shows earlier reads.
+2. A member with access to `/vote` starts the vote. Nominations close
+   and the bot posts a Discord poll. It needs **Create Polls** in that channel.
+3. A member with access to `/pick` checks the poll and announces the
+   next read. Nominations then open again. `/picks` shares earlier
+   reads. Use `/picks private:true` to see them privately.
 
 `/recommend` with a query puts books first that resemble what the club
 nominated and read, and that its members would like. For the second, the bot
@@ -417,7 +439,9 @@ who nominated each book until that book is in a vote. It also keeps in which
 servers people with a linked library last used it, for 90 days, unless they
 turned `/taste` off. What a library says about someone's taste is used for the
 one answer and not kept. `/forget` deletes what it keeps
-about you. The [Discord bot ADR](../adr/discord-bot.md) has the details.
+about you. This leaves messages already sent through Discord in place.
+See [the privacy notice](https://bookclerk.app/privacy#discord) and
+[Sharing catalog results in Discord](../adr/discord-catalog-results.md).
 
 ## Open Library, Audnexus and Hardcover
 

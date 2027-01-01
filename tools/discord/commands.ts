@@ -24,8 +24,8 @@ const MANAGE_SERVER = "32";
 
 /** One option of a command. */
 interface CommandOption {
-  /** Option type: a string, or a whole number. */
-  readonly type: 3 | 4;
+  /** Option type: a string, whole number or boolean. */
+  readonly type: 3 | 4 | 5;
   /** Its name. */
   readonly name: string;
   /** What it is, shown while typing. */
@@ -124,14 +124,22 @@ function server(definition: CommandDefinition): CommandDefinition {
 }
 
 /**
- * Limits a command to people who manage the server.
+ * Give sensitive commands a Discord permission default that each server can override.
  *
  * @param definition - The command.
  * @returns The limited command.
  */
-function managers(definition: CommandDefinition): CommandDefinition {
+function serverDefault(definition: CommandDefinition): CommandDefinition {
   return { ...server(definition), default_member_permissions: MANAGE_SERVER };
 }
+
+/** Discord fixes visibility on the first interaction response. */
+const PRIVATE: CommandOption = {
+  type: 5,
+  name: "private",
+  description: "Only you see this lookup. By default everyone here sees the result.",
+  required: false,
+};
 
 /** Every command. */
 export const COMMANDS: readonly CommandDefinition[] = [
@@ -153,17 +161,29 @@ export const COMMANDS: readonly CommandDefinition[] = [
   ),
   command(
     "book",
-    "Share the strongest matching book and its public details with everyone here",
-    text("query", "Title, author, ISBN, ASIN or catalog query. Your search is public", true),
+    "Share one book from your linked library or the global catalog. Set private to show only you.",
+    text("query", "Title, author, ISBN, ASIN or catalog query", true),
+    {
+      type: 3,
+      name: "scope",
+      description: "Search your selected library if linked, otherwise the global catalog",
+      required: false,
+      choices: [
+        { name: "Global catalog", value: "global" },
+        { name: "My library only", value: "library" },
+      ],
+    },
+    PRIVATE,
   ),
   command(
     "series",
-    "Show one series and its books in this channel",
-    text("query", "Series name or a book in the series. Your search is public", true),
+    "Show one series and its books in reading order. Shared by default.",
+    text("query", "Series name or a book in the series", true),
+    PRIVATE,
   ),
   command(
     "podcasts",
-    "Find shows or episodes. Servers see your search and results. Details open privately",
+    "Share shows or episodes. Details open privately.",
     text("query", "A show, host or episode topic", true),
     {
       type: 3,
@@ -175,15 +195,13 @@ export const COMMANDS: readonly CommandDefinition[] = [
         { name: "Episodes", value: "episode" },
       ],
     },
+    PRIVATE,
   ),
   command(
     "recommend",
-    "Share up to five books for any catalog query, or get personal suggestions in a DM",
-    text(
-      "query",
-      "Title, author, identifier, filters or description. Shared in servers. Blank in a DM for your picks",
-      false,
-    ),
+    "Share up to five books. Leave the query blank to share picks from your linked library.",
+    text("query", "Title, author, identifier, filters or description. Shared by default.", false),
+    PRIVATE,
   ),
   command("taste", "Choose whether your library's knowledge of your taste helps clubs choose", {
     type: 3,
@@ -198,14 +216,14 @@ export const COMMANDS: readonly CommandDefinition[] = [
   command("forget", "Delete everything the bot keeps about you"),
   command("addbot", "Share the invite to add Bookclerk to a server or account"),
   command("help", "Show everyone how to get started. Help topics open privately"),
-  managers(
+  serverDefault(
     command(
       "pair",
       "Post a library's new books in this channel",
       text("code", "The code from the Discord plugin's page in Bookclerk", true),
     ),
   ),
-  managers(command("unpair", "Stop posting a library's new books in this server")),
+  serverDefault(command("unpair", "Stop posting a library's new books in this server")),
   server(
     command(
       "nominate",
@@ -214,16 +232,16 @@ export const COMMANDS: readonly CommandDefinition[] = [
       text("author", "Only for a book that is not suggested", false),
     ),
   ),
-  server(command("nominations", "Post this server’s current shortlist in the channel")),
+  server(command("nominations", "Show this server’s shortlist. Shared by default.", PRIVATE)),
   server(
     command(
       "withdraw",
-      "Take back a nomination and announce its removal here",
+      "Take back your nomination and announce its removal here",
       suggested("book", "The book to take off the list"),
     ),
   ),
-  server(command("picks", "Post this server’s past picks in the channel")),
-  managers(
+  server(command("picks", "Show this server’s past picks. Shared by default.", PRIVATE)),
+  serverDefault(
     command("vote", "Close nominations and start a poll", {
       type: 4,
       name: "days",
@@ -233,6 +251,6 @@ export const COMMANDS: readonly CommandDefinition[] = [
       max_value: MAX_POLL_DAYS,
     }),
   ),
-  managers(command("pick", "Choose this server's next read and end the round")),
-  managers(command("clearclub", "Delete this server's nominations and past picks")),
+  serverDefault(command("pick", "Choose this server's next read and end the round")),
+  serverDefault(command("clearclub", "Delete this server's nominations and past picks")),
 ];

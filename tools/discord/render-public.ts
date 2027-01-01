@@ -24,11 +24,9 @@ export function publicBook({ book, details }: Recommended, cards: boolean): Mess
   const detail = detailMessage(entry);
   const access: ActionRow = {
     type: 1,
-    components: [
-      { type: 2, style: 1, label: "My access & prices", custom_id: "details:" + book.work },
-    ],
+    components: [{ type: 2, style: 1, label: "Check pricing", custom_id: "details:" + book.work }],
   };
-  // Keep only storefront rows. A sparse detail's private search shortcut
+  // Keep only storefront rows. A sparse detail's search shortcut
   // would compete with the primary action and expose an unrelated form.
   const stores = detail.components.filter((row) =>
     row.components.every((button) => "url" in button),

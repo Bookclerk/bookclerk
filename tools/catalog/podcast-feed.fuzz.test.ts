@@ -44,6 +44,9 @@ const FRAGMENTS = [
   "<pubDate>-1</pubDate>",
   "<itunes:duration>99:99:99</itunes:duration>",
   "<itunes:episode>99999999999</itunes:episode>",
+  '<itunes:image href="https://127.0.0.1/cover.png"/>',
+  '<media:thumbnail url="https://substackcdn.com/feed/podcast/123/still.jpg?user=1"/>',
+  "<image><url>https://substackcdn.com/feed/podcast/123/rss.png</url></image>",
   "<ttl>999999999</ttl>",
   '<podcast:updateFrequency rrule="FREQ=DAILY;INTERVAL=0;BYDAY=,,,,"/>',
   '<podcast:person role="" href="ftp://a">A</podcast:person>',
@@ -102,6 +105,17 @@ function check(xml: string, label: string): void {
 
   const feed = parseFeed(xml);
   if (feed === undefined) return;
+  const art = parseFeed(xml, true);
+  assert.equal(feed.cover, undefined);
+  assert.ok(art);
+  for (const entry of [art, ...art.episodes]) {
+    if (!entry.cover) continue;
+    const url = new URL(entry.cover);
+    assert.equal(url.protocol, "https:");
+    assert.equal(url.origin + url.pathname, entry.cover);
+    assert.ok(!isPrivateAddress(url) && entry.cover.length <= 384);
+    assert.match(url.pathname, /\.(?:png|jpg|jpeg)$/);
+  }
   assert.ok(feed.title !== "", label);
   assert.equal(new Set(feed.episodes.map((e) => e.guid)).size, feed.episodes.length, label);
   for (const said of [{ tags: feed.tags }, ...feed.episodes])

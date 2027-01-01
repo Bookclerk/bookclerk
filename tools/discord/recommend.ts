@@ -213,20 +213,26 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
 }
 
 /**
- * `/recommend` with a theme. Everyone in a club's server sees the answer.
+ * `/recommend` with an explicit catalog query. Shared unless the reader opts out.
  *
  * @param context - Bindings and database.
  * @param origin - Who asks, and where.
  * @param theme - What about.
+ * @param hidden - Whether to keep this lookup private.
  * @returns The first answer, a note that the bot is working.
  */
-export function recommendTheme(context: Context, origin: Origin, theme: string): FirstAnswer {
+export function recommendTheme(
+  context: Context,
+  origin: Origin,
+  theme: string,
+  hidden = false,
+): FirstAnswer {
   const work = async (): Promise<void> => {
     // Whatever goes wrong, the note must not stay.
     const shown = await answer(context, origin, theme).catch(() => message(CLUB_TEXT.noTheme));
     await editAnswer(origin.application, origin.token, shown, GLOBAL_EDIT_ATTEMPT_MS);
   };
   context.later(work());
-  const flags = origin.server === undefined ? EPHEMERAL : 0;
+  const flags = hidden ? EPHEMERAL : 0;
   return { type: RESPONSE.deferred, data: { flags } };
 }

@@ -14,7 +14,8 @@ import {
   type BookList,
   type CodeKind,
 } from "./frames.ts";
-import { libraryResults, libraryDetail, catalogResults } from "./render-books.ts";
+import { linkedBook, libraryResults, libraryDetail } from "./render-books.ts";
+import { publicBook } from "./render-public.ts";
 import {
   duration,
   EPHEMERAL,
@@ -124,8 +125,9 @@ export function booksMessage(
         ? `Nothing in **${name}** matches.`
         : `**${name}** has no recommendations for you yet.`,
     );
-  const heading = kind === "search" ? `Found in **${name}**` : `For you, from **${name}**`;
-  return libraryResults(heading, list, cards, bookText(heading, list), kind === "recommend");
+  if (kind === "search") return linkedBook(list.books[0]!, cards, { library });
+  const heading = `For you, from **${name}**`;
+  return libraryResults(heading, list, cards, bookText(heading, list));
 }
 
 /**
@@ -140,7 +142,6 @@ export function catalogMessage(
   result: SearchResult,
   details: ReadonlyMap<string, BookDetails> = new Map(),
   cards = true,
-  query?: string,
 ): Message {
   switch (result) {
     case "limited":
@@ -152,12 +153,9 @@ export function catalogMessage(
     default: {
       const name = result.titlesOnly ? "Global catalog (titles only)" : "Global catalog";
       if (result.books.length === 0) return message(`Nothing in **${plain(name, 80)}** matches.`);
-      return catalogResults(
-        `Found in **${plain(name, 80)}**`,
-        result.books.map((book) => ({ book, details: details.get(book.work) })),
-        cards,
-        query,
-      );
+      const book = result.books[0]!;
+      const card = publicBook({ book, details: details.get(book.work) }, cards);
+      return result.titlesOnly ? { ...card, content: "Titles only · " + card.content } : card;
     }
   }
 }
@@ -258,7 +256,7 @@ export function linkedMessage(kind: CodeKind, library: string): Message {
   const name = plain(library, 80);
   return message(
     kind === "patron"
-      ? `Your Discord account is linked to **${name}**. Find **Private search** under \`/help\` → **Link your library**. \`/unlink\` ends it.`
+      ? `Your Discord account is linked to **${name}**. Use \`/book\` to share a result, or add \`private:true\` to keep it private. \`/unlink\` ends it.`
       : `This server is paired with **${name}**. \`/unpair\` ends it.`,
   );
 }
@@ -305,11 +303,12 @@ export const TEXT = {
   linkPending:
     "Your library link is still being confirmed. Try again shortly, or choose Global catalog.",
   linkChanged: "Your library link changed while I was waiting. Check `/libraries` and try again.",
+  sharedUnavailable:
+    "I couldn't complete this lookup. Try again with `private:true` for more information.",
   searchUnavailable: "I couldn't complete that search right now. Try again later.",
   searchLimited: "The catalog search limit has been reached. Try again later.",
   invalidSearch: "Check the search words or book identifier and try again.",
-  serverOnly: "Use this in the server channel where new books should be posted.",
-  managersOnly: "Only someone with the Manage Server permission can do that.",
+  serverOnly: "Use this in a channel on a server that has added Bookclerk.",
   cannotPost:
     "I can't post new books in this channel. Give me View Channel, Send Messages and Embed Links here, then try again.",
   tooManyServers:
@@ -487,9 +486,10 @@ function listText(heading: string, lines: readonly string[], max = MAX_CONTENT):
  * The books on a server's list.
  *
  * @param round - Where the round stands.
- * @returns The club's public list, or a private hint if empty.
+ * @param privately - Show the list only to the person who asked.
+ * @returns The club's list, or a private hint if empty.
  */
-export function nominationsMessage(round: Round): Message {
+export function nominationsMessage(round: Round, privately = false): Message {
   if (round.nominations.length === 0) return message(CLUB_TEXT.empty, EPHEMERAL);
   const heading = round.voting
     ? "The vote is on, between these books:"
@@ -497,22 +497,23 @@ export function nominationsMessage(round: Round): Message {
   const lines = round.nominations.map((book) => `- ${named(book)}`);
   if (round.waiting.length > 0)
     lines.push(`${String(round.waiting.length)} more wait for the next round.`);
-  return message(listText(heading, lines));
+  return message(listText(heading, lines), privately ? EPHEMERAL : 0);
 }
 
 /**
  * What a server picked before.
  *
  * @param picks - The picks, newest first.
- * @returns The club's public picks, or a private hint if empty.
+ * @param privately - Show the picks only to the person who asked.
+ * @returns The club's picks, or a private hint if empty.
  */
-export function picksMessage(picks: readonly PastPick[]): Message {
+export function picksMessage(picks: readonly PastPick[], privately = false): Message {
   if (picks.length === 0) return message(CLUB_TEXT.noPicks, EPHEMERAL);
   const heading = picks.length > PICKS_SHOWN ? "This server's latest picks" : "This server's picks";
   const lines = picks
     .slice(0, PICKS_SHOWN)
     .map((book) => `- ${named(book)}, ${date(book.pickedAt)}`);
-  return message(listText(heading, lines));
+  return message(listText(heading, lines), privately ? EPHEMERAL : 0);
 }
 
 /**
@@ -520,7 +521,7 @@ export function picksMessage(picks: readonly PastPick[]): Message {
  *
  * @param books - The list, more than {@link MAX_POLL}.
  * @param days - How long the poll will run.
- * @returns The message, for the manager who asked.
+ * @returns The private message for the person who asked.
  */
 export function voteMessage(books: readonly Nomination[], days: number): Message {
   const content = `A poll holds at most ${String(MAX_POLL)} of the ${String(books.length)} books. Choose which. The others wait for the next round.`;
@@ -574,12 +575,12 @@ function standing(books: readonly Nomination[], tally: Tally): string {
 }
 
 /**
- * Lets a manager settle the round.
+ * Lets the person who used `/pick` settle the round.
  *
  * @param books - The list.
  * @param tally - Its votes, in the same order; undefined when there is no
  *   poll or it could not be read.
- * @returns The message, for the manager who asked.
+ * @returns The private message for the person who asked.
  */
 export function pickMessage(books: readonly Nomination[], tally?: Tally): Message {
   const state = tally === undefined ? CLUB_TEXT.noTally : standing(books, tally);

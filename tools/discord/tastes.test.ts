@@ -121,7 +121,7 @@ describe("a club's recommendations", () => {
   it("follow the tastes of three members, and say nothing about it", async () => {
     const library = await (await FakeLibrary.register()).connect();
     await join(library, 1, 3);
-    const asking = type("recommend", { theme: "lighthouses" }, member(1), withCatalog());
+    const asking = type("recommend", { query: "lighthouses" }, member(1), withCatalog());
     const users = new Set<string>();
     for (let i = 0; i < 3; i++) {
       const ask = await library.answer({ kind: "tastes", books: OPINION });
@@ -149,10 +149,10 @@ describe("a club's recommendations", () => {
   it("do not follow two members, nor three of whom one has no opinion", async () => {
     const library = await (await FakeLibrary.register()).connect();
     await join(library, 1, 2);
-    await type("recommend", { theme: "lighthouses" }, member(1), withCatalog());
+    await type("recommend", { query: "lighthouses" }, member(1), withCatalog());
     assert.deepEqual(titles(), PLAIN);
     await join(library, 3, 1);
-    const asking = type("recommend", { theme: "lighthouses" }, member(1), withCatalog());
+    const asking = type("recommend", { query: "lighthouses" }, member(1), withCatalog());
     await library.answer({ kind: "tastes", books: OPINION });
     await library.answer({ kind: "tastes", books: OPINION });
     await library.answer({ kind: "tastes", books: OPINION.map(() => "unknown") });
@@ -166,7 +166,7 @@ describe("a club's recommendations", () => {
     await join(away, 1, 2);
     await join(odd, 3, 2);
     const env = withCatalog();
-    const asking = type("recommend", { theme: "lighthouses" }, member(1), env);
+    const asking = type("recommend", { query: "lighthouses" }, member(1), env);
     await odd.answer({ kind: "done" });
     const dropped = await odd.answer({ kind: "refused", reason: "not_linked" });
     await asking;
@@ -176,7 +176,7 @@ describe("a club's recommendations", () => {
     await join(odd, 5, 2);
     await type(
       "recommend",
-      { theme: "lighthouses" },
+      { query: "lighthouses" },
       member(1),
       withCatalog({ LIMIT_TASTES: SHUT }),
     );
@@ -305,7 +305,7 @@ describe("how one book suits a person", () => {
   it("is told to them alone, with the price and a sample", async () => {
     const library = await (await FakeLibrary.register()).connect();
     await link(routing, ID.user, library.id);
-    await type("recommend", { theme: "lighthouses" }, {}, withCatalog());
+    await type("recommend", { query: "lighthouses" }, {}, withCatalog());
     const rows = discord.at(-1)?.body["components"] as {
       components: { custom_id: string; options: { label: string; value: string }[] }[];
     }[];

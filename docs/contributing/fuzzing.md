@@ -3833,6 +3833,11 @@ The tests and corpora live in `tools/catalog/` (see the
   `podcast-feed.ts`, and `showTags` and `episodeTags` in
   `podcast-tags.ts`). They read the feeds of the listed shows, which
   anyone can write, for the hourly checks and `scripts/seed-feeds.ts`.
+  The private artwork lookup uses the same parser on a bounded RSS prefix.
+  `podcast-artwork.test.ts` checks the feed address, redirects, image host
+  and path rules and episode IDs with `corpus/podcast_feed/artwork.xml`.
+  `podcast-reads.fuzz.test.ts` covers the public feed field in
+  `corpus/podcast_details/feed.json`.
   - Test and corpus: `podcast-feed.fuzz.test.ts`, `corpus/podcast_feed/`.
   - Oracle: feeds that a separate writer makes from known episodes and
     Podcasting 2.0 tags, with links to a hub and to themselves, in random
@@ -4372,15 +4377,16 @@ The tests and corpora live in `tools/discord/` (see the
     and the signature is the one that signing gives.
 - **Interaction** (`parseInteraction` in `interactions.ts` and `sourceOf` in
   `discovery-source.ts`). They read a body Discord signed, including the
-  public book and series commands and forms, private search scope,
-  recommendation query or legacy theme, show or episode choice, page and
-  episode buttons, and the
-  private recommendation button and club nomination form. Apple episode keys
+  book and series commands and forms, optional private lookups, library
+  scope, recommendation query, show or episode choice, series paging,
+  private pricing and episode buttons and the club nomination form. Apple episode keys
   are accepted only in a show menu. A component interaction can carry the message
   that offered those controls.
   - Corpus: `corpus/interaction/`. `series_menu.json` covers selection of
     the final work from a full 25-book series menu. `series_page.json`
     checks the separate five-book offsets for a private continuation.
+    `book_private.json`, `podcasts_private.json` and `recommend_private.json`
+    exercise boolean options. `linked_price.json` checks the public title key.
   - Oracle: an independent reading that says who did what and where, with
     the permission bits taken by division. Check the form fields, selected
     IDs and page offsets. Reconstruct the source application's public menu

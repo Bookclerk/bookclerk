@@ -1,8 +1,8 @@
 # ADR: Sharing catalog results in Discord
 
-- **Status:** Accepted. Supersedes the audience and receipt rules in
-  decisions 16 and 18 and the discovery rules in decisions 21, 23 and
-  25–27 of the [Discord bot](discord-bot.md).
+- **Status:** Accepted. Supersedes the permission, audience and receipt
+  rules in decisions 5, 8, 16 and 18 and the discovery rules in decisions
+  21, 23 and 25–27 of the [Discord bot](discord-bot.md).
 - **Date:** 2027-01-01
 - **Related:** [Global catalog](global-catalog.md),
   [Genre vocabulary](genre-vocabulary.md)
@@ -16,16 +16,16 @@ finish. A shared message can remain active while multiple readers use it.
 
 ## Decision
 
-1. **Set the audience before looking up a book.** Replace the registered
-   `/search` with `/book`. Always request a public reply giving one best
-   match from the global catalog. Never check a reader's links on this
-   path. The private search form in `/help` and legacy search interactions
-   stay private in every scope. Automatic search uses the library chosen
-   in decision 6 of the original record. A pending link, failed link
-   check or offline library cannot trigger a catalog search.
-2. **Open personal actions privately.** Use the public work ID to look
-   up the library of the reader pressing **My access & prices** or
-   **Details**. Recheck the link before returning personal prices.
+1. **Set the audience before looking up a book.** Share results by
+   default for `/book`, `/series`, `/recommend`, `/podcasts`, `/nominations`
+   and `/picks`. Honor `private:true` on each command from the initial
+   response. The search forms in `/help` use the shared default. Retire
+   the previous search command and private search form. Reject an unknown
+   or malformed option before looking up a book.
+2. **Open personal actions privately.** **Check pricing** and **Details**
+   use the library of the reader pressing the control. Use a catalog work
+   ID for a public catalog result. Recheck the link before returning
+   personal prices.
    A confirmed holding suppresses every shopping link and can have a
    sign-in link to the library's own public HTTPS page. Never edit the
    shared message with an individual reader's answer.
@@ -40,11 +40,12 @@ finish. A shared message can remain active while multiple readers use it.
    Search links make no stock or price claim. Add no referral identifiers.
 4. **Resolve a single series.** Start with general ranked matches,
    including book titles. Allow one more metered series field search.
-   Retain raw memberships when display names coincide. Sort known
-   positions and keep unknown positions separate. If membership is
-   uncertain, share the best general book match. As with `/book`, even a
-   generic rate limit response to `/series` requests public visibility.
-   Other command limit failures stay private.
+   Retain raw memberships when display names coincide. Respect explicit
+   requests for a trilogy or tetralogy. Exclude conflicting authors,
+   boxed sets and repeated positions. Sort known positions and keep
+   unknown positions separate. If membership is uncertain, show the best
+   general book match. Keep the audience the reader chose, including
+   on a rate limit response.
 5. **Accept a general recommendation query.** Send the original query
    to unified search with the recommendation option. Resolve identifiers
    directly. For a few complete phrases the catalog expands the text for
@@ -57,35 +58,73 @@ finish. A shared message can remain active while multiple readers use it.
    one more search with a normalized title and author. Prefer sequels
    in reading order. Keep the original hits on failure. Extra searches
    share the 19-second deadline and reserve five seconds for metadata.
-7. **Share suggestions and club decisions.** In a server, a bare
-   `/recommend` opens a form before posting the query and suggestions.
-   In a DM with the bot it still asks for private picks. Only server
-   installations have club preferences and nominations. When a nomination
-   takes longer than 600 ms, finish the private receipt before posting a
-   successful nomination once. Never retry an uncertain announcement.
+7. **Share suggestions and club decisions.** Use the global catalog for
+   `/recommend` with a `query`. Without one, ask the linked library for
+   up to five suggestions. Share those picks unless the reader requested
+   a private reply. Only server installations have club preferences and
+   nominations. When a nomination takes longer than 600 ms, finish
+   the private receipt before posting a successful nomination once.
+   Never retry an uncertain announcement.
    The shortlist remains authoritative. Share accepted withdrawals,
-   nonempty club lists, polls, winners, invitations and the starter guide.
-   Keep manager and account controls private.
+   polls, winners, invitations and the starter guide. Keep empty-list
+   hints, confirmations, preliminary vote counts and account controls private.
 8. **Keep navigation independent.** Show up to five recommendations
-   together, five series volumes per page or three private search
-   matches. Read public IDs from the app's own signed menu, up to
-   25 for series. Fetch only the selected page. Middle series pages
-   share a heading with the first book so five covers and both paging
-   buttons fit. Keep controls if a cover fails. If the native layout
-   fails, retry as text in the original response.
-9. **Keep podcast browsing separate.** In a server share the podcast
+   together or five series volumes per page. Read public IDs from the
+   app's own signed menu, up to 25 for series. Fetch only the selected
+   page. Middle series pages share a heading with the first book so
+   five covers and both paging buttons fit. Keep controls if a cover
+   fails. If Discord rejects the native layout, retry as text in the
+   original response.
+9. **Keep podcast browsing separate.** The chosen audience sees the
    search and first results. Open show and episode details privately.
    Validate artwork hosts and paths in the catalog and bot, including
    TWiT audio and video art. For a show without indexed episodes,
    look up at most ten recent ones by public Apple Podcasts show number.
    Recheck the show and track on selection. Send no reader information,
    query, feed URL or transcript to the directory.
+10. **Choose the source independently of the audience.** Return one
+    match for `/book`. A linked library takes precedence using decision
+    6 of the original record. Only `scope:global` or a confirmed absence
+    of links in automatic mode permits a global search. `scope:library`
+    requires a link. A pending link, failed check, miss, timeout or
+    offline library never triggers a global search. Keep the existing
+    `search` question on the library connection.
+11. **Share only bibliographic fields from a library.** Strip library
+    names, local selection handles, ownership, links to the library
+    and all prices from a shared answer. A private library answer can
+    carry a short-lived selection bound to its patron. On a shared card,
+    derive the pricing control from a normalized title prefix and a
+    checksum of the complete normalized title and author credit. Search
+    the public catalog with the prefix only on selection. Require a match
+    on both fields before checking access for that reader. A control
+    grants no access to a library.
+12. **Let Discord enforce command permissions.** Default `/pair`,
+    `/unpair`, `/vote`, `/pick` and `/clearclub` to **Manage Server**.
+    Discord administrators can delegate them. Accept signed interactions
+    without a second member permission test, including the private
+    controls issued by those commands. Require the server installation
+    and the bot's ability to post cards or polls where needed. Retain
+    library authorization and confirmation. Restrict both suggestions
+    and deletion for `/withdraw` to the nominator before voting.
+13. **Recover missing podcast artwork by show.** When indexed artwork
+    is unavailable, the catalog may read a bounded part of the show's
+    listed public feed. Allow only known HTTPS hosts and paths. Check
+    the destination again on the single allowed redirect. Send no
+    Discord identity or query. Reuse validated artwork references
+    by public show and episode ID for seven days and wait ten minutes
+    before retrying a miss. This lookup does not depend on an Apple
+    directory response.
 
 ## Consequences
 
-Each reader can follow a different book or episode without overwriting
-anyone else's choice. Discord can force a private response for a user
-installation when a server restricts external apps. The bot does not
-store searches for paging. Live results depend on catalog coverage,
-and an unavailable directory can leave a show without an episode list.
+People can share a library title without giving others access to the
+library. Those titles and suggestions can reveal reading interests.
+The command descriptions and starter guide explain how to request a
+private answer. A shared title may lack a pricing action or a reliable
+catalog match. Each reader can follow a different book or episode
+without overwriting anyone else's choice. Discord can force a private
+response for a user installation when a server restricts external apps.
+The bot does not store searches for paging. Live results depend on
+catalog coverage, and an unavailable directory can leave a show
+without an episode list.
 See the [command visibility table](../../tools/discord/README.md#who-sees-each-command-in-a-server).

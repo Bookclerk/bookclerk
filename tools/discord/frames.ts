@@ -229,7 +229,7 @@ export type Question =
       readonly name: string;
     }
   | {
-      /** A server manager confirmed a server code: may it be paired? */
+      /** Someone confirmed a server code. May the server be paired? */
       readonly kind: "pair";
       /** SHA-256 of the code the library registered. */
       readonly code: string;

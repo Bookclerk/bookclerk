@@ -12,11 +12,18 @@ import {
   type Context,
   type FirstAnswer,
 } from "./answers.ts";
-import { lookUp, type BookDetails, type CatalogBook } from "./catalog.ts";
+import { priceKey } from "./price-key.ts";
+import {
+  bookDetails,
+  searchCatalog,
+  lookUp,
+  type BookDetails,
+  type CatalogBook,
+} from "./catalog.ts";
 import { PANEL } from "./discovery-layout.ts";
 import { editAnswer } from "./discord.ts";
 import { allowed } from "./env.ts";
-import { MAX_FRAME, type Format, type AskedBook, type Taste } from "./frames.ts";
+import { MAX_FRAME, type AskedBook, type Taste } from "./frames.ts";
 import type { Source } from "./discovery-source.ts";
 import type { Origin } from "./interactions.ts";
 import {
@@ -159,6 +166,26 @@ export async function clubTaste(
   return new Map(books.map(({ work }, at) => [work, lifts[at] ?? 0]));
 }
 
+/** Look up only a matching public credit, never a handle belonging to the original reader. */
+async function resolvePrice(context: Context, origin: Origin, key: string, deadline: number) {
+  const { env, clubs } = context;
+  const found = await searchCatalog(
+    env,
+    clubs,
+    origin.user.id,
+    origin.server?.guild,
+    key.slice(17),
+    deadline,
+  );
+  if (typeof found !== "object") return undefined;
+  for (const book of found.books) {
+    if ((await priceKey(book.title, book.authors)) !== key) continue;
+    const metadata = await bookDetails(env, clubs, [book.work], deadline);
+    return { book, details: metadata?.get(book.work) };
+  }
+  return undefined;
+}
+
 /**
  * A public work is always looked up again. Only the person pressing the
  * control can receive additional information from their linked library.
@@ -166,22 +193,21 @@ export async function clubTaste(
 async function selected(
   context: Context,
   origin: Origin,
-  work: string,
-  format: Format | undefined,
+  work: string | { readonly key: string },
   deadline: number,
 ): Promise<Message> {
   const { env, clubs, routing } = context;
   const user = origin.user.id;
   const [found, library] = await Promise.all([
-    lookUp(env, clubs, user, work),
+    typeof work === "string"
+      ? lookUp(env, clubs, user, work)
+      : resolvePrice(context, origin, work.key, deadline),
     before(deadline, () => routing.destination(user, origin.server?.guild), 4000),
   ]);
   if (!found) return message(CLUB_TEXT.noDetails);
   const { book, details } = found;
-  if (format && !details?.formats?.includes(format)) return message(CLUB_TEXT.noDetails);
   const selectedFormat =
-    format ??
-    (details?.audio || details?.formats?.includes("audio") ? "audio" : details?.formats?.[0]);
+    details?.audio || details?.formats?.includes("audio") ? "audio" : details?.formats?.[0];
   const edition = editionOf(details, selectedFormat);
   const cards = origin.server?.canPost !== false;
   const render = (
@@ -245,8 +271,7 @@ async function selected(
 export async function onSuits(
   context: Context,
   origin: Origin,
-  work: string,
-  format?: Format,
+  work: string | { readonly key: string },
   source?: Source,
 ): Promise<FirstAnswer> {
   const deadline = Date.now() + GLOBAL_MS;
@@ -260,7 +285,7 @@ export async function onSuits(
   // Each selection has its own private reply. A late catalog read or
   // delivery retry cannot overwrite a different choice on the same menu.
   context.later(
-    before(deadline, () => selected(context, origin, work, format, deadline))
+    before(deadline, () => selected(context, origin, work, deadline))
       .catch(() => message(CLUB_TEXT.noDetails))
       .then((shown) => {
         const another =

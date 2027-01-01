@@ -141,7 +141,7 @@ describe("help cards", () => {
       assert.deepEqual(
         rich.components[0]?.components.map((c) => ("custom_id" in c ? c.custom_id : undefined)),
         topic === "account"
-          ? ["form:search", "form:podcasts", "personal"]
+          ? ["form:book", "form:series", "form:podcasts", "personal"]
           : ["form:book", "form:series", "form:podcasts", "form:recommend"],
       );
       const menu = rich.components[1]?.components[0];
@@ -167,16 +167,16 @@ describe("help cards", () => {
     );
     const text = helpMessage("books", false).content;
     assert.match(text, /\/series/);
-    assert.match(text, /\/book.*shares the best match/);
-    assert.match(text, /\/link.*private search and suggestions/);
+    assert.match(text, /\/book.*shares one match/);
+    assert.match(text, /\/link.*without a query/);
     assert.match(text, /channel sees your query/);
     assert.match(text, /\/podcasts/);
-    assert.match(helpMessage("account", false).content, /\/recommend.*without a query/);
+    assert.match(helpMessage("account", false).content, /\/recommend private:true/);
   });
 });
 
 describe("ranked books", () => {
-  it("keeps all ten choices with author and position behind three compact cards", () => {
+  it("shows a single work with its own facts and pricing action", () => {
     const books = Array.from({ length: 10 }, (_, i) => ({
       ...BOOK,
       work: "W" + String(i).repeat(26),
@@ -186,32 +186,23 @@ describe("ranked books", () => {
       new Map(books.map((book) => [book.work, DETAILS])),
     );
     valid(reply);
-    assert.equal(reply.embeds?.length, 3);
-    assert.match(reply.content, /Showing 3 of 10/);
+    assert.equal(reply.embeds?.length, 1);
     assert.equal(reply.embeds[0]?.thumbnail?.url, DETAILS.cover);
-    assert.match(
-      reply.embeds[0]?.description ?? "",
-      /Pierce Brown.*\nRed Rising \\#1 · Audiobook · Ebook · Print\nDarrow/,
-    );
-    assert.equal(reply.components[0]?.components.length, 3);
     const first = reply.components[0]?.components[0];
     assert.ok(first && "custom_id" in first && first.custom_id === "details:" + books[0]?.work);
-    const menu = reply.components.at(-1)?.components[0];
-    assert.ok(menu?.type === 3 && menu.custom_id === "suits");
-    assert.deepEqual(
-      menu.options.map((o) => o.value),
-      books.map((book) => book.work),
+    assert.match(
+      JSON.stringify(reply),
+      /Pierce Brown.*Red Rising.*Book 1.*Audiobook · Ebook · Print.*Darrow/,
     );
-    assert.match(menu.options[0]?.description ?? "", /Pierce Brown · Red Rising #1/);
-    assert.doesNotMatch(JSON.stringify(reply), /nominate|\.apple\.com|\.google\.com|11\.99/);
+    assert.doesNotMatch(JSON.stringify(reply), /nominate|View another book|"type":3,/);
   });
 
   it("retains detail routes if embeds or optional enrichment are missing", () => {
     for (const cards of [true, false]) {
       const payload = catalogMessage({ books: [BOOK], titlesOnly: true }, new Map(), cards);
       valid(payload);
-      assert.match(payload.content, /titles only/);
-      if (!cards) assert.match(payload.content, /Red Rising.*Pierce Brown/);
+      assert.match(payload.content, /titles only/i);
+      assert.match(JSON.stringify(payload), /Red Rising.*Pierce Brown/);
       assert.match(JSON.stringify(payload), /details:W/);
       assert.doesNotMatch(JSON.stringify(payload), /Audiobook|Formats|undefined|thumbnail/);
     }
@@ -460,7 +451,7 @@ describe("library messages", () => {
     const list = { books: [book], more: 0 };
     const reply = booksMessage("search", "Home", list);
     valid(reply);
-    assert.match(reply.embeds?.[0]?.description ?? "", /Saga · Book 2\\\.5 · Ebook/);
+    assert.match(JSON.stringify(reply.embeds), /Saga · Book 2.*5.*Ebook/);
     assert.match(JSON.stringify(reply), /ld:X{91}/);
     assert.deepEqual(urls(reply), []);
     assert.deepEqual(urls(booksMessage("detail", "Home", list)), [LIBRARY]);

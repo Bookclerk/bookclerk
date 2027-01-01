@@ -32,6 +32,7 @@ import {
   TEXT,
   type Message,
 } from "./render.ts";
+import { sharedLibraryBooks } from "./render-books.ts";
 import { Routing } from "./routing.ts";
 
 /** How long a library has to answer a question, in milliseconds. */
@@ -78,7 +79,9 @@ export interface Asked {
   readonly question: Exclude<Question, Exchanged>;
   /** For a link or a pairing, the id of the waiting request it settles. */
   readonly request?: string;
-  /** For a private search or recommendation, the agreement selected at routing. */
+  /** Only shared book lookups use the public metadata projection. */
+  readonly shared?: boolean;
+  /** For a linked lookup, the agreement selected at routing. */
   readonly agreement?: string;
 }
 
@@ -388,7 +391,11 @@ export class LibrarySocket extends DurableObject<Env> {
           // The alarm may be behind, and the deadline holds without it.
           if (waiting.until <= Date.now()) {
             reply(socket, { type: "late", nonce: frame.nonce });
-            await editAnswer(waiting.application, waiting.token, message(TEXT.silent));
+            await editAnswer(
+              waiting.application,
+              waiting.token,
+              message(waiting.shared ? TEXT.sharedUnavailable : TEXT.silent),
+            );
           } else await this.#settle(id, waiting, frame.answer);
         } finally {
           await this.#rearm();
@@ -436,10 +443,14 @@ export class LibrarySocket extends DurableObject<Env> {
     const check = this.#answerMessage(id, waiting, answer);
     const remaining = Math.max(1, waiting.until - Date.now());
     const shown = await (privateRead ? inTime(check, Math.min(remaining, CHECK_MS)) : check).catch(
-      () => refusedMessage("failed"),
+      () => (waiting.shared ? message(TEXT.sharedUnavailable) : refusedMessage("failed")),
     );
     const late = privateRead && waiting.until <= Date.now();
-    await editAnswer(waiting.application, waiting.token, late ? message(TEXT.silent) : shown);
+    await editAnswer(
+      waiting.application,
+      waiting.token,
+      late ? message(waiting.shared ? TEXT.sharedUnavailable : TEXT.silent) : shown,
+    );
   }
 
   /**
@@ -460,17 +471,23 @@ export class LibrarySocket extends DurableObject<Env> {
       ? await routing.linkedName(user, id, waiting.agreement)
       : await routing.libraryName(id);
     if (name === undefined)
-      return privateRead ? message(TEXT.linkChanged) : refusedMessage("failed");
+      return privateRead
+        ? message(waiting.shared ? TEXT.sharedUnavailable : TEXT.linkChanged)
+        : refusedMessage("failed");
     if (answer.kind === "refused") {
       // The library's list is the authority: it no longer knows this person.
       if (answer.reason === "not_linked")
         await routing.dropLink(user, id, waiting.asked, waiting.agreement);
-      return refusedMessage(answer.reason);
+      return waiting.shared ? message(TEXT.sharedUnavailable) : refusedMessage(answer.reason);
     }
     switch (question.kind) {
       case "search":
       case "recommend":
       case "detail":
+        if (waiting.shared && question.kind !== "detail")
+          return answer.kind === "books"
+            ? sharedLibraryBooks(question.kind, answer)
+            : message(TEXT.sharedUnavailable);
         return answer.kind === "books"
           ? booksMessage(question.kind, name, answer, waiting.cards !== false)
           : refusedMessage("failed");
@@ -566,7 +583,11 @@ export class LibrarySocket extends DurableObject<Env> {
     const waiting = await this.ctx.storage.list<Waiting>({ prefix: WAITING });
     for (const [key, one] of waiting) {
       if (one.until > Date.now() || !(await this.ctx.storage.delete(key))) continue;
-      await editAnswer(one.application, one.token, message(TEXT.silent));
+      await editAnswer(
+        one.application,
+        one.token,
+        message(one.shared ? TEXT.sharedUnavailable : TEXT.silent),
+      );
     }
     await this.#rearm();
   }

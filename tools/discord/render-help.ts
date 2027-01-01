@@ -25,12 +25,13 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
   {
     books: {
       title: "Books & podcasts",
-      description: "Search with or without a library.",
+      description:
+        "Lookups are public by default. Add `private:true` to a command for a reply only you can see.",
       fields: [
         {
           name: "Find a specific book",
           value:
-            "`/book` shares the best match. Use **My access & prices** to check your library privately. Try `/series` with a series name or a book in it.",
+            "`/book` shares one match from your linked library or the global catalog. Use `scope:global` to go straight to the catalog. **Check pricing** always opens privately.",
         },
         {
           name: "Find a podcast",
@@ -45,14 +46,14 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Have a Bookclerk library?",
           value:
-            "Use `/link`, then choose **Link your library** below for private search and suggestions.",
+            "Use `/link`, then try `/recommend` without a query to share your library picks. Use `/series` with a series name or book title.",
         },
       ],
     },
     podcasts: {
       title: "Podcasts",
       description:
-        "In a server, `/podcasts` shares your search and results with the channel. Only you see the details you open.",
+        "`/podcasts` shares your search and results unless you set `private:true`. Only you see the details you open.",
       fields: [
         {
           name: "Shows",
@@ -72,7 +73,7 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Choose a library",
           value:
-            "`/libraries` lists your links. Set one with `/default`. Tap **My private picks** here or DM `/recommend` without a query.",
+            "`/libraries` lists your links. Set one with `/default`. Use `/book private:true` for a private lookup or `/recommend private:true` for your own picks.",
         },
         {
           name: "Control your taste",
@@ -87,7 +88,7 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
     club: {
       title: "Choose a book together",
       description:
-        "Try `/recommend` with any catalog query. Everyone in the channel sees your suggestions. Book details open privately.",
+        "Try `/recommend` with any catalog query. Suggestions are shared unless you set `private:true`. Book details open privately.",
       fields: [
         {
           name: "Make a shortlist",
@@ -97,7 +98,7 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Pick a winner",
           value:
-            "A manager starts a poll with `/vote` and announces the winner with `/pick`. Post past choices with `/picks`.",
+            "Use `/vote` to start a poll and `/pick` to announce the winner. Post past choices with `/picks`.",
         },
       ],
     },
@@ -108,7 +109,7 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Share new arrivals",
           value:
-            "With Manage Server, run `/pair` in the channel for new books. The bot needs View Channel, Send Messages and Embed Links. Attach Files is optional for global catalog covers.",
+            "Use Discord’s command permissions to choose who can run setup and voting commands. Run `/pair` in the channel for new books. The bot needs View Channel, Send Messages and Embed Links. Attach Files is optional for global catalog covers.",
         },
         { name: "Stop new arrivals", value: "Run `/unpair` to disconnect the server." },
         {
@@ -152,12 +153,8 @@ export function helpMessage(topic: HelpTopic = "books", cards = true): Message {
       {
         type: 1,
         components: [
-          ...(topic === "account"
-            ? [{ type: 2, style: 1, label: "Private search", custom_id: "form:search" } as const]
-            : [
-                { type: 2, style: 1, label: "Book", custom_id: "form:book" } as const,
-                { type: 2, style: 2, label: "Series", custom_id: "form:series" } as const,
-              ]),
+          { type: 2, style: 1, label: "Book", custom_id: "form:book" },
+          { type: 2, style: 2, label: "Series", custom_id: "form:series" },
           { type: 2, style: 2, label: "Podcasts", custom_id: "form:podcasts" },
           topic === "account"
             ? { type: 2, style: 1, label: "My private picks", custom_id: "personal" }

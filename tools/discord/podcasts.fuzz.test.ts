@@ -34,6 +34,7 @@ function permitted(raw: string) {
 
 it("preserves exact public episode ids and never forwards arbitrary destinations", () => {
   const corpus = seeds("podcast");
+  const { cover } = JSON.parse(fixture("podcast", "cover.json")) as { cover: string };
   const fragments = [
     "..",
     "@",
@@ -58,7 +59,7 @@ it("preserves exact public episode ids and never forwards arbitrary destinations
   };
   for (let seed = -corpus.length; seed <= 1000; seed++) {
     const rand = rng(seed);
-    const [, text] = corpus[seed + corpus.length] ?? choose(rand, corpus);
+    const [name, text] = corpus[seed + corpus.length] ?? choose(rand, corpus);
     const input = JSON.parse(text) as { id: string; page: string; title: string };
     const page = seed < 0 ? input.page : mutate(rand, input.page, fragments);
     const id = seed < 0 ? input.id : mutate(rand, input.id, fragments);
@@ -74,7 +75,8 @@ it("preserves exact public episode ids and never forwards arbitrary destinations
       ...(permitted(page) ? [page] : []),
       "https://podcastindex.org/podcast/7",
     ]);
-    assert.doesNotMatch(JSON.stringify(card), /secret|private\.invalid|@everyone|thumbnail/u);
+    assert.equal(card.embeds?.[0]?.thumbnail?.url, name === "cover.json" ? cover : undefined);
+    assert.doesNotMatch(JSON.stringify(card), /secret|private\.invalid|@everyone/u);
     const answer = podcastResults(origin, "episode", {
       ok: true,
       value: { episodes: [{ ...selected, id }] },
@@ -84,11 +86,18 @@ it("preserves exact public episode ids and never forwards arbitrary destinations
       .flatMap((row) => row.components)
       .flatMap((c) => (c.type === 3 ? c.options.map((o) => o.value) : []));
     assert.deepEqual(values, accepted ? ["episode:7:" + id] : []);
+    assert.equal(
+      answer.embeds?.[0]?.thumbnail?.url,
+      accepted && name === "cover.json" ? cover : undefined,
+    );
   }
 });
 
-it("never uses a proxy, extra path or tracking parameter as a show thumbnail", () => {
-  const { cover } = JSON.parse(fixture("podcast", "cover.json")) as { cover: string };
+it("falls back to show art when an episode supplies a proxy, extra path or tracking parameter", () => {
+  const { cover, audio } = JSON.parse(fixture("podcast", "cover.json")) as {
+    cover: string;
+    audio: string;
+  };
   assert.deepEqual(podcastThumbnail(cover), { thumbnail: { url: cover } });
   for (let i = 1; i <= 800; i++) {
     const raw = mutate(rng(i), cover, [
@@ -109,6 +118,7 @@ it("never uses a proxy, extra path or tracking parameter as a show thumbnail", (
       "&",
     ]);
     const image = podcastThumbnail(raw).thumbnail;
+    assert.equal(podcastThumbnail(raw, audio).thumbnail?.url, image?.url ?? audio);
     if (!image) continue;
     const url = new URL(image.url);
     assert.equal(url.origin, "https://f.prxu.org");

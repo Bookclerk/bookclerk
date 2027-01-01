@@ -350,7 +350,7 @@ describe("short reader themes", () => {
     });
     const first = await type(
       "recommend",
-      { theme: "red rising" },
+      { query: "red rising" },
       { permissions: "0", personal: true },
       env,
     );
@@ -391,7 +391,7 @@ describe("short reader themes", () => {
       LIMIT_THEMES: { limit },
       CATALOG: { search, books, find: async () => undefined, suggest: async () => undefined },
     });
-    await type("recommend", { theme: "silver moon" }, {}, env);
+    await type("recommend", { query: "silver moon" }, {}, env);
     assert.equal(limit.mock.calls.length, 2);
     assert.equal(search.mock.calls.length, 1);
     assert.equal(books.mock.calls.length, 1);
@@ -430,7 +430,7 @@ describe("short reader themes", () => {
       const env = testEnv({
         CATALOG: { search, books, find: async () => undefined, suggest: async () => undefined },
       });
-      await type("recommend", { theme: "Lunar Hotel" }, {}, env);
+      await type("recommend", { query: "Lunar Hotel" }, {}, env);
       assert.equal(search.mock.calls.length, 1);
       assert.equal(books.mock.calls.length, 1);
       assert.match(JSON.stringify(calls[0]?.body), /A lunar hotel opens/);
@@ -483,7 +483,12 @@ describe("short reader themes", () => {
     const env = testEnv({
       CATALOG: { search, books, find: async () => undefined, suggest: async () => undefined },
     });
-    const response = await type("recommend", { theme: "snarky space travel" }, {}, env);
+    const response = await type(
+      "recommend",
+      { query: "snarky space travel", private: true },
+      {},
+      env,
+    );
     assert.deepEqual(response, { type: 5, data: { flags: 64 } });
     assert.deepEqual(search.mock.calls, [["snarky space travel", 25, { recommend: true }]]);
     assert.deepEqual(books.mock.calls, [[rows.slice(0, 8).map(({ id }) => id), true]]);

@@ -190,10 +190,7 @@ describe("credential", () => {
 
 describe("interaction", () => {
   /** Commands that take no option. */
-  const BARE = [
-    ...["libraries", "unpair", "forget", "addbot", "help"],
-    ...["nominations", "picks", "pick", "clearclub"],
-  ];
+  const BARE = [...["libraries", "unpair", "forget", "addbot", "help"], ...["pick", "clearclub"]];
 
   /**
    * The first option with a name.
@@ -281,17 +278,23 @@ describe("interaction", () => {
     const kind = selected(1, "kind");
     if (rows.length === 2 && typeof kind !== "string") return undefined;
     if (
-      prompt === "prompt:search" &&
+      prompt === "prompt:book" &&
       ((!kind && rows.length === 1) ||
         kind === "default" ||
         kind === "global" ||
         kind === "library")
     )
-      return { command: { name: "search", query, scope: kind === "default" ? undefined : kind } };
-    if (rows.length === 1 && (prompt === "prompt:series" || prompt === "prompt:book"))
+      return {
+        command: {
+          name: "book",
+          query,
+          ...(kind === "global" || kind === "library" ? { scope: kind } : {}),
+        },
+      };
+    if (rows.length === 1 && prompt === "prompt:series")
       return { command: { name: prompt.slice(7), query } };
     if (prompt === "prompt:recommend" && rows.length === 1)
-      return { command: { name: "recommend", theme: query } };
+      return { command: { name: "recommend", query } };
     if (
       prompt === "prompt:podcasts" &&
       (rows.length === 1 || kind === "show" || kind === "episode")
@@ -344,10 +347,6 @@ describe("interaction", () => {
           ? values[0]
           : "";
       if (id === "propose") return { button: { name: "propose" } };
-      for (const offset of [0, 3, 6, 9]) {
-        if (id === "page:" + offset || id === "ideas:" + offset)
-          return { button: { name: "page", offset, theme: id.startsWith("ideas:") } };
-      }
       for (const offset of [0, 5, 10, 15, 20]) {
         if (id === "volumes:" + offset) return { button: { name: "volumes", offset } };
       }
@@ -355,7 +354,7 @@ describe("interaction", () => {
         return ["books", "podcasts", "account", "club", "server"].includes(chosen)
           ? { button: { name: "help", topic: chosen } }
           : undefined;
-      const form = ["book", "series", "search", "podcasts", "recommend"].find(
+      const form = ["book", "series", "podcasts", "recommend"].find(
         (name) => id === "form:" + name,
       );
       if (form) return { button: { name: "form", form } };
@@ -367,15 +366,19 @@ describe("interaction", () => {
           ? { button: { name: "detail", workId: handle } }
           : undefined;
       }
+      if (id === "price" || id.startsWith("price:")) {
+        const key = id === "price" ? chosen : id.substring(6);
+        return key.length >= 18 &&
+          key.length <= 94 &&
+          key[16] === ":" &&
+          [...key.substring(0, 16)].every((c) => B64.includes(c)) &&
+          !/[^\p{L}\p{M}\p{N} ]/u.test(key.substring(17))
+          ? { button: { name: "price", key } }
+          : undefined;
+      }
       if (id === "suits" || id.startsWith("details:")) {
         const work = id === "suits" ? chosen : id.substring(8);
         return workId(work) ? { button: { name: "suits", work } } : undefined;
-      }
-      for (const format of ["audio", "ebook", "print"]) {
-        const prefix = "format:" + format + ":";
-        const work = id.substring(prefix.length);
-        if (id.startsWith(prefix) && workId(work))
-          return { button: { name: "suits", work, format } };
       }
       const podcast = podcastOracle(id, chosen);
       if (podcast) return podcast;
@@ -405,13 +408,6 @@ describe("interaction", () => {
       return { suggest: { name, text: typed.trim().substring(0, 100) } };
     }
     if (kind !== 2 || typeof name !== "string") return undefined;
-    if (name === "recommend")
-      return {
-        command: {
-          name,
-          theme: (optionOracle(data, "query") ?? optionOracle(data, "theme"))?.substring(0, 100),
-        },
-      };
     if (name === "vote") {
       const days = at(entryOracle(data, "days"), "value") ?? 3;
       const good = typeof days === "number" && days > 0 && days < 33 && days % 1 === 0;
@@ -436,30 +432,41 @@ describe("interaction", () => {
     }
     if (name === "unlink" || name === "default")
       return { command: { name, library: optionOracle(data, "library")?.substring(0, 100) } };
-    const query = optionOracle(data, "query");
-    if (query === undefined) return undefined;
-    if (name === "podcasts") {
-      const collection = at(entryOracle(data, "kind"), "value") ?? "show";
-      if (collection !== "show" && collection !== "episode") return undefined;
-      return { command: { name, query: query.substring(0, 100), kind: collection } };
-    }
-    if (name === "book" || name === "series") {
-      const list = at(data, "options");
-      return Array.isArray(list) && list.length === 1
-        ? { command: { name, query: query.substring(0, 100) } }
-        : undefined;
-    }
-    if (name !== "search") return undefined;
-    const options = at(data, "options");
+    const onlyList = name === "nominations" || name === "picks";
+    if (!onlyList && !["book", "series", "podcasts", "recommend"].includes(name)) return undefined;
+    const list = at(data, "options");
+    const options = list === undefined ? [] : list;
     if (!Array.isArray(options)) return undefined;
-    const scopes = options.filter((o) => at(o, "name") === "scope");
-    const scope = at(scopes[0], "value");
+    const allowed = ["private", ...(onlyList ? [] : ["query"])];
+    if (name === "book") allowed.push("scope");
+    if (name === "podcasts") allowed.push("kind");
+    const keys = options.map((o) => at(o, "name"));
     if (
-      scopes.length > 0 &&
-      (scopes.length !== 1 || typeof scope !== "string" || !["global", "library"].includes(scope))
+      new Set(keys).size !== keys.length ||
+      keys.some((k) => typeof k !== "string" || !allowed.includes(k))
     )
       return undefined;
-    return { command: { name, query: query.substring(0, 100), scope } };
+    const hidden = entryOracle(data, "private");
+    const flag = at(hidden, "value");
+    if (hidden !== undefined && (at(hidden, "type") !== 5 || typeof flag !== "boolean"))
+      return undefined;
+    const command = { name, ...(flag ? { private: true } : {}) };
+    if (onlyList) return { command };
+    const query = optionOracle(data, "query")?.substring(0, 100);
+    if (!query) return name === "recommend" && !keys.includes("query") ? { command } : undefined;
+    const scope = at(entryOracle(data, "scope"), "value");
+    const collection = at(entryOracle(data, "kind"), "value");
+    if (keys.includes("scope") && scope !== "global" && scope !== "library") return undefined;
+    if (keys.includes("kind") && collection !== "show" && collection !== "episode")
+      return undefined;
+    return {
+      command: {
+        ...command,
+        query,
+        ...(scope ? { scope } : {}),
+        ...(name === "podcasts" ? { kind: collection ?? "show" } : {}),
+      },
+    };
   }
 
   /** Validate only public IDs and plain menu labels from a message sent by this app. */
@@ -556,14 +563,7 @@ describe("interaction", () => {
     const from = { application, token, user: { id, name: name.substring(0, 64) } };
     if (guild === undefined) return { ...from, direct: at(json, "context") === 1 };
     const channel = at(json, "channel_id");
-    const permissions = at(at(json, "member"), "permissions");
-    if (!discordId(guild) || !discordId(channel) || typeof permissions !== "string")
-      return undefined;
-    if (permissions.length < 1 || permissions.length > 30 || /[^0-9]/.test(permissions))
-      return undefined;
-    // Bits 3 and 5, by division instead of a mask.
-    const bits = BigInt(permissions);
-    const canManage = (bits / 8n) % 2n === 1n || (bits / 32n) % 2n === 1n;
+    if (!discordId(guild) || !discordId(channel)) return undefined;
     const own = at(json, "app_permissions");
     let canPost = false;
     let canPoll = false;
@@ -576,7 +576,7 @@ describe("interaction", () => {
     return {
       ...from,
       direct: false,
-      server: { guild, channel, canManage, canPost, canPoll, installed },
+      server: { guild, channel, canPost, canPoll, installed },
     };
   }
 
@@ -1045,10 +1045,10 @@ describe("shown text", () => {
     const long = { title: "*".repeat(MAX_TEXT), authors: ["_".repeat(MAX_TEXT)] };
     const list = { books: Array.from({ length: MAX_BOOKS }, () => long), more: 2 ** 53 - 1 - 10 };
     const name = "[".repeat(MAX_LIBRARY_NAME);
-    for (const { content } of [
-      booksMessage("search", name, list),
-      booksMessage("recommend", name, list),
-    ]) {
+    const single = booksMessage("search", name, list);
+    assert.equal(single.embeds?.length, 1);
+    assert.ok(single.content.length <= MAX_CONTENT);
+    for (const { content } of [booksMessage("recommend", name, list)]) {
       assert.ok(content.length <= MAX_CONTENT, String(content.length));
       const shown = content.split("\n").filter((line) => line.startsWith("- ")).length;
       assert.ok(shown > 0 && shown < MAX_BOOKS);

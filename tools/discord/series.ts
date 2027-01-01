@@ -21,7 +21,14 @@ import type { Origin } from "./interactions.ts";
 import { relatedDeadline } from "./recommend.ts";
 import { catalogMessage, TEXT, type Recommended } from "./render.ts";
 import { seriesResults } from "./render-books.ts";
-import { SERIES_PAGE, message, oneLine, type MenuComponent, type Message } from "./render-parts.ts";
+import {
+  EPHEMERAL,
+  SERIES_PAGE,
+  message,
+  oneLine,
+  type MenuComponent,
+  type Message,
+} from "./render-parts.ts";
 import { publicBook } from "./render-public.ts";
 
 /** A catalog membership, with no inferred position when the evidence is missing. */
@@ -303,13 +310,19 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
  * @param context - Catalog bindings, quotas and deferred work.
  * @param origin - The interaction to answer.
  * @param query - Series name, member title or book identifier.
- * @returns The public acknowledgement sent before any catalog reads finish.
+ * @param hidden - Whether to keep this lookup private.
+ * @returns The acknowledgement sent before any catalog reads finish.
  */
-export function seriesSearch(context: Context, origin: Origin, query: string): FirstAnswer {
+export function seriesSearch(
+  context: Context,
+  origin: Origin,
+  query: string,
+  hidden = false,
+): FirstAnswer {
   context.later(
     answer(context, origin, query)
       .catch(() => message(TEXT.searchUnavailable))
       .then((data) => editAnswer(origin.application, origin.token, data, GLOBAL_EDIT_ATTEMPT_MS)),
   );
-  return { type: RESPONSE.deferred, data: { flags: 0 } };
+  return { type: RESPONSE.deferred, data: { flags: hidden ? EPHEMERAL : 0 } };
 }

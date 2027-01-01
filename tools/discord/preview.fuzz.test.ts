@@ -14,6 +14,7 @@ import {
 } from "./preview-discord.ts";
 import preview, { replayCase } from "./preview.ts";
 import { message } from "./render.ts";
+import { publicBook } from "./render-public.ts";
 import { replaySearch } from "./scripts/preview-replay.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 import { describeTheme } from "../catalog/recommendation.ts";
@@ -294,37 +295,132 @@ describe("ephemeral Discord preview", () => {
     }
   });
 
-  it("permits only the public work IDs just returned, even when details are optional", async () => {
+  it("signs book, scope and privacy options exactly as registered", async () => {
+    const real = worker.handle;
+    const signed: unknown[] = [];
+    const handler = vi.spyOn(worker, "handle").mockImplementation(async (request, env, ctx) => {
+      const body = await request.clone().json<{ data: unknown }>();
+      signed.push(body.data);
+      return real(request, env, ctx);
+    });
+    try {
+      for (const [name, query, scope] of [
+        ["book", "the hobbit"],
+        ["title", "the hobbit"],
+        ["explicit", "dune", "global"],
+        ["linked", "closed shelf"],
+        ["private-field", 'title:"closed shelf" -author:reader', "library"],
+        ["library", "closed shelf", "library"],
+      ] as const) {
+        assert.ok((await probe(name)).ok, name);
+        assert.deepEqual(signed.pop(), {
+          name: "book",
+          options: [
+            { name: "query", type: 3, value: query },
+            ...(scope ? [{ name: "scope", type: 3, value: scope }] : []),
+            ...(name === "book" ? [] : [{ name: "private", type: 5, value: true }]),
+          ],
+        });
+      }
+    } finally {
+      handler.mockRestore();
+    }
+  });
+
+  it("permits only the strongest returned work even when details are optional", async () => {
     const handler = vi.spyOn(worker, "handle");
+    const another = { ...BOOK, id: "W" + "2".repeat(26), title: "Closed shelf" };
     const service = {
       ...SERVICE,
+      search: async () => ({ ok: true, value: { books: [BOOK, another], meaning: true } }),
+      find: async () => ({ ok: true, value: [BOOK, another] }),
       books: vi.fn(async () => {
         throw new Error("lost details");
       }),
     };
     try {
-      for (const ids of [[], ["W" + "2".repeat(26)], [BOOK.id, "closed shelf"]]) {
+      for (const ids of [[], [another.id], [BOOK.id, another.id], [BOOK.id, "closed shelf"]]) {
         handler.mockImplementationOnce(async (_, env) => {
           assert.ok(env.CATALOG);
           await env.CATALOG.search("the hobbit", 10);
-          await assert.rejects(env.CATALOG.books(ids), /blocked catalog call/);
+          await assert.rejects(env.CATALOG.books(ids, true), /blocked catalog call/);
           return Response.json({ type: 5, data: { flags: 64 } });
         });
         const got = await probe("title", service);
         assert.deepEqual([got.blocked, got.ok], [true, false]);
       }
       assert.equal(service.books.mock.calls.length, 0);
-      const got = await probe("title", service);
-      assert.deepEqual([got.blocked, got.ok, got.calls], [false, true, 2]);
-      assert.deepEqual(service.books.mock.calls, [[[BOOK.id], true]]);
+      for (const name of ["book", "title", "isbn"] as const) {
+        const got = await probe(name, service);
+        assert.deepEqual([got.blocked, got.ok, got.calls], [false, true, 2]);
+        assert.deepEqual(service.books.mock.calls.at(-1), [[BOOK.id], true]);
+      }
+      assert.equal(service.books.mock.calls.length, 3);
       handler.mockImplementationOnce(async (_, env) => {
         assert.ok(env.CATALOG);
         await env.CATALOG.search("the hobbit", 10);
-        await env.CATALOG.books([BOOK.id]);
-        await assert.rejects(env.CATALOG.books([BOOK.id]), /blocked catalog call/);
+        await env.CATALOG.books([BOOK.id], true);
+        await assert.rejects(env.CATALOG.books([BOOK.id], true), /blocked catalog call/);
         return Response.json({ type: 5, data: { flags: 64 } });
       });
       assert.ok((await probe("title")).blocked);
+    } finally {
+      handler.mockRestore();
+    }
+  });
+
+  it("rejects wrong visibility, another work and obsolete pricing controls in book replies", async () => {
+    const reply = publicBook(
+      {
+        book: { work: BOOK.id, title: BOOK.title, authors: BOOK.authors.join(", ") },
+        details: undefined,
+      },
+      true,
+    );
+    const action = reply.components[0]!.components[0]!;
+    assert.ok(action.type === 2 && "custom_id" in action);
+    const handler = vi.spyOn(worker, "handle");
+    try {
+      for (const [name, flags, card, ok] of [
+        ["title", 64, reply, true],
+        ["title", 0, reply, false],
+        ["book", 64, reply, false],
+        [
+          "title",
+          64,
+          { ...reply, embeds: [{ ...reply.embeds![0]!, title: "The Hobbit (sequel)" }] },
+          false,
+        ],
+        ["title", 64, { ...reply, embeds: [...reply.embeds!, ...reply.embeds!] }, false],
+        [
+          "title",
+          64,
+          { ...reply, components: [{ type: 1, components: [{ ...action, label: "Details" }] }] },
+          false,
+        ],
+        [
+          "title",
+          64,
+          {
+            ...reply,
+            components: [
+              { type: 1, components: [{ ...action, custom_id: "details:W" + "2".repeat(26) }] },
+            ],
+          },
+          false,
+        ],
+        ["title", 64, { ...reply, components: [...reply.components, ...reply.components] }, false],
+      ] as const) {
+        handler.mockImplementationOnce(async (req, env) => {
+          assert.ok(env.CATALOG);
+          await env.CATALOG.search("the hobbit", 10);
+          await env.CATALOG.books([BOOK.id], true);
+          const { token } = await req.json<{ token: string }>();
+          await editAnswer("app", token, card);
+          return Response.json({ type: 5, data: { flags } });
+        });
+        assert.equal((await probe(name)).ok, ok);
+      }
     } finally {
       handler.mockRestore();
     }

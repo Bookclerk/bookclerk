@@ -32,7 +32,6 @@ import {
   pickMessage,
   pollAnswer,
   pollMessage,
-  TEXT,
   voteMessage,
   withdrawnMessage,
   type Message,
@@ -73,16 +72,6 @@ export type ClubButton = Extract<Button, { name: "nominate" | "vote" | "pick" | 
  */
 function inServer(origin: Origin): origin is ServerOrigin {
   return origin.server?.installed === true;
-}
-
-/**
- * Whom a person may remove nominations of.
- *
- * @param origin - Who and where.
- * @returns Undefined for someone who may remove every book, or else their id.
- */
-function limitedTo(origin: ServerOrigin): string | undefined {
-  return origin.server.canManage ? undefined : origin.user.id;
 }
 
 /**
@@ -224,7 +213,7 @@ async function vote(context: Context, origin: ServerOrigin, days: number): Promi
 }
 
 /**
- * `/pick`: shows a manager how the vote stands and lets them settle it.
+ * `/pick` shows how the vote stands and lets the person who asked settle it.
  *
  * @param context - Bindings and database.
  * @param origin - Who asks.
@@ -263,12 +252,12 @@ export async function onClubCommand(
     case "nominate":
       return nominate(context, origin, command);
     case "nominations":
-      return show(nominationsMessage(await clubs.round(guild)));
+      return show(nominationsMessage(await clubs.round(guild), command.private));
     case "picks":
-      return show(picksMessage(await clubs.picks(guild)));
+      return show(picksMessage(await clubs.picks(guild), command.private));
     case "withdraw": {
       const typed = command.book;
-      const user = limitedTo(origin);
+      const user = origin.user.id;
       const book = (await clubs.removable(guild, user)).find((one) =>
         typed.startsWith(NOMINATION)
           ? typed === NOMINATION + String(one.id)
@@ -278,18 +267,17 @@ export async function onClubCommand(
       return show(withdrawnMessage(book));
     }
     case "vote":
+      return vote(context, origin, command.days);
     case "pick":
+      return offerPick(context, origin);
     case "clearclub":
-      if (!origin.server.canManage) return say(TEXT.managersOnly);
-      if (command.name === "vote") return vote(context, origin, command.days);
-      return command.name === "pick" ? offerPick(context, origin) : show(clearMessage());
+      return show(clearMessage());
   }
 }
 
 /**
- * Answers a button or a menu of the club messages. Everyone may nominate. For
- * the rest, the permission may have changed since the command, so it counts
- * again.
+ * Answers nomination buttons on public cards and the private controls
+ * returned by Discord-authorized commands.
  *
  * @param context - Bindings and database.
  * @param origin - Who used it, and where.
@@ -306,7 +294,6 @@ export async function onClubButton(
   // On a message for everyone, which stays as it is.
   if (button.name === "nominate")
     return nominate(context, origin, { name: "nominate", book: button.work, author: undefined });
-  if (!origin.server.canManage) return replace(TEXT.managersOnly);
   const { guild } = origin.server;
   switch (button.name) {
     case "vote":
@@ -344,7 +331,7 @@ export async function onSuggest(
       choices = books.map((book) => ({ name: bookLabel(book, MAX_CHOICE), value: book.work }));
     } else {
       const typed = suggest.text.toLowerCase();
-      choices = (await clubs.removable(guild, limitedTo(origin)))
+      choices = (await clubs.removable(guild, origin.user.id))
         .filter((book) => bookLabel(book, MAX_CHOICE).toLowerCase().includes(typed))
         .map((book) => ({
           name: bookLabel(book, MAX_CHOICE),

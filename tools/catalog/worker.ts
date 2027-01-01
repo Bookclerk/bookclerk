@@ -71,6 +71,7 @@ import {
   type PodcastHits,
   type PodcastReply,
 } from "./podcast-reads.ts";
+import { artworkLookup, type ArtworkLookup } from "./podcast-artwork.ts";
 import { pinPodcasts, type PodcastPair } from "./podcast-release.ts";
 import { MalformedSets, publishedSets } from "./episode-job.ts";
 import { MOMENTS_KEY, parseMomentManifest, searchMoments } from "./moment-search.ts";
@@ -409,6 +410,8 @@ export function wikidataGeneration(time: number): string {
 
 /** What a request handler needs besides the bindings; tests replace it. */
 export interface Deps {
+  /** On-demand public artwork recovery, enabled only on the private podcast reads. */
+  readonly artwork?: ArtworkLookup;
   /** Recent title source validations in the private, per-location cache. */
   readonly titles?: ReturnType<typeof titleChecks>;
   /** Both podcast manifests verified together for this request. */
@@ -2493,18 +2496,26 @@ export async function searchPodcastsForWorker(
         pair,
       );
       if (found) {
-        const value =
-          pair && env.PODCAST_RELEASE
-            ? await podcastPreviews(
-                found,
-                pair.catalog,
-                footers,
-                deps,
-                env.PODCAST_DETAILS,
-                env.PODCAST_RELEASE,
-                deadline,
-              )
-            : found;
+        // Live imports have no pinned manifest pair. Allow the private binding
+        // to read the live show record under the same optional preview budget.
+        const wait = Math.min(1500, deadline - Date.now());
+        const until = Date.now() + wait;
+        let catalog = pair?.catalog;
+        if (env.PODCAST_RELEASE === undefined && deps.artwork && wait > 0)
+          catalog = await inTime(livePodcastManifest(deps, deps.now()), wait).catch(
+            () => undefined,
+          );
+        const value = catalog
+          ? await podcastPreviews(
+              found,
+              catalog,
+              footers,
+              deps,
+              env.PODCAST_DETAILS,
+              env.PODCAST_RELEASE,
+              until,
+            )
+          : found;
         return { ok: true, value };
       }
     }
@@ -2556,12 +2567,18 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
     kind: "show" | "episode",
     limit: number,
   ): Promise<BookReply<PodcastHits>> {
-    return searchPodcastsForWorker(text, kind, limit, this.env, deployedDeps(this.env, this.ctx));
+    return searchPodcastsForWorker(text, kind, limit, this.env, {
+      ...deployedDeps(this.env, this.ctx),
+      artwork: artworkLookup(this.env, this.ctx),
+    });
   }
 
   /** Show listing and one page or one selected episode, with private feed fields omitted. */
   podcast(show: number, episode?: string, after?: string): Promise<PodcastReply<PodcastCard>> {
-    return podcastForWorker(show, episode, after, this.env, deployedDeps(this.env, this.ctx));
+    return podcastForWorker(show, episode, after, this.env, {
+      ...deployedDeps(this.env, this.ctx),
+      artwork: artworkLookup(this.env, this.ctx),
+    });
   }
 
   /**

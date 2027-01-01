@@ -1,7 +1,8 @@
-/** Public podcast metadata for the private Worker binding. Never fetch a publisher's URL. */
+/** Public podcast metadata for the private Worker binding. Feed addresses stay in the catalog. */
 import { inTime, type BookReply } from "./book-reads.ts";
 import type { FoundEpisodes, FoundPodcasts } from "./episode-search.ts";
 import type { PublishedEpisode } from "./feed-check.ts";
+import { podcastCover } from "./podcast-cover.ts";
 import type { PodcastManifest } from "./podcast-files.ts";
 import { podcastWorkId } from "./podcast-records.ts";
 import { recordKey } from "./records.ts";
@@ -52,7 +53,7 @@ export interface PodcastCard {
 /** A fixed, affirmative list of episode facts. Never send raw tags, media or transcripts. */
 type EpisodeCard = Pick<
   PublishedEpisode,
-  "id" | "title" | "at" | "seconds" | "season" | "number" | "explicit" | "notes" | "page"
+  "id" | "title" | "at" | "seconds" | "season" | "number" | "explicit" | "notes" | "page" | "cover"
 >;
 
 /** A detail selection or page cursor is a complete id, never a path. */
@@ -63,32 +64,7 @@ const SHA = /^[a-f0-9]{64}$/;
 const DIRECT =
   /^https:\/\/(?:open\.spotify\.com\/episode\/[A-Za-z0-9]{22}|podcasts\.apple\.com\/podcast\/id[1-9][0-9]{0,15}\?i=[1-9][0-9]{0,15})$/;
 
-/** Candidate cover hosts. The reader also checks each service's static image path template. */
-const COVER_HOSTS = new Set([
-  "f.prxu.org",
-  "image.simplecastcdn.com",
-  "megaphone-images.spotifycdn.com",
-  "d3t3ozftmdmh3i.cloudfront.net",
-  "assets.pippa.io",
-  "pbcdn1.podbean.com",
-  "artwork.captivate.fm",
-  "substackcdn.com",
-]);
-
-/** TWiT uses escaped spaces in some show folders. Allow no other escapes. */
-const TWIT_ALBUM =
-  /^https:\/\/elroy\.twit\.tv\/sites\/default\/files\/styles\/twit_album_art_2048x2048\/public\/images\/shows\/[a-zA-Z0-9_-]+(?:%20[a-zA-Z0-9_-]+)*\/album_art\/(?:audio|hd)\/[a-zA-Z0-9_-]+\.jpg$/;
-
-/** Only send plain HTTPS image paths, never query strings, feed URLs or proxy parameters. */
-export function podcastCover(value: unknown): string | undefined {
-  if (typeof value !== "string" || value.length > 2048) return undefined;
-  const path = value.split(/[?#]/, 1)[0] ?? "";
-  if (path.length > 384) return undefined;
-  if (TWIT_ALBUM.test(path)) return path;
-  const match =
-    /^https:\/\/([a-z0-9.-]+)\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png)$/.exec(path);
-  return COVER_HOSTS.has(match?.[1] ?? "") ? path : undefined;
-}
+export { podcastCover };
 
 /** Keep metadata short. Strip address-like pieces rather than passing feed links along. */
 function label(value: unknown, limit: number) {
@@ -108,11 +84,13 @@ function label(value: unknown, limit: number) {
 /** Check the selected line even though its container already matched the show. */
 function card(item: PublishedEpisode): EpisodeCard {
   const title = label(item.title, 180);
+  const cover = podcastCover(item.cover);
   if (!title || typeof item.id !== "string" || !EPISODE.test(item.id))
     throw new Error("bad episode");
   const result: EpisodeCard = {
     id: item.id,
     title,
+    ...(cover ? { cover } : {}),
     notes: label(item.notes, 400),
     explicit: item.explicit === true,
   };
@@ -220,7 +198,7 @@ async function listing(
   catalog: PodcastManifest,
   footers: FooterCache,
   deps: Deps,
-): Promise<PodcastCard | undefined> {
+): Promise<{ info: PodcastCard; feed: string } | undefined> {
   const record = await readRecord(
     recordKey((await podcastWorkId(show)).bytes),
     catalog,
@@ -233,7 +211,7 @@ async function listing(
   const cover = podcastCover(data.podcast.image);
   const title = label(data.title, 180);
   if (!title) return undefined;
-  return {
+  const info: PodcastCard = {
     show,
     title,
     ...(cover ? { cover } : {}),
@@ -247,6 +225,39 @@ async function listing(
     description: label(plainDescription(record?.description?.text?.slice(0, 3000) ?? ""), 500),
     ...(apple && Number.isSafeInteger(apple) && apple > 0 ? { apple } : {}),
   };
+  return { info, feed: data.podcast.feed };
+}
+
+/** One feed read at most for all visible results from a verified show. */
+async function illustrate(cards: PodcastCard[], feed: string, deps: Deps, deadline: number) {
+  const first = cards[0];
+  const wait = Math.min(1350, deadline - Date.now());
+  if (
+    !first ||
+    first.cover ||
+    cards.every((row) => !!row.selected?.cover) ||
+    !deps.artwork ||
+    wait <= 0
+  )
+    return cards;
+  try {
+    const art = await inTime(deps.artwork(first.show, feed), wait);
+    if (!art) return cards;
+    const cover = podcastCover(art.cover);
+    const withImage = (episode: EpisodeCard) => {
+      const image = episode.cover ?? podcastCover(art.episodes[episode.id]);
+      return image ? { ...episode, cover: image } : episode;
+    };
+    return cards.map((row) => ({
+      ...row,
+      ...(cover ? { cover } : {}),
+      ...(row.selected ? { selected: withImage(row.selected) } : {}),
+      ...(row.episodes ? { episodes: row.episodes.map(withImage) } : {}),
+    }));
+  } catch {
+    // Unavailable artwork must never remove a search result or a selected episode.
+    return cards;
+  }
 }
 
 /** A trusted episode key must agree with both the serialized line and the decoded id. */
@@ -267,27 +278,29 @@ export async function podcastPreviews(
   footers: FooterCache,
   deps: Deps,
   details: string | undefined,
-  release: string,
+  release: string | undefined,
   deadline: number,
 ): Promise<PodcastHits> {
   const wait = Math.min(1500, deadline - Date.now());
   if (wait <= 0) return hits;
+  const until = Math.min(deadline, Date.now() + wait);
   const episodes = "episodes" in hits ? hits.episodes.slice(0, 3) : [];
   const ids = new Set(
     ("podcasts" in hits ? hits.podcasts.slice(0, 3) : episodes).map((hit) => hit.show),
   );
   const rows = await Promise.all(
     [...ids].map(async (show): Promise<PodcastCard[]> => {
-      const [info, page] = await Promise.all([
+      const [record, page] = await Promise.all([
         inTime(listing(show, catalog, footers, deps), wait).catch(() => undefined),
-        episodes.length && details
+        episodes.length && details && release
           ? inTime(supplementalEpisodes(show, details, release, deps, true), wait).catch(
               () => undefined,
             )
           : undefined,
       ]);
-      if (!info) return [];
-      if (!page) return [info];
+      if (!record) return [];
+      const { info, feed } = record;
+      if (!page) return illustrate([info], feed, deps, until);
       const previews: PodcastCard[] = [];
       for (const row of episodes) {
         if (row.show !== show) continue;
@@ -298,7 +311,7 @@ export async function podcastPreviews(
           // A malformed entry can only cost this hit its optional notes.
         }
       }
-      return previews.length ? previews : [info];
+      return illustrate(previews.length ? previews : [info], feed, deps, until);
     }),
   );
   return { ...hits, previews: rows.flat() };
@@ -316,13 +329,18 @@ export async function podcastCard(
   release?: string,
 ): Promise<PodcastReply<PodcastCard>> {
   const unavailable = { ok: false, reason: "missing" } as const;
-  const info = await listing(show, catalog, footers, deps);
-  if (!info) return unavailable;
+  const record = await listing(show, catalog, footers, deps);
+  if (!record) return unavailable;
+  const { info, feed } = record;
+  const result = async () => ({
+    ok: true as const,
+    value: (await illustrate([info], feed, deps, Date.now() + 1350))[0]!,
+  });
   const held =
     details !== undefined
       ? await supplementalEpisodes(show, details, release, deps)
       : await readShowEpisodes(deps.bucket, show, (await deps.podcastPair?.())?.root);
-  if (!held) return episode || after ? unavailable : { ok: true, value: info };
+  if (!held) return episode || after ? unavailable : result();
   info.total = held.lines.length;
   if (episode) {
     const item = selected(held.lines, episode);
@@ -335,5 +353,5 @@ export async function podcastCard(
     const next = info.episodes.at(-1);
     if (page.more && next) info.next = next.id;
   }
-  return { ok: true, value: info };
+  return result();
 }

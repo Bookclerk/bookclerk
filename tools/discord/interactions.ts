@@ -18,9 +18,6 @@ export const MAX_QUERY = 100;
 /** Characters of a linking code, in Crockford's base 32. */
 export const CODE_LENGTH = 8;
 
-/** Permission bits that let a member pair a server: Administrator, Manage Server. */
-const MANAGE = 0x8n | 0x20n;
-
 /**
  * Discord's name for a direct message with the bot, as opposed to one between
  * people in which someone uses it.
@@ -84,8 +81,6 @@ export interface ServerChannel {
   readonly guild: string;
   /** The channel's id. */
   readonly channel: string;
-  /** Whether the member may manage the server, as Discord reports it. */
-  readonly canManage: boolean;
   /**
    * Whether the bot may post cards in the channel. Discord leaves cards out
    * of a message without saying so when it may not.
@@ -104,7 +99,7 @@ export interface ServerChannel {
 const BARE = ["libraries", "unpair", "forget", "addbot", "help"] as const;
 
 /** Commands for a server's book club without options. */
-const BARE_CLUB = ["nominations", "picks", "pick", "clearclub"] as const;
+const BARE_CLUB = ["pick", "clearclub"] as const;
 
 /** A command a person typed. */
 export type Command =
@@ -121,18 +116,22 @@ export type Command =
       readonly library: string | undefined;
     }
   | {
-      /** Public, one-result discovery. No account or library scope. */
-      readonly name: "book" | "series";
-      /** The original catalog request. */
+      /** Show the best book and choose a source independently of visibility. */
+      readonly name: "book";
+      /** Search the person's selected library by default if linked. */
+      readonly scope?: "library" | "global";
+      /** The original request. */
       readonly query: string;
+      /** True only for a deliberate private request. */
+      readonly private?: boolean;
     }
   | {
-      /** Search a linked library or the global catalog. */
-      readonly name: "search";
-      /** What to look for. */
+      /** Match one catalog series by name or book. */
+      readonly name: "series";
+      /** The original request. */
       readonly query: string;
-      /** Where to search, or undefined to follow this person's links. */
-      readonly scope: "library" | "global" | undefined;
+      /** True only for a deliberate private request. */
+      readonly private?: boolean;
     }
   | {
       /** Ask the public podcast catalog. */
@@ -141,12 +140,22 @@ export type Command =
       readonly kind: "show" | "episode";
       /** What to look for. */
       readonly query: string;
+      /** True only for a deliberate private request. */
+      readonly private?: boolean;
     }
   | {
-      /** Show books for the person, or books for a theme. */
+      /** Leave the query blank for the reader's linked library picks. */
       readonly name: "recommend";
-      /** What they should be about. */
-      readonly theme: string | undefined;
+      /** A unified search query. */
+      readonly query?: string;
+      /** True only for a deliberate private request. */
+      readonly private?: boolean;
+    }
+  | {
+      /** Read a club's shortlist or history. */
+      readonly name: "nominations" | "picks";
+      /** True only for a deliberate private request. */
+      readonly private?: boolean;
     }
   | {
       /** Put a book on the server's list. */
@@ -216,14 +225,6 @@ export type Button =
       readonly books: readonly number[];
     }
   | {
-      /** Page through the source menu's public work IDs. */
-      readonly name: "page";
-      /** First visible book, counted from zero. */
-      readonly offset: number;
-      /** A recommendation, rather than a title search. */
-      readonly theme: boolean;
-    }
-  | {
       /** Open a private page from a series menu. */
       readonly name: "volumes";
       /** Start of a five-book window in the original signed menu. */
@@ -240,7 +241,7 @@ export type Button =
   | {
       /** Open a new command prompt. */
       readonly name: "form";
-      readonly form: "book" | "series" | "search" | "recommend" | "podcasts";
+      readonly form: "book" | "series" | "recommend" | "podcasts";
     }
   | {
       /** A private help page. */
@@ -260,10 +261,14 @@ export type Button =
       readonly after?: string;
     }
   | {
+      /** Resolve a shared title for the person who pressed the control. */
+      readonly name: "price";
+      /** A short normalized title and a digest of the full title and author. */
+      readonly key: string;
+    }
+  | {
       /** See how a recommended book goes with oneself. */
       readonly name: "suits";
-      /** Format selected on the private detail card. */
-      readonly format?: "audio" | "ebook" | "print";
       /** Its work id in the global catalog. */
       readonly work: string;
     }
@@ -397,17 +402,17 @@ function parseOrigin(json: Record<string, unknown>): Origin | undefined {
   const channel = json["channel_id"];
   if (!isSnowflake(guild) || !isSnowflake(channel) || !isObject(member)) return undefined;
   const user = parseUser(member["user"]);
-  const theirs = parsePermissions(member["permissions"]);
+  if (user === undefined) return undefined;
+  // Discord enforces the server's command permissions. Check only the bot's
+  // own channel capabilities when deciding what it can send.
   const ours = parsePermissions(json["app_permissions"]);
-  if (user === undefined || theirs === undefined) return undefined;
-  const canManage = (theirs & MANAGE) !== 0n;
   const may = (bits: bigint): boolean =>
     ours !== undefined && ((ours & ADMINISTRATOR) !== 0n || (ours & bits) === bits);
   const canPost = may(POSTING);
   const canPoll = may(POLLS);
   const owners = json["authorizing_integration_owners"];
   const installed = isObject(owners) && owners[SERVER_INSTALLED] === guild;
-  const server = { guild, channel, canManage, canPost, canPoll, installed };
+  const server = { guild, channel, canPost, canPoll, installed };
   return { application, token, user, direct: false, server };
 }
 
@@ -465,39 +470,62 @@ function parseCommand(data: Record<string, unknown>): Command | undefined {
     case "default":
       return { name, library: option(data, "library")?.slice(0, 100) };
     case "book":
-    case "series": {
-      const query = option(data, "query");
-      const options = data["options"];
-      // Refuse extra inputs rather than risk sharing a formerly scoped library search.
-      return query && Array.isArray(options) && options.length === 1
-        ? { name, query: query.slice(0, MAX_QUERY) }
-        : undefined;
-    }
-    case "search": {
-      const query = option(data, "query");
-      if (query === undefined) return undefined;
-      // A bad or ambiguous selection must never change where the words go.
-      const options = data["options"];
-      if (!Array.isArray(options)) return undefined;
-      const scopes = (options as unknown[]).filter(isObject).filter((o) => o["name"] === "scope");
-      let scope: "global" | "library" | undefined;
-      for (const option of scopes) {
-        const value = option["value"];
-        if (scope !== undefined || (value !== "global" && value !== "library")) return undefined;
-        scope = value;
-      }
-      return { name, query: query.slice(0, MAX_QUERY), scope };
-    }
-    case "podcasts": {
-      const query = option(data, "query");
-      const kind = find(data, "kind")?.["value"] ?? "show";
-      return query && (kind === "show" || kind === "episode")
-        ? { name, query: query.slice(0, MAX_QUERY), kind }
-        : undefined;
-    }
+    case "series":
     case "recommend":
-      // The old option can arrive while Discord refreshes its commands.
-      return { name, theme: (option(data, "query") ?? option(data, "theme"))?.slice(0, MAX_QUERY) };
+    case "podcasts":
+    case "nominations":
+    case "picks": {
+      // Reject unknown, repeated or malformed options before picking a source
+      // or audience. In particular, never downgrade a malformed private flag.
+      const options = data["options"] === undefined ? [] : data["options"];
+      if (!Array.isArray(options)) return undefined;
+      let query: string | undefined;
+      let scope: "library" | "global" | undefined;
+      let kind: "show" | "episode" | undefined;
+      let hidden: boolean | undefined;
+      for (const field of options as unknown[]) {
+        if (!isObject(field)) return undefined;
+        const value = field["value"];
+        if (
+          field["name"] === "private" &&
+          hidden === undefined &&
+          field["type"] === 5 &&
+          typeof value === "boolean"
+        )
+          hidden = value;
+        else if (
+          field["name"] === "query" &&
+          name !== "nominations" &&
+          name !== "picks" &&
+          query === undefined &&
+          typeof value === "string" &&
+          value.trim()
+        )
+          query = value.trim().slice(0, MAX_QUERY);
+        else if (
+          field["name"] === "scope" &&
+          name === "book" &&
+          !scope &&
+          (value === "global" || value === "library")
+        )
+          scope = value;
+        else if (
+          field["name"] === "kind" &&
+          name === "podcasts" &&
+          !kind &&
+          (value === "show" || value === "episode")
+        )
+          kind = value;
+        else return undefined;
+      }
+      const audience = hidden ? { private: true } : {};
+      if (name === "picks" || name === "nominations") return { name, ...audience };
+      if (name === "recommend") return { name, ...(query ? { query } : {}), ...audience };
+      if (!query) return undefined;
+      if (name === "book") return { name, query, ...(scope ? { scope } : {}), ...audience };
+      if (name === "series") return { name, query, ...audience };
+      return { name, query, kind: kind ?? "show", ...audience };
+    }
     case "taste": {
       const clubs = option(data, "clubs");
       return clubs === "on" || clubs === "off" ? { name, clubs: clubs === "on" } : undefined;
@@ -571,8 +599,6 @@ function parseButton(data: Record<string, unknown>): Button | undefined {
       : "";
   if (id === "personal") return { name: "personal" };
   if (id === "propose") return { name: "propose" };
-  if (/^(?:ideas|page):[0369]$/.test(id))
-    return { name: "page", theme: id.startsWith("ideas:"), offset: Number(id.at(-1)) };
   if (/^volumes:(?:0|5|10|15|20)$/.test(id))
     return { name: "volumes", offset: Number(id.slice("volumes:".length)) };
   if (id === "help") {
@@ -589,11 +615,7 @@ function parseButton(data: Record<string, unknown>): Button | undefined {
   }
   if (id.startsWith("form:")) {
     const form = id.slice(5);
-    return form === "book" ||
-      form === "series" ||
-      form === "search" ||
-      form === "podcasts" ||
-      form === "recommend"
+    return form === "book" || form === "series" || form === "podcasts" || form === "recommend"
       ? { name: "form", form }
       : undefined;
   }
@@ -601,17 +623,15 @@ function parseButton(data: Record<string, unknown>): Button | undefined {
     const workId = id === "ld" ? chosen : id.slice(3);
     return /^[A-Za-z0-9_-]{44,91}$/.test(workId) ? { name: "detail", workId } : undefined;
   }
+  if (id === "price" || id.startsWith("price:")) {
+    const key = id === "price" ? chosen : id.slice(6);
+    return key.length <= 94 && /^[a-zA-Z0-9_-]{16}:[\p{L}\p{M}\p{N} ]{1,77}$/u.test(key)
+      ? { name: "price", key }
+      : undefined;
+  }
   if (id.startsWith("details:")) {
     const work = id.slice(8);
     return isWorkId(work) ? { name: "suits", work } : undefined;
-  }
-  if (id.startsWith("format:")) {
-    const [, format, work, extra] = id.split(":");
-    return extra === undefined &&
-      (format === "audio" || format === "ebook" || format === "print") &&
-      isWorkId(work)
-      ? { name: "suits", work, format }
-      : undefined;
   }
   if (
     id === "podcast" ||
@@ -713,18 +733,16 @@ export function parseInteraction(body: string): Interaction | undefined {
     const option = selection(fields[1], "kind");
     if (
       fields.length === 2 &&
-      (option === undefined || (prompt !== "prompt:search" && prompt !== "prompt:podcasts"))
+      (option === undefined || (prompt !== "prompt:book" && prompt !== "prompt:podcasts"))
     )
       return undefined;
     const value = input["value"];
     if (typeof value !== "string" || !value.trim() || value.length > MAX_QUERY) return undefined;
     const query = value.trim();
     switch (data["custom_id"]) {
-      case "prompt:book":
-        return { kind: "command", origin, command: { name: "book", query } };
       case "prompt:series":
         return { kind: "command", origin, command: { name: "series", query } };
-      case "prompt:search":
+      case "prompt:book":
         if (
           option !== undefined &&
           option !== "default" &&
@@ -735,10 +753,14 @@ export function parseInteraction(body: string): Interaction | undefined {
         return {
           kind: "command",
           origin,
-          command: { name: "search", query, scope: option === "default" ? undefined : option },
+          command: {
+            name: "book",
+            query,
+            ...(option && option !== "default" ? { scope: option } : {}),
+          },
         };
       case "prompt:recommend":
-        return { kind: "command", origin, command: { name: "recommend", theme: query } };
+        return { kind: "command", origin, command: { name: "recommend", query } };
       case "prompt:podcasts":
         if (option !== undefined && option !== "episode" && option !== "show") return undefined;
         return {

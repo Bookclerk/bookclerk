@@ -8,6 +8,7 @@ import {
 } from "./answers.ts";
 import { recentEpisodes } from "./apple-episodes.ts";
 import { podcastCall } from "./catalog.ts";
+import { PANEL } from "./discovery-layout.ts";
 import { editAnswer } from "./discord.ts";
 import type { Origin } from "./interactions.ts";
 import { isObject } from "./library-key.ts";
@@ -149,13 +150,13 @@ function failure(reply: unknown) {
   return note(OFFLINE);
 }
 
-/** One card, or the same choices as text where links cannot be embedded. */
+/** One card, with native image support and a text fallback where embeds are unavailable. */
 function render(
   origin: Origin,
   title: string,
   lines: readonly string[],
   components: ActionRow[],
-  cover: unknown,
+  image: ReturnType<typeof podcastThumbnail>,
 ): Message {
   const parts: string[] = [];
   const embeds = origin.server?.canPost !== false;
@@ -166,14 +167,29 @@ function render(
     left -= line.length + 1;
   }
   const description = parts.join("\n");
-  return embeds
-    ? {
-        ...message(""),
-        flags: 0,
-        embeds: [{ title, description, color: COLOR, ...podcastThumbnail(cover) }],
-        components,
-      }
-    : { ...message(title + "\n" + description), embeds: [], components };
+  const content = title + "\n" + description;
+  if (!embeds && !image.thumbnail) return { ...message(content), embeds: [], components };
+  return {
+    ...message(""),
+    flags: 0,
+    embeds: [{ title, description, color: COLOR, ...image }],
+    components,
+    ...(embeds ? {} : { [PANEL]: content }),
+  };
+}
+
+/** A nested episode normally inherits the show. Reject a conflicting explicit show id. */
+function matchesEpisode(
+  entry: unknown,
+  show: number,
+  id: unknown,
+): entry is Record<string, unknown> {
+  return (
+    typeof id === "string" &&
+    isObject(entry) &&
+    entry["id"] === id &&
+    (entry["show"] === undefined || entry["show"] === show)
+  );
 }
 
 /** Make results and menu values in one pass so duplicate ids cannot select the wrong entry. */
@@ -202,13 +218,11 @@ function choices(
     seen.add(value);
     const order = String(options.length + 1) + ". ";
     const info =
-      listings.find(
-        (row) => row["show"] === show && isObject(row["selected"]) && row["selected"]["id"] === id,
-      ) ??
+      listings.find((row) => row["show"] === show && matchesEpisode(row["selected"], show, id)) ??
       listings.find((row) => row["show"] === show) ??
       {};
     const selected = info["selected"];
-    const entry = isObject(selected) && selected["id"] === id ? selected : item;
+    const entry = matchesEpisode(selected, show, id) ? selected : item;
     const by =
       kind === "show" ? text(info["author"], 70) : listing ? "" : text(item["podcast"], 70);
     const meta = kind === "show" ? tags(info, 1) : facts(entry);
@@ -227,7 +241,9 @@ function choices(
         title: plain(title, 100),
         ...(description ? { description } : {}),
         color: COLOR,
-        ...podcastThumbnail(info["cover"]),
+        ...(kind === "episode"
+          ? podcastThumbnail(entry["cover"], item["cover"], info["cover"])
+          : podcastThumbnail(info["cover"], item["cover"])),
       });
     }
     options.push({
@@ -309,6 +325,7 @@ export function podcastPage(
     custom_id: "show:" + String(show),
   } as const;
   let heading = plain(name, 120);
+  let episodeCover: unknown;
   if (episode !== undefined) {
     const directory = APPLE.test(episode);
     const entry = directory ? recent.find((item) => item.id === episode) : info["selected"];
@@ -317,8 +334,10 @@ export function podcastPage(
         ...note("I couldn’t load that episode. Refresh the show and try again."),
         components: [{ type: 1, components: [first] }],
       };
-    if (!(directory || ID.test(episode)) || !isObject(entry) || entry["id"] !== episode)
+    if (!(directory || ID.test(episode)) || !matchesEpisode(entry, show, episode))
       return note(OFFLINE);
+    // The optional directory fallback supplies text only, never artwork.
+    if (!directory) episodeCover = entry["cover"];
     const title = text(entry["title"], 120);
     if (!title) return note(OFFLINE);
     lines.push("**" + heading + "**");
@@ -392,7 +411,13 @@ export function podcastPage(
       url: "https://podcastindex.org/podcast/" + String(show),
     });
   rows.push({ type: 1, components: actions }, { type: 1, components: [SEARCH] });
-  return render(origin, heading, lines.filter(Boolean), rows, info["cover"]);
+  return render(
+    origin,
+    heading,
+    lines.filter(Boolean),
+    rows,
+    podcastThumbnail(episodeCover, info["cover"]),
+  );
 }
 
 /** Only an initial server search is shared. Details always open or update a private reply. */
@@ -408,7 +433,7 @@ function deferred(
       .then((data) => editAnswer(origin.application, origin.token, data, GLOBAL_EDIT_ATTEMPT_MS)),
   );
   if (mode === "update") return { type: RESPONSE.deferredUpdate };
-  const flags = mode === "search" && origin.server ? 0 : EPHEMERAL;
+  const flags = mode === "search" ? 0 : EPHEMERAL;
   return { type: RESPONSE.deferred, data: { flags } };
 }
 
@@ -418,8 +443,9 @@ export function podcastSearch(
   origin: Origin,
   kind: "show" | "episode",
   query: string,
+  hidden = false,
 ): FirstAnswer {
-  return deferred(context, origin, "search", async () => {
+  return deferred(context, origin, hidden ? "private" : "search", async () => {
     const reply = await podcastCall(
       context,
       origin,

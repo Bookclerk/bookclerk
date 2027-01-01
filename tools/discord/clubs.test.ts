@@ -205,7 +205,7 @@ function textOf(answer: Answered): string | undefined {
  * @param from - Who chose.
  * @returns The first answer.
  */
-function choose(id: string, values: number[], from: From = MANAGER): Promise<Answered> {
+function choose(id: string, values: number[], from: From = MEMBER): Promise<Answered> {
   return interact(3, { custom_id: id, values: values.map(String) }, from);
 }
 
@@ -434,7 +434,7 @@ describe("nominating", () => {
     assert.match(textOf(other) ?? "", /^Nominated/);
   });
 
-  it("takes back only one's own book, unless a manager does it", async () => {
+  it("restricts withdrawal suggestions and removals to the nominator regardless of role", async () => {
     await type("nominate", { book: "Mine", author: "Me" }, MEMBER);
     await type("nominate", { book: "Yours", author: "You" }, OTHER);
     const typing = (from: From): Promise<Answered> =>
@@ -445,7 +445,9 @@ describe("nominating", () => {
       );
     const [mine] = (await typing(MEMBER)).data?.choices ?? [];
     assert.equal(mine?.name, "Mine by Me");
-    assert.equal((await typing(MANAGER)).data?.choices?.length, 2);
+    assert.deepEqual((await typing(MANAGER)).data?.choices, []);
+    assert.equal(textOf(await type("withdraw", { book: "YOURS" }, MANAGER)), CLUB_TEXT.notYours);
+    assert.equal(await clubs.withdraw(ID.guild, Number(mine.value.split(":")[1]), ID.other), false);
     assert.equal(textOf(await type("withdraw", { book: "yours" }, MEMBER)), CLUB_TEXT.notYours);
     const stolen = await type("withdraw", { book: mine.value }, OTHER);
     assert.equal(textOf(stolen), CLUB_TEXT.notYours);
@@ -453,9 +455,9 @@ describe("nominating", () => {
     const taken = await type("withdraw", { book: mine.value }, MEMBER);
     assert.equal(taken.data?.flags, 4);
     assert.equal(textOf(taken), "Withdrew **Mine** by Me from the nominations.");
-    const managed = await type("withdraw", { book: "YOURS" }, MANAGER);
-    assert.equal(managed.data?.flags, 4);
-    assert.equal(textOf(managed), "Withdrew **Yours** by You from the nominations.");
+    const theirs = await type("withdraw", { book: "YOURS" }, OTHER);
+    assert.equal(theirs.data?.flags, 4);
+    assert.equal(textOf(theirs), "Withdrew **Yours** by You from the nominations.");
     const empty = await type("nominations", {}, MEMBER);
     assert.equal(textOf(empty), CLUB_TEXT.empty);
     assert.equal(empty.data?.flags, 64 | 4);
@@ -555,7 +557,7 @@ describe("searching the global catalog", () => {
   /** Checks visibility and that the original search is edited exactly once. */
   async function search(query: string, env: Env = withCatalog(), scope?: string): Promise<string> {
     const options = scope === undefined ? { query } : { query, scope };
-    const first = await type("search", options, MEMBER, env);
+    const first = await type("book", { ...options, private: true }, MEMBER, env);
     assert.deepEqual(first, { type: 5, data: { flags: 64 } });
     assert.equal(discord.length, 1);
     const edit = discord.shift();
@@ -568,12 +570,10 @@ describe("searching the global catalog", () => {
       assert.deepEqual(edit.body["components"], []);
       return edit.body.content;
     }
-    const result = sections(edit.body);
-    assert.deepEqual(
-      result.direct,
-      result.menu.options.slice(0, 3).map((o) => "details:" + o.value),
-    );
-    return result.text;
+    const wire = JSON.stringify(edit.body);
+    assert.match(wire, /Check pricing/);
+    assert.doesNotMatch(wire, /View another book|"type":3,/);
+    return wire;
   }
 
   it("acknowledges a signed search while checking the links and fails closed on timeout", async () => {
@@ -583,7 +583,13 @@ describe("searching the global catalog", () => {
       application_id: ID.application,
       token: "interaction-token",
       user: { id: ID.user, username: "reader" },
-      data: { name: "search", options: [{ type: 3, name: "query", value: "my private wish" }] },
+      data: {
+        name: "book",
+        options: [
+          { type: 5, name: "private", value: true },
+          { type: 3, name: "query", value: "my private wish" },
+        ],
+      },
     });
     const left: Promise<unknown>[] = [];
     const first = await handle(
@@ -610,11 +616,8 @@ describe("searching the global catalog", () => {
         return CATALOG.search(text, limit);
       },
     };
-    assert.match(
-      await search("The Hobbit", withCatalog({ CATALOG: cold })),
-      /Global catalog[\s\S]*\*\*Lamp\*\*/,
-    );
-    assert.deepEqual(asked, ["search The Hobbit 10", "books 6"]);
+    assert.match(await search("The Hobbit", withCatalog({ CATALOG: cold })), /Lamp/);
+    assert.deepEqual(asked, ["search The Hobbit 10", "books 1"]);
   });
 
   it("charges routing and quotas against one deadline and never sends a late fallback", async () => {
@@ -655,8 +658,8 @@ describe("searching the global catalog", () => {
       "The Wheel of Time",
       "a lonely lighthouse keeper",
     ]) {
-      assert.match(await search(query), /Global catalog[\s\S]*\*\*Lamp\*\*\nA\\\. Writer/);
-      assert.deepEqual(asked.splice(0), [`search ${query} 10`, "books 6"]);
+      assert.match(await search(query), /Lamp.*Writer/);
+      assert.deepEqual(asked.splice(0), [`search ${query} 10`, "books 1"]);
     }
     assert.equal(await search("private", withCatalog(), "library"), TEXT.noLink);
     assert.deepEqual(asked, []);
@@ -670,12 +673,12 @@ describe("searching the global catalog", () => {
     await link(routing, ID.user, library.id);
     assert.equal(await search("private"), TEXT.offline);
     await library.connect();
-    assert.match(await search("Dune", withCatalog(), "global"), /Global catalog/);
-    await type("search", { query: "secret" }, MEMBER, withCatalog());
+    assert.match(await search("Dune", withCatalog(), "global"), /Lamp/);
+    await type("book", { private: true, query: "secret" }, MEMBER, withCatalog());
     const ask = await library.answer({ kind: "refused", reason: "not_linked" });
     assert.deepEqual(ask.question, { kind: "search", query: "secret" });
     await vi.waitFor(() => assert.equal(discord[0]?.body.content, TEXT.noLink));
-    assert.deepEqual(asked, ["search Dune 10", "books 6"]);
+    assert.deepEqual(asked, ["search Dune 10", "books 1"]);
   });
 
   it("uses exact ids and does not turn a missing ISBN or ASIN into an unrelated recommendation", async () => {
@@ -689,7 +692,7 @@ describe("searching the global catalog", () => {
       "find B000000000",
       "find Lighthouse",
       "search Lighthouse 10",
-      "books 6",
+      "books 1",
     ]);
   });
 
@@ -697,7 +700,7 @@ describe("searching the global catalog", () => {
     const missing = withCatalog({
       CATALOG: { ...CATALOG, search: async () => ({ ok: false, reason: "not_loaded" }) },
     });
-    assert.match(await search("Dune", missing), /Titles only.*\n.*Dune/);
+    assert.match(await search("Dune", missing), /Titles only/);
     assert.equal(await search("author:Herbert", missing), TEXT.searchUnavailable);
     assert.deepEqual(asked, ["suggest Dune 10", "books 1"]);
   });
@@ -732,7 +735,7 @@ describe("searching the global catalog", () => {
       [query, scope("all")],
       [query, scope("global"), scope("library")],
     ]) {
-      const first = await interact(2, { name: "search", options }, MEMBER, withCatalog());
+      const first = await interact(2, { name: "book", options }, MEMBER, withCatalog());
       assert.equal(first.data?.content, TEXT.unknown);
     }
     assert.deepEqual(asked, []);
@@ -752,9 +755,9 @@ describe("recommending for a theme", () => {
     env: Env = withCatalog(),
   ): Promise<{ content: string; titles: string[]; buttons: string[] }> {
     discord.length = 0;
-    const first = await type("recommend", { theme: "light@houses" }, from, env);
+    const first = await type("recommend", { query: "light@houses" }, from, env);
     // In a server the answer is for everyone.
-    const flags = from.permissions === undefined ? 64 : 0;
+    const flags = 0;
     assert.deepEqual(first, { type: 5, data: { flags } });
     const [edit] = discord;
     assert.ok(edit);
@@ -948,15 +951,39 @@ describe("recommending for a theme", () => {
   });
 });
 
+describe("club lookups", () => {
+  it("shares each list by default and keeps a private lookup visible only to the caller", async () => {
+    await fill(1);
+    const [first] = (await clubs.round(ID.guild)).nominations;
+    assert.ok(first);
+    await clubs.pick(ID.guild, first.id);
+    await fill(1);
+    for (const name of ["nominations", "picks"]) {
+      const shared = await type(name, {}, MEMBER);
+      assert.equal(shared.data?.flags, 4);
+      for (const value of [false, true]) {
+        const options = [{ name: "private", type: 5, value }];
+        const answer = await interact(2, { name, options }, MEMBER);
+        assert.equal(textOf(answer), textOf(shared));
+        assert.equal(answer.data?.flags, value ? 64 | 4 : 4);
+      }
+    }
+    assert.equal(discord.length, 0);
+  });
+});
+
 describe("a vote", () => {
-  it("is a manager's, in a channel where the bot may post polls", async () => {
+  it("requires a server install for club commands and controls, and the bot's own poll permission", async () => {
     await fill(2);
-    for (const command of ["vote", "pick", "clearclub"])
-      assert.equal(textOf(await type(command, {}, MEMBER)), TEXT.managersOnly);
-    assert.equal(textOf(await choose("vote:3", [1, 2], MEMBER)), TEXT.managersOnly);
-    assert.equal(textOf(await choose("pick", [1], MEMBER)), TEXT.managersOnly);
-    assert.equal(textOf(await choose("pick", [1], {})), CLUB_TEXT.serverOnly);
-    const mute = { ...MANAGER, bot: "19456" };
+    for (const outside of [{}, { ...MANAGER, personal: true }]) {
+      for (const command of ["vote", "pick", "clearclub", "nominations", "picks"])
+        assert.equal(textOf(await type(command, {}, outside)), CLUB_TEXT.serverOnly);
+      assert.equal(textOf(await choose("vote:3", [1, 2], outside)), CLUB_TEXT.serverOnly);
+      assert.equal(textOf(await choose("pick", [1], outside)), CLUB_TEXT.serverOnly);
+      const clear = await interact(3, { custom_id: "clearclub" }, outside);
+      assert.equal(textOf(clear), CLUB_TEXT.serverOnly);
+    }
+    const mute = { ...MEMBER, bot: "19456" };
     assert.equal(textOf(await type("vote", {}, mute)), CLUB_TEXT.cannotPoll);
     assert.equal(textOf(await choose("vote:3", [1, 2], mute)), CLUB_TEXT.cannotPoll);
     assert.equal((await titles()).length, 2);
@@ -966,7 +993,7 @@ describe("a vote", () => {
     await fill(1);
     assert.equal(textOf(await type("vote", {}, MANAGER)), CLUB_TEXT.tooFew);
     await type("nominate", { book: "Mine", author: "Me" }, MEMBER);
-    const answer = await type("vote", {}, MANAGER);
+    const answer = await type("vote", {}, MEMBER);
     assert.equal(answer.type, 4);
     assert.equal((answer.data?.flags ?? 64) & 64, 0);
     assert.match(textOf(answer) ?? "", /shortlist:\n- \*\*Book 1\*\* by Writer 1\n- \*\*Mine\*\*/);
@@ -991,9 +1018,9 @@ describe("a vote", () => {
     assert.match(textOf(await type("nominations", {}, MEMBER)) ?? "", /^The vote is on/);
   });
 
-  it("lets the manager choose when the list is longer than a poll", async () => {
+  it("lets a member authorized by Discord choose when the list is longer than a poll", async () => {
     await fill(MAX_POLL + 2);
-    const asks = await type("vote", {}, MANAGER);
+    const asks = await type("vote", {}, MEMBER);
     assert.equal(asks.data?.flags, 64 | 4);
     const [menu] = asks.data?.components?.[0]?.components ?? [];
     assert.equal(menu?.custom_id, "vote:3");
@@ -1066,7 +1093,7 @@ describe("picking", () => {
     const answer_counts = votes.map((count, at) => ({ id: at + 1, count, me_voted: false }));
     const results = { is_finalized: final, answer_counts };
     reply = () => Response.json({ poll: { answers, results } });
-    assert.deepEqual(await type("pick", {}, MANAGER), { type: 5, data: { flags: 64 } });
+    assert.deepEqual(await type("pick", {}, MEMBER), { type: 5, data: { flags: 64 } });
     const [read, edit] = discord;
     assert.equal(read?.line, `GET /channels/${ID.channel}/messages/${POLL_MESSAGE}`);
     assert.equal(read.authorization, "Bot test-bot-token");
@@ -1074,7 +1101,7 @@ describe("picking", () => {
     return edit;
   }
 
-  it("counts the votes and leaves the choice to the manager", async () => {
+  it("counts the votes and leaves the choice to the person who used /pick", async () => {
     const edit = await afterVote([2, 5]);
     assert.match(edit.body.content, /^The poll has ended\. \*\*Book 2\*\* .* with 5 votes\./);
     const rows = edit.body["components"] as {
@@ -1141,13 +1168,13 @@ describe("picking", () => {
 });
 
 describe("what is kept", () => {
-  it("is deleted when a manager confirms", async () => {
+  it("is deleted only after the person who used /clearclub confirms", async () => {
     await fill(2);
-    const asks = await type("clearclub", {}, MANAGER);
+    const asks = await type("clearclub", {}, MEMBER);
     assert.equal(asks.data?.flags, 64 | 4);
     assert.equal(asks.data?.components?.[0]?.components[0]?.custom_id, "clearclub");
     assert.equal((await titles()).length, 2);
-    const done = await interact(3, { custom_id: "clearclub" }, MANAGER);
+    const done = await interact(3, { custom_id: "clearclub" }, MEMBER);
     assert.equal(textOf(done), CLUB_TEXT.cleared);
     assert.deepEqual(await titles(), []);
   });

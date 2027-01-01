@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import type { CatalogBooks } from "./catalog.ts";
-import { V2, wireMessage } from "./discovery-layout.ts";
+import { readable, V2, wireMessage } from "./discovery-layout.ts";
 import { podcastThumbnail } from "./podcast-cover.ts";
 import { podcastPage, podcastResults } from "./podcasts.ts";
 import type { Message } from "./render-parts.ts";
@@ -198,6 +198,8 @@ describe("shared podcast search and private browser", () => {
       kind: "podcast-episode",
       trackId: 1000809998543 - i,
       trackName: "Security news " + i,
+      artworkUrl600: "https://is1-ssl.mzstatic.com/image/thumb/episode.jpg",
+      cover: DARKNET.cover,
       description: "A week in review.",
       trackTimeMillis: 3600000,
     }));
@@ -233,6 +235,8 @@ describe("shared podcast search and private browser", () => {
     assert.equal(choice, "episode:738797:a-1000809998535");
     const opened = await open(choice);
     assert.equal(opened.embeds?.[0]?.title, "Security news 8");
+    assert.equal(opened.embeds?.[0]?.thumbnail?.url, listing.cover);
+    assert.doesNotMatch(JSON.stringify(opened), /mzstatic|darknet-diaries-rss/);
     assert.match(opened.embeds?.[0]?.description ?? "", /A week in review/);
     assert.ok(
       JSON.stringify(opened).includes(
@@ -254,6 +258,80 @@ describe("shared podcast search and private browser", () => {
     const empty = await open("show:738797");
     assert.match(empty.embeds?.[0]?.description ?? "", /Browse this show/);
     assert.doesNotMatch(JSON.stringify(empty), /a-10008/);
+  });
+
+  it("uses the catalog's episode art and then the show cover without fetching images or a directory", async () => {
+    const cover = DARKNET.cover.replace("darknet-diaries-rss", "show");
+    const episode = DARKNET.cover.replace("darknet-diaries-rss", "episode");
+    const selected = { ...ITEM, cover: episode };
+    const card = { ...SHOW, cover };
+    const searchPodcasts = vi.fn(async () => ({
+      ok: true,
+      value: { episodes: [ITEM], previews: [{ ...card, selected }] },
+    }));
+    const podcast = vi.fn(async (_show: number, id?: string) => ({
+      ok: true,
+      value: id ? { ...card, selected } : card,
+    }));
+    const env = testEnv({ CATALOG: { ...CATALOG, searchPodcasts, podcast } });
+    const from = { permissions: "0", bot: "0" };
+    await type("podcasts", { query: "stars", kind: "episode" }, from, env);
+    const list = JSON.stringify(calls.at(-1)?.body);
+    assert.ok(list.includes(episode));
+    assert.ok(!list.includes(cover));
+    for (const [id, image] of [
+      ["episode:7:" + ITEM.id, episode],
+      ["show:7", cover],
+    ] as const) {
+      await interact(3, { custom_id: id, component_type: 2 }, from, env);
+      const reply = calls.at(-1)?.body;
+      assert.equal(reply?.["flags"], V2);
+      assert.ok(JSON.stringify(reply).includes(image));
+    }
+    assert.deepEqual(podcast.mock.calls, [
+      [7, ITEM.id, undefined],
+      [7, undefined, undefined],
+    ]);
+    assert.equal(searchPodcasts.mock.calls.length, 1);
+    assert.equal(calls.length, 3);
+    assert.ok(calls.every(({ line }) => line.startsWith("PATCH /webhooks/")));
+  });
+
+  it("falls back to the correct show's art for missing or unsafe episode art", () => {
+    const episode = DARKNET.cover.replace("darknet-diaries-rss", "episode");
+    const rejected = [
+      undefined,
+      null,
+      episode + "?sig=private",
+      "https://is1-ssl.mzstatic.com/cover.jpg",
+    ];
+    for (const cover of [episode, ...rejected]) {
+      const selected = { ...ITEM, cover };
+      const value = { ...SHOW, cover: DARKNET.cover, selected };
+      const expected = cover === episode ? episode : DARKNET.cover;
+      const detail = podcastPage(DM, 7, ITEM.id, undefined, { ok: true, value });
+      assert.equal(detail.embeds?.[0]?.thumbnail?.url, expected);
+      assert.match(readable(detail).content, /Exploring Venus/);
+      const list = podcastResults(DM, "episode", {
+        ok: true,
+        value: {
+          episodes: [ITEM, { ...ITEM, id: "f".repeat(16) }, { ...ITEM, show: 8 }],
+          previews: [value],
+        },
+      });
+      assert.deepEqual(
+        list.embeds?.map((e) => e.thumbnail?.url),
+        [expected, DARKNET.cover, undefined],
+      );
+    }
+    const other = { ...ITEM, show: 8, cover: episode };
+    const value = { ...SHOW, cover: DARKNET.cover, selected: other };
+    const list = podcastResults(DM, "episode", {
+      ok: true,
+      value: { episodes: [ITEM], previews: [value] },
+    });
+    assert.equal(list.embeds?.[0]?.thumbnail?.url, DARKNET.cover);
+    assert.deepEqual(podcastPage(DM, 7, ITEM.id, undefined, { ok: true, value }).embeds, []);
   });
 
   it("searches episodes separately and keeps controls without Embed Links", async () => {

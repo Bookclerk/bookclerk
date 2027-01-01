@@ -1,6 +1,7 @@
 // Discovery messages. Lists contain display metadata and selection handles only.
 // Only the private detail path accepts holdings, library links or prices.
 
+import { priceKey } from "./price-key.ts";
 import { LIST, MORE, resultItem, type BookPage } from "./discovery-layout.ts";
 import type { BookDetails, CatalogBook } from "./catalog.ts";
 import {
@@ -37,9 +38,6 @@ export interface Recommended {
 
 /** Display names shared by result rows and work details. */
 const FORMATS = { audio: "Audiobook", ebook: "Ebook", print: "Print" } as const;
-
-/** Visible cards on a phone. All results stay accessible through the select. */
-const PREVIEW = 3;
 
 /** One compact card for each of the club's nomination buttons. */
 const CLUB_SIZE = 5;
@@ -212,10 +210,11 @@ function previewCard(item: Listing, index: number): Embed {
  */
 function controls(
   entries: readonly Listing[],
-  local: boolean,
+  local: boolean | "shared",
   shown: number,
   club: boolean,
 ): ActionRow[] {
+  const action = local === "shared" ? "price" : local ? "ld" : "suits";
   const direct: ButtonComponent[] = [];
   const nominations: ButtonComponent[] = [];
   const options: MenuComponent["options"][number][] = [];
@@ -236,7 +235,7 @@ function controls(
         type: 2,
         style: 2,
         label: `Details ${n}`,
-        custom_id: (local ? "ld:" : "details:") + id,
+        custom_id: (action === "suits" ? "details" : action) + ":" + id,
       });
     if (club)
       nominations.push({ type: 2, style: 2, label: `Nominate ${n}`, custom_id: "nominate:" + id });
@@ -250,7 +249,7 @@ function controls(
       components: [
         {
           type: 3,
-          custom_id: local ? "ld" : "suits",
+          custom_id: action,
           placeholder:
             options.length > shown
               ? `View all ${String(options.length)} books · private details`
@@ -279,13 +278,12 @@ function results(
   header: string,
   entries: readonly Listing[],
   cards: boolean,
-  source: "search" | "theme" | "library" | "personal",
+  source: "theme" | "personal" | "shared",
   club = false,
   heading?: string,
 ): Message {
-  const local = source === "library" || source === "personal";
-  const suggestions = source === "theme" || source === "personal";
-  const shown = suggestions ? CLUB_SIZE : PREVIEW;
+  const local = source === "shared" ? "shared" : source === "personal";
+  const shown = CLUB_SIZE;
   const components = controls(entries, local, shown, club);
   if (!cards) {
     const lines = entries.map(({ title, authors }, i) => {
@@ -332,7 +330,7 @@ function results(
     menu,
     offset: 0,
     club,
-    theme: suggestions,
+    theme: true,
   });
 }
 
@@ -349,7 +347,7 @@ function layout(
       item.series.replace(/ #([^,]+)/g, " · Book $1") || item.genres || item.published,
       item.formats.map((f) => FORMATS[f]).join(" · "),
       synopsis(item.description, page.theme ? 142 : 165, page.theme ? 232 : 320),
-      (page.menu.custom_id === "ld" ? "ld:" : "details:") + item.handle!,
+      (page.menu.custom_id === "suits" ? "details" : page.menu.custom_id) + ":" + item.handle!,
     ),
   );
   const result = { ...message, [LIST]: { ...page, rows } };
@@ -407,61 +405,13 @@ export function seriesResults(
   return reply;
 }
 
-/** A private page of the same public work IDs, reloaded without resending a query. */
-export function nextBooks(
-  menu: MenuComponent,
-  offset: number,
-  books: readonly Recommended[],
-  theme: boolean,
-  club: boolean,
-): Message {
-  const visible = books.map(catalogListing);
-  const label = theme ? "Recommendations" : "Global catalog";
-  return layout(
-    {
-      ...message("**" + label + "**"),
-      flags: 0,
-      embeds: visible.map((item, i) => previewCard(item, offset + i)),
-      components: [{ type: 1, components: [menu] }],
-    },
-    visible,
-    { title: "## " + label + "\n-# Private", menu, offset, theme, club },
-  );
-}
-
 /**
- * Renders a catalog search without any club actions.
- *
- * @param heading - Safe heading including the search scope.
- * @param books - Ordered catalog matches.
- * @param cards - Whether Discord permits embeds.
- * @returns A global search result with private detail controls.
- */
-export function catalogResults(
-  heading: string,
-  books: readonly Recommended[],
-  cards: boolean,
-  query?: string,
-): Message {
-  const scope = heading.includes("titles only") ? "Global catalog · Titles only" : "Global catalog";
-  return results(
-    heading,
-    books.slice(0, 10).map(catalogListing),
-    cards,
-    "search",
-    false,
-    query ? "## " + plain(query, 100) + "\n-# " + scope : "## " + scope + "\n-# Books",
-  );
-}
-
-/**
- * Renders personal suggestions or a search in a linked library.
+ * Renders private suggestions from a linked library.
  *
  * @param heading - Safe heading including the library name.
  * @param list - Books from the library.
  * @param cards - Whether Discord permits embeds.
  * @param fallback - Bounded legacy list when no enhancements are possible.
- * @param personal - Show all five personal recommendations together.
  * @returns A private response with local selection handles when supplied.
  */
 export function libraryResults(
@@ -469,13 +419,12 @@ export function libraryResults(
   list: BookList,
   cards: boolean,
   fallback: string,
-  personal: boolean,
 ): Message {
-  const entries = list.books.map(localListing);
+  const entries = list.books.slice(0, CLUB_SIZE).map(localListing);
   if (!entries.some((x) => x.handle || x.cover || x.description || x.formats.length || x.series))
     return message(fallback);
   const more = list.more > 0 ? ` · ${String(list.more)} more in your library` : "";
-  return results(heading + more, entries, cards, personal ? "personal" : "library");
+  return results(heading + more, entries, cards, "personal");
 }
 
 /**
@@ -551,7 +500,7 @@ function expanded(item: Listing, cards: boolean, access: Access, details?: BookD
   if (!components.length && !item.description && !item.formats.length && !extra) {
     components.push({
       type: 1,
-      components: [{ type: 2, style: 2, label: "New search", custom_id: "form:search" }],
+      components: [{ type: 2, style: 2, label: "New search", custom_id: "form:book" }],
     });
     fields.push({
       name: "Catalog note",
@@ -594,6 +543,67 @@ function expanded(item: Listing, cards: boolean, access: Access, details?: BookD
     [MORE]: more,
   };
   return reply;
+}
+
+/**
+ * Show the strongest linked match. Access and prices require another,
+ * always private interaction. Public views never receive a selection token.
+ *
+ * @param book - Library metadata.
+ * @param cards - Whether the caller can display an embed.
+ * @param audience - Private library label or an optional public lookup key.
+ * @returns One work with a private pricing action when it can be resolved.
+ */
+export function linkedBook(
+  book: Book,
+  cards: boolean,
+  audience: { library: string } | { key: string | undefined },
+): Message {
+  const item = localListing(book);
+  const personal = "library" in audience;
+  const lines = personal ? ["From **" + plain(audience.library, 80) + "**"] : [];
+  const control = personal
+    ? item.handle && "ld:" + item.handle
+    : audience.key && "price:" + audience.key;
+  const rows: ActionRow[] = control
+    ? [{ type: 1, components: [{ type: 2, style: 1, label: "Check pricing", custom_id: control }] }]
+    : [];
+  return expanded(item, cards, { lines, rows });
+}
+
+/**
+ * Share bibliographic fields only. No library name, local handles,
+ * account identifiers, sign-in links or personalized offers go on the wire.
+ *
+ * @param kind - A single match or library suggestions.
+ * @param list - The authorized reply from the selected library.
+ * @returns Cards with public title keys for private pricing lookups.
+ */
+export async function sharedLibraryBooks(
+  kind: "search" | "recommend",
+  list: BookList,
+): Promise<Message> {
+  const books = list.books.slice(0, kind === "search" ? 1 : CLUB_SIZE);
+  const first = books[0];
+  if (!first)
+    return message(
+      kind === "search" ? "No matching book found." : "No suggestions are available yet.",
+    );
+  const entries = await Promise.all(
+    books.map(async (book) => {
+      const item = localListing(book);
+      return { ...item, handle: await priceKey(item.title, item.authors) };
+    }),
+  );
+  if (kind === "search") return linkedBook(first, true, { key: entries[0]?.handle });
+  return results(
+    "Book recommendations",
+    entries,
+    true,
+    "shared",
+    false,
+    "## Recommendations\n-# Details open privately",
+  );
 }
 
 /**

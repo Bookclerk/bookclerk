@@ -235,11 +235,15 @@ export async function interact(
  */
 export function type(
   name: string,
-  options: Record<string, string> = {},
+  options: Record<string, string | boolean> = {},
   from: From = {},
   env: Env = testEnv(),
 ): Promise<Answered> {
-  const list = Object.entries(options).map(([key, value]) => ({ type: 3, name: key, value }));
+  const list = Object.entries(options).map(([key, value]) => ({
+    type: typeof value === "boolean" ? 5 : 3,
+    name: key,
+    value,
+  }));
   return interact(2, { name, options: list }, from, env);
 }
 
