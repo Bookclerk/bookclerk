@@ -107,9 +107,9 @@ export async function servePodcastFile(
   return new Response(text);
 }
 
-/** The manifest of the podcasts' search sets, or a piece of what one says of its shows (show-about.ts). */
+/** Inputs to the offline show build. Only episode sets can provide summaries, removals and rows. */
 const ABOUT_KEY =
-  /^podcasts\/search\/(?:manifest\.json|(?:seed-\d{2}|\d{4}-\d{2})\/[a-z0-9-]{1,40}\/about-\d{3}\.bin)$/;
+  /^podcasts\/search\/(?:manifest\.json|(?:seed-\d{2}|\d{4}-\d{2})\/[a-z0-9-]{1,40}\/(?:about|gone|works)-\d{3}\.bin)$/;
 
 /** A folder of a month's embedded episodes or of the shows, or a file in it (episode-set-build.ts). */
 const FOUND_KEY =

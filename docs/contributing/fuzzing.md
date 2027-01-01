@@ -4010,7 +4010,8 @@ The tests and corpora live in `tools/catalog/` (see the
   sets, the start the daily build's Container is posted and the sets it
   reports, the keys a set takes
   from older ones, and what that Container asks the Worker for: rows, the
-  sets' manifest and what a set says of its shows (`about`). The search
+  sets' manifest, what a set says of its shows (`about`), its removals
+  (`gone`) and its episode rows (`works`) for offline similarity. The search
   files themselves are read by the code fuzzed above.
   - Test and corpus: `episode-sets.fuzz.test.ts`, `corpus/episode_sets/`,
     `corpus/episode_sets_v1/`, `corpus/episode_start/`, `corpus/episode_made/`,

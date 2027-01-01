@@ -377,15 +377,26 @@ export class SearchRows {
   }
 
   /**
+   * The stored vector, for rebuilding show summaries without decoding any text.
+   *
+   * @param row - Its place among these rows, from 0.
+   * @returns A view of the signed bytes, or undefined outside these rows.
+   */
+  storedVector(row: number): Int8Array | undefined {
+    if (row < 0 || row >= this.count || !Number.isInteger(row)) return undefined;
+    const from = this.bytes.byteOffset + row * this.size + ROW_HEAD;
+    return new Int8Array(this.bytes.buffer, from, this.dims);
+  }
+
+  /**
    * A row's vector.
    *
    * @param row - Its place among these rows, from 0.
    * @returns The vector scaled to length one; undefined when there is no such row.
    */
   vector(row: number): Float32Array | undefined {
-    if (row < 0 || row >= this.count) return undefined;
-    const from = this.bytes.byteOffset + row * this.size + ROW_HEAD;
-    const held = new Int8Array(this.bytes.buffer, from, this.dims);
+    const held = this.storedVector(row);
+    if (held === undefined) return undefined;
     const unit = vectorUnit(held);
     return Float32Array.from(held, (v) => v * unit);
   }

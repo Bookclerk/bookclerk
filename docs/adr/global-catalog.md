@@ -2013,7 +2013,9 @@ ten of the first run, then one for each month.
 **The shows** have a set of their own, `shows`: there are more than a hundred
 episodes for each, which would crowd them out. The weekly run leaves the texts
 of new and changed shows and the numbers of those taken off. The hourly run
-embeds them into rows under `podcasts/found/shows/`. The export day, source
+embeds them into rows under `podcasts/found/shows/`. For older exports still
+in the queue, the embedding text supplies the words of the description.
+The export day, source
 file number and piece determine their order, so retrying an older export
 cannot supersede a newer change. A second set, `alike`, has the same shows with other
 vectors, for [similar podcasts](#similar-podcasts).
@@ -2023,6 +2025,19 @@ what its episodes are about. The build of each episodes' set reads all of that
 anyway, so it writes a line a show into a file of the set's own, `about`
 (`show-about.ts`). The shows' sets are built from those few files too. What a
 feed says of its show therefore counts in the same build as its episodes.
+
+An `about` summary alone cannot identify the episodes that a later month
+removed or replaced. To build `alike`, the offline job checks every older
+set against the `gone` files of all later months, even a month left empty
+or embedded with another model. If any such file has entries, the job
+streams the older set's `works` in 16 MiB pieces and recomputes its
+summary from the surviving vectors. A replacement still counts in its
+own month. This can read all older rows once per build. It needs no new
+embedding, change to the version 2 seed, or additional interactive reads.
+In a local trial over four version 2 seed sets, withholding the first
+ten rows of each left exactly 9,563,270 of 9,563,310 episodes. Recounting
+from local disk took 50 seconds and peaked at 362 MiB of process memory.
+This measures the recount alone, excluding bucket reads and index builds.
 
 A show is mostly looked for by its name, so unlike a book a show
 whose title is the search comes first, with a score of 1. Case, accents and

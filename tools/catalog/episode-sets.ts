@@ -434,6 +434,19 @@ export class GoneKeys {
   }
 
   /**
+   * Checks a row once against all later sets when rebuilding show vectors.
+   *
+   * @param lists - The newer sets' files.
+   * @param key - The episode's key.
+   * @returns Whether any set names this episode or its entire show.
+   */
+  static any(lists: readonly GoneKeys[], key: string): boolean {
+    const episode = goneHash(key);
+    const show = goneHash(key.slice(0, 16));
+    return lists.some((list) => list.holds(episode) || list.holds(show));
+  }
+
+  /**
    * Finds a hash.
    *
    * @param hash - The hash.
