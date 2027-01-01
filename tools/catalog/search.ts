@@ -502,27 +502,32 @@ export interface Candidate {
  * The best of some numbered values.
  *
  * @param values - The values.
- * @param most - How many to keep.
+ * @param most - How many to keep separately for titles and ordinary words.
  * @returns Numbers of the highest values above 0, best first; of equals,
  *   the lower number.
  */
 function best(values: Float32Array, most: number): number[] {
   // A heap would do; a rising floor does too, and stays short.
-  let kept: number[] = [];
-  let floor = 0;
-  const settle = (): void => {
-    kept = kept
+  // Titles must not raise the floor for ordinary words. Their extra points
+  // are only for the reserved slots, even when every title is a copy.
+  const words = { kept: [] as number[], floor: 0 };
+  const titles = { kept: [] as number[], floor: 0 };
+  const settle = (group: typeof words): number[] => {
+    group.kept = group.kept
       .sort((a, b) => (values[b] as number) - (values[a] as number) || a - b)
       .slice(0, most);
-    if (kept.length === most) floor = values[kept[most - 1] as number] as number;
+    if (group.kept.length === most) group.floor = values[group.kept[most - 1] as number] as number;
+    return group.kept;
   };
   for (let i = 0; i < values.length; i++) {
-    if ((values[i] as number) <= floor) continue;
-    kept.push(i);
-    if (kept.length >= 4 * most) settle();
+    const value = values[i] as number;
+    if (value <= 0) continue;
+    const group = value >= TITLE_SHARE - 0.5 ? titles : words;
+    if (value <= group.floor) continue;
+    group.kept.push(i);
+    if (group.kept.length >= 4 * most) settle(group);
   }
-  settle();
-  return kept;
+  return [...settle(titles), ...settle(words)];
 }
 
 /**
@@ -636,7 +641,13 @@ export async function weighSets(
       ? FEW_TITLED
       : 0;
   const listed = most + (gone.some((own) => own !== undefined) ? MAX_REPLACED : 0) + titledRead;
-  const byWords: { set: number; row: number; share: number }[] = [];
+  type Hit = { set: number; row: number; share: number };
+  const byWords: Hit[] = [];
+  const byTitle: Hit[] = [];
+  const trim = (hits: Hit[]): void => {
+    hits.sort((a, b) => b.share - a.share);
+    if (hits.length > listed) hits.length = listed;
+  };
   let totals = new Float32Array(0);
   sets.forEach(({ manifest: { works } }, set) => {
     const own = lists?.[set] ?? [];
@@ -654,14 +665,23 @@ export async function weighSets(
       // Weighed, so not to be read again for their words.
       shares.fill(0, rows.first, rows.first + rows.count);
     }
-    for (const row of best(shares, listed))
-      byWords.push({ set, row, share: shares[row] as number });
+    for (const row of best(shares, listed)) {
+      const share = shares[row] as number;
+      const group = partShare(share).level > 0 ? byTitle : byWords;
+      group.push({ set, row, share });
+      if (group.length > 4 * listed) trim(group);
+    }
   });
-  const alone = byWords.sort((a, b) => b.share - a.share).slice(0, listed);
-  // All of one title are read, and as many others as without them: which of
-  // the title lead is decided by how each is spelled, and few do.
-  const needed =
-    most + Math.min(alone.filter(({ share }) => partShare(share).level > 0).length, titledRead);
+  trim(byTitle);
+  trim(byWords);
+  // Keep a full ordinary shortlist alongside the reserved title slots.
+  // Extra titles can fill vacancies without expanding the read budget.
+  const reserved = Math.min(titledRead, byTitle.length);
+  const needed = most + reserved;
+  const alone = [...byTitle.slice(0, reserved), ...byWords, ...byTitle.slice(reserved)].slice(
+    0,
+    listed,
+  );
   // Each round after the first doubles what was read, so there are few.
   for (let at = 0, live = 0; at < alone.length && live < needed;) {
     const batch = alone.slice(at, at + Math.max(at, needed));
