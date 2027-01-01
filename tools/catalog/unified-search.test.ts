@@ -679,6 +679,25 @@ it("checks complete three-word names before skipping broad probes on a full sema
   }
 });
 
+it("does not let a rejected word pair suppress the repair of another title", async () => {
+  const search = async (partial: boolean) => {
+    const files = new Map<string, Uint8Array>();
+    await buildFields(memoryBucket(files), "work", "base", [
+      doc(1, "Silver Moon Sailor", "Sam"),
+      ...(partial ? [doc(2, "Silver Mono", "Bob")] : []),
+    ]);
+    const sources = source(files);
+    sources.retrieve = async () => ({
+      books: [{ id: id(3), title: "The Long Night", authors: ["Iris Lane"], score: 0.7 }],
+      meaning: true,
+    });
+    return unifiedSearch("silver mono sailor", 1, [], sources);
+  };
+  const expected = await search(false);
+  assert.equal(expected?.books[0]?.id, id(1));
+  assert.deepEqual(await search(true), expected);
+});
+
 it("suppresses changed and deleted semantic-only hits before limiting and fails closed on unreadable updates", async () => {
   const files = new Map<string, Uint8Array>();
   const store = memoryBucket(files);

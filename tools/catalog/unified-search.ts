@@ -476,7 +476,10 @@ export async function unifiedSearch(
       // The extra pairs only repair names. A matching passage on a partial
       // title must not displace an already complete semantic result.
       const share = query.or || repairName ? 0 : textShare(evidence, side.words, known);
-      const profile = strengths(places, side, known);
+      // A pair-only candidate can still be rejected for missing the
+      // third word. Its spelling must never veto another name's repair.
+      // The ordinary results still supply the shared spellings.
+      const profile = strengths(places, side, repairName && !prior ? new Set() : known);
       matches.push({
         book: share && !prior ? { ...book, score: share } : book,
         profile,
