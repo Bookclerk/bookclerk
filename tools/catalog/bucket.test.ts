@@ -521,7 +521,7 @@ describe("bucketBlocks", () => {
     times.addBucketRead(30);
     assert.equal(
       times.header(50),
-      'total;dur=50, cache;dur=3;desc="1", bucket;dur=70;desc="4", slowest;dur=40',
+      `total;dur=50, cache;dur=3;desc="1", bucket;dur=70;desc="4", slowest;dur=40, b2bytes;desc="${BLOCK + 1}"`,
     );
   });
 

@@ -284,6 +284,7 @@ export class ReadTimes {
    * Counts one bucket read.
    *
    * @param ms - How long it took.
+   * @param bytes - Size of the returned payload, excluding headers.
    */
   addBucketRead(ms: number, bytes = 0): void {
     this.bytes += bytes;
@@ -305,13 +306,10 @@ export class ReadTimes {
       `cache;dur=${cache.ms};desc="${cache.count}"`,
       `bucket;dur=${bucket.ms};desc="${bucket.count}"`,
       `slowest;dur=${slowest}`,
+      `b2bytes;desc="${this.bytes}"`,
       ...(this.retrieval === undefined
         ? []
-        : [
-            `b2bytes;desc="${this.bytes}"`,
-            `embedding;dur=${this.embedding ?? 0}`,
-            `retrieval;dur=${this.retrieval}`,
-          ]),
+        : [`embedding;dur=${this.embedding ?? 0}`, `retrieval;dur=${this.retrieval}`]),
     ].join(", ");
   }
 }
