@@ -193,74 +193,104 @@ export function bookQuery(text: string) {
   let or = false,
     not = false;
   const trim = text.trim();
-  if (trim.split(/\s+/u).length > 32) {
-    free.push(trim);
-    says.push(trim);
-  } else {
-    let rest = trim;
-    while (rest.length) {
-      rest = rest.replace(/^[\s(]+/u, "");
-      if (!rest) break;
-      const minus = /^-[\p{L}\p{N}"]/u.test(rest);
-      if (minus) rest = rest.slice(1);
-      const prefix = /^([a-z_]+):(?=[\p{L}\p{N}"])/iu.exec(rest);
-      const field = prefix ? named(prefix[1]!) : undefined;
-      if (field && prefix) rest = rest.slice(prefix[0].length);
-      const quoted = rest.startsWith('"');
-      if (quoted) rest = rest.slice(1);
-      const at = quoted ? rest.indexOf('"') : rest.search(/\s/u);
-      const value = at === -1 ? rest : rest.slice(0, at);
-      rest = at === -1 ? "" : rest.slice(at + Number(quoted));
-      if (!quoted && !field && !minus) {
-        if (value === "OR" || value === "||") {
-          or = true;
-          not = false;
-          end();
+  const pasted = trim.split(/\s+/u).length > 32;
+  // Keep the original prose around explicit clauses, including review
+  // quotes, punctuation and capitals such as OR.
+  const prose: string[] = [];
+  let start = 0;
+  let pendingNot: number | undefined;
+  let rest = trim;
+  while (rest.length) {
+    const before = trim.length - rest.length;
+    rest = rest.replace(/^[\s(]+/u, "");
+    if (!rest) break;
+    const minus = /^-[\p{L}\p{N}"]/u.test(rest);
+    if (minus) rest = rest.slice(1);
+    const prefix = /^([a-z_]+):(?=[\p{L}\p{N}"])/iu.exec(rest);
+    const field = prefix ? named(prefix[1]!) : undefined;
+    if (field && prefix) rest = rest.slice(prefix[0].length);
+    const quoted = rest.startsWith('"');
+    if (quoted) rest = rest.slice(1);
+    const at = quoted ? rest.indexOf('"') : rest.search(/\s/u);
+    const value = at === -1 ? rest : rest.slice(0, at);
+    rest = at === -1 ? "" : rest.slice(at + Number(quoted));
+    if (pasted) {
+      const marker = pendingNot;
+      pendingNot = undefined;
+      if (!field && !minus && !quoted) {
+        if (value === "NOT" && marker === undefined) {
+          pendingNot = before;
           continue;
         }
-        if (value === "AND" || value === "&&") continue;
-        if (value === "NOT") {
-          not = true;
-          continue;
-        }
+        if (["AND", "OR", "NOT", "&&", "||"].includes(value)) continue;
       }
-      const excluded = minus || not;
-      not = false;
-      if (excluded && !field && remaining) {
-        const code = identifierOf(value);
-        if (code) {
-          arm.excluded.push({
-            field: code.field,
-            words: conditionWords(code.field, code.value),
-            together: false,
-          });
-          remaining--;
-          continue;
-        }
-      }
-      if (!excluded && !field) says.push(value);
-      if (!excluded && !field && !quoted) {
-        free.push(
-          /^[0-9x-]+$/i.test(value) && value.replace(/\D/g, "").length >= 7
-            ? value.replaceAll("-", "")
-            : value,
-        );
+      not = marker !== undefined;
+      // A dash by itself or a word surrounded by dashes is punctuation.
+      if (
+        !field &&
+        ((!minus && !not) ||
+          (minus && !quoted && value.endsWith("-")) ||
+          !/[\p{L}\p{N}]/u.test(value))
+      )
+        continue;
+      const part = trim.slice(start, marker ?? before).trim();
+      if (part) prose.push(part);
+      start = trim.length - rest.length;
+    } else if (!quoted && !field && !minus) {
+      if (value === "OR" || value === "||") {
+        or = true;
+        not = false;
+        end();
         continue;
       }
-      const words = conditionWords(field, value);
-      // An overlong or truncated predicate must never disappear while the free text survives.
-      if (words.length > remaining || (!words.length && /[\p{L}\p{N}]/u.test(value))) {
-        incomplete = true;
+      if (value === "AND" || value === "&&") continue;
+      if (value === "NOT") {
+        not = true;
         continue;
       }
-      remaining -= words.length;
-      if (words.length)
-        (excluded ? arm.excluded : arm.required).push({
-          field,
-          words,
-          together: quoted && words.length > 1,
-        });
     }
+    const excluded = minus || not;
+    not = false;
+    if (excluded && !field && remaining) {
+      const code = identifierOf(value);
+      if (code) {
+        arm.excluded.push({
+          field: code.field,
+          words: conditionWords(code.field, code.value),
+          together: false,
+        });
+        remaining--;
+        continue;
+      }
+    }
+    if (!excluded && !field) says.push(value);
+    if (!excluded && !field && !quoted) {
+      free.push(
+        /^[0-9x-]+$/i.test(value) && value.replace(/\D/g, "").length >= 7
+          ? value.replaceAll("-", "")
+          : value,
+      );
+      continue;
+    }
+    const words = conditionWords(field, value);
+    // An overlong or truncated predicate must never disappear while the free text survives.
+    if (words.length > remaining || (!words.length && (pasted || /[\p{L}\p{N}]/u.test(value)))) {
+      incomplete = true;
+      continue;
+    }
+    remaining -= words.length;
+    if (words.length)
+      (excluded ? arm.excluded : arm.required).push({
+        field,
+        words,
+        together: quoted && words.length > 1,
+      });
+  }
+  if (pasted) {
+    prose.push(trim.slice(start).trim());
+    const description = prose.join(" ").trim();
+    free.push(description);
+    says.push(description);
   }
   end();
   const lexical = or ? arms.flatMap((a) => a.words).join(" ") : says.join(" ");

@@ -120,8 +120,20 @@ impl Folder {
 
     /// The words of one name, in order.
     pub(crate) fn pieces(&mut self, name: &str) -> Vec<Piece> {
+        self.split(name).0
+    }
+
+    /// A condition cannot silently lose part of its phrase to a word limit.
+    pub(crate) fn condition_words(&mut self, name: &str) -> Option<Vec<String>> {
+        let (pieces, omitted) = self.split(name);
+        (!omitted).then(|| pieces.into_iter().map(|piece| piece.word).collect())
+    }
+
+    /// Returns the indexed words and whether an oversized word was omitted.
+    fn split(&mut self, name: &str) -> (Vec<Piece>, bool) {
         let folded = split_runs(self.fold(name));
         let mut pieces: Vec<Piece> = Vec::new();
+        let mut omitted = false;
         // How many letters the run of initials that ends the list holds.
         let mut initials = 0_usize;
         for chunk in folded.split(char::is_whitespace) {
@@ -137,6 +149,7 @@ impl Folder {
                 joined.push_str(&word);
                 if word.chars().count() > MAX_WORD_CHARS {
                     initials = 0;
+                    omitted = true;
                     continue;
                 }
                 let mut letters = word.chars();
@@ -169,7 +182,7 @@ impl Folder {
                 }
             }
         }
-        pieces
+        (pieces, omitted)
     }
 
     /// The words of one name without their other spellings.

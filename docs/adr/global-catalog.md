@@ -738,7 +738,10 @@ A reader can ask for `author:herbert`, `narrator:"Michael Kramer"`,
 or `fantasy -abridged`. The catalog also accepts public fields such as
 `translator:`, `award:`, `plot:` and `year:`. Only free text is sent
 to the embedding model. Alternatives, identifiers and field-only queries
-need no vector. A pasted description over 32 words is read as text.
+need no vector. For pasted descriptions over 32 words, the two parsers
+reserve space for explicit fields and exclusions before selecting free
+words. Even a trailing `-author:herbert` applies to every semantic hit.
+Ordinary quotations in the description remain prose.
 
 Tantivy, the library store and Tokio sit behind the library matcher. The
 catalog Worker bundles TypeScript without a separate Wasm compilation.

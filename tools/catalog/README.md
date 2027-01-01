@@ -642,6 +642,12 @@ audio is available. Exact ISBNs and product codes take priority even
 within alternatives. A work with no title or author of its own can
 display those of a confirmed edition.
 
+For a description longer than 32 words, place `author:"Frank Herbert"`,
+`-abridged` or `NOT author:herbert` outside quoted prose. The planner
+reserves room for these conditions first and sends only the remaining
+prose to the embedding model. Quoted reviews and a dash on its own are
+ordinary text. An oversized condition cannot yield an unrestricted search.
+
 When the hybrid index returns a full page with semantic matches for
 at least four non-common words, free-text search keeps that ordering
 without expanding prefixes in the metadata index. This shortcut is

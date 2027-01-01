@@ -11,8 +11,8 @@
 //! - `tolkien OR herbert` finds either side.
 //!
 //! A text of more words than a query has ([`MAX_QUERY_WORDS`]) is a pasted
-//! description, and in one of those they mean nothing: the quotes around a
-//! review or a phrase would otherwise hide every book that lacks it.
+//! description. Fields and exclusions still apply, but ordinary quotes
+//! around a review or phrase do not require those words in a book's name.
 //!
 //! See `docs/internals/library-search.md`, *What a query may say*.
 
@@ -156,8 +156,14 @@ fn next_item<'a>(rest: &mut &'a str) -> Option<Item<'a>> {
         }
         _ => (false, text),
     };
-    let (field, text) = match text.split_once(':') {
-        Some((name, after)) if after.starts_with(|c: char| c.is_alphanumeric() || c == '"') => {
+    // Inspect only this run. Looking ahead for a colon in the whole text
+    // would repeatedly scan a long description with a field at the end.
+    let at = text
+        .find(|c: char| !c.is_ascii_alphabetic() && c != '_')
+        .unwrap_or(text.len());
+    let (name, suffix) = text.split_at(at);
+    let (field, text) = match suffix.strip_prefix(':') {
+        Some(after) if after.starts_with(|c: char| c.is_alphanumeric() || c == '"') => {
             match SearchField::named(name) {
                 Some(field) => (Some(field), after),
                 None => (None, text),
@@ -216,6 +222,8 @@ struct Reader {
     free: String,
     /// Words read so far, over every side.
     words: usize,
+    /// A condition on the current side exceeded its limits.
+    incomplete: bool,
 }
 
 impl Reader {
@@ -240,16 +248,67 @@ impl Reader {
         }
     }
 
-    /// Reads a pasted text: all of it is words, and all of it says what is
-    /// asked for.
+    /// Extracts explicit fields and exclusions from a pasted description.
+    /// Ordinary quotes and conjunctions stay in the prose. Conditions use
+    /// the word budget before prose, even at the end of the description.
     fn pasted(mut self, text: &str) -> SearchText {
-        for run in text.split_whitespace() {
+        let mut prose = String::new();
+        let mut rest = text;
+        let mut start = text;
+        while !rest.is_empty() {
+            let before = rest;
+            let Some(mut item) = next_item(&mut rest) else {
+                break;
+            };
+            let not = matches!(item, Item::Not);
+            if not {
+                let Some(next) = next_item(&mut rest) else {
+                    break;
+                };
+                item = next;
+            }
+            let Item::Text {
+                field,
+                text: value,
+                quoted,
+                minus,
+            } = item
+            else {
+                continue;
+            };
+            // A dash on its own or a word bracketed by dashes is punctuation.
+            let exclude = not || minus;
+            if field.is_none()
+                && (!exclude
+                    || (minus && !quoted && value.ends_with('-'))
+                    || !value.chars().any(char::is_alphanumeric))
+            {
+                continue;
+            }
+            let Some(term) = self.term(field, value, quoted) else {
+                return SearchText::default();
+            };
+            if exclude {
+                self.current.excluded.push(term);
+            } else {
+                self.current.required.push(term);
+            }
+            let part = start[..start.len() - before.len()].trim();
+            if !part.is_empty() {
+                prose.push_str(part);
+                prose.push(' ');
+            }
+            start = rest;
+        }
+        prose.push_str(start.trim());
+        let free = prose.trim();
+        for run in free.split_whitespace() {
             self.push_free(run);
         }
         self.end_side();
-        let says_something = !self.done.is_empty() && text.chars().any(char::is_alphabetic);
+        let says_something = !self.done.is_empty() && free.chars().any(char::is_alphabetic);
         SearchText {
-            meaning: says_something.then(|| text.trim().to_string()),
+            meaning: says_something.then(|| free.to_string()),
             alternatives: self.done,
         }
     }
@@ -258,7 +317,10 @@ impl Reader {
     fn end_side(&mut self) {
         self.flush();
         let side = std::mem::take(&mut self.current);
-        if side.asks() && self.done.len() < MAX_ALTERNATIVES {
+        if !std::mem::take(&mut self.incomplete)
+            && side.asks()
+            && self.done.len() < MAX_ALTERNATIVES
+        {
             self.done.push(side);
         }
     }
@@ -266,7 +328,7 @@ impl Reader {
     /// The term an item stands for, or `None` when it holds no word or the
     /// query has enough of them.
     fn term(&mut self, field: Option<SearchField>, text: &str, quoted: bool) -> Option<SearchTerm> {
-        let mut words = if field == Some(SearchField::Identifier) {
+        let words = if field == Some(SearchField::Identifier) {
             let code = self.folder.code(text);
             if code.is_empty() {
                 Vec::new()
@@ -275,11 +337,14 @@ impl Reader {
             }
         } else if field == Some(SearchField::Language) {
             let code = bookclerk_language::normalize_language(text);
-            self.folder.words(code.as_deref().unwrap_or(text))
+            self.folder
+                .condition_words(code.as_deref().unwrap_or(text))?
         } else {
-            self.folder.words(text)
+            self.folder.condition_words(text)?
         };
-        words.truncate(MAX_QUERY_WORDS.saturating_sub(self.words));
+        if words.len() > MAX_QUERY_WORDS.saturating_sub(self.words) {
+            return None;
+        }
         self.words += words.len();
         (!words.is_empty()).then_some(SearchTerm {
             field,
@@ -300,6 +365,7 @@ impl SearchText {
             current: Alternative::default(),
             free: String::new(),
             words: 0,
+            incomplete: false,
         };
         if query.split_whitespace().nth(MAX_QUERY_WORDS).is_some() {
             return reader.pasted(query);
@@ -327,6 +393,8 @@ impl SearchText {
                     if exclude {
                         if let Some(term) = reader.term(field, text, quoted) {
                             reader.current.excluded.push(term);
+                        } else if text.chars().any(char::is_alphanumeric) {
+                            reader.incomplete = true;
                         }
                         continue;
                     }
@@ -340,6 +408,8 @@ impl SearchText {
                         reader.push_free(text);
                     } else if let Some(term) = reader.term(field, text, quoted) {
                         reader.current.required.push(term);
+                    } else if text.chars().any(char::is_alphanumeric) {
+                        reader.incomplete = true;
                     }
                 }
             }
@@ -474,6 +544,57 @@ mod tests {
         assert_eq!(read.alternatives[0].words.len(), MAX_QUERY_WORDS);
         let read = SearchText::parse(&many[..12].join(" OR "));
         assert_eq!(read.alternatives.len(), MAX_ALTERNATIVES);
+    }
+
+    #[test]
+    fn explicit_conditions_in_pasted_prose_take_priority_over_free_words() {
+        let prose = format!(
+            "{} \"A triumph\" - The Times -the- sky OR the sea",
+            "planet ".repeat(33)
+        );
+        for query in [
+            format!("author:\"Frank Herbert\" {prose} -abridged"),
+            format!("NOT abridged {prose} author:\"Frank Herbert\""),
+        ] {
+            let read = SearchText::parse(&query);
+            assert_eq!(read.meaning.as_deref(), Some(prose.as_str()));
+            let side = &read.alternatives[0];
+            assert_eq!(side.words.len(), MAX_QUERY_WORDS - 3);
+            assert_eq!(
+                side.required,
+                [term(Some(SearchField::Author), &["frank", "herbert"], true)]
+            );
+            assert_eq!(side.excluded, [term(None, &["abridged"], false)]);
+        }
+        let mixed = SearchText::parse(&format!("A journey -author:Herbert {prose}"));
+        assert_eq!(mixed.meaning, Some(format!("A journey {prose}")));
+        assert_eq!(
+            mixed.alternatives[0].excluded,
+            [term(Some(SearchField::Author), &["herbert"], false)]
+        );
+    }
+
+    #[test]
+    fn a_condition_that_cannot_fit_never_becomes_a_free_text_search() {
+        let oversized = "x".repeat(41);
+        for query in [
+            format!("planet author:\"Herbert {oversized}\""),
+            format!(
+                "planet {}-author:\"Herbert {oversized}\"",
+                "space ".repeat(33)
+            ),
+            format!("planet {}-ann", "author:herbert ".repeat(MAX_QUERY_WORDS)),
+            format!(
+                "planet -title:\"{}\"",
+                "planet ".repeat(MAX_QUERY_WORDS + 1)
+            ),
+        ] {
+            let read = SearchText::parse(&query);
+            assert!(read.is_empty() && read.meaning.is_none(), "{query}");
+        }
+        let with_alternative = SearchText::parse(&format!("planet -author:{oversized} OR dune"));
+        assert_eq!(with_alternative.alternatives.len(), 1);
+        assert_eq!(with_alternative.alternatives[0].words, ["dune"]);
     }
 
     #[test]
