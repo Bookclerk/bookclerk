@@ -28,6 +28,101 @@ function notices(): InstanceType<typeof PodcastNotices> {
 }
 
 describe("PodcastNotices", () => {
+  it("retains menus through refreshes and resolves a displaced selection only for the same feed", async () => {
+    const store = notices();
+    const begin = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(begin);
+    const episode = (id: string) => ({ id, title: "Broadcast", explicit: false, notes: "Studio" });
+    const old = episode("deadbeef00000001");
+    const shared = episode("deadbeef00000002");
+    const latest = episode("deadbeef00000003");
+    const initial = { episodes: {}, recent: [shared, old] };
+    const replacement = { episodes: {}, recent: [latest, shared] };
+    try {
+      const first = await store.claimArtwork(2, "abc", true);
+      assert.ok(first.ticket);
+      await store.ingestArtwork(2, first.ticket, initial);
+      clock.mockReturnValue(begin + 30 * 60_000 - 1);
+      assert.deepEqual(await store.claimArtwork(2, "abc", true), { art: initial });
+      clock.mockReturnValue(begin + 30 * 60_000);
+      const refresh = await store.claimArtwork(2, "abc", true, old.id);
+      assert.ok(refresh.ticket);
+      assert.deepEqual(refresh.art, initial);
+      assert.deepEqual(await store.claimArtwork(2, "abc", true), { art: initial });
+      await store.ingestArtwork(2, refresh.ticket, { episodes: {}, recent: [shared] }, true);
+      assert.deepEqual(await store.claimArtwork(2, "abc", true), { art: initial });
+      clock.mockReturnValue(begin + 40 * 60_000);
+      const empty = await store.claimArtwork(2, "abc", true);
+      assert.ok(empty.ticket);
+      await store.ingestArtwork(2, empty.ticket, { episodes: {}, author: "New byline" });
+      assert.deepEqual(await store.claimArtwork(2, "abc", true), { art: initial });
+      clock.mockReturnValue(begin + 50 * 60_000);
+      const success = await store.claimArtwork(2, "abc", true);
+      assert.ok(success.ticket);
+      await store.ingestArtwork(2, success.ticket, replacement);
+      assert.deepEqual(await store.claimArtwork(2, "abc", true), { art: replacement });
+      for (const id of [old.id, shared.id])
+        assert.deepEqual(await store.claimArtwork(2, "abc", true, id), { art: initial });
+      assert.deepEqual(await store.claimArtwork(2, "abc", true, latest.id), { art: replacement });
+      clock.mockReturnValue(begin + 24 * 60 * 60_000);
+      assert.deepEqual((await store.claimArtwork(2, "abc", true, old.id)).art, replacement);
+      const changed = await store.claimArtwork(2, "xyz", true, latest.id);
+      assert.ok(changed.ticket && !changed.art);
+      assert.deepEqual(await store.take(0), { last: 0, changed: [], leases: [] });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("fetches episode facts despite reusable artwork and keeps the artwork on an empty pull", async () => {
+    const store = notices();
+    const begin = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(begin);
+    const images = { cover: "https://substackcdn.com/feed/podcast/12/cover.jpg", episodes: {} };
+    try {
+      const first = await store.claimArtwork(9, "feed");
+      assert.ok(first.ticket);
+      await store.ingestArtwork(9, first.ticket, images);
+      clock.mockReturnValue(begin + 30 * 60_000);
+      assert.deepEqual(await store.claimArtwork(9, "feed"), { art: images });
+      const second = await store.claimArtwork(9, "feed", true);
+      assert.ok(second.ticket);
+      assert.deepEqual(second.art, images);
+      await store.ingestArtwork(9, second.ticket, { episodes: {}, description: "Science" });
+      assert.deepEqual(await store.claimArtwork(9, "feed", true), {
+        art: { ...images, description: "Science" },
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("accepts a newly recovered cover without dropping a menu or replaying its old ticket", async () => {
+    const held = notices();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    try {
+      const first = await held.claimArtwork(4, "feed", true);
+      assert.ok(first.ticket);
+      const initial = {
+        episodes: {},
+        recent: [{ id: "deadbeef00000001", title: "Studio", explicit: false, notes: "" }],
+      };
+      await held.ingestArtwork(4, first.ticket, initial);
+      clock.mockReturnValue(1_800_001_800_000);
+      const refresh = await held.claimArtwork(4, "feed", true);
+      assert.ok(refresh.ticket);
+      const cover = "https://substackcdn.com/feed/podcast/12/cover.jpg";
+      await held.ingestArtwork(4, refresh.ticket, { cover, episodes: {} }, true);
+      await held.ingestArtwork(4, refresh.ticket, {
+        cover: cover.replace("12", "13"),
+        episodes: {},
+      });
+      assert.deepEqual(await held.claimArtwork(4, "feed", true), { art: { ...initial, cover } });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("bounds artwork refreshes, isolates different feed addresses and leaves live notices alone", async () => {
     const held = notices();
     const art = { cover: "https://substackcdn.com/feed/podcast/12/cover.jpg", episodes: {} };

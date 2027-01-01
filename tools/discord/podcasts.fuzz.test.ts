@@ -1,6 +1,7 @@
 // Mutate service data and compare the actual links and selections with an independent allowlist.
 import assert from "node:assert/strict";
 import { it } from "vitest";
+import { V2, wireMessage } from "./discovery-layout.ts";
 import { podcastThumbnail } from "./podcast-cover.ts";
 import { podcastPage, podcastResults } from "./podcasts.ts";
 import { choose, mutate, rng, seed as fixture, seeds } from "./test-support/fuzz.ts";
@@ -77,6 +78,13 @@ it("preserves exact public episode ids and never forwards arbitrary destinations
     ]);
     assert.equal(card.embeds?.[0]?.thumbnail?.url, name === "cover.json" ? cover : undefined);
     assert.doesNotMatch(JSON.stringify(card), /secret|private\.invalid|@everyone/u);
+    const detail = wireMessage(card);
+    assert.equal(detail.flags, V2);
+    assert.ok(!("embeds" in detail || "content" in detail));
+    const rendered = JSON.stringify(detail);
+    assert.equal(rendered.includes('"label":"Open episode"'), permitted(page));
+    assert.equal(rendered.includes(cover), name === "cover.json");
+    assert.doesNotMatch(rendered, /secret|private\.invalid|@everyone/u);
     const answer = podcastResults(origin, "episode", {
       ok: true,
       value: { episodes: [{ ...selected, id }] },
@@ -86,6 +94,40 @@ it("preserves exact public episode ids and never forwards arbitrary destinations
       .flatMap((row) => row.components)
       .flatMap((c) => (c.type === 3 ? c.options.map((o) => o.value) : []));
     assert.deepEqual(values, accepted ? ["episode:7:" + id] : []);
+    const wire = wireMessage(answer);
+    const payload = JSON.stringify(wire);
+    assert.equal(wire.flags === V2, accepted);
+    const buttons = [...payload.matchAll(/"custom_id":"(episode:[^"]+)"/gu)].map((m) => m[1]);
+    assert.deepEqual(buttons, values);
+    assert.doesNotMatch(payload, /secret|private\.invalid|@everyone/u);
+    const nested = podcastPage(origin, 7, undefined, undefined, {
+      ok: true,
+      value: {
+        show: 7,
+        title: "Sky",
+        episodes: [
+          { ...selected, id, show: 8 },
+          { ...selected, id },
+          { ...selected, id },
+        ],
+      },
+    });
+    const choices = [
+      ...JSON.stringify(wireMessage(nested)).matchAll(/"value":"(episode:[^"]+)"/gu),
+    ].map((m) => m[1]);
+    assert.deepEqual(choices, accepted ? ["episode:7:" + id] : []);
+    const show = wireMessage(
+      podcastResults(origin, "show", {
+        ok: true,
+        value: {
+          podcasts: [
+            { ...selected, author: page, description: mutate(rand, input.title, fragments) },
+          ],
+        },
+      }),
+    );
+    assert.equal(show.flags, V2);
+    assert.doesNotMatch(JSON.stringify(show), /secret|private\.invalid|@everyone/u);
     assert.equal(
       answer.embeds?.[0]?.thumbnail?.url,
       accepted && name === "cover.json" ? cover : undefined,
@@ -157,6 +199,15 @@ it("confines TWiT thumbnails to static JPEG album art and preserves each show's 
     list.embeds?.map((card) => card.thumbnail?.url),
     [video, audio],
   );
+  const sent = wireMessage(list);
+  const panels = sent.components.filter((row) => row.type === 17);
+  assert.equal(panels.length, 2);
+  for (const [index, image] of [video, audio].entries()) {
+    const panel = JSON.stringify(panels[index]);
+    assert.ok(panel.includes(image));
+    assert.ok(panel.includes("show:" + String(previews[index]!.show)));
+    assert.ok(!panel.includes(index === 0 ? audio : video));
+  }
   for (const value of previews) {
     const page = podcastPage(origin, value.show, undefined, undefined, { ok: true, value });
     const { cover } = value;

@@ -107,6 +107,10 @@ export interface FeedEpisode {
 export interface Feed {
   /** Its title. */
   readonly title: string;
+  /** Channel byline, when requested for a private display read. */
+  readonly author?: string;
+  /** Plain channel summary for a private display read. */
+  readonly description?: string;
   /** Static channel artwork, only on an artwork read. */
   readonly cover?: string;
   /** Its language tag as written; absent when it names none. */
@@ -341,8 +345,12 @@ class FeedReader implements XmlHandler {
       this.#kept = { depth, name: "rss:image", text: "" };
     } else if (parent !== "item" && parent !== "channel") {
       return;
+    } else if (parent === "channel" && (this.#item || depth > 3)) {
+      // A nested channel must not supply display facts for the listed show.
+      return;
+    } else if (parent === "channel" && (name === "itunes:author" || name === "dc:creator")) {
+      this.#kept = { depth, name, text: "" };
     } else if (this.artwork && (name === "itunes:image" || name === "media:thumbnail")) {
-      if (parent === "channel" && (this.#item || depth > 3)) return;
       if (parent === "item" && (this.#path.at(-3) !== "channel" || depth > 4)) return;
       const target = parent === "item" ? this.#item : this.channel;
       const image = podcastCover(attributes.get(name === "itunes:image" ? "href" : "url")?.trim());
@@ -409,7 +417,14 @@ class FeedReader implements XmlHandler {
         return;
       }
       const into = this.#item ?? this.channel;
-      if (kept.name === "rss:image" && unfinished) return;
+      if (
+        unfinished &&
+        this.artwork &&
+        !this.#item &&
+        kept.name !== "title" &&
+        kept.name !== "itunes:title"
+      )
+        return;
       if (!into.has(kept.name) && kept.text.trim() !== "") {
         into.set(kept.name, kept.text.slice(0, MAX_RAW_NOTES));
       }
@@ -502,7 +517,7 @@ function newestFirst(episodes: readonly DraftEpisode[]): DraftEpisode[] {
  * Reads a podcast feed.
  *
  * @param xml - The document; one cut short is read up to its end.
- * @param artwork - Retain allowlisted channel and item artwork on private reads.
+ * @param artwork - Retain channel display text and allowlisted covers on private reads.
  * @returns The feed, or undefined when the document is no channel with a title.
  */
 export function parseFeed(xml: string, artwork = false): Feed | undefined {
@@ -513,6 +528,10 @@ export function parseFeed(xml: string, artwork = false): Feed | undefined {
   const title = line(channel.get("title")) || line(channel.get("itunes:title"));
   if (!reader.found || title === "") return undefined;
   const language = line(channel.get("language"));
+  const author = artwork ? line(channel.get("itunes:author") ?? channel.get("dc:creator")) : "";
+  const description = artwork
+    ? line(textLines(channel.get("description") ?? channel.get("itunes:summary") ?? "").join(" "))
+    : "";
   const cover =
     channel.get("itunes:image") ??
     channel.get("media:thumbnail") ??
@@ -525,6 +544,8 @@ export function parseFeed(xml: string, artwork = false): Feed | undefined {
   const notes = ownNotes(drafts.map(({ lines }) => lines));
   return {
     title,
+    ...(author ? { author } : {}),
+    ...(description ? { description } : {}),
     ...(cover ? { cover } : {}),
     ...(language === "" ? {} : { language }),
     ended: reader.complete || says(channel.get("itunes:complete")),

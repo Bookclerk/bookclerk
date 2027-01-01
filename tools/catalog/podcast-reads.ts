@@ -2,6 +2,7 @@
 import { inTime, type BookReply } from "./book-reads.ts";
 import type { FoundEpisodes, FoundPodcasts } from "./episode-search.ts";
 import type { PublishedEpisode } from "./feed-check.ts";
+import type { PodcastArtwork } from "./podcast-artwork.ts";
 import { podcastCover } from "./podcast-cover.ts";
 import type { PodcastManifest } from "./podcast-files.ts";
 import { podcastWorkId } from "./podcast-records.ts";
@@ -40,7 +41,7 @@ export interface PodcastCard {
   language?: string;
   /** Whether marked explicit. */
   explicit: boolean;
-  /** Episodes in this snapshot, absent when there is no page for this show. */
+  /** Indexed episode count. A recent feed prefix cannot establish the full count. */
   total?: number;
   /** Newest first, absent for a specific episode. */
   episodes?: EpisodeCard[];
@@ -51,7 +52,7 @@ export interface PodcastCard {
 }
 
 /** A fixed, affirmative list of episode facts. Never send raw tags, media or transcripts. */
-type EpisodeCard = Pick<
+export type EpisodeCard = Pick<
   PublishedEpisode,
   "id" | "title" | "at" | "seconds" | "season" | "number" | "explicit" | "notes" | "page" | "cover"
 >;
@@ -67,7 +68,7 @@ const DIRECT =
 export { podcastCover };
 
 /** Keep metadata short. Strip address-like pieces rather than passing feed links along. */
-function label(value: unknown, limit: number) {
+export function label(value: unknown, limit: number) {
   if (typeof value !== "string") return "";
   return Array.from(
     value
@@ -82,7 +83,7 @@ function label(value: unknown, limit: number) {
 }
 
 /** Check the selected line even though its container already matched the show. */
-function card(item: PublishedEpisode): EpisodeCard {
+export function card(item: EpisodeCard): EpisodeCard {
   const title = label(item.title, 180);
   const cover = podcastCover(item.cover);
   if (!title || typeof item.id !== "string" || !EPISODE.test(item.id))
@@ -198,7 +199,7 @@ async function listing(
   catalog: PodcastManifest,
   footers: FooterCache,
   deps: Deps,
-): Promise<{ info: PodcastCard; feed: string } | undefined> {
+): Promise<Listing | undefined> {
   const record = await readRecord(
     recordKey((await podcastWorkId(show)).bytes),
     catalog,
@@ -228,36 +229,72 @@ async function listing(
   return { info, feed: data.podcast.feed };
 }
 
-/** One feed read at most for all visible results from a verified show. */
-async function illustrate(cards: PodcastCard[], feed: string, deps: Deps, deadline: number) {
-  const first = cards[0];
+/** A previously verified listing is the sole authority for both the show and the feed. */
+interface Listing {
+  /** Public fields from the catalog. */
+  info: PodcastCard;
+  /** Used only by the catalog's restricted lookup. Never forwarded to callers. */
+  feed: string;
+}
+
+/** Missing public data for a visible result or one menu navigation. */
+interface Recovery {
+  /** Check the recent feed when episode facts are missing. */
+  episodes: boolean;
+  /** A show or episode does not have a usable image. */
+  image: boolean;
+  /** Recover a selection from a recent menu locally, never in a publisher request. */
+  selection?: string | undefined;
+}
+
+/** One bounded public feed read per visible show, even when several fields are missing. */
+async function supplement({ info, feed }: Listing, deps: Deps, deadline: number, need: Recovery) {
+  const recent = new Map<string, EpisodeCard>();
+  const needText = need.episodes || !info.description || !info.author || !info.language;
   const wait = Math.min(1350, deadline - Date.now());
-  if (
-    !first ||
-    first.cover ||
-    cards.every((row) => !!row.selected?.cover) ||
-    !deps.artwork ||
-    wait <= 0
-  )
-    return cards;
-  try {
-    const art = await inTime(deps.artwork(first.show, feed), wait);
-    if (!art) return cards;
-    const cover = podcastCover(art.cover);
-    const withImage = (episode: EpisodeCard) => {
-      const image = episode.cover ?? podcastCover(art.episodes[episode.id]);
-      return image ? { ...episode, cover: image } : episode;
-    };
-    return cards.map((row) => ({
-      ...row,
-      ...(cover ? { cover } : {}),
-      ...(row.selected ? { selected: withImage(row.selected) } : {}),
-      ...(row.episodes ? { episodes: row.episodes.map(withImage) } : {}),
-    }));
-  } catch {
-    // Unavailable artwork must never remove a search result or a selected episode.
-    return cards;
+  let art: PodcastArtwork | undefined;
+  if (deps.artwork && wait > 0 && (needText || need.image)) {
+    try {
+      const reading = needText
+        ? deps.artwork(info.show, feed, true, need.selection)
+        : deps.artwork(info.show, feed);
+      art = await inTime(reading, wait);
+    } catch {
+      // An optional lookup can never hide an indexed show or episode.
+    }
   }
+  const cover = info.cover ?? podcastCover(art?.cover);
+  const listing: PodcastCard = {
+    ...info,
+    ...(cover ? { cover } : {}),
+    description: info.description || label(art?.description, 500),
+    author: info.author || label(art?.author, 120),
+    language: info.language || label(art?.language, 24),
+  };
+  if (Array.isArray(art?.recent)) {
+    for (const row of art.recent.slice(0, 32)) {
+      try {
+        if ("show" in row && row.show !== info.show) continue;
+        const item = card(row);
+        if (!recent.has(item.id)) recent.set(item.id, item);
+      } catch {
+        // A blank title or malformed ID must not hide the other menu choices.
+      }
+    }
+  }
+  // Always preserve indexed fields, in particular the title and episode ID.
+  // A feed prefix may have rolled past the selected episode since the previous visit.
+  const enrich = (item: EpisodeCard) => {
+    const extra = recent.get(item.id);
+    const image = item.cover ?? extra?.cover ?? podcastCover(art?.episodes?.[item.id]);
+    return {
+      ...extra,
+      ...item,
+      notes: item.notes || extra?.notes || "",
+      ...(image ? { cover: image } : {}),
+    };
+  };
+  return { listing, recent, enrich };
 }
 
 /** A trusted episode key must agree with both the serialized line and the decoded id. */
@@ -299,19 +336,28 @@ export async function podcastPreviews(
           : undefined,
       ]);
       if (!record) return [];
-      const { info, feed } = record;
-      if (!page) return illustrate([info], feed, deps, until);
-      const previews: PodcastCard[] = [];
-      for (const row of episodes) {
-        if (row.show !== show) continue;
-        try {
-          const item = selected(page.lines, row.id);
-          if (item) previews.push({ ...info, selected: item });
-        } catch {
-          // A malformed entry can only cost this hit its optional notes.
-        }
-      }
-      return illustrate(previews.length ? previews : [info], feed, deps, until);
+      const visible = episodes
+        .filter((hit) => hit.show === show)
+        .map(({ id }) => {
+          try {
+            return { id, item: page && selected(page.lines, id) };
+          } catch {
+            return { id, item: undefined };
+          }
+        });
+      const {
+        listing: info,
+        recent,
+        enrich,
+      } = await supplement(record, deps, until, {
+        episodes: visible.some(({ item }) => !item?.notes),
+        image: !record.info.cover && (!visible.length || visible.some(({ item }) => !item?.cover)),
+      });
+      const previews = visible.flatMap(({ id, item }) => {
+        const picked = item ?? recent.get(id);
+        return picked ? [{ ...info, selected: enrich(picked) }] : [];
+      });
+      return previews.length ? previews : [info];
     }),
   );
   return { ...hits, previews: rows.flat() };
@@ -328,30 +374,55 @@ export async function podcastCard(
   details?: string,
   release?: string,
 ): Promise<PodcastReply<PodcastCard>> {
+  if (!validSelection(show, episode, after)) return { ok: false, reason: "invalid" };
   const unavailable = { ok: false, reason: "missing" } as const;
   const record = await listing(show, catalog, footers, deps);
   if (!record) return unavailable;
-  const { info, feed } = record;
-  const result = async () => ({
-    ok: true as const,
-    value: (await illustrate([info], feed, deps, Date.now() + 1350))[0]!,
-  });
   const held =
     details !== undefined
       ? await supplementalEpisodes(show, details, release, deps)
       : await readShowEpisodes(deps.bucket, show, (await deps.podcastPair?.())?.root);
-  if (!held) return episode || after ? unavailable : result();
-  info.total = held.lines.length;
+  const item = episode && held ? selected(held.lines, episode) : undefined;
+  const page =
+    !episode && held?.lines.length
+      ? episodesPage(held, { show, ...(after ? { after } : {}), limit: 10 })
+      : undefined;
+  // An empty page can mean either the end of the index or a cursor from
+  // a feed menu shown before the index appeared. Only recover the latter.
+  if (after && !page?.episodes.length && held?.lines.at(-1)?.startsWith('{"id":"' + after + '"'))
+    return unavailable;
+  const {
+    listing: info,
+    recent,
+    enrich,
+  } = await supplement(record, deps, Date.now() + 1350, {
+    episodes: episode ? !item?.notes : !page?.episodes.length,
+    image: !record.info.cover && !item?.cover,
+    selection: episode ?? after,
+  });
   if (episode) {
-    const item = selected(held.lines, episode);
-    if (!item) return unavailable;
-    info.selected = item;
-  } else {
-    const page = episodesPage(held, { show, ...(after ? { after } : {}), limit: 10 });
-    if (after && !page.episodes.length) return unavailable;
-    info.episodes = page.episodes.map(card);
+    const picked = item ?? recent.get(episode);
+    if (!picked) return unavailable;
+    info.selected = enrich(picked);
+    if (item && held) info.total = held.lines.length;
+  } else if (page?.episodes.length) {
+    // Never splice a short recent feed into indexed history. A cursor in
+    // the snapshot must continue in exactly the order of the same snapshot.
+    info.total = page.total;
+    info.episodes = page.episodes.map((entry) => enrich(card(entry)));
     const next = info.episodes.at(-1);
     if (page.more && next) info.next = next.id;
+  } else {
+    // The feed supplies a bounded prefix, not a total or a replacement index.
+    // A shifted or expired cursor must never restart at the newest episode.
+    const rows = [...recent.values()];
+    const start = after ? rows.findIndex(({ id }) => id === after) + 1 : 0;
+    if (after && (!start || start >= rows.length)) return unavailable;
+    if (rows.length) {
+      info.episodes = rows.slice(start, start + 10).map(enrich);
+      const last = info.episodes.at(-1);
+      if (last && start + info.episodes.length < rows.length) info.next = last.id;
+    }
   }
-  return result();
+  return { ok: true, value: info };
 }

@@ -7,14 +7,61 @@
 // without end fills nothing.
 
 import { DurableObject } from "cloudflare:workers";
-import type { PodcastArtwork } from "./podcast-artwork.ts";
+import { keepMenu, type PodcastArtwork } from "./podcast-artwork.ts";
 
 /** Result of a refresh claim on a separate artwork partition. */
 interface ArtworkClaim {
   /** Only the claimant may complete this update. */
   readonly ticket?: string;
-  /** Static public cover URLs, absent while loading or after an unsuccessful read. */
+  /** Reusable public covers and any recent public episode details. */
   readonly art?: PodcastArtwork;
+}
+
+/** An episode menu can change much sooner than channel artwork. */
+const FRESH_MS = 30 * 60_000;
+/** Back off failures and bound simultaneous reads across isolates. */
+const LEASE_MS = 10 * 60_000;
+/** How long to reuse a static cover without reading the feed again. */
+const IMAGE_MS = 7 * 86_400_000;
+/** Preserve a last good menu for failed refreshes and clicks from an earlier page. */
+const KEEP_MS = 24 * 60 * 60_000;
+
+/** A completed on-demand listing, with a fixed stale fallback deadline. */
+interface Listing {
+  /** Stop offering this listing after this Unix time in milliseconds. */
+  readonly expires: number;
+  /** Only the approved public text and episode projection. */
+  readonly details: Omit<PodcastArtwork, "episodes" | "cover">;
+}
+
+/** At most two complete menus per show, never a growing episode archive. */
+interface MenuCache {
+  /** The most recent successful read. */
+  readonly current: Listing;
+  /** A displaced page a user could still be choosing from. */
+  readonly previous?: Listing;
+}
+
+/** Keep a failed or truncated read from extending old menu entries indefinitely. */
+function retained(json: string | null | undefined, now: number): MenuCache | undefined {
+  if (!json) return undefined;
+  const cached = JSON.parse(json) as MenuCache;
+  if (cached.current.expires <= now) return undefined;
+  return cached.previous && cached.previous.expires > now ? cached : { current: cached.current };
+}
+
+/** Resolve an old cursor locally, preserving its following rows when the new prefix is shorter. */
+function menuFor(cache: MenuCache, selection?: string) {
+  const { current, previous } = cache;
+  if (selection && previous) {
+    const following = ({ details }: Listing) => {
+      const rows = details.recent ?? [];
+      const index = rows.findIndex(({ id }) => id === selection);
+      return index === -1 ? -1 : rows.length - index - 1;
+    };
+    if (following(previous) > following(current)) return previous.details;
+  }
+  return current.details;
 }
 
 /** How long a show's hub calls. */
@@ -55,8 +102,8 @@ export class PodcastNotices extends DurableObject {
         UNIQUE (show, lease)
       )`,
     );
-    // "artwork-<part>" objects store only this table's rows. The "notices"
-    // object and its import cursor remain independent, even for pinned shows.
+    // The "artwork-<part>" overlays are independent of the live cursor and
+    // read-only releases. Existing image rows keep their original lifetime.
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS artwork (
       show INTEGER PRIMARY KEY,
       digest TEXT NOT NULL,
@@ -64,39 +111,114 @@ export class PodcastNotices extends DurableObject {
       ticket TEXT,
       art TEXT
     )`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS feed_overlay (
+      show INTEGER PRIMARY KEY,
+      digest TEXT NOT NULL,
+      until INTEGER NOT NULL,
+      ticket TEXT,
+      details TEXT
+    )`);
   }
 
-  /** Reuse a previous read or grant one caller ten minutes to refresh this show. */
-  async claimArtwork(show: number, digest: string): Promise<ArtworkClaim> {
+  /** Reuse the selected feed's public facts or grant one caller a refresh lease. */
+  async claimArtwork(
+    show: number,
+    digest: string,
+    recent = false,
+    selection?: string,
+  ): Promise<ArtworkClaim> {
     const { sql } = this.ctx.storage;
     const now = Date.now();
     // Synchronous SQLite operations run in one turn. No other claimant can
     // interleave a refresh between the read and the write.
+    let art: PodcastArtwork | undefined;
     for (const entry of sql.exec<{ art: string | null }>(
       "SELECT art FROM artwork WHERE show = ? AND digest = ? AND until > ?",
       show,
       digest,
       now,
-    ))
-      return entry.art ? { art: JSON.parse(entry.art) as PodcastArtwork } : {};
+    )) {
+      if (!entry.art) return {}; // A pre-upgrade refresh lease is still in progress.
+      art = JSON.parse(entry.art) as PodcastArtwork;
+    }
+    const [entry] = [
+      ...sql.exec<{ details: string | null; until: number }>(
+        "SELECT details, until FROM feed_overlay WHERE show = ? AND digest = ?",
+        show,
+        digest,
+      ),
+    ];
+    const saved = retained(entry?.details, now);
+    const images = art;
+    if (saved) art = { episodes: {}, ...images, ...menuFor(saved, selection) };
+    if ((entry && entry.until > now) || (images && !recent)) return art ? { art } : {};
     const ticket = crypto.randomUUID();
     sql.exec(
-      "INSERT OR REPLACE INTO artwork (show, digest, ticket, until) VALUES (?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO feed_overlay (show, digest, ticket, until, details) VALUES (?, ?, ?, ?, ?)",
       show,
       digest,
       ticket,
-      now + 600_000,
+      now + LEASE_MS,
+      saved ? JSON.stringify(saved) : null,
     );
-    return { ticket };
+    return art ? { ticket, art } : { ticket };
   }
 
-  /** Store recovered covers for a week. A stale response cannot replace a newer feed's data. */
-  async ingestArtwork(show: number, ticket: string, art: PodcastArtwork): Promise<void> {
-    if (!art.cover && !Object.keys(art.episodes).length) return;
-    this.ctx.storage.sql.exec(
-      "UPDATE artwork SET art = ?, until = ?, ticket = NULL WHERE show = ? AND ticket = ?",
-      JSON.stringify(art),
-      Date.now() + 7 * 86_400_000,
+  /** Commit only the current lease's public projection, never XML, GUIDs or media addresses. */
+  async ingestArtwork(
+    show: number,
+    ticket: string,
+    art: PodcastArtwork,
+    partial = false,
+  ): Promise<void> {
+    const { sql } = this.ctx.storage;
+    const now = Date.now();
+    const [lease] = [
+      ...sql.exec<{ digest: string; details: string | null }>(
+        "SELECT digest, details FROM feed_overlay WHERE show = ? AND ticket = ? AND until > ?",
+        show,
+        ticket,
+        now,
+      ),
+    ];
+    if (!lease) return;
+    const { cover, episodes, recent, author, language, description } = art;
+    const saved = retained(lease.details, now);
+    const last = saved?.current.details.recent;
+    if (cover || Object.keys(episodes).length) {
+      sql.exec(
+        "INSERT OR REPLACE INTO artwork (show, digest, until, art) VALUES (?, ?, ?, ?)",
+        show,
+        lease.digest,
+        now + IMAGE_MS,
+        JSON.stringify({ cover, episodes }),
+      );
+    }
+    if (keepMenu(last, recent, partial)) {
+      // Commit any image separately without extending the old menu's lifetime.
+      sql.exec("UPDATE feed_overlay SET ticket = NULL WHERE show = ? AND ticket = ?", show, ticket);
+      return;
+    }
+    const changed =
+      last && (last.length !== recent?.length || last.some((row, i) => row.id !== recent?.[i]?.id));
+    const previous = changed ? saved?.current : saved?.previous;
+    const cache: MenuCache = {
+      current: {
+        expires: now + KEEP_MS,
+        details: {
+          ...(recent ? { recent } : {}),
+          ...(author ? { author } : {}),
+          ...(language ? { language } : {}),
+          ...(description ? { description } : {}),
+        },
+      },
+      ...(previous ? { previous } : {}),
+    };
+    const useful = recent?.length || author || language || description;
+    sql.exec(
+      "UPDATE feed_overlay SET details = ?, until = ?, ticket = NULL WHERE show = ? AND ticket = ?",
+      useful ? JSON.stringify(cache) : null,
+      now + (useful ? FRESH_MS : LEASE_MS),
       show,
       ticket,
     );

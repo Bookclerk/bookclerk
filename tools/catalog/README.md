@@ -1123,28 +1123,36 @@ reader checks the manifest, shard and show before returning public fields.
 Clear the setting or use `off` to disable the supplement. These files
 contain display metadata only and do not extend episode search coverage.
 
-The Discord service binding uses an episode's own artwork first, then the
-show's. If neither is usable, the catalog can recover images from the
-listed feed. Only the first three visible search hits and the requested
-detail page are eligible. Hits from the same show share one read. The
+The Discord service binding uses an episode's own artwork first, then
+the show's. It can recover missing images, bylines, descriptions,
+language and recent episodes from the listed public feed. Indexed
+pages keep their original order and cursors. For a show with no
+indexed episodes, a feed menu lists up to 32 complete entries, ten
+at a time, using the same stable IDs as the scheduled import. A click
+resolves the exact ID or fails. It never selects by position.
+
+Only the first three visible search hits and the requested detail
+page are eligible. Hits from the same show share one read. The
 reader accepts canonical public HTTPS feed paths in `podcast-artwork.ts`,
 checks any redirect against the same list, and stops at one redirect,
 256 KiB or 1.2 seconds. It sends the catalog user agent and an RSS/XML
-accept header. Reader identifiers, search text and episode selections stay
-out of the feed request. The binding returns only validated static image
-URLs without query strings or fragments. If recovery fails, the existing
-listing still works without an image.
+accept header. Reader identities, search text and episode selections
+stay out of the feed request.
 
-The Worker schedules persistence with `waitUntil`. The existing
-`PODCAST_NOTICES` binding uses separate `artwork-<part>` objects, with one
-row per show keyed by Podcast Index number and checked against a digest
-of its feed address. The row holds a refresh lease or the show image and
-up to 32 episode images keyed by the regular import's hashed episode IDs.
-Fresh images are reused for seven days. A failed or empty read waits ten
-minutes before retry. Rows are replaced on refresh. This never writes to
-the selected snapshot or changes the episode index. With no pin and
-`podcast-feeds` enabled, the Worker also adds the show ID to the next
-regular feed check. No Apple lookup is used for artwork.
+Every successful feed read hands off public metadata with `waitUntil`.
+Discord can display the result before ingestion finishes. Catalog
+objects named `artwork-<part>` on `PODCAST_NOTICES` key data by show
+number and check the feed address digest. A refresh lease prevents
+duplicate work. Store only the public display fields and validated
+artwork URLs. Never retain raw XML, enclosure URLs or original GUIDs
+in these objects. Reuse images for seven days and refresh listings
+after 30 minutes. Back off failures for ten minutes. The current and
+previous menus can answer clicks for up to a day from each import.
+
+This supplemental catalog data is available under a release pin.
+It leaves the immutable snapshot and global episode search unchanged.
+With no pin and `podcast-feeds` enabled, the Worker also submits the
+show ID for the regular feed import. Artwork never requires Apple.
 
 Before publishing, verify every content-named catalog file, feed list and
 state file against the show manifest. Require the original state used to

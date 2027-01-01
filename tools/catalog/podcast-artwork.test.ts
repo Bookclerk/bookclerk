@@ -1,4 +1,4 @@
-// A recovery reads a verified catalog address, and commits public images after replying.
+// A recovery reads a verified catalog address and commits public facts after replying.
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
@@ -15,9 +15,24 @@ const show = 738797;
 const cover = "https://substackcdn.com/feed/podcast/12/show.jpg";
 const story = "https://substackcdn.com/feed/podcast/12/story.png";
 
+/** The complete public items in the artwork fixture, without enclosure addresses. */
+async function menu(image = story) {
+  return [
+    {
+      id: await episodeId("roundup-1"),
+      title: "Roundup",
+      notes: "",
+      explicit: false,
+      cover: image,
+    },
+    { id: await episodeId("update-2"), title: "Updates", notes: "", explicit: false },
+  ];
+}
+
 /** Stand in for partitioned notices and capture every delayed task, without contacting a host. */
-function harness(fetcher: typeof fetch, pinned = true) {
+function harness(fetcher: typeof fetch, pinned = true, failedWrites = 0) {
   const tasks: Promise<unknown>[] = [];
+  const writes: string[] = [];
   const ingested: PodcastArtwork[] = [];
   const notices: number[] = [];
   let release!: () => void;
@@ -40,7 +55,9 @@ function harness(fetcher: typeof fetch, pinned = true) {
         ingestArtwork: async (id: number, ticket: string, art: PodcastArtwork) => {
           assert.equal(id, show);
           assert.equal(ticket, "claim");
+          writes.push(ticket);
           await wait;
+          if (writes.length <= failedWrites) throw new Error("storage unavailable");
           ingested.push(art);
         },
       };
@@ -59,7 +76,7 @@ function harness(fetcher: typeof fetch, pinned = true) {
     release();
     await Promise.all(tasks);
   };
-  return { lookup, finish, tasks, ingested, notices };
+  return { lookup, finish, tasks, ingested, notices, writes };
 }
 
 describe("private podcast artwork", () => {
@@ -73,6 +90,7 @@ describe("private podcast artwork", () => {
       assert.deepEqual(await feedArtwork(xml.replace(story, image)), {
         cover,
         episodes: { [id]: image },
+        recent: await menu(image),
       });
       for (const bad of [
         image.replace("/images/", "/../images/"),
@@ -91,7 +109,11 @@ describe("private podcast artwork", () => {
     assert.equal(parseFeed(xml)?.cover, undefined);
     assert.equal(parseFeed(xml)?.episodes[0]?.cover, undefined);
     const id = await episodeId("roundup-1");
-    assert.deepEqual(await feedArtwork(xml), { cover, episodes: { [id]: story } });
+    assert.deepEqual(await feedArtwork(xml), {
+      cover,
+      episodes: { [id]: story },
+      recent: await menu(),
+    });
     assert.deepEqual(await feedArtwork(xml.slice(0, xml.indexOf("</item>"))), {
       cover,
       episodes: {},
@@ -103,6 +125,7 @@ describe("private podcast artwork", () => {
     const episodeOnly = xml.slice(0, xml.indexOf("<image>")) + xml.slice(xml.indexOf("<item>"));
     assert.deepEqual(await feedArtwork(episodeOnly.replace("m:thumbnail url", "pod:image href")), {
       episodes: { [id]: story },
+      recent: await menu(),
     });
     const attack = episodeOnly.replace(
       "<item>",
@@ -116,6 +139,7 @@ describe("private podcast artwork", () => {
       Array.from({ length: 70 }, (_, i) => item.replace("roundup-1", "roundup-" + i)).join("") +
       "</channel></rss>";
     assert.equal(Object.keys((await feedArtwork(packed))!.episodes).length, 32);
+    assert.equal((await feedArtwork(packed))?.recent?.length, 32);
   });
 
   it("returns art before writing it, reuses the sidecar, and keeps pinned imports idle", async () => {
@@ -128,7 +152,11 @@ describe("private podcast artwork", () => {
       return new Response(xml);
     });
     const art = await rig.lookup(show, feed);
-    assert.deepEqual(art, { cover, episodes: { [await episodeId("roundup-1")]: story } });
+    assert.deepEqual(art, {
+      cover,
+      episodes: { [await episodeId("roundup-1")]: story },
+      recent: await menu(),
+    });
     assert.equal(rig.tasks.length, 1);
     assert.deepEqual(rig.ingested, []);
     assert.equal(await rig.lookup(show, feed), undefined);
@@ -141,6 +169,127 @@ describe("private podcast artwork", () => {
       JSON.stringify(rig.ingested),
       /secret|roundup|media\.example|token|private/,
     );
+  });
+
+  it("hands off every successful pull without waiting for storage and retries one failed pinned write", async () => {
+    const coverOnly = xml.slice(0, xml.indexOf("<item>")) + "</channel></rss>";
+    for (const pinned of [true, false]) {
+      for (const source of [coverOnly, xml, seed("podcast_feed", "menu.xml")]) {
+        const rig = harness(async () => new Response(source), pinned, pinned ? 1 : 0);
+        const projected = await rig.lookup(show, feed, true);
+        assert.ok(projected);
+        assert.equal(rig.tasks.length, 1);
+        assert.deepEqual(rig.writes, ["claim"]);
+        assert.deepEqual(rig.ingested, []);
+        await rig.finish();
+        assert.deepEqual(rig.writes, pinned ? ["claim", "claim"] : ["claim"]);
+        assert.deepEqual(rig.ingested, [projected]);
+        assert.deepEqual(rig.notices, pinned ? [] : [show]);
+        assert.deepEqual(await rig.lookup(show, feed, true), projected);
+        assert.equal(rig.tasks.length, 1);
+      }
+    }
+    const outage = harness(async () => new Response(xml), true, 2);
+    assert.ok((await outage.lookup(show, feed, true))?.recent?.length);
+    await outage.finish();
+    assert.equal(outage.writes.length, 2);
+    assert.deepEqual(outage.ingested, []);
+  });
+
+  it("persists a bounded public menu without artwork or a live import, newest complete item first", async () => {
+    const source = seed("podcast_feed", "menu.xml");
+    const rig = harness(async () => new Response(source));
+    const result = await rig.lookup(show, feed, true);
+    assert.deepEqual(result, {
+      author: "Radio Makers",
+      description: "Conversations from the studio.",
+      language: "en-US",
+      episodes: {},
+      recent: [
+        {
+          id: await episodeId("second-private-guid"),
+          title: "Day two",
+          notes: "Another guest.",
+          explicit: true,
+          at: 1735776000,
+          number: 2,
+          season: 3,
+          seconds: 245,
+        },
+        {
+          id: await episodeId("first-private-guid"),
+          title: "Day one",
+          notes: "Meet the host.",
+          explicit: false,
+          at: 1735689600,
+        },
+      ],
+    });
+    assert.deepEqual(rig.ingested, []);
+    await rig.finish();
+    assert.deepEqual(rig.ingested, [result]);
+    assert.deepEqual(rig.notices, []);
+    assert.doesNotMatch(
+      JSON.stringify(result),
+      /private|secret|host\.example|127\.0\.0\.1|@|https?:|<|>/i,
+    );
+    assert.equal(parseFeed(source)?.author, undefined);
+    assert.equal(parseFeed(source)?.description, undefined);
+  });
+
+  it("queues a live ingest from a long feed but never publishes its final cut item", async () => {
+    const item = (i: number) =>
+      `<item><guid>key-${i}</guid><title>Episode ${i}</title><enclosure url="https://media.example/episode-${i}.mp3"/><description>${"long ".repeat(3900)}</description></item>`;
+    const body =
+      "<rss><channel><title>Studio</title>" +
+      Array.from({ length: 40 }, (_, i) => item(i)).join("") +
+      "</channel></rss>";
+    const rig = harness(async () => new Response(body), false);
+    const result = await rig.lookup(show, feed, true);
+    const complete = body.slice(0, 256 * 1024).split("</item>").length - 1;
+    assert.ok(complete > 10 && complete < 32);
+    assert.equal(result?.recent?.length, complete);
+    assert.equal(result?.recent?.at(-1)?.id, await episodeId("key-" + (complete - 1)));
+    assert.equal(rig.tasks.length, 1);
+    await rig.finish();
+    assert.deepEqual(rig.notices, [show]);
+    assert.deepEqual(rig.ingested, [result]);
+  });
+
+  it("uses a persisted selection immediately while a refreshed feed and its write are still pending", async () => {
+    const saved = { cover, episodes: {}, recent: await menu() };
+    const selected = saved.recent[1]!.id;
+    const tasks: Promise<unknown>[] = [];
+    const writes: PodcastArtwork[] = [];
+    let release!: (response: Response) => void;
+    const stalled = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const store = {
+      claimArtwork: async (_show: number, _digest: string, recent: boolean, id: string) => {
+        assert.equal(recent, true);
+        assert.equal(id, selected);
+        return { ticket: "holder", art: saved };
+      },
+      ingestArtwork: async (_show: number, _ticket: string, art: PodcastArtwork) => {
+        writes.push(art);
+      },
+    };
+    const objects = { getByName: () => store } as unknown as NonNullable<Env["PODCAST_NOTICES"]>;
+    const lookup = artworkLookup(
+      { PODCAST_RELEASE: "pinned", PODCAST_NOTICES: objects },
+      { waitUntil: (task) => tasks.push(task) },
+      async (url) => {
+        assert.equal(url, feed);
+        return stalled;
+      },
+    );
+    assert.deepEqual(await lookup(show, feed, true, selected), saved);
+    assert.equal(tasks.length, 1);
+    assert.deepEqual(writes, []);
+    release(new Response(xml));
+    await Promise.all(tasks);
+    assert.equal(writes.length, 1);
   });
 
   it("schedules a live refresh only after an eligible feed read, with at most one vetted redirect", async () => {

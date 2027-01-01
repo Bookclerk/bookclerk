@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { it } from "vitest";
 import { artworkFeed } from "./podcast-artwork.ts";
-import { episodeSpan, podcastCover, validSelection } from "./podcast-reads.ts";
+import { card, episodeSpan, podcastCover, validSelection } from "./podcast-reads.ts";
 import { choose, mutate, rng, seed as fixture, seeds } from "./test-support/fuzz.ts";
 
 /** Check exactly the requested number of lowercase hexadecimal digits. */
@@ -92,6 +92,42 @@ it("only accepts bounded podcast reads and one complete selection at a time", ()
       keys.length <= 1 &&
       keys.every((k) => hex(k, 16));
     assert.equal(validSelection(show, episode, after), accepted);
+  }
+});
+
+it("projects only bounded public episode fields from a feed item", () => {
+  const example = fixture("podcast_feed", "artwork.xml");
+  const fragments = ["\u0000", " ", "../", "https://", "@", "A", "<", ">", "www.", "a", "0"];
+  for (let seed = 1; seed <= 600; seed++) {
+    const rand = rng(seed);
+    const edit = (text: string) => (seed === 1 ? text : mutate(rand, text, fragments));
+    const id = rand() < 0.5 ? "0123456789abcdef" : edit("0123456789abcdef");
+    const seconds = choose(rand, [100, -1, 0, NaN, 0.25, 10_000_000_000]);
+    const row = {
+      id,
+      seconds,
+      title: "Episode",
+      explicit: false,
+      notes: edit(example),
+      guid: "private",
+      tags: { transcripts: ["private"] },
+      page: "https://private.example/",
+      cover: "https://private.example/cover.jpg",
+    };
+    if (!hex(id, 16)) {
+      assert.throws(() => card(row), /bad episode/);
+      continue;
+    }
+    const result = card(row);
+    assert.deepEqual(result, {
+      id,
+      title: "Episode",
+      explicit: false,
+      notes: result.notes,
+      ...(integer(seconds, 1, 9_999_999_999) ? { seconds } : {}),
+    });
+    assert.ok(Array.from(result.notes).length <= 400);
+    assert.doesNotMatch(result.notes, /:\/\/|@|www\.|[<>\p{Cc}\p{Cf}]/iu);
   }
 });
 

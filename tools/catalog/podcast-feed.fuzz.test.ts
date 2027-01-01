@@ -9,6 +9,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
+import { episodeId } from "./feed-state.ts";
+import { feedArtwork } from "./podcast-artwork.ts";
 import { isPrivateAddress } from "./podcast-export.ts";
 import { MAX_NOTES, parseFeed, textLines, type FeedEpisode } from "./podcast-feed.ts";
 import type { FeedLinks } from "./podcast-hubs.ts";
@@ -35,6 +37,8 @@ const FRAGMENTS = [
   "<channel>",
   "</channel>",
   "<title>",
+  "<itunes:author>Host person@example.org</itunes:author>",
+  "<description>Words https://127.0.0.1/meta?x=1</description>",
   "<guid>1</guid>",
   '<enclosure url="https://a.example.com/x.mp3" type="audio/mpeg"/>',
   '<enclosure url="file:///etc/passwd" type="audio/mpeg"/>',
@@ -363,7 +367,67 @@ function known(rand: () => number): {
   };
 }
 
+/** Only complete episodes and bounded public facts may be cached or sent to a caller. */
+async function publicFacts(xml: string): Promise<void> {
+  const result = await feedArtwork(xml);
+  if (!result) return;
+  const feed = parseFeed(xml, true);
+  assert.ok(feed);
+  const fields = new Set([
+    "id",
+    "title",
+    "cover",
+    "notes",
+    "at",
+    "seconds",
+    "season",
+    "number",
+    "page",
+    "explicit",
+  ]);
+  const rows = result.recent ?? [];
+  assert.ok(rows.length <= 32 && Object.keys(result.episodes).length <= 32);
+  const ids = await Promise.all(feed.episodes.map((episode) => episodeId(episode.guid)));
+  let index = -1;
+  assert.ok(
+    Array.from(result.author ?? "").length <= 120 &&
+      Array.from(result.description ?? "").length <= 500,
+  );
+  assert.match(result.language ?? "en", /^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,2}$/i);
+  for (const row of rows) {
+    assert.ok(Object.keys(row).every((key) => fields.has(key)));
+    assert.match(row.id, /^[0-9a-f]{16}$/);
+    const found = ids.indexOf(row.id);
+    assert.ok(found > index);
+    index = found;
+    assert.ok(
+      row.title && Array.from(row.title).length <= 180 && Array.from(row.notes).length <= 400,
+    );
+    if (row.page)
+      assert.match(
+        row.page,
+        /^https:\/\/(?:open\.spotify\.com\/episode\/\w{22}|podcasts\.apple\.com\/podcast\/id\d+\?i=\d+)$/,
+      );
+    if (row.cover) assert.equal(row.cover, feed.episodes[found]?.cover);
+  }
+  for (const text of [
+    result.description,
+    result.author,
+    ...rows.flatMap((row) => [row.title, row.notes]),
+  ])
+    assert.doesNotMatch(text ?? "", /:\/\/|@|[<>\p{Cc}\p{Cf}]/u);
+}
+
 describe("parseFeed fuzz", () => {
+  it("projects only eligible channel facts and complete episode IDs from mutated feeds", async () => {
+    const corpus = seeds("podcast_feed");
+    for (const [, xml] of corpus) await publicFacts(xml);
+    for (let s = 1; s <= 400; s++) {
+      const random = rng(s);
+      await publicFacts(mutate(random, choose(random, corpus)[1], FRAGMENTS));
+    }
+  });
+
   it("replays the seed corpus", () => {
     for (const [name, xml] of seeds("podcast_feed")) check(xml, name);
   });

@@ -3833,7 +3833,9 @@ The tests and corpora live in `tools/catalog/` (see the
   `podcast-feed.ts`, and `showTags` and `episodeTags` in
   `podcast-tags.ts`). They read the feeds of the listed shows, which
   anyone can write, for the hourly checks and `scripts/seed-feeds.ts`.
-  The private artwork lookup uses the same parser on a bounded RSS prefix.
+  The private feed lookup uses the same parser on a bounded RSS prefix.
+  Only complete entries qualify for the public episode menu. Tests hold
+  ingestion open while reading results and exercise stale selections.
   `podcast-artwork.test.ts` checks the feed address, redirects, image host
   and path rules and episode IDs with `corpus/podcast_feed/artwork.xml`.
   `podcast-reads.fuzz.test.ts` covers the public feed field in
@@ -4433,7 +4435,8 @@ The tests and corpora live in `tools/discord/` (see the
   - Test and corpus: `podcasts.fuzz.test.ts`, `corpus/podcast/`.
   - Oracle: a URL parser reconstructs the exact allowed Apple Podcasts and
     Spotify episode addresses. A character scan checks the ids kept in the
-    menu. No feed or transcript reaches the reply. For mutations of
+    menu. Check the native card layout on search, show and episode
+    replies. No feed or transcript reaches the reply. For mutations of
     `cover.json`, check the exact origin, directory segments and image
     extension of each accepted thumbnail, including TWiT album art. An extra path, query or
     fragment cannot reach Discord.

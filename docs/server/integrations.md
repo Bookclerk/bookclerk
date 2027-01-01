@@ -274,12 +274,16 @@ to see those picks privately.
 
 Use `/podcasts` to find shows, or choose **Episodes** to search episodes.
 The audio and video versions of a show such as *Security Now* can have
-different covers. When artwork is missing, the catalog can look for
-it in the show's public feed. Open the version you want for its
-directory links and indexed episodes. If Bookclerk hasn't indexed any
-episodes, the bot can ask Apple Podcasts for up to ten recent ones
-using the public show number. These appear on the show page only.
-Show and episode details open privately.
+different covers. Open a show to browse its episodes ten at a time.
+Pick one from the menu for details and longer notes. Show and episode
+details open privately.
+
+If a show has no indexed episodes, Bookclerk checks its listed public
+feed for recent episodes. The same check can supply missing artwork
+and descriptions. Bookclerk saves the public details in the background.
+If the feed has no usable episodes, the bot can ask Apple Podcasts for
+up to ten using the public show number. These additional episodes
+appear on the show page until the search index catches up.
 
 The starter guide in `/help` and the invitation from `/addbot` are
 shared. Help topics, account settings and setup commands open privately.

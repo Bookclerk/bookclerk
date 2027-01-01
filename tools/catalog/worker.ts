@@ -410,7 +410,7 @@ export function wikidataGeneration(time: number): string {
 
 /** What a request handler needs besides the bindings; tests replace it. */
 export interface Deps {
-  /** On-demand public artwork recovery, enabled only on the private podcast reads. */
+  /** Public artwork, missing listing fields and recent episodes for private podcast reads only. */
   readonly artwork?: ArtworkLookup;
   /** Recent title source validations in the private, per-location cache. */
   readonly titles?: ReturnType<typeof titleChecks>;

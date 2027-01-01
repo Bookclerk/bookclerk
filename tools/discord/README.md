@@ -223,22 +223,30 @@ plain text and controls at the same destination.
 
 Use `/podcasts` to search shows or choose `kind:episode` to search episodes.
 Both searches go to the public podcast catalog, even with a linked
-library. Discord can display artwork from approved hosts, including
-TWiT's separate audio and video covers. If neither an episode nor its
-show has usable artwork, the catalog can check the public feed it has
-on file for that show. Only approved HTTPS feed hosts and paths qualify.
-It checks up to three visible shows in a preview or one on a detail
-page. Each read allows 256 KiB, 1.2 seconds and one redirect to another
-approved address. The catalog reuses public artwork for seven days
-and delays retries after a miss by ten minutes. The bot gives Discord
-validated image URLs without fetching the images itself.
+library. The first three cards show artwork, credits and a summary.
+Choose a result for a private panel. Open an episode from the show's
+menu, expand long notes or return to the show. The bot edits the
+reader's panel and leaves the shared results in place.
 
-Open a show for its directory links and indexed episodes. If it has no
-indexed episodes and has an Apple Podcasts ID, the deployed bot can
-request the ten most recent episodes on demand. It sends only that
-public show number and fixed lookup parameters to `itunes.apple.com`.
-Selecting an episode from this list checks the directory again. This
-doesn't add episodes to catalog searches. No transcript is downloaded.
+Indexed episodes take precedence. If a show has no indexed episodes,
+the catalog can recover up to 32 complete recent entries from the
+show's listed public feed. Browse ten per page. An episode uses its
+own artwork or the show's cover. TWiT audio and video have distinct
+covers. Missing credits, summaries and artwork can use the same read.
+
+Only approved HTTPS feed hosts and paths qualify. The catalog checks
+up to three visible shows or one on a detail page. Each read allows
+256 KiB, 1.2 seconds and one redirect to another approved address.
+It hands off the public show and episode data for ingestion without
+making the reply wait for storage. A feed menu can refresh after
+30 minutes, artwork after seven days and a miss after ten minutes.
+The bot gives Discord validated image URLs.
+
+If both sources lack episodes, the bot can request up to ten recent
+ones from Apple Podcasts. It sends only the public show number and
+fixed lookup parameters to `itunes.apple.com`. Selecting an episode
+from this list checks the directory again. Neither fallback extends
+the episode search index. No transcript is downloaded.
 
 ## Book search
 
@@ -375,8 +383,9 @@ Select **podcast_replay** to include real show and episode reads after
 deploying the catalog methods and paired metadata. This also disables
 deployment. The gate checks selection IDs and rejects an unrelated detail
 lookup even when the search succeeded. With podcasts enabled the replay
-has 92 cases, including 13 public catalog probes in each of five rounds, 23
-single-run controls and four podcast checks.
+has 93 cases, including 13 public catalog probes in each of five rounds, 23
+single-run controls and five podcast checks. The Security Now audio
+check requires a cover and episode menu with IDs for that show.
 
 The runner sends only fixed case names to Wrangler on loopback. A random
 run credential expires in 15 minutes. Five rounds cover global title,
