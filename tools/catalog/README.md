@@ -209,6 +209,12 @@ ones unused for 30 days, set the Actions variable `CATALOG_CLEANUP` to
 
 ## Bucket
 
+The block reader requests a complete object when a Parquet file fits
+inside the requested blocks. A real slice requires a partial response.
+Both paths check the exact byte count before caching the data.
+The podcast staging and verification replays also fetch a batch of
+public book records to test the combined record layers.
+
 The catalog's files live in a private Backblaze B2 bucket, reached over
 B2's native API. `wrangler.toml` names the bucket (`B2_BUCKET`); an
 application key restricted to that bucket is set as two secrets, by the
