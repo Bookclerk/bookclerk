@@ -88,7 +88,11 @@ async function main() {
       }
       works = openSync(queue + ".work.jsonl", "wx", 0o600);
     }
-    const records = updates ? updates.books(works !== undefined) : joinedBooks(source, bucket);
+    const orphan = (work: string, edition: string) =>
+      deps.orphan(work, edition, updates ? undefined : index?.original);
+    const records = updates
+      ? updates.books(works !== undefined, orphan)
+      : joinedBooks(source, bucket, undefined, orphan);
     /** Stream matched records once, then append tombstones for vanished owners.
      * @yields Each work and its confirmed public edition links.
      */

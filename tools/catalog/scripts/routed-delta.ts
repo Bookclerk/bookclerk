@@ -22,7 +22,7 @@ import { titlePlan } from "./title-pack.ts";
 import { credits, workSeries } from "./field-documents.ts";
 import { affected } from "./routed-deps.ts";
 import { workKey } from "./routed-source.ts";
-import type { JoinedBook } from "./search-source.ts";
+import type { JoinedBook, OrphanLink } from "./search-source.ts";
 
 /** Bind a layer to immutable source manifests, including absent optional layers. */
 export function snapshot(folder: string, omitClaims = false) {
@@ -135,16 +135,20 @@ export async function deltaSource(
   /** Re-read current editions so an old owner cannot retain aliases after relinking.
    * @yields A work and only its current direct links.
    */
-  async function* books(includeEditionCredits: boolean): AsyncGenerator<JoinedBook> {
+  async function* books(
+    includeEditionCredits: boolean,
+    orphan: OrphanLink,
+  ): AsyncGenerator<JoinedBook> {
     for (const id of ids) {
       const work = await record(id);
-      if (!work) continue;
       const linked: RecordAnswer[] = [];
       for (const key of [...(editions.get(id) ?? [])].sort()) {
         const edition = await record(key);
-        if (edition?.data && "work" in edition.data && edition.data.work === id)
-          linked.push(edition);
+        if (!edition?.data || !("work" in edition.data) || edition.data.work !== id) continue;
+        if (work) linked.push(edition);
+        else await orphan(id, key);
       }
+      if (!work) continue;
       const names = await people(includeEditionCredits ? [work, ...linked] : [work]);
       yield { work, editions: linked, names };
     }

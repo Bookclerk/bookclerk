@@ -352,7 +352,12 @@ it("publishes incremental generations from real Parquet, checking old owners and
   const translator = await openLibraryPersonId("OL9A");
   const first = await openLibraryWorkId("OL11W");
   const second = await openLibraryWorkId("OL27W");
-  const documents = (generation: string, updated: boolean, includeFresh: boolean) => {
+  const documents = (
+    generation: string,
+    updated: boolean,
+    includeFresh: boolean,
+    omitFirst = false,
+  ) => {
     const source = join(tmp, generation);
     const write = (key: string, data: string | Uint8Array) => {
       mkdirSync(dirname(join(source, key)), { recursive: true });
@@ -416,7 +421,9 @@ it("publishes incremental generations from real Parquet, checking old owners and
           inSeries: [],
         }),
       },
-    ].sort((a, b) => a.key.localeCompare(b.key));
+    ]
+      .filter((entry) => !omitFirst || entry.key !== recordKey(first.bytes))
+      .sort((a, b) => a.key.localeCompare(b.key));
     const bytes = new Uint8Array(writeNameFile(docs));
     const path = "records/" + generation + "/000-000.parquet";
     write(path, bytes);
@@ -651,6 +658,8 @@ it("publishes incremental generations from real Parquet, checking old owners and
     const stillWaiting = build("delta", updated, "q2", updated, delta.pin, changes);
     assert.equal(stillWaiting.count, 1);
     assert.equal(stillWaiting.missing, 1);
+    // A historical edition candidate must stay with its new owner on revalidation.
+    assert.equal((await answer(stillWaiting.pin, "Frutales"))?.title, "Garden");
     const retried = build("delta", fresh, "q3", updated, delta.pin, changes);
     assert.equal(retried.missing, 0);
     const compact = build("compact", updated, "q4", updated, stillWaiting.pin);
@@ -658,6 +667,19 @@ it("publishes incremental generations from real Parquet, checking old owners and
     assert.equal((await verifyGeneration(bucket, compact.pin)).manifest.layers.length, 1);
     assert.equal((await answer(compact.pin, "Frutales"))?.title, "Garden");
     assert.equal((await answer(base.pin, "Frutales"))?.title, "Orchard");
+    // A work can disappear independently of its linked edition. Only the work
+    // id changes on restoration, even after compacting the deleted snapshot.
+    const absent = documents("absent", false, false, true);
+    writeFileSync(changes, formatId(first));
+    const removal = build("delta", absent, "drop-owner", start, base.pin, changes);
+    const without = build("compact", absent, "compact-absent", absent, removal.pin);
+    for (const [i, before] of [removal, without].entries()) {
+      assert.equal(await answer(before.pin, "Frutales"), undefined);
+      const back = build("delta", start, "restore-" + i, absent, before.pin, changes);
+      assert.equal(back.count, 1);
+      assert.equal(back.missing, 0);
+      assert.equal((await answer(back.pin, "Frutales"))?.title, "Orchard");
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

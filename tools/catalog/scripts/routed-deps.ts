@@ -68,6 +68,13 @@ export class Dependencies {
     this.chunks.set(prefix, part);
   }
 
+  /** Retain a private candidate link, plus seed provenance if a compaction drops the owner. */
+  async orphan(work: string, edition: string, original?: Original) {
+    await this.add(work, edition);
+    const signature = await original?.(work);
+    if (signature) await this.add(work, "#" + signature.padEnd(26, "-"));
+  }
+
   /** Bind each publication to the owners it could change.
    * @yields The same input stream for simultaneous shard construction.
    */
@@ -140,7 +147,14 @@ async function directory(bucket: CatalogBucket, layer: Layer, hidden: ReadonlySe
           const from = data.toString("latin1", i, i + 27);
           if (ids && !ids.has(from)) continue;
           const to = data.toString("latin1", i + 27, i + WIDTH);
-          if (!hidden.has(from.startsWith("W") ? from : to)) yield { from, to };
+          // Older releases dropped the edges of deleted works. Keep historical
+          // edition candidates available for revalidation on restoration, but
+          // never let an old contributor target an inactive work.
+          if (
+            (from.startsWith("W") && to.startsWith("E")) ||
+            !hidden.has(from.startsWith("W") ? from : to)
+          )
+            yield { from, to };
         }
       }
   }

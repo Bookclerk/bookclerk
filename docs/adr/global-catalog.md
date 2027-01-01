@@ -864,7 +864,9 @@ and byte windows. Search text, users and responses stay out of them.
   of 24 MiB and 900 ranges.
 - The offline builder reads public, vested records and reuses signed
   int8 vectors. Private dependency links track affected works, people,
-  series and editions, including previous ownership. Replacements
+  series and editions, including previous ownership. Direct edition
+  links survive the absence of a work even during compaction. A restored
+  work can use an edition only after checking its current owner. Replacements
   and removals mask older rows in both retrieval paths. New or changed
   embedding texts can be queued while the works answer by words.
   For the edition claim fold, the builder identifies changed public

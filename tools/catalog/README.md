@@ -769,7 +769,12 @@ node --max-old-space-size=6400 scripts/build-routed.ts compact "$out" "$next" bo
 Use one of these commands per batch. Delta reads only the relevant
 dependency partitions, record and vector ranges. It projects both
 owners of moved editions and suppresses old rows for replacements
-and deletions. If the command reports `unchanged`, keep the last pin
+and deletions. Include the work id when restoring a deleted work.
+The builder retains direct edition links through deletion and compaction,
+then checks each edition's current owner before restoring an alias.
+If an older base was built while the owner was absent, supply its
+current edition ids as well or compact from the restored snapshot.
+If the command reports `unchanged`, keep the last pin
 and its source snapshot. Compact after two overlays, for more than
 16,384 affected works, or sooner when replacement reads grow. Compaction
 walks the complete current snapshot, reuses unchanged shards and

@@ -16,6 +16,9 @@ export interface JoinedBook {
   readonly names: ReadonlyMap<string, string>;
 }
 
+/** Save a direct edition link without producing a row for its missing owner. */
+export type OrphanLink = (work: string, edition: string) => Promise<void>;
+
 /** The same byte orders the snapshot and partitions its edition join. */
 function partition(id: string) {
   const key = parseId(id);
@@ -34,6 +37,7 @@ export async function* joinedBooks(
   folder: string,
   bucket: CatalogBucket,
   keep: (id: string) => boolean = () => true,
+  orphan?: OrphanLink,
 ): AsyncGenerator<JoinedBook> {
   const names = new Map<string, string>();
   for await (const { id, data } of snapshotRecords(folder, "person")) {
@@ -53,12 +57,19 @@ export async function* joinedBooks(
     await parts.finish();
     let current = -1;
     const grouped = new Map<string, RecordAnswer[]>();
+    const untouched = new Set(parts.files.keys());
+    const saveMissing = async () => {
+      if (orphan)
+        for (const [id, list] of grouped) for (const edition of list) await orphan(id, edition.id);
+    };
     for await (const work of snapshotRecords(folder, "work")) {
       if (!keep(work.id)) continue;
       const part = partition(work.id);
       if (current !== part) {
         if (current > part) throw new Error("unsorted work snapshot");
+        await saveMissing();
         grouped.clear();
+        untouched.delete(part);
         for await (const [id, edition] of parts.rows(part)) {
           const list = grouped.get(id) ?? [];
           list.push(edition);
@@ -66,8 +77,15 @@ export async function* joinedBooks(
         }
         current = part;
       }
-      yield { work, editions: grouped.get(work.id) ?? [], names };
+      const editions = grouped.get(work.id);
+      if (orphan && editions) grouped.delete(work.id);
+      yield { work, editions: editions ?? [], names };
     }
+    await saveMissing();
+    // An entire partition can lack a work, particularly after compaction.
+    if (orphan)
+      for (const part of untouched)
+        for await (const [id, edition] of parts.rows(part)) await orphan(id, edition.id);
   } finally {
     if (scratch.keys.length) await bucket.delete(scratch.keys);
   }
