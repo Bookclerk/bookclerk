@@ -5,7 +5,7 @@ import { writeNameFile } from "./name-files.ts";
 import { RECORD_KINDS, recordKey } from "./records.ts";
 import { INDEX_SHARDS } from "./identifiers.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { it } from "vitest";
@@ -429,6 +429,64 @@ it("publishes incremental generations from real Parquet, checking old owners and
     const updated = documents("updated", true, false);
     const fresh = documents("fresh", true, true);
     const base = build("base", start, "q0");
+    // Only the vested contribution files differ. No D1 intake rows or manually
+    // prepared work lists take part in this build.
+    const claimed = join(tmp, "claimed");
+    cpSync(start, claimed, { recursive: true });
+    mkdirSync(join(claimed, "contributed"));
+    const claim = await openLibraryEditionId("OL700M");
+    const key = recordKey(claim.bytes);
+    const path = "contributed/r-" + key.slice(0, 2) + "-1.parquet";
+    const facts = {
+      facts: { title: "Orchard voices", media: "audio" },
+      identifiers: [],
+      sources: [],
+      work: formatId(first),
+    };
+    const bytes = new Uint8Array(
+      writeNameFile([
+        {
+          key,
+          cid: claim.bytes,
+          kind: RECORD_KINDS.contributedEdition,
+          name: JSON.stringify(facts),
+        },
+      ]),
+    );
+    writeFileSync(join(claimed, path), bytes);
+    const manifest = {
+      version: 1,
+      sequence: 1,
+      retired: [],
+      index: [],
+      records: [{ path, first: key, size: bytes.length }],
+    };
+    writeFileSync(join(claimed, "contributed/manifest.json"), JSON.stringify(manifest));
+    const result = build("claims", claimed, "vested", start, base.pin);
+    assert.equal(result.count, 1);
+    assert.equal(result.missing, 0);
+    const editionLine = JSON.parse(readFileSync(join(tmp, "vested.edition.jsonl"), "utf8"));
+    assert.equal(editionLine.record.id, formatId(claim));
+    const workLine = JSON.parse(readFileSync(join(tmp, "vested.work.jsonl"), "utf8"));
+    assert.equal(workLine.record.id, formatId(first));
+    assert.ok(workLine.editions.some((row: { id: string }) => row.id === formatId(claim)));
+    assert.deepEqual(build("claims", claimed, "same", claimed, result.pin), { unchanged: true });
+    assert.throws(() => build("claims", updated, "unrelated", start, base.pin));
+    assert.throws(() => build("claims", start, "incomplete", claimed, result.pin));
+    const withdrawn = join(tmp, "withdrawn");
+    cpSync(start, withdrawn, { recursive: true });
+    mkdirSync(join(withdrawn, "contributed"));
+    writeFileSync(
+      join(withdrawn, "contributed/manifest.json"),
+      JSON.stringify({ ...manifest, sequence: 2, records: [] }),
+    );
+    build("claims", withdrawn, "withdrawn-queue", claimed, result.pin);
+    assert.deepEqual(JSON.parse(readFileSync(join(tmp, "withdrawn-queue.edition.jsonl"), "utf8")), {
+      remove: formatId(claim),
+    });
+    const restored = JSON.parse(readFileSync(join(tmp, "withdrawn-queue.work.jsonl"), "utf8"));
+    assert.equal(restored.editions.length, 1);
+    assert.equal(restored.editions[0].id, formatId(edition));
     const changes = join(tmp, "published.txt");
     writeFileSync(changes, formatId(edition) + "\n" + formatId(author) + "\n");
     const delta = build("delta", updated, "q1", start, base.pin, changes);

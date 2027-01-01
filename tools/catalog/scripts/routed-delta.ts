@@ -24,7 +24,7 @@ import { workKey } from "./routed-source.ts";
 import type { JoinedBook } from "./search-source.ts";
 
 /** Bind a layer to immutable source manifests, including absent optional layers. */
-export function snapshot(folder: string) {
+export function snapshot(folder: string, omitClaims = false) {
   const fingerprint = createHash("sha256");
   for (const key of [
     MANIFEST_KEY,
@@ -33,6 +33,7 @@ export function snapshot(folder: string) {
     LIBRIVOX_MANIFEST_KEY,
     FACTS_MANIFEST_KEY,
   ]) {
+    if (omitClaims && key === CLAIMS_MANIFEST_KEY) continue;
     const path = join(folder, key);
     fingerprint
       .update(key)
@@ -151,5 +152,5 @@ export async function deltaSource(
       }
     }
   }
-  return { ids, books, vectors };
+  return { ids, books, vectors, record };
 }

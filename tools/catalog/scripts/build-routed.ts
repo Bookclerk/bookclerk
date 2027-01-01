@@ -4,6 +4,7 @@ import { b2Bucket } from "../bucket.ts";
 import { Dependencies, dependencyIndex } from "./routed-deps.ts";
 import { deltaSource, snapshot } from "./routed-delta.ts";
 import { joinedBooks } from "./search-source.ts";
+import { publishedChanges } from "./title-pack.ts";
 import { routedFolder, stagingConfig } from "./routed-folder.ts";
 import { packRouted, stageRouted, verifyGeneration } from "./routed-pack.ts";
 import { inputs, packedSource, workKey } from "./routed-source.ts";
@@ -35,7 +36,7 @@ async function main() {
     !queue ||
     !(
       (mode === "base" && !old) ||
-      (mode === "compact" && old && pin && !changed) ||
+      ((mode === "claims" || mode === "compact") && old && pin && !changed) ||
       (mode === "delta" && old && pin && changed)
     )
   )
@@ -45,23 +46,69 @@ async function main() {
   const vectors = packedSource(source, model);
   const index = pin ? await dependencyIndex(bucket, pin, vectors.seed) : undefined;
   if (index?.source !== previous) throw new Error("previous source mismatch");
+  const check = () => {
+    if (snapshot(source) !== before || (old && snapshot(old) !== previous))
+      throw new Error("snapshot changed");
+  };
+  if (mode === "claims" && old && snapshot(old, true) !== snapshot(source, true))
+    throw new Error("other sources changed");
+  const changes =
+    mode === "claims" && old
+      ? await publishedChanges(old, source)
+      : changed
+        ? new Set(readFileSync(changed, "utf8").split(/\r?\n/).filter(Boolean))
+        : undefined;
   const updates =
-    changed && index
-      ? await deltaSource(
-          source,
-          vectors.entry,
-          new Set(readFileSync(changed, "utf8").split(/\r?\n/).filter(Boolean)),
-          index,
-        )
-      : undefined;
-  if (updates && !updates.ids.length) return { unchanged: true };
+    changes && index ? await deltaSource(source, vectors.entry, changes, index) : undefined;
+  if (updates && !updates.ids.length && (mode !== "claims" || !changes?.size)) {
+    check();
+    return { unchanged: true };
+  }
   const deps = new Dependencies(bucket);
   const sink = openSync(queue, "wx", 0o600);
+  let works: number | undefined, editions: number | undefined;
   let missing = 0;
   try {
+    // Reuse the confirmed projection for metadata updates. Open fresh, private
+    // files only. A caller must discard all outputs from a failed build.
+    if (mode === "claims" && changes && updates) {
+      editions = openSync(queue + ".edition.jsonl", "wx", 0o600);
+      for (const id of [...changes].sort())
+        if (id.startsWith("E")) {
+          const record = await updates.record(id);
+          writeFileSync(editions, JSON.stringify(record ? { record } : { remove: id }) + "\n");
+        }
+      if (!updates.ids.length) {
+        check();
+        return { unchanged: true, metadata: true };
+      }
+      works = openSync(queue + ".work.jsonl", "wx", 0o600);
+    }
     const records = updates ? updates.books() : joinedBooks(source, bucket);
+    /** Stream matched records once, then append tombstones for vanished owners.
+     * @yields Each work and its confirmed public edition links.
+     */
+    async function* project() {
+      const removed = new Set(updates?.ids);
+      for await (const book of records) {
+        if (works !== undefined) {
+          removed.delete(book.work.id);
+          writeFileSync(
+            works,
+            JSON.stringify({
+              record: book.work,
+              editions: book.editions,
+              people: Object.fromEntries(book.names),
+            }) + "\n",
+          );
+        }
+        yield book;
+      }
+      if (works !== undefined)
+        for (const id of removed) writeFileSync(works, JSON.stringify({ remove: id }) + "\n");
+    }
     const rows = inputs(
-      deps.track(records, !updates, index?.original),
+      deps.track(works === undefined ? records : project(), !updates, index?.original),
       updates ? updates.vectors() : vectors.vectors(),
       (item) => {
         writeFileSync(sink, JSON.stringify(item) + "\n");
@@ -75,14 +122,15 @@ async function main() {
       rows,
       updates && pin ? { previous: pin, replaces: updates.ids.map(workKey) } : undefined,
       async () => {
-        if (snapshot(source) !== before || (old && snapshot(old) !== previous))
-          throw new Error("snapshot changed");
+        check();
         return deps.finish(before, vectors.seed);
       },
     );
     return { ...result, missing, source: before };
   } finally {
     closeSync(sink);
+    if (works !== undefined) closeSync(works);
+    if (editions !== undefined) closeSync(editions);
   }
 }
 
@@ -93,7 +141,7 @@ try {
   const message = error instanceof Error ? error.message : "";
   const reason =
     message === "arguments"
-      ? "usage: build-routed.ts base <out|--b2> <snapshot> <model> <new-queue> | delta <out|--b2> <snapshot> <model> <new-queue> <old-snapshot> <pin> <changed-ids> | compact <out|--b2> <snapshot> <model> <new-queue> <old-snapshot> <pin> | verify <out|--b2> <pin> | stage <out> <pin>"
+      ? "usage: build-routed.ts base <out|--b2> <snapshot> <model> <new-queue> | delta <out|--b2> <snapshot> <model> <new-queue> <old-snapshot> <pin> <changed-ids> | claims <out|--b2> <snapshot> <model> <new-queue> <old-snapshot> <pin> | compact <out|--b2> <snapshot> <model> <new-queue> <old-snapshot> <pin> | verify <out|--b2> <pin> | stage <out> <pin>"
       : message.startsWith("compact")
         ? "Compact from a complete, freshly matched snapshot."
         : "Search staging failed. Check source consistency, scratch, model and credentials.";

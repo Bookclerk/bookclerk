@@ -9,6 +9,7 @@ import { PODCAST_MANIFEST_KEY, parsePodcastManifest } from "../podcast-files.ts"
 import { overlayRecords } from "../changes.ts";
 
 import { INDEX_SHARDS } from "../identifiers.ts";
+import { MAX_CHANGES } from "../search-routing.ts";
 import { formatId } from "../ids.ts";
 import { LIBRIVOX_MANIFEST_KEY, parseLibrivoxManifest } from "../librivox-records.ts";
 import type { NameFile } from "../name-files.ts";
@@ -18,6 +19,7 @@ import { NAME_KINDS } from "../names.ts";
 import {
   RECORD_KINDS,
   RECORD_KIND_OF,
+  keyBytes,
   isRecordKind,
   recordAnswers,
   recordKey,
@@ -203,6 +205,59 @@ function publish(path: string, bytes: Buffer): void {
   } finally {
     unlinkSync(temp);
   }
+}
+
+/**
+ * Diff only changed record shards from two sealed, public claim manifests.
+ * Identical rows in a rewritten shard require no projection or embedding work.
+ * A missing new manifest is an incomplete snapshot, never a mass deletion.
+ */
+export async function publishedChanges(old: string, next: string) {
+  const before = await manifest(old, CLAIMS_MANIFEST_KEY, parseClaimManifest);
+  const after = await manifest(next, CLAIMS_MANIFEST_KEY, parseClaimManifest);
+  const changed = new Set<string>();
+  if (!before && !after) return changed;
+  if (!after || (before && after.sequence < before.sequence))
+    throw new Error("incomplete contribution snapshot");
+  const shards = (files: readonly NameFile[]) =>
+    new Map(files.map((f) => [f.first.slice(0, 2), f]));
+  const earlier = shards(before?.records ?? []),
+    later = shards(after.records);
+  const rows = async (root: string, file?: NameFile) => {
+    const byId = new Map<string, string[]>();
+    if (file) {
+      for await (const row of entries(root, [file], "books")) {
+        if (
+          !row.key.startsWith(file.first.slice(0, 2)) ||
+          (row.kind !== RECORD_KINDS.contributedEdition &&
+            row.kind !== RECORD_KINDS.contributedEditionOf)
+        )
+          throw new Error("unexpected claim record");
+        const id = formatId({ kind: RECORD_KIND_OF[row.kind], bytes: keyBytes(row.key) });
+        const values = byId.get(id) ?? [];
+        values.push(recordKey(row.cid) + row.name);
+        byId.set(id, values);
+      }
+    }
+    return byId;
+  };
+  for (const key of new Set([...earlier.keys(), ...later.keys()])) {
+    const a = earlier.get(key),
+      b = later.get(key);
+    if (a && a.path === b?.path) {
+      if (a.first !== b.first || a.size !== b.size) throw new Error("mutated claim shard");
+      continue;
+    }
+    if (before && before.sequence === after.sequence) throw new Error("reused claim sequence");
+    const left = await rows(old, a),
+      right = await rows(next, b);
+    for (const id of new Set([...left.keys(), ...right.keys()])) {
+      if (JSON.stringify(left.get(id)?.sort()) !== JSON.stringify(right.get(id)?.sort()))
+        changed.add(id);
+      if (changed.size > MAX_CHANGES) throw new Error("compact changed claims");
+    }
+  }
+  return changed;
 }
 
 /** Read only the source manifests to size a build before fetching Parquet. */

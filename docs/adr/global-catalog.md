@@ -852,6 +852,10 @@ and byte windows. Search text, users and responses stay out of them.
   series and editions, including previous ownership. Replacements
   and removals mask older rows in both retrieval paths. New or changed
   embedding texts can be queued while the works answer by words.
+  For the edition claim fold, the builder identifies changed public
+  ids from successive record shards and emits the matching work and
+  edition metadata updates. Unchanged rows in rewritten shards are
+  skipped. These builds have no access to unvested intake statements.
 - A base plus at most two small overlays share one manifest. The next
   compaction walks the current snapshot and reuses completed shards
   by input digest. Publication verifies each content object before the

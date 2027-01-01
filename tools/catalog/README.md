@@ -685,7 +685,28 @@ shards are reused only for identical source projections, vectors and
 model settings. Preserve the `search/scratch/shards/v1/` checkpoints
 and `search/scratch/dependencies/v1/` links for future builds.
 
-Batch validated, published changes. Write all changed public ids, one
+For the normal edition contribution fold, use the published claim
+manifests in two read-only snapshots. The builder compares only the
+changed record shards. Identical entries under a new file name require
+no work. It rejects a missing successor manifest, backwards sequence or
+changes to other sources. It never reads pending claims or the intake
+database. Run this after the fold finishes and before old files retire.
+
+```sh
+node scripts/build-routed.ts claims "$out" "$next" bookclerk-a8m-1 "$queue" "$old" "$pin"
+```
+
+Keep the new queue and its adjacent files private. On success, pass
+each nonempty `$queue.work.jsonl` and `$queue.edition.jsonl` to the
+[metadata update builder](#apply-incremental-metadata-changes) for its
+collection. They contain complete replacements and removal markers.
+Discard partial outputs after an error and retry with a fresh queue path.
+Unlinked editions can change only the edition collection. If the result
+says `unchanged`, retain the previous routing pin and its source snapshot.
+Verify the generated releases in one preview before selecting them
+together. New releases remain operator-controlled.
+
+For batches spanning other published sources, write all changed public ids, one
 per line, to `$changes`, including removals, newly linked records and
 works with refreshed embeddings. Supply the snapshot of the selected
 pin as `$old` and the new complete snapshot as `$next`.
