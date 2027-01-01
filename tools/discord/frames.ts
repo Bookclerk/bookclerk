@@ -94,6 +94,8 @@ export type Format = "audio" | "ebook" | "print";
 
 /** One book as the bot shows it. */
 export interface Book {
+  /** Private availability on a fresh recommendation detail only. */
+  readonly access?: Suits;
   /** A short-lived sealed selection for this patron. Never a raw library id. */
   readonly workId?: string;
   /** Plain text about the work. */
@@ -462,7 +464,8 @@ function parseBook(value: unknown, personal: boolean): Book | undefined {
   if (!isObject(value)) return undefined;
   const { title, authors, narrators, series, minutes, cover } = value;
   if (!isText(title) || !isNames(authors, MAX_AUTHORS)) return undefined;
-  const { workId, description, formats, seriesPosition, held, libraryUrl } = value;
+  const { workId, description, formats, seriesPosition, held, libraryUrl, access } = value;
+  const offer = personal && held !== true && isObject(access) ? parseSuits(access) : undefined;
   const media =
     Array.isArray(formats) && formats.length <= 3
       ? formats.filter(
@@ -484,6 +487,7 @@ function parseBook(value: unknown, personal: boolean): Book | undefined {
     ...(personal && media.length ? { formats: [...new Set(media)] } : {}),
     ...(personal && isText(series) && isText(seriesPosition) ? { seriesPosition } : {}),
     ...(personal && typeof held === "boolean" ? { held } : {}),
+    ...(offer ? { access: offer } : {}),
     ...(personal && held === true && isLibraryUrl(libraryUrl) ? { libraryUrl } : {}),
     ...(isNames(narrators, MAX_NARRATORS) && narrators.length > 0 ? { narrators } : {}),
     ...(isText(series) ? { series } : {}),

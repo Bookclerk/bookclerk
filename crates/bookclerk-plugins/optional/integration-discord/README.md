@@ -32,7 +32,11 @@ is in the [Discord bot ADR](../../../../docs/adr/discord-bot.md), and setup in
   link again before replying. Search enriches the first three rows with
   bounded descriptions and known formats when the library responds quickly.
   A detail selection opens only for that linked patron and reads the book
-  again. The plugin stores no search history or results.
+  again. For a personal recommendation the plugin reads the shelves again,
+  verifies that the original listing is still present and checks for a
+  holding before requesting audiobook prices. The control follows the
+  edition if the list changes order. A changed or missing listing expires.
+  The plugin stores no search history or results.
 - Only a private detail can include a public library page. The host checks
   the holding, configured HTTPS origin, public DNS and sign-in setting.
   Where a public page is unavailable, the holding can still be confirmed.

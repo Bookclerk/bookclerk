@@ -13,9 +13,10 @@ const LIFETIME = 15 * 60;
  * @param now - Time of the request in Unix milliseconds.
  * @param user - Discord user who requested the search.
  * @param patron - Currently linked patron.
+ * @param purpose - Separate library work IDs from recommendation fingerprints.
  * @returns The reader's sealer, absent without a registration.
  */
-export async function selections(store, now, user, patron) {
+export async function selections(store, now, user, patron, purpose = "book") {
     const signIn = await store.signIn();
     if (!signIn)
         return undefined;
@@ -25,7 +26,7 @@ export async function selections(store, now, user, patron) {
         name: "HKDF",
         hash: "SHA-256",
         salt: encoder.encode(signIn.library),
-        info: encoder.encode(JSON.stringify(["bookclerk-discord-book-v1", user, patron])),
+        info: encoder.encode(JSON.stringify(["bookclerk-discord-" + purpose + "-v1", user, patron])),
     }, secret, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
     const seconds = Math.floor(now / 1000);
     return {

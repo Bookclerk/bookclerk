@@ -162,10 +162,17 @@ export async function clubTaste(
  * to a different format, even when only one ISBN is known for the work.
  */
 function editionOf(details: BookDetails | undefined, format: Format | undefined) {
-  const edition = details?.editions?.find((e) => e.format === format);
-  if (edition) return edition;
-  if (format === "audio" || !format) return { asin: details?.asin, isbn: details?.isbn };
-  return { asin: undefined, isbn: undefined };
+  const edition =
+    details?.editions?.find((e) => e.format === format) ??
+    (format === "audio" ? details : undefined);
+  // The catalog reader has checked ASIN syntax and ISBN length. Require
+  // the ISBN-13 prefix and check digit before using it to identify a recording.
+  const isbn = edition?.isbn;
+  const valid =
+    isbn &&
+    /^97[89][0-9]{10}$/.test(isbn) &&
+    [...isbn].reduce((sum, n, i) => sum + Number(n) * (i % 2 === 0 ? 1 : 3), 0) % 10 === 0;
+  return { asin: edition?.asin, isbn: valid ? isbn : undefined };
 }
 
 /**
@@ -231,7 +238,12 @@ async function selected(
     )) === undefined
   )
     return message(TEXT.linkChanged);
-  return render({ ...personal, suits: answer }, offers);
+  // Older libraries may shop by title alone or ignore the requested format.
+  // A quote or sample is usable only for an identified audiobook. Keep the
+  // holding, match and independently verified public offers for other formats.
+  const { offers: _quotes, price: _price, sample: _sample, ...status } = answer;
+  const suits = asked.format === "audio" && (asked.asin || asked.isbn) ? answer : status;
+  return render({ ...personal, suits }, offers);
 }
 
 /** Defer a fresh private reply, even if the control was on a public club card. */

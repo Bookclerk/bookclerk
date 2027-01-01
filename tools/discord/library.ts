@@ -272,23 +272,32 @@ export class LibrarySocket extends DurableObject<Env> {
     if (slow) this.#suiting = true;
     const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
     const asked = Date.now();
+    const until = asked + wait;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const answered = new Promise<Exchange>((done) => {
-      this.#exchanges.set(nonce, done);
-      timer = setTimeout(() => done("silent"), wait);
+    const late = new Promise<null>((done) => {
+      timer = setTimeout(() => done(null), wait);
     });
-    try {
+    const answered = new Promise<Answer>((done) => this.#exchanges.set(nonce, done));
+    const destination = async () => {
       const id = await this.ctx.storage.get<string>(ID);
+      if (id === undefined || Date.now() >= until) return undefined;
       if (
-        id !== undefined &&
         agreement !== undefined &&
         (await this.#routing().linkedName(user, id, agreement)) === undefined
       )
-        return "offline";
+        return undefined;
+      return id;
+    };
+    try {
+      // A stalled route must release the slot. Keep the send outside the
+      // race so a late permission check cannot forward a private question.
+      const id = await Promise.race([destination(), late]);
+      if (id === null || Date.now() >= until) return "silent";
       if (id === undefined || !this.#send({ type: "ask", nonce, user, question })) return "offline";
-      const answer = await answered;
-      if (typeof answer === "object" && answer.kind === "refused" && answer.reason === "not_linked")
-        await this.#routing().dropLink(user, id, asked, agreement);
+      const answer = await Promise.race([answered, late]);
+      if (answer === null || Date.now() >= until) return "silent";
+      if (answer.kind === "refused" && answer.reason === "not_linked")
+        await Promise.race([this.#routing().dropLink(user, id, asked, agreement), late]);
       return answer;
     } finally {
       clearTimeout(timer);

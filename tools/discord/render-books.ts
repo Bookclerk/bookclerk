@@ -429,7 +429,9 @@ export function libraryDetail(library: string, book: Book, cards: boolean): Mess
   const access =
     book.held === true
       ? libraryAccess(library, book.libraryUrl)
-      : { lines: [`From **${plain(library, 80)}**`], rows: [] };
+      : book.access
+        ? storeAccess(undefined, "audio", { library, suits: book.access })
+        : { lines: [`From **${plain(library, 80)}**`], rows: [] };
   return expanded(item, cards, undefined, access, []);
 }
 

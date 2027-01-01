@@ -24,6 +24,7 @@ export interface Selections {
  * @param now - Time of the request in Unix milliseconds.
  * @param user - Discord user who requested the search.
  * @param patron - Currently linked patron.
+ * @param purpose - Separate library work IDs from recommendation fingerprints.
  * @returns The reader's sealer, absent without a registration.
  */
 export async function selections(
@@ -31,6 +32,7 @@ export async function selections(
   now: number,
   user: string,
   patron: string,
+  purpose: "book" | "shelf" = "book",
 ): Promise<Selections | undefined> {
   const signIn = await store.signIn();
   if (!signIn) return undefined;
@@ -47,7 +49,7 @@ export async function selections(
       name: "HKDF",
       hash: "SHA-256",
       salt: encoder.encode(signIn.library),
-      info: encoder.encode(JSON.stringify(["bookclerk-discord-book-v1", user, patron])),
+      info: encoder.encode(JSON.stringify(["bookclerk-discord-" + purpose + "-v1", user, patron])),
     },
     secret,
     { name: "AES-GCM", length: 256 },

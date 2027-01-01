@@ -550,6 +550,7 @@ describe("frame", () => {
     const description = at(book, "description");
     const seriesPosition = at(book, "seriesPosition");
     const held = at(book, "held");
+    const access = held === true ? undefined : suitsOracle(at(book, "access"));
     const raw = at(book, "formats");
     const formats: string[] = [];
     if (Array.isArray(raw) && raw.length <= 3) {
@@ -577,6 +578,7 @@ describe("frame", () => {
       ...(shown(at(book, "series")) && shown(seriesPosition) ? { seriesPosition } : {}),
       ...(formats.length ? { formats } : {}),
       ...(typeof held === "boolean" ? { held } : {}),
+      ...(access ? { access } : {}),
       ...libraryPage(book),
     };
   }

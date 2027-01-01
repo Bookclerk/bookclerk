@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { env as bindings } from "cloudflare:test";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 
+import { seed } from "./test-support/fuzz.ts";
 import type { CatalogBooks } from "./catalog.ts";
 import type { Env } from "./env.ts";
 import { MAX_FRAME, type AskedBook, type Suits } from "./frames.ts";
@@ -336,6 +337,64 @@ describe("how one book suits a person", () => {
     assert.match(result, /12.*99 USD/);
     assert.ok(result.includes("https://shop.example/a(b)"));
     assert.ok(result.includes("https://cdn.example/s.mp3"));
+  });
+
+  it("keeps a match but hides library quotes and samples without an identified audiobook", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await link(routing, ID.user, library.id);
+    const price = { amount: 1234, currency: "EUR", url: "https://shop.example/recording" };
+    for (const row of [
+      // Unknown format despite a work-level identifier.
+      { audio: false },
+      // A listed edition without identifiers cannot borrow another recording's ASIN.
+      { editions: [{ format: "audio" }] },
+      { asin: "invalid", isbn: "9781470380280" },
+      { audio: false, editions: [{ format: "print", isbn: "9780316069359" }] },
+      { audio: false, editions: [{ format: "ebook", isbn: "9780316069359" }] },
+      { asin: undefined, isbn: "9781470380281" },
+    ]) {
+      const entry = { ...SHELF[0], ...row };
+      const env = withCatalog({
+        CATALOG: { ...CATALOG, books: async () => ({ ok: true, value: [entry] }) },
+      });
+      const identified = row.isbn === "9781470380281";
+      for (const modern of [false, true]) {
+        discord = fakeDiscord((line) =>
+          line.includes("itunes.apple.com")
+            ? new Response(seed("media", "book.json"))
+            : new Response("{}"),
+        );
+        const answering = library.answer({
+          kind: "suits",
+          held: false,
+          percent: 82,
+          price,
+          sample: "https://cdn.example/recording",
+          ...(modern ? { offers: [{ ...price, store: "Shop", audience: "member" }] } : {}),
+        });
+        await choose(0, env);
+        const { question } = await answering;
+        assert.ok(question.kind === "suits");
+        assert.equal(question.book.asin, undefined);
+        const format = row.editions?.[0]?.format ?? (row.audio === false ? undefined : "audio");
+        assert.equal(question.book.format, format);
+        assert.equal(
+          question.book.isbn,
+          format === "print" || format === "ebook"
+            ? "9780316069359"
+            : identified
+              ? row.isbn
+              : undefined,
+        );
+        const displayed = JSON.stringify(discord.at(-1)?.body);
+        assert.match(displayed, /82%/);
+        if (identified) {
+          assert.match(displayed, /EUR/);
+          assert.match(displayed, /cdn\.example/);
+        } else assert.doesNotMatch(displayed, /EUR|shop\.example|cdn\.example/);
+        if (question.book.format === "ebook") assert.match(displayed, /Apple Books/);
+      }
+    }
   });
 
   it("says why it cannot tell", async () => {

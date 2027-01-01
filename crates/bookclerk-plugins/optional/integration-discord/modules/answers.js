@@ -3,6 +3,7 @@
  * someone is and what they may see; this module only asks it.
  */
 import { COVER_HOSTS, isLibraryUrl, isOfferUrl, MAX_BOOKS, } from "./frames.js";
+import { sha256 } from "./connection.js";
 import { oneLine } from "./settings.js";
 import { selections } from "./selections.js";
 /**
@@ -141,12 +142,12 @@ function facts(book, detail) {
  * @returns One authorized book, or a refusal.
  */
 async function detail(desk, patron, user, token) {
+    const workId = await (await selections(desk.store, desk.now, user, patron))?.open(token);
+    if (!workId)
+        return recommendationDetail(desk, patron, user, token);
     const books = desk.library?.books;
     if (!books)
         return refused("failed");
-    const workId = await (await selections(desk.store, desk.now, user, patron))?.open(token);
-    if (!workId)
-        return refused("expired");
     const book = await books.get({ book: { workId }, forPatron: patron });
     if (book.workId !== workId || !book.held)
         return refused("not_allowed");
@@ -189,17 +190,8 @@ async function search(desk, patron, user, query) {
         more: Math.max(0, page.books.length - MAX_BOOKS),
     };
 }
-/**
- * What the library recommends to this patron, from their first shelves.
- *
- * @param desk - The bindings.
- * @param patron - Who asked.
- * @returns Books, each once.
- */
-async function recommend(desk, patron) {
-    const shelves = desk.discover?.shelves;
-    if (shelves === undefined)
-        return refused("not_allowed");
+/** Collect distinct recommendations in shelf order, retaining identifiers only in the plugin. */
+async function shelfRows(shelves, patron) {
     const found = new Map();
     const some = (await shelves.list(patron)).filter((shelf) => shelf.books > 0);
     for (const { shelfId } of some.slice(0, MAX_SHELVES)) {
@@ -218,13 +210,98 @@ async function recommend(desk, patron) {
                 break;
             throw error;
         }
-        for (const book of page.books.map(listed)) {
+        for (const row of page.books) {
+            const book = listed(row);
             const key = JSON.stringify([book.title, book.authors]);
             if (found.size < MAX_BOOKS && !found.has(key))
-                found.set(key, book);
+                found.set(key, row);
         }
     }
-    return { kind: "books", books: [...found.values()], more: 0 };
+    return [...found.values()];
+}
+/** Bind a button to an edition on the patron's shelves, never a moving rank. */
+async function choice(row) {
+    const { workId, title, authors, asin, isbn } = row;
+    return (await sha256(JSON.stringify([workId, title, authors, asin, isbn]))).slice(0, 36);
+}
+/** Identify an audiobook only when its shelf entry has recording metadata or an Audible listing. */
+function shelfListing(row) {
+    const book = listed(row);
+    const narrators = namesOf([row.narrators ?? ""]);
+    const audio = narrators.length ||
+        book.minutes ||
+        row.listings.some(({ pluginKey, productId }) => /^platform:bookclerk\/(?:source-)?audible$/.test(pluginKey) && productId === row.asin);
+    return {
+        ...book,
+        ...(narrators.length ? { narrators } : {}),
+        ...(audio ? { formats: ["audio"] } : {}),
+    };
+}
+/** Read a matching holding again. A Discover listing on its own does not prove ownership. */
+async function holding(desk, patron, row) {
+    const books = desk.library?.books;
+    if (!row.workId || !books)
+        return undefined;
+    const full = await within(books.get({ book: { workId: row.workId }, forPatron: patron }).catch(() => undefined), 1000);
+    return full?.workId === row.workId && full.held ? full : undefined;
+}
+/** Display private previews, keeping quotes and links off the list. */
+async function recommend(desk, patron, user) {
+    const shelves = desk.discover?.shelves;
+    if (!shelves)
+        return refused("not_allowed");
+    const rows = await shelfRows(shelves, patron);
+    const reader = await selections(desk.store, desk.now, user, patron, "shelf").catch(() => undefined);
+    const books = await Promise.all(rows.map(async (row, i) => {
+        const workId = await reader?.seal(await choice(row)).catch(() => undefined);
+        const full = i < PREVIEWS ? await holding(desk, patron, row) : undefined;
+        return {
+            ...shelfListing(row),
+            ...(full ? facts(full, false) : {}),
+            ...(workId ? { workId } : {}),
+        };
+    }));
+    return { kind: "books", books, more: 0 };
+}
+/** Re-read the shelf so a stale selection cannot disclose another book or another patron's price. */
+async function recommendationDetail(desk, patron, user, token) {
+    const key = await (await selections(desk.store, desk.now, user, patron, "shelf"))?.open(token);
+    if (!key)
+        return refused("expired");
+    const shelves = desk.discover?.shelves;
+    if (!shelves)
+        return refused("not_allowed");
+    for (const row of await shelfRows(shelves, patron)) {
+        if ((await choice(row)) !== key)
+            continue;
+        const full = await holding(desk, patron, row);
+        if (full)
+            return { kind: "books", books: [facts(full, true)], more: 0 };
+        const item = shelfListing(row);
+        const asin = row.asin && /^[0-9A-Z]{10}$/.test(row.asin) ? row.asin : undefined;
+        const isbn = row.isbn &&
+            /^97[89][0-9]{10}$/.test(row.isbn) &&
+            [...row.isbn].reduce((sum, n, i) => sum + Number(n) * (i % 2 === 0 ? 1 : 3), 0) % 10 === 0
+            ? row.isbn
+            : undefined;
+        // These are audiobook store listings. Without a confirmed identifier
+        // the book can still be shown but a price could be for another edition.
+        if (!item.formats?.includes("audio") || (!asin && !isbn))
+            return { kind: "books", books: [item], more: 0 };
+        const reply = await suits(desk, patron, {
+            title: item.title,
+            format: "audio",
+            ...(asin ? { asin } : {}),
+            ...(isbn ? { isbn } : {}),
+        });
+        const access = reply.kind === "suits" ? reply : undefined;
+        return {
+            kind: "books",
+            books: [{ ...item, ...(access ? { access } : {}) }],
+            more: 0,
+        };
+    }
+    return refused("expired");
 }
 /**
  * How books go with this patron's taste, for a club. Only a rough word per
@@ -440,7 +517,7 @@ export async function answer(desk, nonce, user, question) {
                 reply = await detail(desk, patron, user, question.workId);
                 break;
             case "recommend":
-                reply = await recommend(desk, patron);
+                reply = await recommend(desk, patron, user);
                 break;
             case "tastes":
                 reply = await tastes(desk, patron, question.books);

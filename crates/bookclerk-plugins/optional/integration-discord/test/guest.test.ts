@@ -395,6 +395,67 @@ each("binds fresh private details to this library, patron and Discord user", asy
   assert.deepEqual(await ask(w, selection), { kind: "refused", reason: "not_allowed" });
 });
 
+each("reopens only the same private shelf entries, including books not yet held", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const id = "7ea3c000-d059-4fe3-a038-1579f3cae6be";
+  const libraryUrl = "https://library.example.org/books/" + id;
+  w.books.set("e1", book(1, { workId: id, description: "A true story.", libraryUrl }));
+  const shelves = w.ctx.discover?.shelves;
+  assert.ok(shelves);
+  const url = "https://www.audible.com/pd/B00ABCDE01";
+  w.matches.set("Dune", {
+    ...UNKNOWN_MATCH,
+    offers: [
+      {
+        pluginKey: "platform:bookclerk/source-audible",
+        currency: "USD",
+        priceCents: 999,
+        audience: "member",
+        url,
+      },
+    ],
+  });
+  let asin = "B00ABCDE01";
+  const ctx = w.with({
+    discover: {
+      ...w.ctx.discover,
+      shelves: {
+        list: (patron) => shelves.list(patron),
+        get: async () => ({
+          books: [
+            { title: "Book 1", workId: id, listings: [] },
+            { title: "Dune", asin, narrators: "A reader", listings: [] },
+            { title: "Another", isbn: "9780441172719", listings: [] },
+          ],
+        }),
+      },
+    },
+  });
+  const askShelf = async (question: object) => {
+    const text = JSON.stringify({ type: "ask", nonce: "q", user: ID.user, question });
+    await guest.onMessage(ctx, socketOf(w) as unknown as HostWebSocket, text);
+    return (socketOf(w).sent.at(-1) as unknown as { answer: { books: { workId: string }[] } })
+      .answer;
+  };
+  const list = await askShelf({ kind: "recommend" });
+  assert.equal(list.books.length, 3);
+  assert.ok(!JSON.stringify(list).includes(id));
+  assert.doesNotMatch(JSON.stringify(list), /"libraryUrl"|"offers"|"amount"|B00ABCDE01/);
+  assert.match(JSON.stringify(list), /A true story/);
+  const open = (i: number) => askShelf({ kind: "detail", workId: list.books[i]?.workId });
+  assert.ok(JSON.stringify(await open(0)).includes(libraryUrl));
+  const second = JSON.stringify(await open(1));
+  assert.ok(second.includes(url));
+  assert.match(second, /member/);
+  assert.match(second, /999/);
+  assert.equal(JSON.stringify(await open(2)).includes("access"), false);
+  asin = "B00ABCDE02";
+  assert.deepEqual(await open(1), { kind: "refused", reason: "expired" });
+  w.links.set(ID.user, "9");
+  assert.deepEqual(await open(0), { kind: "refused", reason: "expired" });
+});
+
 each("recommends each book once, from the first shelves that hold any", async (w) => {
   await guest.start(w.state, w.ctx);
   w.links.set(ID.user, "7");

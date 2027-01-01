@@ -164,6 +164,38 @@ describe("private discovery controls", () => {
     assert.doesNotMatch(last(), /books.example.org/);
   });
 
+  it("keeps a fresh shelf offer private to the detail response", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await link(routing, ID.user, library.id);
+    const url = "https://www.audible.com/pd/B00ABCDE01";
+    const answer = {
+      kind: "books",
+      more: 0,
+      books: [
+        {
+          title: "North",
+          authors: ["Alice"],
+          formats: ["audio"],
+          workId: handle,
+          access: {
+            held: false,
+            offers: [{ audience: "member", amount: 999, currency: "USD", url, store: "Audible" }],
+          },
+        },
+      ],
+    };
+    const first = library.answer(answer);
+    await type("recommend");
+    await first;
+    await vi.waitFor(() => assert.ok(last().includes(handle)));
+    assert.doesNotMatch(last(), /USD|audible\.com/);
+    const second = library.answer(answer);
+    assert.deepEqual(await interact(3, { custom_id: "ld:" + handle }), deferred);
+    await second;
+    await vi.waitFor(() => assert.ok(last().includes(url)));
+    assert.match(last(), /9.*99 USD/);
+  });
+
   it("resolves sealed library controls privately with no catalog fallback", async () => {
     const library = await (await FakeLibrary.register()).connect();
     const button = { custom_id: "ld:" + handle };

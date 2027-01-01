@@ -72,6 +72,8 @@ export type Format = "audio" | "ebook" | "print";
 
 /** One book as the bot shows it. */
 export interface Book {
+  /** Private availability on a fresh recommendation detail only. */
+  readonly access?: Suits;
   /** A short-lived sealed selection for this patron. Never a raw library id. */
   readonly workId?: string;
   /** Plain text about the work. */

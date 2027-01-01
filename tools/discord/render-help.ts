@@ -89,7 +89,7 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Share new arrivals",
           value:
-            "With Manage Server, run `/pair` in the channel for new books. The bot needs View Channel, Send Messages and Embed Links.",
+            "With Manage Server, run `/pair` in the channel for new books. The bot needs View Channel, Send Messages and Embed Links. Attach Files is optional for global catalog covers.",
         },
         { name: "Stop new arrivals", value: "Run `/unpair` to disconnect the server." },
         {

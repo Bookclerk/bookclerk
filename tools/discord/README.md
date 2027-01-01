@@ -259,10 +259,12 @@ Without any of the settings below it posts a notice and deploys nothing.
    deploy creates the D1 database.
 3. It applies `migrations/`.
 4. It waits until `/v1/interactions` refuses an unsigned request.
-5. It sets that adding the bot to a server asks for View Channel, Send
-   Messages, Embed Links, Create Polls and Read Message History, which
-   `/pick` needs to read the votes. Adding it to a person's own account asks
-   for nothing more than its commands. Then it registers `COMMANDS`
+5. Adding the bot to a server asks for View Channel, Send Messages, Embed
+   Links, Attach Files, Create Polls and Read Message History. The bot uses
+   Attach Files for global catalog covers. If Discord refuses an upload, the
+   bot retries without the covers and keeps the controls. Pairing still works.
+   `/pick` uses Read Message History to read the votes. Adding the bot to a
+   person's own account asks only for its commands. Then it registers `COMMANDS`
    (`commands.ts`), replacing the ones Discord has. Someone who added the bot
    to their own account gets all but the ones for pairing and for a club's
    list, which need the bot in the server.

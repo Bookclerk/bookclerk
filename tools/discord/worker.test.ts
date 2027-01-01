@@ -5,12 +5,13 @@ import assert from "node:assert/strict";
 import { env as bindings, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 
+import { inTime } from "./answers.ts";
 import { pickLibrary } from "./bot.ts";
 import { COMMANDS } from "./commands.ts";
 import { PING } from "./frames.ts";
 import { MAX_INTERACTION, parseInteraction } from "./interactions.ts";
 import { sha256 } from "./library-key.ts";
-import { MAX_NOTICES, MAX_SOCKETS, MAX_WAITING } from "./library.ts";
+import { MAX_NOTICES, MAX_SOCKETS, MAX_WAITING, type Exchange } from "./library.ts";
 import { EPHEMERAL, refusedMessage, SUPPRESS_EMBEDS, TEXT } from "./render.ts";
 import { ABANDONED_MS, MAX_LINKS, MAX_SERVERS, Routing } from "./routing.ts";
 import {
@@ -562,6 +563,32 @@ describe("asking a library", () => {
     assert.equal(discord.length, 0);
   });
 
+  it("releases the price slot without sending a question after a stalled link check", async () => {
+    const library = await linked();
+    const stub = bindings.LIBRARIES.getByName(library.id);
+    const destination = await routing.destination(ID.user);
+    assert.ok(destination && destination !== "pending");
+    const question = (title: string) => ({ kind: "suits", book: { title } }) as const;
+    let finish!: (name: string) => void;
+    const delayed = vi.spyOn(Routing.prototype, "linkedName").mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const expired = stub.exchange(ID.user, question("Expired"), 50, destination.agreement);
+    try {
+      await vi.waitFor(() => assert.equal(delayed.mock.calls.length, 1));
+      assert.equal(await inTime<Exchange>(expired, 1000), "silent");
+    } finally {
+      finish("Home");
+    }
+    const current = stub.exchange(ID.user, question("Current"), 2000, destination.agreement);
+    const ask = await library.answer({ kind: "suits", held: false });
+    assert.deepEqual(ask.question, question("Current"));
+    assert.deepEqual(await current, { kind: "suits", held: false });
+    assert.equal(discord.length, 0);
+  });
+
   it("discards a late link check without replacing the timeout or losing the next alarm", async () => {
     const library = await linked();
     const stub = bindings.LIBRARIES.getByName(library.id);
@@ -741,7 +768,9 @@ describe("a paired server", () => {
     const library = await (await FakeLibrary.register()).connect();
     assert.equal((await type("pair", { code: "x" })).data?.content, TEXT.serverOnly);
     assert.equal((await type("pair", { code: "x" }, MEMBER)).data?.content, TEXT.managersOnly);
-    const button = await typeCode(library, "pair", MANAGER);
+    // View Channel, Send Messages and Embed Links suffice without Attach Files.
+    const minimum = { ...MANAGER, bot: "19456" };
+    const button = await typeCode(library, "pair", minimum);
     // Cards would be left out of the posts without a word.
     const mute = { ...MANAGER, bot: "3072" };
     assert.equal((await type("pair", { code: "x" }, mute)).data?.content, TEXT.cannotPost);
@@ -749,7 +778,7 @@ describe("a paired server", () => {
     assert.equal(muted.data?.content, TEXT.cannotPost);
     const sneaky = await interact(3, { custom_id: button }, MEMBER);
     assert.equal(sneaky.data?.content, TEXT.managersOnly);
-    assert.equal((await interact(3, { custom_id: button }, MANAGER)).data?.content, TEXT.asking);
+    assert.equal((await interact(3, { custom_id: button }, minimum)).data?.content, TEXT.asking);
     const { question } = await library.answer({ kind: "done" });
     assert.equal(question.kind === "pair" && question.guild, ID.guild);
     assert.match((await sent()).body.content, /is paired with/);
