@@ -238,7 +238,11 @@ export class Cli extends CliEntrypoint<Env> {
         exitCode: 2,
         stdout: "",
         stderr: "Expected search --query TEXT [--limit 1..50]\n",
-        payload: jsonPayload(null),
+        payload: {
+          schemaVersion: 1,
+          mediaType: "application/octet-stream",
+          payload: new Uint8Array(),
+        },
       };
     }
     const answer = await guarded(() => client.search(query, Number(limit)));
