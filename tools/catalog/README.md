@@ -655,7 +655,7 @@ is no longer needed. Keep the output directory separate from the input.
 ```sh
 node --max-old-space-size=6400 scripts/build-routed.ts base "$out" "$seed" bookclerk-a8m-1 "$queue"
 node scripts/build-routed.ts verify "$out" "$pin"
-node scripts/routed-replay.ts "$out" "$pin" "$reference"
+node scripts/routed-replay.ts "$out" "$pin" "$reference" "$new_reference"
 ```
 
 The build prints a pin with a SHA-256 and the manifest length. Verify
@@ -663,8 +663,12 @@ the entire referenced graph before using that pin. For replay,
 `$reference` holds the unchanged generation d `search/manifest.json`,
 `queries.json` and `queries.f32`. It reports old first results retained,
 candidate range counts, bytes, response sizes, process CPU time and
-elapsed p50, p95 and p99 for the 56 public queries. These are local
-reader timings. Repeat the staged API benchmark through a remote
+elapsed p50, p95 and p99 for the 56 public queries. File-read
+times separate the manifest, lexical directory, centers and work
+rows. The remainder includes decoding, scoring and scheduling. The
+optional final path receives a new JSON file with those public
+queries and the hybrid top ten ids in edge replay order. These are
+local reader timings with saved query vectors. Repeat the staged API benchmark through a remote
 Cloudflare preview to include inference, cache and B2 latency.
 
 The initial build joins public person names and direct edition links,
