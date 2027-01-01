@@ -4,9 +4,12 @@ import assert from "node:assert/strict";
 import { describe, it, vi } from "vitest";
 import type { CatalogBooks } from "./catalog.ts";
 import { CASES, type Observation, type ReplayCase } from "./preview-cases.ts";
+import { answeredMessage, editAnswer, postMessage, readTally, stillIn } from "./preview-discord.ts";
 import preview, { replayCase } from "./preview.ts";
+import { message } from "./render.ts";
 import { replaySearch } from "./scripts/preview-replay.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
+import * as worker from "./worker.ts";
 
 vi.mock("./discord.ts", () => import("./preview-discord.ts"));
 
@@ -37,6 +40,23 @@ const SERVICE: CatalogBooks = {
 };
 
 /**
+ * Runs a signed fixture with no network access.
+ *
+ * @param name - Case.
+ * @param service - Controlled catalog.
+ * @returns The preview's raw response.
+ */
+function request(name: ReplayCase, service = SERVICE): Promise<Response> {
+  return preview.fetch(
+    new Request("https://replay.invalid/replay/" + name, {
+      method: "POST",
+      headers: { "x-stage-key": KEY },
+    }),
+    { STAGE_KEY: KEY, STAGE_UNTIL: String(Date.now() + 60_000), CATALOG: service },
+  );
+}
+
+/**
  * Runs an isolated interaction.
  *
  * @param name - Case.
@@ -44,13 +64,7 @@ const SERVICE: CatalogBooks = {
  * @returns Its numeric observations.
  */
 async function probe(name: ReplayCase, service = SERVICE): Promise<Observation> {
-  const response = await preview.fetch(
-    new Request("https://replay.invalid/replay/" + name, {
-      method: "POST",
-      headers: { "x-stage-key": KEY },
-    }),
-    { STAGE_KEY: KEY, STAGE_UNTIL: String(Date.now() + 60_000), CATALOG: service },
-  );
+  const response = await request(name, service);
   assert.equal(response.status, 200);
   assert.match(response.headers.get("cache-control") ?? "", /no-store/);
   const body = new TextDecoder().decode(await response.arrayBuffer());
@@ -78,6 +92,7 @@ describe("ephemeral Discord preview", () => {
         if (new Headers(init.headers).get("x-stage-key") !== KEY)
           return new Response(null, { status: 404 });
         if (bad && input.endsWith("/title")) return new Response("private body");
+        if (bad && input.endsWith("/theme")) return new Response("private body".repeat(100));
         const value = {
           ok: true,
           miss: input.endsWith("/asin"),
@@ -89,15 +104,96 @@ describe("ephemeral Discord preview", () => {
           ackMs: 4,
           totalMs: 80,
         };
-        return new Response(`{"ackMs":4}\n${JSON.stringify(value)}\n`);
+        const ack = bad && input.endsWith("/series") ? 5 : value.ackMs;
+        return new Response(`{"ackMs":${ack}}\n${JSON.stringify(value)}\n`);
       };
     assert.equal(await replaySearch("", send(false), log), false);
     assert.equal(await replaySearch(KEY, send(false), log), true);
     assert.equal(logs.length, CASES.length);
     assert.ok(logs.some((line) => line.includes('"misses":5')));
     assert.equal(await replaySearch(KEY, send(true), log), false);
-    assert.ok(logs.some((line) => line.includes('"failures":5')));
+    for (const name of ["title", "theme", "series"])
+      assert.ok(
+        logs.some((line) => line.includes(`"name":"${name}"`) && line.includes('"failures":5')),
+      );
     assert.doesNotMatch(logs.join(""), /private body|127\.0\.0\.1|a{64}/);
+  });
+
+  it("withholds credentials while the proxy starts and stops if it accepts an unsigned ping", async () => {
+    const headers: (string | null)[] = [];
+    const passed = await replaySearch(
+      KEY,
+      async (_, init) => {
+        headers.push(new Headers(init?.headers).get("x-stage-key"));
+        if (headers.length === 1) throw new Error("private startup details");
+        return new Response("unexpected success");
+      },
+      () => assert.fail("unexpected log"),
+    );
+    assert.equal(passed, false);
+    assert.deepEqual(headers, [null, null]);
+  });
+
+  it("blocks Discord I/O and edits outside the active fixture", async () => {
+    for (const action of [postMessage, answeredMessage, readTally, stillIn])
+      assert.throws(action, /Discord access disabled/);
+    await assert.rejects(editAnswer("app", "expired", message("test")), /unexpected replay edit/);
+  });
+
+  it("detects misrouted requests before any private input can reach another service", async () => {
+    const handler = vi.spyOn(worker, "handle");
+    try {
+      handler.mockImplementationOnce(async (_, env) => {
+        assert.ok(env.CATALOG);
+        await assert.rejects(env.CATALOG.search("closed shelf", 10), /blocked catalog call/);
+        return Response.json({ type: 5, data: { flags: 64 } });
+      });
+      const linked = await probe("linked", {
+        ...SERVICE,
+        search: async () => assert.fail("private input reached the catalog"),
+      });
+      assert.deepEqual([linked.blocked, linked.ok], [true, false]);
+      handler.mockImplementationOnce(async (_, env) => {
+        await assert.rejects(
+          env.LIBRARIES.getByName("unselected").ask(
+            {
+              application: "app",
+              token: "fixture",
+              user: "user",
+              question: { kind: "search", query: "dune" },
+            },
+            Date.now() + 1000,
+          ),
+          /unexpected library request/,
+        );
+        return Response.json({ type: 5, data: { flags: 64 } });
+      });
+      const explicit = await probe("explicit");
+      assert.deepEqual([explicit.blocked, explicit.ok], [true, false]);
+    } finally {
+      handler.mockRestore();
+    }
+  });
+
+  it("rejects wrong acknowledgements and disclosure of private replies or failures", async () => {
+    const handler = vi.spyOn(worker, "handle");
+    try {
+      for (const name of ["autocomplete", "title"] as const) {
+        handler.mockResolvedValueOnce(Response.json({ type: 4 }));
+        assert.equal((await probe(name)).ok, false);
+      }
+      handler.mockRejectedValueOnce(new Error("private failure details"));
+      const failed = await request("title");
+      assert.equal(new TextDecoder().decode(await failed.arrayBuffer()), '{"failed":true}\n');
+    } finally {
+      handler.mockRestore();
+    }
+    const canary = { ...BOOK, title: "The Hobbit from Closed Shelf" };
+    const leaked = await probe("title", {
+      ...SERVICE,
+      search: async () => ({ ok: true, value: { books: [canary], meaning: true } }),
+    });
+    assert.equal(leaked.ok, false);
   });
 
   it("checks an exact run credential and path before signing a fixture", async () => {
