@@ -2024,8 +2024,9 @@ keeps four bytes for each, and there are about 36 million episodes. So the
 episodes have several sets, named in `podcasts/search/manifest.json`: about
 ten of the first run, then one for each month.
 
-- A search takes the 40 groups nearest its vector out of all sets, up to
-  20,480 episodes, instead of the nearest ones of each. More sets therefore
+- A search for up to ten results takes the nearest 16 groups across
+  all sets, up to 8,192 episodes, plus 24 lexical candidates. Larger
+  pages allow 40 groups, 20,480 episodes and 40 lexical candidates. More sets therefore
   cost a page and a list for each word, and no more rows. A word counts by
   how many episodes of all sets hold it.
 - Only one set's four bytes an episode are held at a time.
@@ -2038,6 +2039,23 @@ ten of the first run, then one for each month.
   place of such rows.
 - At most 40 sets are live. Before that, after about two years, the sets are
   folded into new ones on a workstation.
+
+**Short pages.** Show searches for up to ten results take up to ten
+groups, 4,096 rows and 20 lexical candidates. Similar-show recommendations
+and larger pages retain the wider budget. This tuning applies equally to
+all API tiers and leaves the passage reader unchanged.
+
+On the recovered four episode sets and matched show set we compared
+three budgets over 2,452 labeled queries with saved vectors. The table
+compares the previous and selected budgets on the held-out portion.
+Reads count local ranges, including the first center load in each run.
+Bytes are medians in MiB. Hits count a labeled result anywhere in the
+first ten. Individual rankings can change.
+
+| Search | Queries | Previous hits | Selected hits | Median reads | Median MiB |
+| --- | ---: | ---: | ---: | --- | --- |
+| Episodes | 606 | 512 | 514 | 140 to 106 | 13.6 to 6.3 |
+| Shows | 632 | 632 | 632 | 59 to 37 | 5.0 to 2.5 |
 
 **The shows** have a set of their own, `shows`: there are more than a hundred
 episodes for each, which would crowd them out. The weekly run leaves the texts

@@ -198,6 +198,28 @@ async function find(
 beforeEach(() => objects.clear());
 
 describe("a search over episodes", () => {
+  it("shares the short-page cluster budget across all sets and preserves larger pages", async () => {
+    const sets: EpisodeSet[] = [];
+    for (let i = 0; i < 20; i++)
+      sets.push(await publish("seed-" + String(i).padStart(2, "0"), [found([row(i + 1, 1)])]));
+    for (const limit of [10, 20]) {
+      let reads = 0;
+      const result = await searchEpisodes(
+        "unlisted",
+        limit,
+        Promise.resolve({ revision: MADE.revision, vector: vectorOf({ 9: 1 }) }),
+        sets,
+        (path, offset, length) => {
+          if (path.includes("/works-")) reads++;
+          return memoryRanges(objects)(path, offset, length);
+        },
+        new SetCache(),
+      );
+      assert.ok(result.meaning);
+      assert.equal(reads, limit === 10 ? 16 : 20);
+    }
+  });
+
   it("weighs the episodes of all sets together", async () => {
     await publish("seed-00", [
       found([...FILLER, row(1, 1, { title: "Lighthouse grief", near: { 0: 1 } })]),
