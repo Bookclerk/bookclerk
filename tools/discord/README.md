@@ -225,7 +225,11 @@ additional search for books by the same author. An exact top score and
 a clear author credit are required. A series prefix also needs a second
 top result by that author. The bot checks the credit on each candidate,
 favors the requested work and sequels in reading order, and skips repeat
-editions and boxed sets. The usual limits apply. The extra search can use
+editions and boxed sets. It uses the catalog's series names and positions
+to keep names containing commas intact. Only older records without those
+fields use the combined label.
+
+The usual limits apply. The extra search can use
 up to ten seconds of the original 19 seconds, leaving at least five for
 metadata. If fewer than three seconds are available for that search,
 the bot keeps the original candidates without a second charge.

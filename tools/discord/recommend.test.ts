@@ -213,6 +213,41 @@ describe("short reader themes", () => {
     );
   });
 
+  it("keeps a series name with commas intact when ranking its sequels", () => {
+    const name = "Memory, Sorrow, and Thorn";
+    const lead = { ...book(1, name), score: 1 };
+    const match = titleMatch("Memory Sorrow and Thorn", [lead]);
+    assert.ok(match);
+    const second = { ...book(2, "Stone of Farewell"), score: 0.5 };
+    const third = book(3, "To Green Angel Tower");
+    const details = new Map<string, BookDetails>([
+      [
+        second.work,
+        {
+          ...facts(),
+          series: name + " #2",
+          display: { series: name, seriesParts: [{ name }], genres: [] },
+          seriesParts: [{ name, place: "2" }],
+        },
+      ],
+      [
+        third.work,
+        {
+          ...facts(),
+          series: name + " #3",
+          display: { series: name + " #3", seriesParts: [{ name, place: "3" }], genres: [] },
+        },
+      ],
+    ]);
+    const hits = [third, second, lead];
+    const scores = themeScores(undefined, hits, details, match);
+    assert.deepEqual(
+      rank(scores, details, []).map((hit) => hit.title),
+      [name, second.title, third.title],
+    );
+    assert.ok(scores[0]!.score > 0.8);
+  });
+
   it("requires credits and substance without manufacturing metadata during an outage", () => {
     const hits = [
       book(0, "Red Storm Rising", ""),

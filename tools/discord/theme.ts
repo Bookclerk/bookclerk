@@ -135,12 +135,23 @@ function relatedScore(match: TitleMatch, book: FoundBook, facts: BookDetails | u
     titleKey(name)
       .title.replace(/^the /, "")
       .replace(/ (?:series|saga|trilogy|cycle)$/, "") === match.name;
-  for (const series of facts?.series.split(", ") ?? []) {
-    const [name, number] = series.split(" #");
-    if (!name || !belongs(name)) continue;
-    const position = Number(number);
-    return position > 0 ? 0.8 + 0.16 / Math.max(1, position) : 0.78;
+  // A comma can be part of a name. Read the flattened label only for
+  // older responses without structured memberships.
+  const parts = [...(facts?.display?.seriesParts ?? []), ...(facts?.seriesParts ?? [])];
+  if (!parts.length && facts?.series) {
+    for (const label of facts.series.split(", ")) {
+      const [name, place] = label.split(" #");
+      if (name) parts.push({ name, ...(place ? { place } : {}) });
+    }
   }
+  let member = false;
+  for (const { name, place } of parts) {
+    if (!belongs(name)) continue;
+    member = true;
+    const position = Number(place);
+    if (position > 0) return 0.8 + 0.16 / Math.max(1, position);
+  }
+  if (member) return 0.78;
   if (
     facts?.genres.some(
       (g) => /^(?:franchise|series):/i.test(g) && belongs(g.slice(g.indexOf(":") + 1)),
