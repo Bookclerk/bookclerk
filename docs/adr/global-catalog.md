@@ -759,6 +759,14 @@ negative condition. A missing or corrupt required projection fails closed.
 For exhaustive, cursor-based lookups across individual record types use
 the [field endpoint](../../tools/catalog/README.md#public-metadata-filters).
 
+When an exact structured filter requires a missing posting, the base
+directory can prove an empty answer before ranking. A release with changes
+skips this optimization. Otherwise the field and ranked lookups share six
+storage slots. The query can combine consecutive posting blocks needed by
+the same intersection and group adjacent evidence for the last check.
+Each slice retains its original bounds and identity checks. These choices
+change how we read the existing files without changing the ranking.
+
 **Ranking** prioritizes exact identifiers and whole titles. Author, series,
 narrator and alternate-title matches add decreasing weight. Names can match
 by a stem, prefix or a likely typing error. A strong name match gets 60%

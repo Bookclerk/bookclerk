@@ -1076,22 +1076,22 @@ async function searchLive(
         });
       },
       retrieve: pin
-        ? (words, wanted, vector) =>
+        ? (words, wanted, vector, read) =>
             routedSearch(
               words,
               wanted,
               vector,
               pin,
-              deps.readRange,
+              read,
               undefined,
               env.ALIGN_BOOK_CLUSTERS === "on",
             )
         : manifest && live
-          ? (words, wanted, vector) =>
+          ? (words, wanted, vector, read) =>
               searchBooks(words, wanted, vector, {
                 manifest,
                 readRange: (path, offset, length, size) =>
-                  deps.readRange(live.root + path, offset, length, size),
+                  read(live.root + path, offset, length, size),
                 centers: live.centers,
                 alignClusters: env.ALIGN_BOOK_CLUSTERS === "on",
               })

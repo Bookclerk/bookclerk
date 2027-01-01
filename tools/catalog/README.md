@@ -692,6 +692,23 @@ other facts return 503. Malformed filters return 400. Per query the
 planner caps extra metadata reads at 320 requests and 8 MiB with six
 reads in flight. It never caches response bodies, search text or filters.
 
+Constrained queries start ranked and field reads together, sharing those
+six storage slots. Simple searches can still finish without consulting
+metadata. For a structured name or identifier filter with at least seven
+characters, the planner can prove a required key is absent before asking
+for an embedding. This returns an empty list with `meaning: false`. It
+skips that shortcut on an updated base. An empty candidate page alone
+never proves absence.
+
+When a short posting determines which blocks must be read in the next
+rounds, the reader combines contiguous ranges of the same posting file.
+It validates each block separately and preserves the four-round cursor.
+Within one request, later probes can use the same slices. For verification
+it also reads neighboring evidence together, allowing gaps up to 4 KiB,
+64 KiB extra overall and at most 256 KiB per range. Only bytes left in
+the existing budget can fill gaps. Each requested slice must still name
+the expected work. Neither gaps nor internal references reach the caller.
+
 ### Building and selecting sharded book search
 
 Run these offline from `tools/catalog`. The input is a read-only, private

@@ -1,6 +1,6 @@
 /** One bounded retrieval plan for the public API, the MCP tool and CatalogBooks. */
 import { bookQuery, nameField, nameKeys, positional, type Arm } from "./book-query.ts";
-import { evidenceRef, parseEvidence, type Evidence } from "./book-evidence.ts";
+import { MAX_EVIDENCE, evidenceRef, parseEvidence, type Evidence } from "./book-evidence.ts";
 import {
   COMMON,
   editionCheck,
@@ -11,7 +11,15 @@ import {
   visible,
   textShare,
 } from "./book-ranking.ts";
-import { fieldRoot, FieldMaps, fieldTerms, parseFields, searchFields } from "./field-search.ts";
+import {
+  type PostingPages,
+  absentFilter,
+  fieldRoot,
+  FieldMaps,
+  fieldTerms,
+  parseFields,
+  searchFields,
+} from "./field-search.ts";
 import { fieldLanguage, languageOfTag } from "./languages.ts";
 import { copyKey } from "./search-files.ts";
 import { changedRows, type FieldRelease } from "./field-updates.ts";
@@ -36,37 +44,47 @@ export interface BookSources {
   vector: (text: string) => Promise<SearchVector | undefined>;
   /** Existing hybrid retrieval, absent while the search generation is being built. */
   retrieve:
-    | ((text: string, limit: number, vector: Promise<SearchVector | undefined>) => Promise<Found>)
+    | ((
+        text: string,
+        limit: number,
+        vector: Promise<SearchVector | undefined>,
+        read: RangeReader,
+      ) => Promise<Found>)
     | undefined;
 }
 
+/** Share six storage slots across the ranked and metadata branches of a single request. */
+function together(reader: RangeReader): RangeReader {
+  const waiting: (() => void)[] = [];
+  let active = 0;
+  return async (...args) => {
+    if (active >= 6) await new Promise<void>((resolve) => waiting.push(resolve));
+    else active++;
+    try {
+      return await reader(...args);
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+}
+
 /** Per-search cap on private metadata transfer and operations, independent of OR count. */
-function budget(reader: RangeReader): RangeReader {
+function budget(reader: RangeReader) {
   let left = 8 * 1024 * 1024,
     requests = 320;
   const loaded = new Map<string, Promise<Uint8Array>>();
-  const waiting: (() => void)[] = [];
-  let active = 0;
-  return async (path, offset, length, size) => {
+  const read: RangeReader = async (path, offset, length, size) => {
     const key = path + "@" + offset + "+" + length;
     const data = loaded.get(key);
     if (data) return data;
     if (--requests < 0 || (left -= length) < 0) throw new Error("metadata search budget");
-    const fetch = async () => {
-      if (active >= 6) await new Promise<void>((resolve) => waiting.push(resolve));
-      else active++;
-      try {
-        return await reader(path, offset, length, size);
-      } finally {
-        const next = waiting.shift();
-        if (next) next();
-        else active--;
-      }
-    };
-    const result = fetch();
+    const result = reader(path, offset, length, size);
     loaded.set(key, result);
     return result;
   };
+  return { read, remaining: () => left };
 }
 
 /** Narrow an intersection with the most informative terms available on one side. */
@@ -101,24 +119,64 @@ interface Match {
 }
 
 /** Collect only private references while projecting display results. */
-function proofs(fields: string | FieldRelease, read: RangeReader) {
-  const refs = new Map<string, NonNullable<ReturnType<typeof evidenceRef>>>();
+function proofs(fields: string | FieldRelease, allowance: ReturnType<typeof budget>) {
+  type Ref = NonNullable<ReturnType<typeof evidenceRef>>;
+  const refs = new Map<string, Ref>();
   const root = fieldRoot("work", typeof fields === "string" ? fields : fields.base);
-  const work = async (id: string): Promise<Evidence | undefined> => {
-    const ref = refs.get(id);
-    if (!ref) return undefined;
-    const bytes = await read(
-      root + ref.path,
-      ref.offset,
-      ref.length,
-      ref.offset ? undefined : ref.length,
+  // This is the last phase of the query. Only spare bytes can bridge gaps,
+  // and even a full page of adjacent ids cannot grow a read above 256 KiB.
+  const load = async (ids: readonly string[]): Promise<(Evidence | undefined)[]> => {
+    const wanted = ids.flatMap((id, at) => {
+      const ref = refs.get(id);
+      return ref ? [{ ...ref, id, at }] : [];
+    });
+    const result = Array<Evidence | undefined>(ids.length).fill(undefined);
+    let spare = Math.min(
+      65536,
+      Math.max(0, allowance.remaining() - wanted.reduce((sum, ref) => sum + ref.length, 0)),
     );
-    const checked = parseEvidence(id, bytes);
-    if (!checked || bytes.length !== ref.length) throw new Error("invalid work evidence");
-    return checked;
+    const groups: { path: string; offset: number; end: number; items: typeof wanted }[] = [];
+    for (const item of wanted.sort((a, b) =>
+      a.path < b.path ? -1 : a.path > b.path ? 1 : a.offset - b.offset,
+    )) {
+      const last = groups.at(-1);
+      const end = item.offset + item.length;
+      if (
+        last &&
+        item.path === last.path &&
+        item.offset >= last.end &&
+        item.offset - last.end <= Math.min(4096, spare) &&
+        end - last.offset <= MAX_EVIDENCE
+      ) {
+        spare -= item.offset - last.end;
+        last.end = end;
+        last.items.push(item);
+      } else groups.push({ path: item.path, offset: item.offset, end, items: [item] });
+    }
+    await Promise.all(
+      groups.map(async ({ path, offset, end, items }) => {
+        const length = end - offset;
+        const bytes = await allowance.read(
+          root + path,
+          offset,
+          length,
+          offset ? undefined : length,
+        );
+        if (bytes.length !== length) throw new Error("invalid work evidence");
+        for (const { id, at, offset: start, length } of items) {
+          const checked = parseEvidence(
+            id,
+            bytes.subarray(start - offset, start - offset + length),
+          );
+          if (!checked) throw new Error("invalid work evidence");
+          result[at] = checked;
+        }
+      }),
+    );
+    return result;
   };
   return {
-    work,
+    load,
     capture(id: string, row: Uint8Array) {
       const ref = evidenceRef(row);
       if (!ref) throw new Error("missing work evidence");
@@ -136,18 +194,16 @@ export async function verifiedFields(
 ) {
   if (query.collection !== "work" || query.terms.length < 2)
     return searchFields(query, release, reader, maps);
-  const read = budget(reader);
-  const proof = proofs(release, read);
-  const page = await searchFields(query, release, read, maps, proof.capture);
+  const allowance = budget(together(reader));
+  const proof = proofs(release, allowance);
+  const page = await searchFields(query, release, allowance.read, maps, proof.capture);
   if (!page) return undefined;
-  const hits = await Promise.all(
-    page.results.map(async ({ id }) => {
-      const evidence = await proof.work(id);
-      if (!evidence) throw new Error("missing work proof");
-      const fits = editionCheck(evidence.parts[0]!, query.terms);
-      return fits() || evidence.parts.slice(1).some(fits);
-    }),
-  );
+  const docs = await proof.load(page.results.map((item) => item.id));
+  const hits = docs.map((evidence) => {
+    if (!evidence) throw new Error("missing work proof");
+    const fits = editionCheck(evidence.parts[0]!, query.terms);
+    return fits() || evidence.parts.slice(1).some(fits);
+  });
   return { ...page, results: page.results.filter((_, i) => hits[i]) };
 }
 
@@ -183,8 +239,24 @@ export async function unifiedSearch(
     query.arms
       .flatMap((a) => a.required.flatMap((t) => (positional(t.field) ? t.words : [])))
       .join(" ");
-  const read = budget(sources.read);
+  const shared = together(sources.read);
+  const allowance = budget(shared);
+  const { read } = allowance;
   const release = fields && typeof fields !== "string" ? fields : undefined;
+  // Structured filters are exact across every arm. For a selective name or
+  // identifier, a missing directory key can save an entire semantic search.
+  // Do not infer absence for free text, prefixes, exclusions or a base with
+  // replacements. Updates can add terms that are absent from the base.
+  const selective = filters.find((key) =>
+    /^(?:title|series|author|identifier|asin|isbn)\0.{7,}$/u.test(key),
+  );
+  if (
+    typeof fields === "string" &&
+    retrieve &&
+    selective &&
+    (await absentFilter(selective, fields, read, maps))
+  )
+    return { books: [], meaning: false };
   // With no free words, use metadata directly. Only title and series clauses
   // also have ranked name postings worth consulting to break ties.
   const explicitOnly =
@@ -206,31 +278,9 @@ export async function unifiedSearch(
       : fields && hard
         ? Math.max(10, limit)
         : MAX_FOUND;
-  const [hybrid, changes] = await Promise.all([
-    retrieve && lexical && (!explicitOnly || rankedNames) && (!query.code || !fields)
-      ? retrieve(
-          lexical,
-          wanted,
-          query.meaning ? sources.vector(query.meaning) : Promise.resolve(undefined),
-        )
-      : undefined,
-    release ? changedRows("work", release, read) : undefined,
-  ]);
-  const existing = new Map(
-    hybrid?.books.filter((book) => !changes?.has(book.id)).map((book) => [book.id, book]),
-  );
-  const meaning = hybrid?.meaning ?? false;
-  if (semanticOnly) return { books: [...existing.values()].slice(0, limit), meaning };
-  // Preserve strong title order and complete semantic pages for descriptive searches.
-  // A broad prefix expansion on individual words can both displace the best semantic
-  // hit and cost dozens of requests. Always check updates and explicit conditions.
-  const description =
-    meaning &&
-    hybrid?.books.length === limit &&
-    query.arms[0]!.words.filter((word) => !COMMON.has(word)).length >= 4;
-  if (simple && hybrid && (!fields || (!changes && (hybrid.books[0]?.score === 1 || description))))
-    return hybrid;
-  const proof = fields ? proofs(fields, read) : undefined;
+  const proof = fields ? proofs(fields, allowance) : undefined;
+  // Later pages and independent fallback arms reuse immutable posting slices.
+  const postings: PostingPages = new Map();
   const lookup = async (terms: string[], take: number, primary = false) => {
     if (!fields || !terms.length) return [];
     // A sparse name plus a common language or format can exhaust a page
@@ -246,6 +296,7 @@ export async function unifiedSearch(
         read,
         maps,
         proof?.capture,
+        postings,
       );
       if (!page) break;
       matches.push(...page.results.map((r) => r.id));
@@ -270,29 +321,59 @@ export async function unifiedSearch(
   // dominate every page and obscure the rare descriptive words. Retrieve
   // small independent name, plot and description lists. Every candidate
   // still has to prove all filters together before contributing a score.
-  const pages = await Promise.all(
-    query.arms.map(async (arm) => {
-      if (prose.length < 4) {
-        const keys = exact ?? anchors(arm, filters);
-        const first = lookup(keys, perArm, true);
-        // Older work projections already carry complete media and language
-        // postings. Probe those alongside ordinary names, preserving the
-        // other terms so "Dune audio" does not scan every audiobook.
-        const alternate = exact ?? anchors(arm, filters, true);
-        if (alternate.every((key, i) => key === keys[i])) return first;
-        return (await Promise.all([first, lookup(alternate, perArm)])).flat();
-      }
-      const end = prose.at(-1)!;
-      const [first, second] = prose.slice(0, -1).sort((a, b) => b.length - a.length);
-      const lists = await Promise.all([
-        lookup(anchors(arm, []), 8),
-        lookup(["plot\0" + first], 10),
-        lookup(["plot\0" + end], 10),
-        lookup(["description\0" + second, "description\0" + end], 20),
-      ]);
-      return lists.flat();
-    }),
+  // A constrained search always needs metadata, even for a perfect title.
+  // Start it with ranked retrieval. Simple searches retain their fast path.
+  const primaryPages = () =>
+    Promise.all(
+      query.arms.map(async (arm) => {
+        if (prose.length < 4) {
+          const keys = exact ?? anchors(arm, filters);
+          const first = lookup(keys, perArm, true);
+          // Older work projections already carry complete media and language
+          // postings. Probe those alongside ordinary names, preserving the
+          // other terms so "Dune audio" does not scan every audiobook.
+          const alternate = exact ?? anchors(arm, filters, true);
+          if (alternate.every((key, i) => key === keys[i])) return first;
+          return (await Promise.all([first, lookup(alternate, perArm)])).flat();
+        }
+        const end = prose.at(-1)!;
+        const [first, second] = prose.slice(0, -1).sort((a, b) => b.length - a.length);
+        const lists = await Promise.all([
+          lookup(anchors(arm, []), 8),
+          lookup(["plot\0" + first], 10),
+          lookup(["plot\0" + end], 10),
+          lookup(["description\0" + second, "description\0" + end], 20),
+        ]);
+        return lists.flat();
+      }),
+    );
+  const [started, hybrid, changes] = await Promise.all([
+    !simple && fields && !semanticOnly ? primaryPages() : undefined,
+    retrieve && lexical && (!explicitOnly || rankedNames) && (!query.code || !fields)
+      ? retrieve(
+          lexical,
+          wanted,
+          query.meaning ? sources.vector(query.meaning) : Promise.resolve(undefined),
+          shared,
+        )
+      : undefined,
+    release ? changedRows("work", release, read) : undefined,
+  ]);
+  const existing = new Map(
+    hybrid?.books.filter((book) => !changes?.has(book.id)).map((book) => [book.id, book]),
   );
+  const meaning = hybrid?.meaning ?? false;
+  if (semanticOnly) return { books: [...existing.values()].slice(0, limit), meaning };
+  // Preserve strong title order and complete semantic pages for descriptive searches.
+  // A broad prefix expansion on individual words can both displace the best semantic
+  // hit and cost dozens of requests. Always check updates and explicit conditions.
+  const description =
+    meaning &&
+    hybrid?.books.length === limit &&
+    query.arms[0]!.words.filter((word) => !COMMON.has(word)).length >= 4;
+  if (simple && hybrid && (!fields || (!changes && (hybrid.books[0]?.score === 1 || description))))
+    return hybrid;
+  const pages = started ?? (await primaryPages());
   const ids = new Set(pages.flat());
   // A broad edition predicate can split a rare name across many pages.
   // Probe the name alone too and require full proof below for every ID.
@@ -351,12 +432,12 @@ export async function unifiedSearch(
   const matches: Match[] = [];
   const known = new Set<string>();
   const ordered = Array.from(ids);
-  const docs = await Promise.all(ordered.map((id) => proof?.work(id)));
+  const docs = await proof?.load(ordered);
   for (const [i, id] of ordered.entries()) {
     const prior = existing.get(id);
     // A legacy display row is sufficient to prove a positive title or author match only.
     const evidence =
-      docs[i] ??
+      docs?.[i] ??
       (prior && (!hard || !fields)
         ? { parts: [{ title: [prior.title], author: [...prior.authors] }], truncated: true }
         : undefined);
