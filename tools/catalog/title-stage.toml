@@ -15,6 +15,7 @@ subrequests = 200_000
 enabled = false
 
 [vars]
+SEARCH_ROUTING = "f442a76639ababb200ea5646ba4372f1b008f9acb557a5bfa73d03403f35f1c4.6511"
 B2_BUCKET = "bookclerk-catalog"
 
 [[ratelimits]]
