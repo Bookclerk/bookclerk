@@ -1,14 +1,17 @@
 /** Replay the public book benchmark against a staged local routing selection. */
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { routedSearch } from "../routed-search.ts";
 import { parseSearchManifest, rowBytes } from "../search-files.ts";
+import { routingKey } from "../search-routing.ts";
 import { routedFolder } from "./routed-folder.ts";
 import { verifyGeneration } from "./routed-pack.ts";
 
-const [out, pin, reference, ...rest] = process.argv.slice(2);
+const [out, pin, reference, destination, ...rest] = process.argv.slice(2);
 if (!out || !pin || !reference || rest.length)
-  throw new Error("usage: routed-replay.ts <bucket-folder> <pin> <queries-folder>");
+  throw new Error(
+    "usage: routed-replay.ts <bucket-folder> <pin> <queries-folder> [new-reference.json]",
+  );
 const bucket = routedFolder(out);
 const { manifest, bytes } = await verifyGeneration(bucket, pin);
 const { dims, revision } = manifest;
@@ -25,6 +28,15 @@ const queries = JSON.parse(readFileSync(join(reference, "queries.json"), "utf8")
 const raw = readFileSync(join(reference, "queries.f32"));
 if (raw.length !== queries.length * dims * 4) throw new Error("query width or count mismatch");
 const vectors = new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
+const comparison: [string, string[]][] = [];
+const labels = new Map<string, "selection" | "lexical" | "centers" | "rows">();
+for (const layer of manifest.layers) {
+  for (const item of layer.rows) labels.set(routingKey(item.id), "rows");
+  for (const item of layer.terms) labels.set(routingKey(item.id), "lexical");
+  if (layer.router)
+    for (const item of [layer.router.root, layer.router.leaves])
+      labels.set(routingKey(item.id), "centers");
+}
 
 /** Nearest-rank quantiles over successful public requests. */
 function latency(values: number[]) {
@@ -45,6 +57,13 @@ for (const meaning of [false, true]) {
     reads: number[] = [],
     transferred: number[] = [],
     replies: number[] = [];
+  const phases = {
+    selection: [] as number[],
+    lexical: [] as number[],
+    centers: [] as number[],
+    rows: [] as number[],
+    other: [] as number[],
+  };
   let same = 0,
     retained = 0;
   for (const [i, [text, expected]] of samples.entries()) {
@@ -55,6 +74,7 @@ for (const meaning of [false, true]) {
       : undefined;
     let ranges = 0,
       size = 0;
+    const time = { selection: 0, lexical: 0, centers: 0, rows: 0 };
     const before = process.cpuUsage();
     const start = performance.now();
     const found = await routedSearch(
@@ -65,23 +85,33 @@ for (const meaning of [false, true]) {
       async (key, offset, length) => {
         ranges++;
         size += length;
-        const data = await bucket.get(key, { offset, length });
+        // The local adapter does its file I/O synchronously. Exclude the subsequent
+        // microtask wait so simultaneous reads never charge the same time twice.
+        const opened = performance.now();
+        const pending = bucket.get(key, { offset, length });
+        time[labels.get(key) ?? "selection"] += performance.now() - opened;
+        const data = await pending;
         if (!data) throw new Error("missing staged range");
         return data;
       },
     );
     if (found.meaning !== meaning) throw new Error("incompatible search model");
-    timings.push(performance.now() - start);
+    const elapsed = performance.now() - start;
+    timings.push(elapsed);
+    for (const label of ["selection", "lexical", "centers", "rows"] as const)
+      phases[label].push(time[label]);
+    phases.other.push(elapsed - Object.values(time).reduce((total, ms) => total + ms, 0));
     const spent = process.cpuUsage(before);
     cpu.push((spent.user + spent.system) / 1000);
     replies.push(Buffer.byteLength(JSON.stringify(found)));
     reads.push(ranges);
     transferred.push(size);
     const ids = found.books.map((book) => book.id);
+    if (meaning) comparison.push([text, ids]);
     const rank = ids.indexOf(expected[0]!) + 1;
     if (rank === 1) same++;
     if (rank > 0) retained++;
-    console.log(JSON.stringify({ i, meaning, ids, ranges, size, rank }));
+    console.log(JSON.stringify({ i, meaning, ids, ranges, size, rank, elapsed, readMs: time }));
   }
   console.log(
     JSON.stringify({
@@ -91,9 +121,21 @@ for (const meaning of [false, true]) {
       n: samples.length,
       ms: latency(timings),
       processMs: latency(cpu),
+      phaseMs: Object.fromEntries(
+        Object.entries(phases).map(([label, results]) => [label, latency(results)]),
+      ),
       responseBytes: latency(replies),
       ranges: latency(reads),
       bytes: latency(transferred),
     }),
   );
+}
+
+if (destination) {
+  if (!comparison.length || comparison.some(([, ids]) => !ids.length))
+    throw new Error("incomplete hybrid replay");
+  writeFileSync(destination, JSON.stringify(comparison, null, 2) + "\n", {
+    flag: "wx",
+    mode: 0o600,
+  });
 }
