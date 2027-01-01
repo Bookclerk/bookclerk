@@ -529,9 +529,11 @@ Use work, edition, person, series, show or episode. See PUBLIC_FIELDS in
 [field-search.ts](field-search.ts) and the [projection](scripts/field-documents.ts).
 The service intersects up to six fields and twelve distinct normalized
 terms. The default page is ten hits, maximum twenty. Results follow build
-order. Words may occur in different values on the same record. Use a
-scheme-specific field such as isbn or asin to bind the identifier to its
-scheme. Numeric filters such as year accept integers or strings.
+order. Words may occur in different values on the same record. A
+multi-term work query also checks that edition-specific facts belong
+to one confirmed edition. Its cursor advances past rejected candidates.
+Use a scheme-specific field such as isbn or asin to bind the identifier
+to its scheme. Numeric filters such as year accept integers or strings.
 Episode guest and host use explicit credits. Notes are independently
 searchable. Transcript and captions filter link availability only.
 

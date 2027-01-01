@@ -11,8 +11,8 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { readTitles, titleRoot, TitleMapCache } from "./title-index.ts";
 import type { FieldRelease } from "./field-updates.ts";
 import { parseBookRequest } from "./book-query.ts";
-import { unifiedSearch } from "./unified-search.ts";
-import { FieldMaps, parseFields, searchFields, type Collection } from "./field-search.ts";
+import { unifiedSearch, verifiedFields } from "./unified-search.ts";
+import { FieldMaps, parseFields, type Collection } from "./field-search.ts";
 import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
 import {
   DEFAULT_SUGGESTIONS,
@@ -1025,7 +1025,7 @@ async function fields(request: Request, env: Env, deps: Deps): Promise<Response>
   const generation = env.FIELD_GENERATIONS?.[query.collection];
   if (!generation) return json({ error: "not_loaded" }, 503);
   try {
-    const found = await searchFields(query, generation, deps.readRange, fieldMaps);
+    const found = await verifiedFields(query, generation, deps.readRange, fieldMaps);
     return found ? json(found, 200) : json({ error: "invalid_cursor" }, 400);
   } catch {
     return json({ error: "unavailable" }, 503);

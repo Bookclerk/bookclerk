@@ -129,6 +129,19 @@ function filterKeys(part: Values, needed: Set<PublicField>) {
   return keys;
 }
 
+/** Bind a conjunction to published work facts plus at most one confirmed edition. */
+export function editionCheck(base: Values, filters: readonly string[]) {
+  const needed = new Set(filters.map((key) => key.split("\0")[0] as PublicField));
+  const common = filterKeys(base, needed);
+  const rest = filters.filter((key) => !common.has(key));
+  return (edition?: Values) => {
+    if (!rest.length) return true;
+    if (!edition) return false;
+    const keys = filterKeys(edition, needed);
+    return rest.every((key) => keys.has(key));
+  };
+}
+
 /** Conditions apply to meaning-only candidates too. Edition facts cannot mix across editions. */
 export function qualify(evidence: Evidence, arm: Arm, filters: readonly string[]) {
   if (
@@ -140,13 +153,9 @@ export function qualify(evidence: Evidence, arm: Arm, filters: readonly string[]
     return undefined;
   const required = new Set<PublicField>();
   for (const term of [...arm.required, ...arm.excluded]) if (term.field) required.add(term.field);
-  const needed = new Set(filters.map((key) => key.split("\0")[0] as PublicField));
   const base = evidence.parts[0]!;
   const names = places(base, required);
-  const keys = filterKeys(base, needed);
-  const editions = evidence.parts
-    .slice(1)
-    .map((part) => ({ names: places(part, required), keys: filterKeys(part, needed) }));
+  const editions = evidence.parts.slice(1).map((part) => ({ names: places(part, required), part }));
   const all = names.concat(editions.flatMap((p) => p.names));
   if (
     (arm.excluded.length && evidence.truncated) ||
@@ -154,18 +163,13 @@ export function qualify(evidence: Evidence, arm: Arm, filters: readonly string[]
   )
     return undefined;
   if (filters.length || arm.required.length) {
+    const fits = editionCheck(base, filters);
     const match = editions.some(
       (edition) =>
-        filters.every((key) => keys.has(key) || edition.keys.has(key)) &&
+        fits(edition.part) &&
         arm.required.every((term) => holds(term, names.concat(edition.names), false)),
     );
-    if (
-      !match &&
-      !(
-        filters.every((key) => keys.has(key)) &&
-        arm.required.every((term) => holds(term, names, false))
-      )
-    )
+    if (!match && !(fits() && arm.required.every((term) => holds(term, names, false))))
       return undefined;
   }
   return all.filter((p) => nameField(p.field));
