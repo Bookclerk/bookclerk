@@ -592,12 +592,15 @@ waits up to 30 minutes per part for an atomic rename by the producer.
 Keep `evidence-*.bin` and `corrections/` private alongside the posting
 files. The first value holds work facts, the rest separate edition facts.
 A row holds at most 4,096 values and 256 KiB. Truncation preserves complete
-values only. Each immutable replacement points at a content-addressed
+values only. The index still includes every posting. A truncated row cannot
+prove an exclusion, and a required edition-specific combination must be
+present in the retained values. Use the edition collection to search all
+editions directly. Each immutable replacement points at a content-addressed
 projection. Select this generation in the same deployment as the matching
 book search. Stage and verify file sizes, ID coverage, fixture rankings,
 filtered results and deletion markers before selection. Roll both settings
-back together. Older work releases without evidence can still serve the
-field endpoint but cannot validate ranked filters.
+back together. Older work releases without evidence support single-term
+field queries. Multi-term work queries and ranked filters require evidence.
 
 The explicit --b2 output uses B2_KEY_ID and B2_APPLICATION_KEY for the
 private catalog. Run a single writer per fresh generation. Scratch goes
