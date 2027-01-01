@@ -61,8 +61,9 @@ is in the [Discord bot ADR](../../../../docs/adr/discord-bot.md), and setup in
   score leaves out the chart. Public results and club taste checks never
   request or receive the reader's radar.
 - **Add to wishlist** is available on private details of a book the reader
-  does not have when the operator approves `activity.wishlist:write` and
-  the edition has an ASIN or ISBN. The button expires after 15 minutes.
+  does not have when the edition has an ASIN or ISBN. The operator must
+  approve both `discover.matches:read` to check holdings and
+  `activity.wishlist:write` to save wishes. The button expires after 15 minutes.
   The plugin checks the reader's link and holdings again before it saves
   the wish. Tapping twice keeps one wish. The library's normal wishlist
   visibility and sync apply. The action makes no purchase.

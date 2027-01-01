@@ -464,8 +464,12 @@ export class LibrarySocket extends DurableObject<Env> {
    * @returns The message.
    */
   async #answerMessage(id: string, waiting: Waiting, answer: Answer): Promise<Message> {
-    const routing = this.#routing();
     const { question, user } = waiting;
+    // The patron authorized the write before dispatch. A later unlink
+    // doesn't undo it. Confirm only that save, with no account or book data.
+    if (question.kind === "wish" && answer.kind === "done")
+      return message("✓ Saved to your wishlist.");
+    const routing = this.#routing();
     const linked = needsLink(question);
     const name = linked
       ? await routing.linkedName(user, id, waiting.agreement)
@@ -484,9 +488,7 @@ export class LibrarySocket extends DurableObject<Env> {
     }
     switch (question.kind) {
       case "wish":
-        return answer.kind === "done"
-          ? message("✓ Saved to your wishlist.")
-          : refusedMessage("failed");
+        return refusedMessage("failed");
       case "search":
       case "recommend":
       case "detail":

@@ -488,7 +488,7 @@ describe("discovery controls", () => {
     assert.doesNotMatch(last(), /North|wish:|USD|taste\.png/);
   });
 
-  it("rejects forged and expired wishlist controls and confirms only the current library's success", async () => {
+  it("rejects forged and expired wishlist controls but preserves a completed save after unlinking", async () => {
     const library = await (await FakeLibrary.register()).connect();
     const push = { component_type: 2, custom_id: "wish:" + wishlistId };
     const from = {
@@ -526,7 +526,8 @@ describe("discovery controls", () => {
     await routing.unlink(ID.user, library.id);
     await link(routing, ID.user, library.id);
     library.send({ type: "answer", nonce: request["nonce"], answer: { kind: "done" } });
-    await vi.waitFor(() => assert.equal(calls.at(-1)?.body.content, TEXT.linkChanged));
+    await vi.waitFor(() => assert.equal(calls.at(-1)?.body.content, "✓ Saved to your wishlist."));
+    assert.doesNotMatch(last(), /wish:|Maple Street|books\.example|North/);
   });
 
   it("opens a private library match in full and keeps older libraries' price buttons compact", async () => {

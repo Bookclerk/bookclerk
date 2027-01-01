@@ -808,8 +808,9 @@ export async function answer(
         reply = await suits(desk, patron, user, question.book);
         break;
       case "wish":
-        reply = await wish(desk, patron, user, question.wishlistId);
-        break;
+        // wish rechecks the link immediately before the write. A later
+        // unlink cannot undo the save or make its bare receipt private data.
+        return await wish(desk, patron, user, question.wishlistId);
     }
     return (await desk.patrons?.linked(user)) === patron ? reply : refused("not_linked");
   } catch (error) {

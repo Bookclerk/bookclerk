@@ -185,8 +185,9 @@ conversion. A quote without a safe store URL is still visible.
 Private library results carry short-lived selections bound to that
 patron. The plugin checks them again on `detail`. For an unowned book
 with a verified ASIN or ISBN, **Add to wishlist** saves it without
-purchasing it. The library administrator must grant the Discord plugin
-wishlist write access, including after an upgrade. Update both Bookclerk
+purchasing it. The Discord plugin needs both match access
+(`discover.matches:read`) to check ownership and wishlist write access
+(`activity.wishlist:write`) to save a book. Review both after upgrading. Update both Bookclerk
 and the Discord plugin for these features. Older libraries can still
 return plain results.
 

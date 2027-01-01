@@ -1281,6 +1281,31 @@ each("refuses stale, disallowed or re-linked wishlist changes", async (w) => {
   assert.equal(writes, 0);
 });
 
+each("confirms a completed wishlist change when the reader unlinks during the write", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  let writes = 0;
+  const enabled = {
+    ...w,
+    ctx: w.with({
+      addWish: async (edit) => {
+        assert.deepEqual(edit, { patronId: "7", book: { asin: "B00ABCDE01" } });
+        writes++;
+        w.links.delete(ID.user);
+        return "saved";
+      },
+    }),
+  };
+  const { wishlistId } = (await ask(enabled, {
+    kind: "suits",
+    book: { title: "Dune", format: "audio", asin: "B00ABCDE01" },
+  })) as { wishlistId: string };
+  const wish = { kind: "wish", wishlistId };
+  assert.deepEqual(await ask(enabled, wish), { kind: "done" });
+  assert.deepEqual(await ask(enabled, wish), { kind: "refused", reason: "not_linked" });
+  assert.equal(writes, 1);
+});
+
 each("drops an answer if another patron took the link during a lookup", async (w, t) => {
   await guest.start(w.state, w.ctx);
   w.links.set(ID.user, "7");

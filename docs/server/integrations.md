@@ -300,13 +300,14 @@ hear of new books. It is a TypeScript plugin that runs in `workerd`, in
 
 1. Approve the plugin in **Settings → Plugins**. Three permissions are optional.
    The bot needs access to library recommendations to show each patron
-   their picks. Without the permission to see
-   how well any book goes with each patron's taste, the bot can't tell how a
-   book suits someone, and nobody's taste counts for a book club. Grant
-   wishlist write access to let linked readers save a book from Discord.
-   If you upgraded, review this permission in the plugin's settings. The plugin
-   connects out to `discord.bookclerk.app`, so your library needs no
-   public address.
+   their picks. Taste match access lets the bot show personal matches,
+   check ownership and use club members' taste to suggest books.
+
+   To enable **Add to wishlist**, grant both taste match access
+   (`discover.matches:read`) and wishlist write access
+   (`activity.wishlist:write`). Review both permissions after upgrading.
+   The plugin connects out to `discord.bookclerk.app`, so your library
+   needs no public address.
 2. Give your library a name people will recognize:
 
    ```sh
@@ -365,8 +366,10 @@ search for the title. For a book you don't have, an exact audiobook match
 can include your connected store prices. Choose **Open in Discover** to
 see the recording on your library's website when it has a public address
 and a matching store listing. The private reply links to the lowest-priced
-stores for each format and currency, including ties. On public catalog
-cards, a button labeled **Search** lets you check price and availability.
+stores for each format and currency, including ties.
+
+On public catalog cards, choose **Check pricing** for a private quote.
+Store buttons such as **Search Downpour** open the store's search page.
 
 Choose **Add to wishlist** on either private view to save an unowned
 book with a matching ASIN or ISBN. Discord confirms the save privately.

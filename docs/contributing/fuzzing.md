@@ -4423,8 +4423,8 @@ The tests and corpora live in `tools/discord/` (see the
     a private store and product link on an unheld match. The oracle
     checks route segments separately from a held book's single work id.
     `answer_radar.json` and `answer_held_radar.json` cover named interests
-    on known matches. `answer_wishlist.json` exercises a write selection
-    that the parser must drop on a holding.
+    on known matches. `answer_wishlist.json` and `answer_held_wishlist.json`
+    check that only unheld works retain a wishlist selection.
   - Oracle: an independent reading of each message kind. Nothing the
     protocol doesn't name is kept.
 - **Public podcasts** (`podcastResults` and `podcastPage` in `podcasts.ts`,
