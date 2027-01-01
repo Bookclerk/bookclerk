@@ -151,7 +151,21 @@ export const COMMANDS: readonly CommandDefinition[] = [
     "Choose the library your commands go to",
     text("library", "Its name, or its number in /libraries", true),
   ),
-  command("search", "Find books in your library", text("query", "A title, author or series", true)),
+  command(
+    "search",
+    "Find books in your linked library, or in the global catalog if you haven't linked one",
+    text("query", "A title, author, series, theme, ISBN or ASIN", true),
+    {
+      type: 3,
+      name: "scope",
+      description: "Where to search this time",
+      required: false,
+      choices: [
+        { name: "Global catalog", value: "global" },
+        { name: "My library only", value: "library" },
+      ],
+    },
+  ),
   command(
     "recommend",
     "Show books picked for you, or books for a theme",

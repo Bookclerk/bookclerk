@@ -117,10 +117,12 @@ export type Command =
       readonly library: string | undefined;
     }
   | {
-      /** Search the library. */
+      /** Search a linked library or the global catalog. */
       readonly name: "search";
       /** What to look for. */
       readonly query: string;
+      /** Where to search, or undefined to follow this person's links. */
+      readonly scope: "library" | "global" | undefined;
     }
   | {
       /** Show books for the person, or books for a theme. */
@@ -398,7 +400,18 @@ function parseCommand(data: Record<string, unknown>): Command | undefined {
       return { name, library: option(data, "library")?.slice(0, 100) };
     case "search": {
       const query = option(data, "query");
-      return query === undefined ? undefined : { name, query: query.slice(0, MAX_QUERY) };
+      if (query === undefined) return undefined;
+      // A bad or ambiguous selection must never change where the words go.
+      const options = data["options"];
+      if (!Array.isArray(options)) return undefined;
+      const scopes = (options as unknown[]).filter(isObject).filter((o) => o["name"] === "scope");
+      let scope: "global" | "library" | undefined;
+      for (const option of scopes) {
+        const value = option["value"];
+        if (scope !== undefined || (value !== "global" && value !== "library")) return undefined;
+        scope = value;
+      }
+      return { name, query: query.slice(0, MAX_QUERY), scope };
     }
     case "recommend":
       return { name, theme: option(data, "theme")?.slice(0, MAX_QUERY) };
