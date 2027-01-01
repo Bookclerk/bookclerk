@@ -21,7 +21,10 @@ const BOOK = {
 };
 /** A catalog that can satisfy the known positive checks. */
 const SERVICE: CatalogBooks = {
-  find: async () => ({ ok: true, value: [BOOK] }),
+  find: async (query) => ({
+    ok: true,
+    value: [query === "B009GG3Q82" ? { ...BOOK, title: "The Fourth House" } : BOOK],
+  }),
   suggest: async () => ({ ok: true, value: [BOOK] }),
   search: async (text) => ({
     ok: true,
@@ -163,6 +166,13 @@ describe("ephemeral Discord preview", () => {
   it("distinguishes absent records from invalid answers and service failures", async () => {
     const miss = await probe("asin", { ...SERVICE, find: async () => ({ ok: true, value: [] }) });
     assert.deepEqual([miss.ok, miss.miss], [true, true]);
+    for (const name of ["asin-known", "isbn"] as const) {
+      const missing = await probe(name, {
+        ...SERVICE,
+        find: async () => ({ ok: true, value: [] }),
+      });
+      assert.deepEqual([missing.ok, missing.miss], [false, true]);
+    }
     const bad = await probe("asin", { ...SERVICE, find: async () => ({ ok: true, value: [{}] }) });
     assert.deepEqual([bad.ok, bad.miss], [false, false]);
     assert.equal(

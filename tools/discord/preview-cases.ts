@@ -8,6 +8,7 @@ export const PUBLIC_CASES = [
   "autocomplete",
   "isbn",
   "asin",
+  "asin-known",
   "explicit",
   "field-author",
   "field-series",

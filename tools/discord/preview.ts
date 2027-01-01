@@ -70,6 +70,7 @@ const INPUT: Readonly<Record<ReplayCase, string>> = {
   autocomplete: "the hobbit",
   isbn: "9780261102217",
   asin: "B08G9PRS1K",
+  "asin-known": "B009GG3Q82",
   explicit: "dune",
   "field-author": "author:herbert",
   "field-series": 'series:"The Wheel of Time"',
@@ -226,7 +227,8 @@ class Trace {
   private expected(name: ReplayCase): keyof CatalogBooks | undefined {
     if (this.calls === 1) {
       if (name === "autocomplete" || name === "suggest-timeout") return "suggest";
-      if (["asin", "isbn", "asin-control", "isbn-control"].includes(name)) return "find";
+      if (["asin", "asin-known", "isbn", "asin-control", "isbn-control"].includes(name))
+        return "find";
       return "search";
     }
     if (this.calls !== 2) return undefined;
@@ -432,8 +434,7 @@ function matches(
       if (name === "exclude") return trace.fieldsMatch && !/herbert/i.test(text);
       if (name === "field-author") return trace.fieldsMatch && /herbert/i.test(text);
       if (name === "theme" && !trace.meaning) return false;
-      if (trace.found === 0)
-        return (name === "isbn" || name === "asin") && text.startsWith("Nothing in");
+      if (trace.found === 0) return name === "asin" && text.startsWith("Nothing in");
       const expected = {
         title: "hobbit",
         author: "austen",
@@ -443,6 +444,7 @@ function matches(
         explicit: "dune",
         isbn: "hobbit",
         asin: "hail mary",
+        "asin-known": "fourth house",
         "asin-control": "fixture",
         "isbn-control": "fixture",
       };
@@ -512,7 +514,7 @@ async function replay(name: ReplayCase, catalog: CatalogBooks): Promise<Response
               : "unexpected";
         line({
           ok: valid && !trace.unloaded,
-          miss: (name === "asin" || name === "isbn") && trace.found === 0,
+          miss: ["asin", "asin-known", "isbn"].includes(name) && trace.found === 0,
           unloaded,
           blocked: trace.blocked,
           meaning: trace.meaning,

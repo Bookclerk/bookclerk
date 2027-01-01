@@ -150,8 +150,11 @@ the author filter, quoted series and author exclusion checks. Both theme
 cases require semantic retrieval. Separate cases exercise linked and
 unavailable libraries, private field expressions, pending and failed
 lookups, timeouts and invalid signatures.
-An empty ISBN or ASIN response is reported under `misses`. Positive
-identifier controls use synthetic answers to check the rendering path.
+An empty ISBN or ASIN response is reported under `misses`. The public
+Open Library seed returned *The Hobbit* for ISBN `9780261102217` and
+*The Fourth House* for ASIN `B009GG3Q82`. Both must match. The same
+seed lacked `B08G9PRS1K`, so an informative miss is expected there.
+Separate synthetic identifier controls check the rendering path.
 When ranked search reports `not_loaded`, `notLoaded` counts those replies,
 `titlesOnly` counts labeled fallbacks and `unavailable` counts rendered
 error messages. These still fail the ranked search check. `blocked` counts
