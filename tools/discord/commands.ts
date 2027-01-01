@@ -183,8 +183,12 @@ export const COMMANDS: readonly CommandDefinition[] = [
   ),
   command(
     "recommend",
-    "Show books picked for you, or books for a theme",
-    text("theme", "Such as cozy mystery. Leave it out for your own library's picks", false),
+    "Share book picks in this channel or get private suggestions in a DM",
+    text(
+      "theme",
+      "A theme or title to share, like cozy mystery. Leave blank in a DM for private library picks",
+      false,
+    ),
   ),
   command("taste", "Choose whether your library's knowledge of your taste helps clubs choose", {
     type: 3,

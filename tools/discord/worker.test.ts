@@ -470,9 +470,12 @@ describe("asking a library", () => {
 
   it("defers a personal recommendation before looking up the library and fails privately", async () => {
     vi.spyOn(Routing.prototype, "destination").mockRejectedValueOnce(new Error("private details"));
-    assert.deepEqual(await type("recommend", {}, MEMBER), { type: 5, data: { flags: EPHEMERAL } });
+    assert.deepEqual(await interact(3, { custom_id: "personal" }, MEMBER), {
+      type: 5,
+      data: { flags: EPHEMERAL },
+    });
     assert.equal((await sent()).body.content, TEXT.searchUnavailable);
-    await type("recommend", {}, MEMBER);
+    await interact(3, { custom_id: "personal" }, MEMBER);
     assert.equal((await sent()).body.content, TEXT.noLink);
   });
 
@@ -526,7 +529,7 @@ describe("asking a library", () => {
     const library = await linked();
     const stub = bindings.LIBRARIES.getByName(library.id);
     for (const action of ["replace", "upgrade"] as const) {
-      await type("recommend", {}, MEMBER);
+      await interact(3, { custom_id: "personal" }, MEMBER);
       if (action === "replace") {
         await routing.unlink(ID.user, library.id);
         await link(routing, ID.user, library.id);
@@ -679,7 +682,7 @@ describe("asking a library", () => {
     await new Promise((done) => setTimeout(done, 2));
     const two = await linked("Two");
     await pair(routing, ID.guild, two.id, ID.channel);
-    await type("recommend", {}, MEMBER);
+    await interact(3, { custom_id: "personal" }, MEMBER);
     await two.answer({ kind: "refused", reason: "not_allowed" });
     assert.match((await sent()).body.content, /may not do this/);
   });

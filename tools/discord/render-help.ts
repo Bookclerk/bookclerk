@@ -39,7 +39,7 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Get ideas for the club",
           value:
-            "Try **funny sci-fi** with `/recommend`. In a club, everyone sees the theme and picks.",
+            "Try **funny sci-fi** with `/recommend`. In a server, everyone sees the theme and picks. Details open privately.",
         },
         {
           name: "Have a Bookclerk library?",
@@ -69,7 +69,7 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Choose a library",
           value:
-            "`/libraries` lists your links. Set one with `/default`. For private picks, use `/recommend` without a theme.",
+            "`/libraries` lists your links. Set one with `/default`. Tap **My private picks** here or DM `/recommend` without a theme.",
         },
         {
           name: "Control your taste",
@@ -151,7 +151,9 @@ export function helpMessage(topic: HelpTopic = "books", cards = true): Message {
         components: [
           { type: 2, style: 1, label: "Books", custom_id: "form:search" },
           { type: 2, style: 2, label: "Podcasts", custom_id: "form:podcasts" },
-          { type: 2, style: 2, label: "Recommend", custom_id: "form:recommend" },
+          topic === "account"
+            ? { type: 2, style: 1, label: "My private picks", custom_id: "personal" }
+            : { type: 2, style: 2, label: "Recommend", custom_id: "form:recommend" },
         ],
       },
       {

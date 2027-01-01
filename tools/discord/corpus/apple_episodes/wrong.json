@@ -1,0 +1,19 @@
+{
+  "resultCount": 2,
+  "results": [
+    {
+      "wrapperType": "podcastEpisode",
+      "kind": "podcast-episode",
+      "collectionId": 42,
+      "trackId": 1000807172576,
+      "trackName": "Wrong show"
+    },
+    {
+      "wrapperType": "podcastEpisode",
+      "kind": "podcast-episode",
+      "collectionId": 1296350485,
+      "trackId": "1123?token=private",
+      "trackName": "Wrong track"
+    }
+  ]
+}

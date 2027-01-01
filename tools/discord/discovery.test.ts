@@ -246,17 +246,54 @@ function source(flags = 32768) {
 }
 
 describe("mobile discovery", () => {
-  it("pages through club picks privately and confirms public nominations separately", async () => {
+  it("asks for a public theme on a bare server command without reading a personal shelf", async () => {
+    const member = { permissions: "2048" };
+    const modal = await type("recommend", {}, member, publicEnv);
+    assert.equal(modal.type, 9);
+    assert.match(JSON.stringify(modal), /public in a server/);
+    assert.equal(calls.length, 0);
+    const submit = await interact(
+      5,
+      {
+        custom_id: "prompt:recommend",
+        components: [
+          { type: 18, component: { type: 4, custom_id: "query", value: "lighthouses" } },
+        ],
+      },
+      member,
+      publicEnv,
+    );
+    assert.deepEqual(submit, { type: 5, data: { flags: 0 } });
+    assert.equal(sections(calls.at(-1)!.body).direct.length, 5);
+  });
+
+  it("shows all five public club picks together and confirms nominations separately", async () => {
     const member = { permissions: "2048" };
     const reply = await type("recommend", { theme: "lighthouses" }, member, publicEnv);
     assert.equal(reply.data?.flags, 0);
     const first = source();
     const a = sections(calls.at(-1)!.body);
-    assert.equal(a.direct.length, 3);
+    assert.deepEqual(
+      a.direct,
+      a.menu.options.map((o) => "details:" + o.value),
+    );
     assert.equal(a.titles.length, 5);
-    assert.deepEqual(a.buttons, ["ideas:3", "propose", "suits"]);
+    assert.deepEqual(a.buttons, ["propose", "suits"]);
     assert.match(a.text, /Book 1.*5/);
-    assert.doesNotMatch(a.text, /Compass 4/);
+    assert.match(a.text, /Compass 4[\s\S]+Compass 5/);
+    assert.doesNotMatch(a.text, /1–3 of/);
+    assert.deepEqual(
+      await interact(
+        3,
+        { custom_id: a.direct[4] },
+        { ...member, user: ID.other, message: first },
+        publicEnv,
+      ),
+      deferred,
+    );
+    assert.match(last(), /Compass 5/);
+    assert.doesNotMatch(last(), /"format:|propose/);
+    // Previously posted controls can still open their old private pages.
     assert.deepEqual(
       await interact(3, { custom_id: "ideas:3" }, { ...member, message: first }, publicEnv),
       deferred,
@@ -271,7 +308,7 @@ describe("mobile discovery", () => {
       await interact(3, { custom_id: "ideas:0" }, { ...member, message: second }, publicEnv),
       deferred,
     );
-    assert.deepEqual(sections(calls.at(-1)!.body).direct, a.direct);
+    assert.deepEqual(sections(calls.at(-1)!.body).direct, a.direct.slice(0, 3));
     const modal = await interact(
       3,
       { custom_id: "propose" },
@@ -295,13 +332,13 @@ describe("mobile discovery", () => {
 
   it("uses native cards without guild embed permission, including the selected edition", async () => {
     const member = { permissions: "0", bot: "3072", personal: true };
-    assert.deepEqual(
-      await type("recommend", { theme: "space travel" }, member, publicEnv),
-      deferred,
-    );
-    const first = source(32768 + 64);
+    assert.deepEqual(await type("recommend", { theme: "space travel" }, member, publicEnv), {
+      type: 5,
+      data: { flags: 0 },
+    });
+    const first = source();
     const a = sections(calls.at(-1)!.body);
-    assert.deepEqual(a.buttons, ["ideas:3", "suits"]);
+    assert.deepEqual(a.buttons, ["suits"]);
     assert.match(a.text, /mountain journey/);
     assert.match(a.text, /Audiobook/);
     assert.deepEqual(

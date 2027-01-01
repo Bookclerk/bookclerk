@@ -676,7 +676,7 @@ describe("recommending for a theme", () => {
     discord.length = 0;
     const first = await type("recommend", { theme: "light@houses" }, from, env);
     // In a server the answer is for everyone.
-    const flags = from.permissions === undefined || from.personal === true ? 64 : 0;
+    const flags = from.permissions === undefined ? 64 : 0;
     assert.deepEqual(first, { type: 5, data: { flags } });
     const [edit] = discord;
     assert.ok(edit);
@@ -688,7 +688,7 @@ describe("recommending for a theme", () => {
 
   it("offers five books to a club with private detail buttons and a nomination form", async () => {
     const { content, titles: found, buttons } = await shown();
-    assert.match(content, /^## light\\@houses\n-# Club picks · Private details · 1–3 of 5/);
+    assert.match(content, /^## light\\@houses\n-# Club picks · Private details\n/);
     assert.deepEqual(found, ["1. Lamp", "2. Keeper", "3. Storm", "4. Tide", "5. Rock"]);
     assert.deepEqual(buttons, ["propose"]);
     assert.deepEqual(asked, ["search light@houses 25", "books 6"]);

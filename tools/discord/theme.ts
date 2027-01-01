@@ -82,6 +82,87 @@ export function titleKey(raw: string) {
   return { words, title: words.join(" ") || raw };
 }
 
+/** A title or series supported by the first public result and its credit. */
+interface TitleMatch {
+  /** Public id of the strongest match. */
+  readonly work: string;
+  /** Normalized words of the requested title, omitting the leading article. */
+  readonly name: string;
+  /** Normalized author credit from that same record. */
+  readonly author: string;
+  /** One bounded free-text query for other works by this author. */
+  readonly query: string;
+}
+
+/**
+ * A single title can bring back a page of unrelated books that happen to
+ * share its words. Only follow an exact, top-scoring title or a corroborated
+ * series prefix. Keep fields, quoted searches and exclusions intact.
+ */
+export function titleMatch(text: string, found: readonly FoundBook[]): TitleMatch | undefined {
+  const lead = found[0];
+  if (
+    lead?.score !== 1 ||
+    !/^[\p{L}\p{M}\p{N} '’]+$/u.test(text) ||
+    /\b(?:AND|OR|NOT)\b/.test(text) ||
+    !lead.authors ||
+    lead.authors.includes(",")
+  )
+    return undefined;
+  const key = titleKey(text).title;
+  const name = key.replace(/^the /, "");
+  const title = titleKey(lead.title).title.replace(/^the /, "");
+  const { words, title: author } = titleKey(lead.authors);
+  if (words.length < 2 || words.length > 6 || author.length > 80) return undefined;
+  const series = found[1]?.score === 1 && found[1].authors === lead.authors;
+  if (
+    (!series && !key.includes(" ")) ||
+    (title !== name && !(series && title.startsWith(name + " ")))
+  )
+    return undefined;
+  // Rebuild the query solely from normalized words. No catalog-supplied
+  // punctuation or operators can turn a credit into a field or exclusion.
+  return { work: lead.work, name, author, query: "novels similar to " + key + " by " + author };
+}
+
+/**
+ * Prefer distinct works to omnibus sets and alternate printings. Keep the
+ * original match first and require an independent matching author credit on
+ * every candidate, even if the second query returned a perfect score.
+ */
+export function relatedBooks(
+  match: TitleMatch,
+  hits: readonly FoundBook[],
+  club: readonly string[],
+): FoundBook[] {
+  const seen = new Set<string>();
+  const works = new Set<string>();
+  const candidates = hits.filter((book) => {
+    if (
+      works.has(book.work) ||
+      club.includes(book.work) ||
+      titleKey(book.authors).title !== match.author
+    )
+      return false;
+    const title = titleKey(book.title).title.replace(/^the /, "");
+    if (seen.has(title)) return false;
+    if (
+      book.work !== match.work &&
+      (title === match.name ||
+        /\b(?:box(?:ed)? set|books? (?:set|bundle)|collection|edition|complete series|omnibus|colou?ring book|jigsaw book|calendar)\b/.test(
+          title,
+        ) ||
+        (title.includes(match.name) &&
+          /(?: \/ | & |, .*, |\d\/[\d?]|\bpart (?:one|two|\d+)\b)/i.test(book.title)))
+    )
+      return false;
+    seen.add(title);
+    works.add(book.work);
+    return true;
+  });
+  return shortlist(candidates, club);
+}
+
 /**
  * Spend a single enrichment batch on distinct named candidates. Prefer
  * a credited work to a duplicate title without an author. Keep uncredited
@@ -105,6 +186,41 @@ export function shortlist(found: readonly FoundBook[], club: readonly string[]):
 }
 
 /**
+ * Prefer the requested work, then identified sequels in reading order. A
+ * matching author is not enough to apply a position from an unrelated series.
+ * Leave some room for club preferences within the same series.
+ */
+function relatedScore(match: TitleMatch, book: FoundBook, facts: BookDetails | undefined): number {
+  if (match.work === book.work) return 1;
+  const belongs = (name: string) =>
+    titleKey(name)
+      .title.replace(/^the /, "")
+      .replace(/ (?:series|saga|trilogy|cycle)$/, "") === match.name;
+  for (const series of facts?.series.split(", ") ?? []) {
+    const [name, number] = series.split(" #");
+    if (!name || !belongs(name)) continue;
+    const position = Number(number);
+    return position > 0 ? 0.8 + 0.16 / Math.max(1, position) : 0.78;
+  }
+  if (
+    facts?.genres.some(
+      (g) => /^(?:franchise|series):/i.test(g) && belongs(g.slice(g.indexOf(":") + 1)),
+    )
+  )
+    return 0.76;
+  return 0.35 + 0.2 * book.score + presentation(facts);
+}
+
+/** Small preference for a result that can show a synopsis, cover and formats. */
+function presentation(facts: BookDetails | undefined) {
+  return (
+    ((facts?.description.length ?? 0) >= 80 ? 0.08 : 0) +
+    (facts?.cover ? 0.04 : 0) +
+    (facts?.formats?.length ? 0.03 : 0)
+  );
+}
+
+/**
  * Rank story evidence ahead of presentation. A genre and a tone
  * each count more than all the display extras combined. Keep scores within
  * the usual 0–1 scale so club preferences still work.
@@ -113,12 +229,18 @@ export function themeScores(
   theme: Theme | undefined,
   books: readonly FoundBook[],
   details: ReadonlyMap<string, BookDetails>,
+  match?: TitleMatch,
 ): FoundBook[] {
-  if (!theme) return [...books];
+  const enriched = books.some((book) => details.has(book.work));
   const results: FoundBook[] = [];
   for (const book of books) {
     const facts = details.get(book.work);
     const description = facts?.description ?? "";
+    // A title alone does not justify recommending a work. Preserve a
+    // credited search result when the whole metadata call timed out.
+    const described =
+      description || facts?.series || facts?.audio || (!match && facts?.genres.length);
+    if (!book.authors || (enriched && !described)) continue;
     if (
       !facts?.audio &&
       !facts?.series &&
@@ -128,6 +250,15 @@ export function themeScores(
         (/^notebook$/i.test(book.title) && !description))
     )
       continue;
+    if (match) {
+      results.push({ ...book, score: relatedScore(match, book, facts) });
+      continue;
+    }
+    if (!theme) {
+      const score = 0.85 * book.score + presentation(facts);
+      results.push({ ...book, score });
+      continue;
+    }
     const evidence = [book.title, ...(facts?.genres ?? []), description];
     const [subject, tone] = theme.concepts;
     const hits = theme.concepts.filter((concept) =>
@@ -151,6 +282,7 @@ export function themeScores(
       (facts.formats?.length ? 0.03 : 0);
     results.push({ ...book, score: Math.min(score, 1) });
   }
+  if (!theme) return results;
   // Let another author lead a close tie without suppressing sequels or
   // overriding a club preference. The club applies its weights afterward.
   const seen = new Set<string>();

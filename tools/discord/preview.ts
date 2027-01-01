@@ -3,7 +3,14 @@
 // substitutes a local mailbox for all access to Discord, including webhook edits.
 
 import { inTime, RESPONSE, type FirstAnswer } from "./answers.ts";
-import { MAX_BOOKS, SUGGESTIONS, readBooks, readFound, type CatalogBooks } from "./catalog.ts";
+import {
+  MAX_BOOKS,
+  SUGGESTIONS,
+  readBooks,
+  readFound,
+  type FoundBook,
+  type CatalogBooks,
+} from "./catalog.ts";
 import { editAnswer as transport } from "./discord.ts";
 import { V2, wireMessage } from "./discovery-layout.ts";
 import type { Env } from "./env.ts";
@@ -13,7 +20,7 @@ import { isObject } from "./library-key.ts";
 import { CASES, type Observation, type ReplayCase } from "./preview-cases.ts";
 import { editAnswer, listen } from "./preview-discord.ts";
 import { booksMessage, CLUB_TEXT, EPHEMERAL, TEXT, type Message } from "./render.ts";
-import { describeTheme, shortlist } from "./theme.ts";
+import { describeTheme, shortlist, titleMatch, relatedBooks } from "./theme.ts";
 import { handle, INTERACTIONS_PATH } from "./worker.ts";
 
 /** The entire preview environment. */
@@ -75,6 +82,7 @@ const INPUT: Readonly<Record<ReplayCase, string>> = {
   series: "Harry Potter",
   theme: "survival on Mars",
   recommend: "survival on Mars",
+  related: "red rising",
   snarky: "snarky space travel",
   funny: "funny sci-fi",
   autocomplete: "the hobbit",
@@ -111,7 +119,7 @@ function expanded(name: ReplayCase): boolean {
 
 /** The recommendation command has a different option, result size and failure message. */
 function recommendation(name: ReplayCase): boolean {
-  return name === "recommend" || expanded(name);
+  return name === "recommend" || name === "related" || expanded(name);
 }
 
 /** Only these cases should read from the selected library. */
@@ -255,6 +263,8 @@ class Trace {
   found = -1;
   /** Only these exact public work ids can be sent in a single optional follow-up. */
   works: readonly string[] = [];
+  /** First public result set for the fixed related-title control only. */
+  seed: readonly FoundBook[] = [];
   /** The selected library received the question. */
   asked = 0;
 
@@ -272,6 +282,11 @@ class Trace {
       if (["asin", "asin-known", "isbn", "asin-control", "isbn-control"].includes(name))
         return "find";
       return "search";
+    }
+    if (name === "related" && this.seed.length) {
+      if (this.calls === 2) return "search";
+      if (this.calls === 3 && this.works.length) return "books";
+      return undefined;
     }
     if (this.calls === 2 && this.unloaded && !recommendation(name)) return "suggest";
     if (
@@ -300,9 +315,11 @@ class Trace {
       if (
         INPUT[name].includes(PRIVATE) ||
         query !==
-          (method === "search" && expanded(name)
-            ? describeTheme(INPUT[name])?.query
-            : INPUT[name]) ||
+          (name === "related" && this.calls === 2
+            ? "novels similar to red rising by pierce brown"
+            : method === "search" && expanded(name)
+              ? describeTheme(INPUT[name])?.query
+              : INPUT[name]) ||
         method !== this.expected(name)
       ) {
         this.blocked = true;
@@ -333,7 +350,14 @@ class Trace {
           ) {
             this.meaning = value["meaning"];
             this.found = books.length;
-            this.works = (expanded(name) ? shortlist(books, []) : books).map((b) => b.work);
+            if (name === "related") {
+              if (this.calls === 1) this.seed = books;
+              else {
+                const match = titleMatch(INPUT.related, this.seed);
+                if (match)
+                  this.works = relatedBooks(match, [...this.seed, ...books], []).map((b) => b.work);
+              }
+            } else this.works = (expanded(name) ? shortlist(books, []) : books).map((b) => b.work);
             this.fieldsMatch =
               books.length > 0 &&
               books.every((b) => /herbert/i.test(b.authors)) &&
@@ -411,7 +435,7 @@ class Trace {
       find: (query) => call("find", query, () => real.find(query)),
       books: (ids, list) => {
         const permitted =
-          (!expanded(name) || list === true) &&
+          ((!expanded(name) && name !== "related") || list === true) &&
           ids.length === this.works.length &&
           ids.length <= MAX_BOOKS &&
           this.works.every((work, i) => isWorkId(work) && work === ids[i]);
@@ -460,18 +484,18 @@ class Trace {
 
 /**
  * Inspect the same native layout used for delivery, without fetching the
- * cover files. These title and byline controls only apply to the two fixed
+ * cover files. These title and byline controls only apply to the fixed
  * science fiction replays. They are never part of recommendation ranking.
  */
-function matchesIdeas(reply: Message, works: readonly string[]): boolean {
+function matchesIdeas(reply: Message, works: readonly string[], related = false): boolean {
   const wire = wireMessage(reply);
-  const panel = wire.components[0];
+  const panels = wire.components.filter((c) => c.type === 17);
   const last = wire.components.at(-1);
   const menu = last?.type === 1 ? last.components[0] : undefined;
   if (
     wire.flags !== V2 ||
     "content" in wire ||
-    panel?.type !== 17 ||
+    panels.length !== 5 ||
     menu?.type !== 3 ||
     menu.custom_id !== "suits" ||
     menu.options.length !== 5 ||
@@ -479,43 +503,49 @@ function matchesIdeas(reply: Message, works: readonly string[]): boolean {
   )
     return false;
   const choices = menu.options.map((o) => o.label + " " + (o.description ?? ""));
-  if (
+  if (related) {
+    if (
+      ["Red Rising", "Golden Son", "Morning Star", "Iron Gold", "Dark Age"].some(
+        (title, i) => !choices[i]?.startsWith(String(i + 1) + ". " + title + " Pierce Brown"),
+      )
+    )
+      return false;
+  } else if (
     !/Hitchhiker|Yrnameer|Galaxy|Adams|Croshaw/i.test(choices.slice(0, 3).join("\n")) ||
     /\b(?:notebooks?|graph paper|(?:blank|lined|ruled) journals?|snarky (?:cow|crochet)|office bollocks|inappropriate thoughts|snarky cyclist|john w\.? mason|space travell?ing|guilt trip travel)\b/i.test(
       choices.join("\n"),
     )
   )
     return false;
-  // At least one of the three visible entries must have all of a cover,
-  // a format and a synopsis. Sparse entries must still offer Details.
-  let rows = 0;
-  let actions = 0;
-  let coverAndFormat = false;
+  // Check all five visible books in order and require at least one full
+  // cover, format and synopsis. A missing cover cannot remove an action.
   let complete = false;
-  for (const part of panel.components) {
-    if (part.type === 14) {
-      rows++;
-      coverAndFormat = false;
+  for (const [i, panel] of panels.entries()) {
+    let coverAndFormat = false;
+    let action = false;
+    for (const part of panel.components) {
+      if (part.type !== 9 && part.type !== 1) continue;
+      const accessory = part.type === 9 ? part.accessory : part.components[0];
+      const text = part.type === 9 ? (part.components[0]?.content ?? "") : "";
+      if (accessory?.type === 11) {
+        coverAndFormat =
+          accessory.media.url.startsWith("attachment://cover-") &&
+          /-# (?:Audiobook|Ebook|Print)\b/.test(text);
+      } else {
+        if (
+          action ||
+          !accessory ||
+          !("custom_id" in accessory) ||
+          accessory.custom_id !== "details:" + menu.options[i]?.value
+        )
+          return false;
+        action = true;
+        if (coverAndFormat && text.length >= 30) complete = true;
+      }
     }
-    if (part.type === 10 || part.type === 14) continue;
-    const accessory = part.type === 9 ? part.accessory : part.components[0];
-    const text = part.type === 9 ? (part.components[0]?.content ?? "") : "";
-    if (accessory?.type === 11) {
-      coverAndFormat =
-        accessory.media.url.startsWith("attachment://cover-") &&
-        /-# (?:Audiobook|Ebook|Print)\b/.test(text);
-    } else {
-      if (
-        !accessory ||
-        !("custom_id" in accessory) ||
-        accessory.custom_id !== "details:" + menu.options[actions]?.value
-      )
-        return false;
-      actions++;
-      if (coverAndFormat && text.length >= 30) complete = true;
-    }
+    if (!action) return false;
   }
-  return rows === 3 && actions === 3 && complete;
+  return complete;
 }
 
 /**
@@ -606,7 +636,7 @@ function matches(
     first.type !== RESPONSE.deferred ||
     !first.data ||
     !("flags" in first.data) ||
-    first.data.flags !== EPHEMERAL ||
+    first.data.flags !== (recommendation(name) ? 0 : EPHEMERAL) ||
     reply === undefined ||
     messages.length !== 1
   )
@@ -660,6 +690,8 @@ function matches(
     case "catalog-error":
     case "timeout":
       return trace.calls === 1 && text === TEXT.searchUnavailable;
+    case "related":
+      return trace.calls === 3 && matchesIdeas(reply, trace.works, true);
     case "snarky":
     case "funny":
       return (

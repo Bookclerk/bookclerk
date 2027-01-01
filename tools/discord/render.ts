@@ -125,7 +125,7 @@ export function booksMessage(
         : `**${name}** has no recommendations for you yet.`,
     );
   const heading = kind === "search" ? `Found in **${name}**` : `For you, from **${name}**`;
-  return libraryResults(heading, list, cards, bookText(heading, list));
+  return libraryResults(heading, list, cards, bookText(heading, list), kind === "recommend");
 }
 
 /**

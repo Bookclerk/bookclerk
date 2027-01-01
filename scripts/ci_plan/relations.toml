@@ -1188,7 +1188,9 @@ checks = ["plugin_sdk_abi", "python_sdk"]
 [[check_input]]
 # The global catalog Worker's tests drive the `catalog` plugin's client and
 # pin the answers its unit tests replay (tools/catalog/plugin-contract.test.ts).
+# Its genre-data.test.ts also checks the display table against the library vocabulary.
 paths = [
+    "crates/bookclerk-genres/vocab/vocabulary.toml",
     "crates/bookclerk-plugins/optional/metadata-catalog/src/**",
     "crates/bookclerk-plugins/optional/metadata-catalog/test/fixtures/**",
 ]

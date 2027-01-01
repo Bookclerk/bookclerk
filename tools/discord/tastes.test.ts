@@ -365,7 +365,7 @@ describe("how one book suits a person", () => {
       assert.equal(question.book.isbn, confirmed ? ids.isbn : undefined);
       assert.deepEqual(buttonUrls(discord.at(-1)), [
         "https://www.audible.com/pd/B000000000",
-        ...(confirmed ? ["https://www.thriftbooks.com/browse/?b.search=9781470380281"] : []),
+        ...(confirmed ? ["https://downpour.com/search?q=9781470380281"] : []),
       ]);
     }
   });

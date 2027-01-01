@@ -3849,6 +3849,10 @@ The tests and corpora live in `tools/catalog/` (see the
     no file with a repeated or missing id; an accepted file writes back to
     the same. After random rounds of changes a file holds what a plain map of
     the episodes holds, newest first.
+- **Book display metadata** (`bookDisplay` in `book-display.ts`). This
+  projection groups equivalent series names and maps genre labels for readers.
+  - `book-display.fuzz.test.ts` replays `corpus/book_display/` and tests
+    position retention, vocabulary labels and duplicate and parent suppression.
 - **Podcast display pages** (`episodeSpan`, `validSelection` and `podcastCover` in
   `podcast-reads.ts`). They validate a shard entry or the range of one
   compressed show, and the show number and optional episode or page cursor
@@ -3857,7 +3861,7 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: independent arithmetic checks bound the offset, file size and
     read length. A character scan checks each digest and episode id. At most
     one complete selection is accepted per show. For mutations of
-    `cover.json`, a URL parser checks the HTTPS origin, bare path and
+    `cover.json` and `twit.json`, a URL parser checks the HTTPS origin, bare path and
     image suffix. Query parameters and fragments never survive.
 - **Announcements of changed feeds** (`parseHead`, `parsePodpings`,
   `parseChangeHead` and `parseSignals` in `podcast-signals.ts`, and
@@ -4363,7 +4367,8 @@ The tests and corpora live in `tools/discord/` (see the
 - **Interaction** (`parseInteraction` in `interactions.ts` and `sourceOf` in
   `discovery-source.ts`). They read a body Discord signed, including the
   search scope, show or episode choice, page and episode buttons, and the
-  club nomination form. A component interaction can carry the message
+  private recommendation button and club nomination form. Apple episode keys
+  are accepted only in a show menu. A component interaction can carry the message
   that offered those controls.
   - Corpus: `corpus/interaction/`.
   - Oracle: an independent reading that says who did what and where, with
@@ -4386,6 +4391,7 @@ The tests and corpora live in `tools/discord/` (see the
   books.
   - Corpus: `corpus/found/` and `corpus/details/`. `unspecified.json` checks
     that a search-only ISBN stays separate and disappears when the format is known.
+    `display.json` covers the optional paired series and genre lists.
   - Oracle: an independent choice of the entries with a work id, a title and
     a score from 0 to 1, in the same order. Every kept text is one bounded
     line.
@@ -4402,8 +4408,13 @@ The tests and corpora live in `tools/discord/` (see the
     Spotify episode addresses. A character scan checks the ids kept in the
     menu. No feed or transcript reaches the reply. For mutations of
     `cover.json`, check the exact origin, directory segments and image
-    extension of each accepted thumbnail. An extra path, query or
+    extension of each accepted thumbnail, including TWiT album art. An extra path, query or
     fragment cannot reach Discord.
+- **Apple Podcasts episodes** (`parseAppleEpisodes` in `apple-episodes.ts`).
+  `apple-episodes.fuzz.test.ts` mutates `corpus/apple_episodes/` and checks
+  that only distinct episodes from the requested public show survive. The
+  test checks the field bounds and reconstructs each public episode link
+  from numeric IDs. No media or publisher URL is used.
 - **Public covers and offers** (`coverRedirect` and `parseOffer` in
   `public-media.ts`). They handle cover redirects and price replies from
   Apple Books and Google Play.

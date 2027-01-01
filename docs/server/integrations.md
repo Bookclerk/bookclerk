@@ -240,15 +240,30 @@ API coverage notes:
 
 Anyone who adds the Bookclerk bot to Discord can use `/search`. Without a
 linked library it searches the global catalog. Try a title, author, series,
-theme, ISBN or ASIN. Only you see the results. Use `/recommend` with a
-theme even without a library. In a server that installed the bot, everyone
-in the channel sees the theme and suggestions. **Next** and **Previous**
-open more global results just for you.
+theme, ISBN or ASIN. Only you see the results. **Next** and **Previous**
+open the next or previous page of global results.
+
+Try `/recommend` with a theme such as `funny sci-fi` or a title such as
+`Red Rising`. The bot shows up to five books together. For a strong title
+match, it looks for other books by that author and favors sequels in
+reading order. You can use this command without linking a library.
+
+> [!NOTE]
+> In a server, your theme and suggestions can appear in the channel
+> even when you installed the bot just for yourself. If you leave the
+> theme blank, the bot asks for one before posting. Discord can keep
+> the reply private if the server hasn't installed the bot and you lack
+> [Use External Apps](https://docs.discord.com/developers/topics/permissions).
+> Opening a book's details is always private.
 
 Use `/podcasts` to find shows, or choose **Episodes** to search episodes.
-Open a show for its directory links and any episodes Bookclerk has
-indexed. Podcast searches are private and separate from book searches.
-You can also open these search forms from `/help`.
+The audio and video versions of a show such as *Security Now* can have
+different covers. Open the version you want for its directory links
+and indexed episodes. If Bookclerk hasn't indexed any episodes, the
+bot can ask Apple Podcasts for up to ten recent ones using the public
+show number. These appear on the show page only. Podcast searches
+stay private and separate from book searches. You can also open the
+search forms from `/help`.
 
 The Discord plugin connects your library to the Bookclerk bot. Patrons can
 search the library and see their recommendations in Discord, and a server can
@@ -263,13 +278,12 @@ hear of new books. It is a TypeScript plugin that runs in `workerd`, in
 ### Turn it on
 
 1. Approve the plugin in **Settings → Plugins**. Two permissions are optional.
-   Without the one to see what the library recommends to each patron,
-   `/recommend` shows nobody their own recommendations. Without the one to see
+   The bot needs access to library recommendations to show each patron
+   their private picks. Without the permission to see
    how well any book goes with each patron's taste, the bot can't tell how a
    book suits someone, and nobody's taste counts for a book club. The plugin
-   reaches only
-   `discord.bookclerk.app`, and your library needs no public address: the
-   plugin connects out.
+   connects out to `discord.bookclerk.app`, so your library needs no
+   public address.
 2. Give your library a name people will recognize:
 
    ```sh
@@ -292,29 +306,37 @@ Each patron links their own Discord account:
    direct message.
 3. Check that the bot names the right library, and confirm.
 
-`/search` then finds books and `/recommend` without a theme shows recommendations, both as
-that patron would see them in Bookclerk. The answers are shown to them only.
-In a direct message with the bot they stay in the conversation; anywhere else
-Discord removes them after a while. The bot answers commands, not plain
-messages.
+`/search` now finds books in your library. To see what your library
+recommends, open `/help`, choose **Link your library** and tap
+**My private picks**. In a direct message with the bot, you can also
+run `/recommend` without a theme. Only you see these answers. They
+stay in direct messages and disappear after a while elsewhere.
+The bot answers commands and ignores plain messages.
+
 Someone who uses two libraries links both and picks a default. A server's
 paired library takes precedence if you linked it. Choose **Global catalog**
 under `scope` to search outside your library once, or **My library only**
 to require a link. If a library is offline, the bot tells you and keeps
 the search out of the catalog.
 
-Choose **Details** beside a book or pick one from the menu. The cards
-show the series, position, formats and a short description when available.
-Switch formats in the details to check a particular edition. Only you see
-how it matches your taste, whether your library has it and any prices or
-samples available to you. A book you own can open in your library if
-the library provides a public HTTPS link. An exact audiobook match can
-show prices from your connected stores. A store search button lets you
-check availability when the bot has no price.
+Choose **Details** beside a book or pick one from the menu. Each card
+shows the series, position, formats and a short description when known.
+One page brings together the available formats, narrators and recording
+length. Expand **Full synopsis** to read more or **Edition details** for
+publisher, date, language and length when available.
 
-In a server where you use the bot, your taste also helps its book club choose:
-see [Run a book club](#run-a-book-club). `/taste` turns that off. To end a link, choose
-**Remove** in Bookclerk or type `/unlink` in Discord.
+Only you see how the book matches your taste, whether your library has
+it and any prices or samples available to you. If you own it and your
+library provides a public HTTPS link, choose **Open in my library**.
+If the library has the book but no public address, open Bookclerk and
+search for the title. For other books, store links are grouped by
+format. An exact audiobook match can include prices from your connected
+stores. A button labeled **Search** lets you check the store for price
+and availability.
+
+In a server that installed the bot, your taste can also help its
+[book club](#run-a-book-club) choose. `/taste` turns that off. To end a
+link, choose **Remove** in Bookclerk or type `/unlink` in Discord.
 
 `/addbot` gives anyone a button that adds the bot to a server they manage, or
 to their own account, where it works in every conversation.
@@ -345,8 +367,8 @@ who is in it. A post names no patron.
 
 ### Run a book club
 
-A server can choose its next read with the bot, also when most members have
-no Bookclerk library. Nothing has to be linked or paired for it.
+Install the bot on the server to use nominations, voting and club
+preferences. Nobody has to link a library and the server needs no pairing.
 
 1. Members type `/nominate` and choose a book from the suggestions. For a book
    that is not suggested they give its title and author. `/nominations` shows

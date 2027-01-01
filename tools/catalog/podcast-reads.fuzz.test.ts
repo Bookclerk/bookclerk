@@ -130,3 +130,54 @@ it("strips CDN parameters and rejects attempts to pass a publisher's site as a c
     assert.ok([".jpg", ".png", ".jpeg"].some((suffix) => url.pathname.endsWith(suffix)));
   }
 });
+
+it("accepts the two TWiT album paths and strips parameters before crossing the binding", () => {
+  const { audio, video } = JSON.parse(fixture("podcast_details", "twit.json")) as {
+    audio: string;
+    video: string;
+  };
+  const prefix =
+    "https://elroy.twit.tv/sites/default/files/styles/twit_album_art_2048x2048/public/images/shows/";
+  for (const cover of [audio, video]) {
+    assert.equal(podcastCover(cover), cover);
+    assert.equal(podcastCover(cover + "?itok=private#fragment"), cover);
+    for (const bad of [
+      cover.replace("elroy.twit.tv", "elroy.twit.tv.other.org"),
+      cover.replace("album_art/", "album_art/../"),
+      cover.replace("shows/", "shows/%2F"),
+      cover.replace("shows/", "shows/" + "a".repeat(384)),
+      cover.replace("shows/", "shows/%2520"),
+      cover.replace(".jpg", ".svg"),
+      cover.replace("2048x2048", "proxy"),
+    ])
+      assert.equal(podcastCover(bad), undefined);
+    for (let i = 1; i <= 600; i++) {
+      const raw = mutate(rng(i), cover, [
+        "/",
+        "..",
+        "%20",
+        "%2F",
+        "%5C",
+        "?key",
+        "#tag",
+        "@",
+        "x",
+        "-",
+        ".jpg",
+      ]);
+      const kept = podcastCover(raw);
+      if (!kept) continue;
+      const url = new URL(kept);
+      assert.ok(kept.startsWith(prefix));
+      assert.equal(kept, url.origin + url.pathname);
+      assert.equal(kept, raw.split("?")[0]?.split("#")[0]);
+      const parts = kept.slice(prefix.length).split("/");
+      assert.equal(parts.length, 4);
+      assert.ok(parts[0]?.split("%20").every((word) => word && !/[^a-zA-Z0-9_-]/.test(word)));
+      assert.equal(parts[1], "album_art");
+      assert.ok(parts[2] === "audio" || parts[2] === "hd");
+      assert.ok(parts[3] && parts[3].endsWith(".jpg"));
+      assert.doesNotMatch(parts[3].slice(0, -4), /[^a-zA-Z0-9_-]/);
+    }
+  }
+});

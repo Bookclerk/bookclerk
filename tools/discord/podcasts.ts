@@ -1,4 +1,4 @@
-/** Public podcasts in a single private Discord reply. Selection values carry only catalog IDs. */
+/** Public podcasts in a single private Discord reply. Selection values carry only public directory IDs. */
 import {
   GLOBAL_EDIT_ATTEMPT_MS,
   GLOBAL_MS,
@@ -6,6 +6,7 @@ import {
   type Context,
   type FirstAnswer,
 } from "./answers.ts";
+import { recentEpisodes } from "./apple-episodes.ts";
 import { podcastCall } from "./catalog.ts";
 import { editAnswer } from "./discord.ts";
 import type { Origin } from "./interactions.ts";
@@ -43,6 +44,8 @@ const DATES = new Intl.DateTimeFormat("en-US", {
 });
 /** The service's public episode id within a show. */
 const ID = /^[a-f0-9]{16}$/;
+/** Directory episode keys never overlap catalog hashes or page cursors. */
+const APPLE = /^a-[1-9][0-9]{0,14}$/;
 /** Only canonical episode pages on the two supported directories. */
 const DIRECT =
   /^https:\/\/(?:open\.spotify\.com\/episode\/[A-Za-z0-9]{22}|podcasts\.apple\.com\/podcast\/id[1-9][0-9]{0,15}\?i=[1-9][0-9]{0,15})$/;
@@ -174,7 +177,13 @@ function render(
 }
 
 /** Make results and menu values in one pass so duplicate ids cannot select the wrong entry. */
-function choices(items: unknown[], kind: "show" | "episode", listing?: number, previews?: unknown) {
+function choices(
+  items: unknown[],
+  kind: "show" | "episode",
+  listing?: number,
+  previews?: unknown,
+  directory = false,
+) {
   const cards: Embed[] = [];
   const listings = Array.isArray(previews) ? previews.slice(0, VISIBLE).filter(isObject) : [];
   const seen = new Set<string>(),
@@ -186,7 +195,8 @@ function choices(items: unknown[], kind: "show" | "episode", listing?: number, p
       title = text(item["title"]);
     if (!show || !title) continue;
     const id = item["id"];
-    if (kind === "episode" && (typeof id !== "string" || !ID.test(id))) continue;
+    if (kind === "episode" && (typeof id !== "string" || !(directory ? APPLE : ID).test(id)))
+      continue;
     const value = kind + ":" + String(show) + (kind === "episode" ? ":" + String(id) : "");
     if (seen.has(value)) continue;
     seen.add(value);
@@ -283,6 +293,7 @@ export function podcastPage(
   episode: string | undefined,
   after: string | undefined,
   reply: unknown,
+  recent: Awaited<ReturnType<typeof recentEpisodes>> = [],
 ): Message {
   if (!isObject(reply) || reply["ok"] !== true || !isObject(reply["value"])) return failure(reply);
   const info = reply["value"],
@@ -299,8 +310,17 @@ export function podcastPage(
   } as const;
   let heading = plain(name, 120);
   if (episode !== undefined) {
-    const entry = info["selected"];
-    if (!ID.test(episode) || !isObject(entry) || entry["id"] !== episode) return note(OFFLINE);
+    const directory = APPLE.test(episode);
+    const entry = directory ? recent.find((item) => item.id === episode) : info["selected"];
+    if (directory && !entry)
+      return {
+        ...note(
+          "That episode is no longer in the recent list. Refresh the show to see available episodes.",
+        ),
+        components: [{ type: 1, components: [first] }],
+      };
+    if (!(directory || ID.test(episode)) || !isObject(entry) || entry["id"] !== episode)
+      return note(OFFLINE);
     const title = text(entry["title"], 120);
     if (!title) return note(OFFLINE);
     lines.push("**" + heading + "**");
@@ -317,18 +337,20 @@ export function podcastPage(
     lines.push(plain(by, 100), plain(tags(info, 1), 160));
     const about = synopsis(info["description"], 360);
     if (!after && about) lines.push("\n**About this show**", about);
-    const entries = info["episodes"];
+    const entries = recent.length ? recent : info["episodes"];
     const { lines: episodes, menu } = choices(
       Array.isArray(entries) ? entries : [],
       "episode",
       show,
+      undefined,
+      recent.length > 0,
     );
     if (episodes.length) {
       const total = number(info["total"], 20_000);
       lines.push(
         "\n**" +
           (after ? "Older episodes" : "Latest episodes") +
-          (total ? " · " + String(total) + " indexed" : "") +
+          (recent.length ? " · Apple Podcasts" : total ? " · " + String(total) + " indexed" : "") +
           "**",
         ...episodes.slice(0, after ? PAGE : VISIBLE),
       );
@@ -421,13 +443,28 @@ export function podcastDetail(
   fresh = false,
 ): FirstAnswer {
   return deferred(context, origin, !fresh, async () => {
-    const reply = await podcastCall(
-      context,
-      origin,
-      Date.now() + GLOBAL_MS,
-      false,
-      async (catalog) => catalog.podcast?.(show, episode, after),
+    const directory = episode !== undefined && APPLE.test(episode);
+    const deadline = Date.now() + GLOBAL_MS;
+    const reply = await podcastCall(context, origin, deadline, false, async (catalog) =>
+      catalog.podcast?.(show, directory ? undefined : episode, after),
     );
+    // Resolve the Apple show number anew from the catalog. A selection may
+    // only choose among that show's recent rows. Never fetch a feed URL.
+    if (
+      !after &&
+      (!episode || directory) &&
+      isObject(reply) &&
+      reply["ok"] === true &&
+      isObject(reply["value"]) &&
+      reply["value"]["show"] === show &&
+      Date.now() + 2100 < deadline
+    ) {
+      const info = reply["value"];
+      const apple = number(info["apple"]);
+      const items = info["episodes"];
+      if (apple && (directory || items === undefined || (Array.isArray(items) && !items.length)))
+        return podcastPage(origin, show, episode, after, reply, await recentEpisodes(apple));
+    }
     return podcastPage(origin, show, episode, after, reply);
   });
 }

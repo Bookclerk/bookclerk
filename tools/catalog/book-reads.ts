@@ -16,6 +16,7 @@ import {
   type Identifier,
 } from "./identifiers.ts";
 import { lookupIdentifiers } from "./claim-files.ts";
+import { bookDisplay, type BookDisplay } from "./book-display.ts";
 import { formatId, parseId, type CatalogId } from "./ids.ts";
 import { comparedLanguage, fieldLanguage } from "./languages.ts";
 import { workTitleKey } from "./librivox-records.ts";
@@ -99,6 +100,8 @@ export interface Book extends BookLine {
   readonly description?: string;
   /** Its genres and subjects, the best source's first. */
   readonly genres: readonly string[];
+  /** The same record's labels and series for readers. */
+  readonly display: BookDisplay;
   /** The series it is in, with its place as written. */
   readonly series: readonly { readonly name: string; readonly place?: string }[];
   /** When it was first published, as written, when known. */
@@ -763,15 +766,19 @@ async function readBooks(
   ]);
   return works.map(({ id, record, data }, index) => {
     const { resolved } = record;
+    const facts = details ? presentation(record, data.title, samples[index]!, editions) : {};
+    const genres = resolved?.genres?.map((g) => g.value) ?? data.subjects;
+    const series = facts.series ?? workSeries(record);
     return {
       ...bookLine(id, data, names),
       ...(record.description === undefined ? {} : { description: record.description.text }),
-      genres: resolved?.genres?.map((g) => g.value) ?? data.subjects,
-      series: workSeries(record),
+      genres,
+      series,
+      display: bookDisplay(genres, series),
       ...(resolved?.published === undefined ? {} : { published: resolved.published.value }),
       audio: (record.audio?.length ?? 0) > 0,
       ...audioIdentifiers(record),
-      ...(details ? presentation(record, data.title, samples[index]!, editions) : {}),
+      ...facts,
     };
   });
 }

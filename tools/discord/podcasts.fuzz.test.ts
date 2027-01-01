@@ -120,3 +120,78 @@ it("never uses a proxy, extra path or tracking parameter as a show thumbnail", (
     assert.ok(["jpg", "jpeg", "png"].includes(folders[3]?.split(".")[1] ?? ""));
   }
 });
+
+it("confines TWiT thumbnails to static JPEG album art and preserves each show's own cover", () => {
+  const { audio, video } = JSON.parse(fixture("podcast", "cover.json")) as {
+    audio: string;
+    video: string;
+  };
+  const origin = {
+    application: "app",
+    token: "interaction",
+    direct: true,
+    user: { id: "user", name: "reader" },
+  };
+  const previews = [
+    { show: 202764, author: "TWiT", title: "Security Now (Video)", cover: video },
+    { show: 738797, author: "TWiT", title: "Security Now (Audio)", cover: audio },
+  ];
+  const podcasts = previews.map(({ show, title }) => ({ show, title }));
+  const list = podcastResults(
+    origin,
+    "show",
+    { ok: true, value: { podcasts, previews: [...previews].reverse() } },
+    "Security Now",
+  );
+  assert.deepEqual(
+    list.embeds?.map((card) => card.thumbnail?.url),
+    [video, audio],
+  );
+  for (const value of previews) {
+    const page = podcastPage(origin, value.show, undefined, undefined, { ok: true, value });
+    const { cover } = value;
+    assert.equal(page.embeds?.[0]?.thumbnail?.url, cover);
+    for (const raw of [
+      cover + "?itok=private",
+      cover + "#fragment",
+      cover.replace("shows/", "shows/%20"),
+      cover.replace("shows/", "shows/%2e%2e/"),
+      cover.replace("shows/", "shows/%2F"),
+      cover.replace("album_art/", "album_art/extra/"),
+      cover.replace(".jpg", ".xml"),
+      cover.replace("elroy.twit.tv", "elroy.twit.tv@evil.example.org"),
+    ])
+      assert.deepEqual(podcastThumbnail(raw), {});
+    for (let i = 1; i <= 600; i++) {
+      const raw = mutate(rng(i), cover, [
+        "/",
+        "..",
+        "%20",
+        "%2F",
+        "%5C",
+        "?key",
+        "#tag",
+        "@",
+        "x",
+        "-",
+        ".jpg",
+      ]);
+      const kept = podcastThumbnail(raw).thumbnail;
+      if (!kept) continue;
+      const url = new URL(kept.url);
+      assert.equal(url.origin, "https://elroy.twit.tv");
+      assert.equal(raw, url.origin + url.pathname);
+      const parts = url.pathname.split("/");
+      assert.equal(parts.length, 13);
+      assert.equal(
+        parts.slice(0, 9).join("/"),
+        "/sites/default/files/styles/twit_album_art_2048x2048/public/images/shows",
+      );
+      assert.ok(parts[9]?.split("%20").every((word) => word && !/[^a-zA-Z0-9_-]/.test(word)));
+      assert.equal(parts[10], "album_art");
+      assert.ok(parts[11] === "hd" || parts[11] === "audio");
+      assert.ok(parts[12] && parts[12].endsWith(".jpg"));
+      assert.doesNotMatch(parts[12].slice(0, -4), /[^a-zA-Z0-9_-]/);
+    }
+  }
+});

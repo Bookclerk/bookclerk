@@ -13,6 +13,7 @@ import { describeTheme } from "./theme.ts";
 import * as worker from "./worker.ts";
 
 vi.mock("./discord.ts", () => import("./preview-discord.ts"));
+vi.mock("./apple-episodes.ts", () => import("./preview-discord.ts"));
 
 /** Only synthetic credentials and records are used by this test. */
 const KEY = "a".repeat(64);
@@ -21,6 +22,7 @@ const BOOK = {
   id: "W" + "1".repeat(26),
   title: "The Hobbit Dune Harry Potter Project Hail Mary",
   authors: ["Jane Austen"],
+  description: "An unexpected journey takes four companions across the mountains.",
   score: 1,
 };
 /** A catalog that can satisfy the known positive checks. */
@@ -91,6 +93,27 @@ const IDEAS = Array.from({ length: 10 }, (_, i) => ({
   editions: [{ format: "print" }],
 }));
 
+/** Only the second public search has the continuations. */
+function related(): CatalogBooks {
+  const works = ["Red Rising", "Golden Son", "Morning Star", "Iron Gold", "Dark Age"].map(
+    (title, i) => ({
+      ...IDEAS[i]!,
+      title,
+      authors: ["Pierce Brown"],
+      score: 1,
+      series: [{ name: "Red Rising", place: String(i + 1) }],
+    }),
+  );
+  return {
+    ...SERVICE,
+    search: async (text) => ({
+      ok: true,
+      value: { meaning: true, books: text === "red rising" ? works.slice(0, 1) : works.slice(1) },
+    }),
+    books: async (ids) => ({ ok: true, value: works.filter((b) => ids.includes(b.id)) }),
+  };
+}
+
 /** Synthetic semantic results and the requested subset of metadata. */
 function themes(rows = IDEAS, meaning = true): CatalogBooks {
   return {
@@ -131,7 +154,7 @@ async function probe(name: ReplayCase, service = SERVICE): Promise<Observation> 
   const body = new TextDecoder().decode(await response.arrayBuffer());
   assert.doesNotMatch(
     body,
-    /Dune|Hitchhiker|snarky|funny|Private|closed shelf|interaction|[A-Za-z0-9]{26}/i,
+    /Dune|Hitchhiker|snarky|funny|Pierce Brown|Red Rising|Private|closed shelf|interaction|[A-Za-z0-9]{26}/i,
   );
   const [ack, result] = body.trim().split("\n");
   assert.ok(ack && result, name);
@@ -303,6 +326,24 @@ describe("ephemeral Discord preview", () => {
     }
   });
 
+  it("permits only the fixed author expansion and the exact derived set of related works", async () => {
+    const fixture = related();
+    const search = vi.fn(fixture.search);
+    const books = vi.fn(fixture.books);
+    assert.equal((await probe("related", { ...fixture, search, books })).ok, true);
+    assert.deepEqual(search.mock.calls, [
+      ["red rising", 25],
+      ["novels similar to red rising by pierce brown", 25],
+    ]);
+    assert.deepEqual(books.mock.calls, [[IDEAS.slice(0, 5).map((b) => b.id), true]]);
+    const other = { ...IDEAS[0], score: 1, title: "Red Rising", authors: ["Wrong Author"] };
+    const rejected = await probe("related", {
+      ...fixture,
+      search: async () => ({ ok: true, value: { meaning: true, books: [other] } }),
+    });
+    assert.ok(rejected.blocked && !rejected.ok);
+  });
+
   it("blocks raw themes, a different expansion and enrichment outside the shortlist", async () => {
     const handler = vi.spyOn(worker, "handle");
     const service = { ...SERVICE, search: vi.fn(themes().search), books: vi.fn(themes().books) };
@@ -418,7 +459,10 @@ describe("ephemeral Discord preview", () => {
   it("completes all signed interactions and refuses an unsigned request", async () => {
     for (const name of CASES) {
       if (name.endsWith("timeout")) continue;
-      const got = await probe(name, name === "snarky" || name === "funny" ? themes() : SERVICE);
+      const got = await probe(
+        name,
+        name === "related" ? related() : name === "snarky" || name === "funny" ? themes() : SERVICE,
+      );
       assert.equal(got.ok, true, name + " " + JSON.stringify(got));
       assert.equal(got.miss, false);
       if (

@@ -130,6 +130,13 @@ export interface BookDetails {
   }[];
   /** The start of its description in one line; empty when it has none. */
   readonly description: string;
+  /** Reader-facing metadata. Keep the raw tags below for ranking and club taste. */
+  readonly display?: {
+    /** Series and positions formatted for lists and selects. */
+    readonly series: string;
+    /** The catalog's preferred genre labels. */
+    readonly genres: readonly string[];
+  };
   /** Its genres and subjects, each in one line. */
   readonly genres: readonly string[];
   /** Whether an audiobook of it is known. False says nothing. */
@@ -307,6 +314,7 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
       /^97[89][0-9]{10}$/.test(extra["isbn"])
         ? { isbn: extra["isbn"], imprint: textOf(extra["imprint"], 160) }
         : undefined;
+    const display = entry["display"];
     const cover = entry["coverId"];
     const minutes = entry["minutes"];
     const published = textOf(entry["published"], 64);
@@ -330,6 +338,9 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
       ...(narrators.length ? { narrators } : {}),
       ...(published ? { published } : {}),
       description: textOf(entry["description"], MAX_DESCRIPTION),
+      ...(isObject(display) && Array.isArray(display["series"]) && Array.isArray(display["genres"])
+        ? { display: { series: seriesOf(display["series"]), genres: textsOf(display["genres"]) } }
+        : {}),
       genres: textsOf(entry["genres"]),
       audio: entry["audio"] === true,
       series: seriesOf(entry["series"]),

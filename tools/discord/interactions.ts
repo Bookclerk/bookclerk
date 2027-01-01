@@ -218,6 +218,10 @@ export type Button =
       readonly theme: boolean;
     }
   | {
+      /** Ask only the clicker's linked library for private suggestions. */
+      readonly name: "personal";
+    }
+  | {
       /** Confirm the book to put on a club shortlist. */
       readonly name: "propose";
     }
@@ -543,6 +547,7 @@ function parseButton(data: Record<string, unknown>): Button | undefined {
     Array.isArray(values) && values.length === 1 && typeof values[0] === "string"
       ? String(values[0])
       : "";
+  if (id === "personal") return { name: "personal" };
   if (id === "propose") return { name: "propose" };
   if (/^(?:ideas|page):[0369]$/.test(id))
     return { name: "page", theme: id.startsWith("ideas:"), offset: Number(id.at(-1)) };
@@ -590,6 +595,8 @@ function parseButton(data: Record<string, unknown>): Button | undefined {
     const show = Number(raw);
     if (!raw || !/^[1-9][0-9]{0,14}$/.test(raw) || extra !== undefined) return undefined;
     if (action === "show" && key === undefined) return { name: "podcast", show };
+    if (id === "podcast" && action === "episode" && key && /^a-[1-9][0-9]{0,14}$/.test(key))
+      return { name: "podcast", show, episode: key };
     if (!key || !/^[0-9a-f]{16}$/.test(key)) return undefined;
     if (action === "episode") return { name: "podcast", show, episode: key };
     if (action === "episodes" && id !== "podcast") return { name: "podcast", show, after: key };

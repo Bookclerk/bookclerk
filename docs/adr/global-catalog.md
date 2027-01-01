@@ -544,6 +544,10 @@ catalog id.
   same way. The answer's
   `sources` names the Wikidata, LibriVox and contributed sets read, and a
   record whose `data` is not Open Library's names its `source`.
+  Works and editions with genre or series statements also have
+  `display.genres` and `display.series`. Each series has a `name` and
+  optionally a `place`. The original statements, their sources and the
+  labels used for search stay intact.
   Each prefix reads at most two row groups of each source's files, a
   budget of its own, so its answer does not depend on the other prefixes
   in the batch. The answer's `truncated` lists any prefix whose read
@@ -682,6 +686,22 @@ imprints omit placeholder page counts. With no typed editions, a confirmed
 ISBN can accompany the imprint in `unspecified` for a manual search. It
 stays separate from the identifiers of recordings. A missing work
 yields an empty list. The caller can also receive `not_loaded` or `invalid`.
+
+`books` and `find` include the same `display` fields as the records route.
+`books` derives them after filling gaps from confirmed editions. Series
+labels lose edition markers and a redundant trailing “Series”. Equivalent
+spellings share the most common spelling, keeping the first on a tie.
+“Red Rising Saga” and “Red Rising Trilogy” share one line when their
+positions agree. This grouping never moves a number between series.
+
+Genre labels come from the [library vocabulary](genre-vocabulary.md).
+The Worker recognizes exact aliases, combined categories, names that
+need context (“Epic” under “Fantasy”) and explicitly listed Thema codes.
+It keeps the most specific matching labels once, leaving unmatched subjects
+in the raw fields. The library handles fuzzy matches, the full EDItEUR
+tables and local overrides. After editing `vocabulary.toml`, run
+`UPDATE_BOOK_LABELS=1 npm test -- genre-data.test.ts` in `tools/catalog`
+to refresh the display table. The same test checks it in CI.
 
 The same binding exposes `searchPodcasts(text, kind, limit)` for one
 collection at a time and `podcast(show, episode, after)` for the public

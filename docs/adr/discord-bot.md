@@ -202,17 +202,17 @@ learn it, and posting it in a server must be the patron's own choice.
     Prices without reliable edition and currency evidence are omitted.
 25. **Page through the results without storing a search.** Use Discord's
     Components V2 to keep each cover, summary and **Details** button
-    together. Show up to three books at once. The menu holds up to ten
-    distinct public work IDs. For another page, read those IDs from the
-    bot's own message in the signed interaction and fetch only that page.
+    together. Show three global search matches per page and up to five
+    recommendations together. The menu holds up to ten distinct public
+    work IDs. For another page, read those IDs from the bot's own message
+    in the signed interaction and fetch only that page.
     This costs one catalog read and keeps the original order even if the
     index changes. Never recover a query or a private library selection
-    from the message. Pages open privately, even from a club list. Each
-    selection or format change gets its own private response, so an
-    older lookup cannot overwrite a newer choice. If details are late,
-    the reader can select another book. When a club member chooses **Nominate…**, the
-    form offers the original list. Submitting it runs the usual nomination
-    checks. Browsing alone makes no change to the club.
+    from the message. Search pages and each book selection get separate
+    private replies. A late response cannot replace a newer choice. When
+    a club member chooses **Nominate…**, the form offers the original list.
+    Submitting it runs the usual nomination checks. Browsing alone makes
+    no change to the club.
 26. **Keep the controls when presentation fails.** The initial deferred
     reply sets visibility. Only the final edit chooses Components V2,
     since Discord makes that choice permanent. If Discord rejects the
@@ -221,10 +221,8 @@ learn it, and posting it in a server must be the patron's own choice.
     built from the same numeric ID. For podcasts, the catalog and bot
     both check the host and static image path before Discord can display
     the artwork. Neither Worker needs to fetch a publisher's image.
-    Use an ISBN search at Google Play for ebooks and ThriftBooks for
-    other editions. If the format is unknown, that ISBN can support
-    a search only. Never use it to request prices or infer a format.
-    A search link makes no claim about stock or price.
+    For TWiT accept only the static audio and video album art paths,
+    including escaped spaces in the show folder.
 27. **Read a short theme as a story request.** A query like
     `snarky space travel` can match a name on a notebook. For familiar
     combinations only, describe the story in a single catalog search.
@@ -234,6 +232,39 @@ learn it, and posting it in a server must be the patron's own choice.
     ordinary searches and personal recommendations alone. Optional
     metadata can improve a match without becoming a condition for
     returning the ranking.
+28. **Make the audience clear before asking for a theme.** In a server
+    `/recommend` without a theme opens a required theme form. Ask Discord
+    to show a submitted theme and its suggestions in the channel. A
+    user installation alone can do that where Discord permits
+    [Use External Apps](https://docs.discord.com/developers/topics/permissions).
+    Only a server installation enables nominations and club preferences.
+    Private picks remain available from **Link your library** in `/help`
+    and from `/recommend` without a theme in a direct message.
+29. **Follow a clear title match.** For an exact top-scoring title or
+    a series supported by two top results with the same credit, allow
+    one more search with a normalized title and author. Count it against
+    the usual limits and reserve time for metadata. Keep results by the
+    same author, prefer sequels in reading order and avoid repeated
+    editions and boxed sets. The original hits are available if the extra
+    search fails. Quoted and qualified requests keep their original scope.
+30. **Show all known formats together.** One private view gives the series,
+    genres, formats and recording information. A longer synopsis and the
+    edition notes use Discord's [collapsible component](https://docs.discord.com/developers/components/reference#collapsible).
+    Expanding them is local to the reader. A confirmed holding suppresses
+    every shopping link. Otherwise group links by format, prioritizing
+    connected audiobook quotes and verified public prices. Check at most
+    one public audiobook ISBN and one ebook ISBN in parallel. Keep each
+    format's identifiers together. An ISBN search on Downpour for audio,
+    Google Play for ebooks or ThriftBooks for print and audio CDs makes
+    no stock or price claim. An ISBN without a known format can support
+    a ThriftBooks search only. Add no referral or reader identifiers.
+31. **Fill an empty episode list on demand.** If a public show has no
+    indexed episodes but has an Apple Podcasts number, the deployed
+    bot can ask `itunes.apple.com` for up to ten recent episodes. Only
+    the public show number and fixed lookup parameters go to Apple.
+    Recheck the public listing when an episode is selected. This leaves
+    catalog search and its index unchanged. No request goes to a
+    publisher's feed or transcript server.
 
 ### How a book goes with a patron
 
@@ -272,7 +303,7 @@ so another edition can be missed.
 The Worker and plugin support linking by code, pairing, new book posts
 and private searches and picks. The Worker also serves book clubs
 (decisions 16 to 20), global searches, recommendations and podcast
-browsing (21 to 27). Joining from Discord and achievements follow in
+browsing (21 to 31). Joining from Discord and achievements follow in
 that order.
 
 ## Consequences

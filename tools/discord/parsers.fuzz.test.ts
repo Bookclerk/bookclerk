@@ -300,11 +300,13 @@ describe("interaction", () => {
   function podcastOracle(id: string, chosen: string): object | undefined {
     const menu = id === "podcast";
     const raw = menu ? chosen : id;
-    const match = /^(show|episodes?):([0-9]{1,15})(?::([0-9a-f]{16}))?$/.exec(raw);
+    const match = /^(show|episodes?):([0-9]{1,15})(?::([0-9a-f]{16}|a-[0-9]{1,15}))?$/.exec(raw);
     if (!match) return undefined;
     const [, action, digits, key] = match;
     const show = Number(digits);
     if (show <= 0 || String(show) !== digits) return undefined;
+    if (key?.startsWith("a-") && (!menu || action !== "episode" || key[2] === "0"))
+      return undefined;
     if (action === "show" && !key) return { button: { name: "podcast", show } };
     if (action === "episode" && key) return { button: { name: "podcast", show, episode: key } };
     if (!menu && action === "episodes" && key)
@@ -323,7 +325,8 @@ describe("interaction", () => {
     if (kind === 5) return modalOracle(data);
     if (kind === 3) {
       const id = at(data, "custom_id");
-      if (id === "cancel" || id === "clearclub") return { button: { name: id } };
+      if (id === "cancel" || id === "clearclub" || id === "personal")
+        return { button: { name: id } };
       if (typeof id !== "string" || id.length > 100) return undefined;
       const values = at(data, "values");
       const chosen =
@@ -559,12 +562,14 @@ describe("interaction", () => {
       '"custom_id":"help",',
       '"custom_id":"prompt:search",',
       '"custom_id":"query",',
+      "personal",
       "form:",
       "ld:",
       "format:audio:",
       "details:",
       "episode:",
       "episodes:",
+      "a-1000809998543",
       "show:",
       '"context":1,',
       '"focused":true,',
@@ -1280,10 +1285,18 @@ describe("the catalog's themes", () => {
           );
         assert.ok((one.narrators?.length ?? 0) <= 4);
         assert.ok(one.description.length <= MAX_DESCRIPTION && one.genres.length <= MAX_LIST);
+        const display = at(from, "display");
+        assert.equal(
+          one.display !== undefined,
+          Array.isArray(at(display, "series")) && Array.isArray(at(display, "genres")),
+        );
+        assert.ok((one.display?.genres.length ?? 0) <= MAX_LIST);
         for (const line of [
           one.description,
           one.series,
           ...one.genres,
+          one.display?.series ?? "",
+          ...(one.display?.genres ?? []),
           ...(one.narrators ?? []),
           one.published ?? "",
         ]) {

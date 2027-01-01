@@ -75,13 +75,19 @@ const COVER_HOSTS = new Set([
   "substackcdn.com",
 ]);
 
+/** TWiT uses escaped spaces in some show folders. Allow no other escapes. */
+const TWIT_ALBUM =
+  /^https:\/\/elroy\.twit\.tv\/sites\/default\/files\/styles\/twit_album_art_2048x2048\/public\/images\/shows\/[a-zA-Z0-9_-]+(?:%20[a-zA-Z0-9_-]+)*\/album_art\/(?:audio|hd)\/[a-zA-Z0-9_-]+\.jpg$/;
+
 /** Only send plain HTTPS image paths, never query strings, feed URLs or proxy parameters. */
 export function podcastCover(value: unknown): string | undefined {
   if (typeof value !== "string" || value.length > 2048) return undefined;
   const path = value.split(/[?#]/, 1)[0] ?? "";
+  if (path.length > 384) return undefined;
+  if (TWIT_ALBUM.test(path)) return path;
   const match =
     /^https:\/\/([a-z0-9.-]+)\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png)$/.exec(path);
-  return path.length <= 384 && COVER_HOSTS.has(match?.[1] ?? "") ? path : undefined;
+  return COVER_HOSTS.has(match?.[1] ?? "") ? path : undefined;
 }
 
 /** Keep metadata short. Strip address-like pieces rather than passing feed links along. */

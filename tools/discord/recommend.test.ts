@@ -4,7 +4,7 @@ import { afterEach, describe, it, vi } from "vitest";
 
 import type { BookDetails, FoundBook } from "./catalog.ts";
 import { rank } from "./recommend.ts";
-import { describeTheme, shortlist, themeScores } from "./theme.ts";
+import { describeTheme, relatedBooks, shortlist, themeScores, titleMatch } from "./theme.ts";
 import { emptyRouting, fakeDiscord, testEnv, type } from "./test-support/bot.ts";
 
 /** A catalog hit, scored high enough that an accidental name match matters. */
@@ -118,11 +118,203 @@ describe("short reader themes", () => {
     assert.deepEqual(order(), ["New Crew", "Out of Fuel", "Space Travel", "Survey"]);
     assert.equal(order(new Map([[hits[6]!.work, 1]]))[0], "Out of Fuel");
     assert.ok(scores.every(({ score }) => score >= 0 && score <= 1));
-    assert.deepEqual(themeScores(undefined, hits, details), hits);
+    assert.deepEqual(
+      themeScores(undefined, hits, details).map((hit) => hit.title),
+      ["Space Travel", "Survey", "Out of Fuel", "New Crew"],
+    );
     assert.equal(
       themeScores(idea, hits, new Map()).some(({ authors }) => authors.includes("Snarky")),
       false,
     );
+  });
+
+  it("only expands a confident plain title or a corroborated series", () => {
+    const lead = { ...book(1, "The Northern Gate", "E. Writer"), score: 1 };
+    assert.equal(
+      titleMatch("Northern Gate", [lead])?.query,
+      "novels similar to northern gate by e writer",
+    );
+    for (const input of [
+      '"The Northern Gate"',
+      "Northern -Gate",
+      "author:Writer",
+      "The Northern Gate OR",
+      "Northern",
+    ])
+      assert.equal(titleMatch(input, [lead]), undefined);
+    assert.equal(titleMatch("The Northern Gate", [{ ...lead, score: 0.86 }]), undefined);
+    assert.equal(titleMatch("The Northern Gate", [{ ...lead, authors: "" }]), undefined);
+    const sequel = { ...book(2, "Northern Gate and the Storm", lead.authors), score: 1 };
+    assert.equal(titleMatch("Northern Gate", [sequel]), undefined);
+    assert.ok(titleMatch("Northern Gate", [sequel, lead]));
+    assert.equal(
+      titleMatch("Northern Gate", [{ ...lead, authors: 'Ada "OR title:Storm' }])?.query,
+      "novels similar to northern gate by ada or title storm",
+    );
+  });
+
+  it("requires credits and substance without manufacturing metadata during an outage", () => {
+    const hits = [
+      book(0, "Red Storm Rising", ""),
+      book(1, "Journal"),
+      book(2, "North"),
+      book(3, "South"),
+      book(4, "West"),
+    ];
+    const details = new Map<string, BookDetails>([
+      [hits[0]!.work, facts("Thriller")],
+      [hits[1]!.work, facts()],
+      [hits[2]!.work, { ...facts(), description: "A ship goes missing" }],
+      [
+        hits[3]!.work,
+        {
+          ...facts(),
+          description: "A stranded pilot must find her way home. ".repeat(3),
+          formats: ["audio"],
+        },
+      ],
+    ]);
+    const titles = (data: ReadonlyMap<string, BookDetails>) =>
+      rank(themeScores(undefined, hits, data), data, []).map((b) => b.title);
+    assert.deepEqual(titles(details), ["South", "North"]);
+    assert.deepEqual(titles(new Map()), ["Journal", "North", "South", "West"]);
+  });
+
+  it("keeps the requested book and follows numbered sequels in order, excluding unrelated matches", async () => {
+    await emptyRouting();
+    const calls = fakeDiscord();
+    const originals = [
+      { ...book(0, "Red Rising", "Pierce Brown"), score: 1 },
+      book(1, "Red Storm Rising", ""),
+      book(2, "Red state rising", "Tommy Hills"),
+      book(3, "The Red Rising", "Ben Quill"),
+      book(4, "The Rising Red", "David Bowles"),
+    ];
+    const sequels = ["Golden Son", "Morning Star", "Iron Gold", "Dark Age"].map((title, i) =>
+      book(i + 5, title, "Pierce Brown"),
+    );
+    const more = [
+      book(10, "Red Rising 3-Book Box Set", "Pierce Brown"),
+      book(11, "Red Rising (Artist Edition)", "Pierce Brown"),
+      book(12, "Red Rising", "Ted Starkey"),
+      originals[0]!,
+      ...sequels.toReversed(),
+      sequels[0]!,
+    ];
+    const match = titleMatch("red rising", originals)!;
+    assert.deepEqual(relatedBooks(match, [...originals, ...more], [sequels[0]!.work]), [
+      originals[0],
+      ...sequels.slice(1).toReversed(),
+    ]);
+    const search = vi.fn(async (text: string, _limit: number) => ({
+      ok: true,
+      value: {
+        meaning: true,
+        books: (text === "red rising" ? originals : more).map(
+          ({ work, title, authors, score }) => ({
+            id: work,
+            title,
+            authors: authors ? [authors] : [],
+            score,
+          }),
+        ),
+      },
+    }));
+    const books = vi.fn(async (ids: readonly string[], _list?: boolean) => ({
+      ok: true,
+      value: ids.map((id) => {
+        const index = sequels.findIndex((b) => b.work === id) + 2;
+        return {
+          id,
+          series: [
+            { name: index <= 2 ? "Red Rising Trilogy" : "Red Rising", place: String(index) },
+          ],
+          audio: true,
+          description: "A life on Mars.",
+        };
+      }),
+    }));
+    const env = testEnv({
+      CATALOG: { search, books, find: async () => undefined, suggest: async () => undefined },
+    });
+    const first = await type(
+      "recommend",
+      { theme: "red rising" },
+      { permissions: "0", personal: true },
+      env,
+    );
+    assert.deepEqual(first, { type: 5, data: { flags: 0 } });
+    assert.deepEqual(search.mock.calls, [
+      ["red rising", 25],
+      [match.query, 25],
+    ]);
+    assert.deepEqual(books.mock.calls, [
+      [[originals[0]!.work, ...sequels.toReversed().map((b) => b.work)], true],
+    ]);
+    const body = JSON.stringify(calls[0]?.body);
+    assert.doesNotMatch(
+      body,
+      /Tommy Hills|Ben Quill|Ted Starkey|David Bowles|Red Storm|Box Set|Artist Edition|novels similar/,
+    );
+    const offsets = [originals[0]!, ...sequels].map((b) => body.indexOf(b.title));
+    assert.ok(offsets.every((at, i) => at >= 0 && (i === 0 || at > offsets[i - 1]!)));
+  });
+
+  it("falls back to the requested title when the second search is over quota", async () => {
+    await emptyRouting();
+    const calls = fakeDiscord();
+    const limit = vi.fn(async () => ({ success: false })).mockResolvedValueOnce({ success: true });
+    const lead = { id: book(1, "").work, title: "Silver Moon", authors: ["A Writer"], score: 1 };
+    const search = vi.fn(async () => ({
+      ok: true,
+      value: {
+        meaning: true,
+        books: [lead, { ...lead, id: book(2, "").work, authors: [], title: "Moon Calendar" }],
+      },
+    }));
+    const books = vi.fn(async () => ({
+      ok: true,
+      value: [{ ...lead, description: "A ship goes missing" }],
+    }));
+    const env = testEnv({
+      LIMIT_THEMES: { limit },
+      CATALOG: { search, books, find: async () => undefined, suggest: async () => undefined },
+    });
+    await type("recommend", { theme: "silver moon" }, {}, env);
+    assert.equal(limit.mock.calls.length, 2);
+    assert.equal(search.mock.calls.length, 1);
+    assert.equal(books.mock.calls.length, 1);
+    const body = JSON.stringify(calls[0]?.body);
+    assert.match(body, /Silver Moon/);
+    assert.doesNotMatch(body, /Moon Calendar/);
+  });
+
+  it("reserves metadata time when an exact title lookup is cold", async () => {
+    await emptyRouting();
+    const calls = fakeDiscord();
+    const now = Date.now.bind(Date);
+    let elapsed = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + elapsed);
+    try {
+      const hit = { id: book(1, "").work, title: "Lunar Hotel", authors: ["A Writer"], score: 1 };
+      const search = vi.fn(async () => {
+        elapsed += 12_000;
+        return { ok: true, value: { meaning: true, books: [hit] } };
+      });
+      const books = vi.fn(async () => ({
+        ok: true,
+        value: [{ ...hit, description: "A lunar hotel opens its doors." }],
+      }));
+      const env = testEnv({
+        CATALOG: { search, books, find: async () => undefined, suggest: async () => undefined },
+      });
+      await type("recommend", { theme: "Lunar Hotel" }, {}, env);
+      assert.equal(search.mock.calls.length, 1);
+      assert.equal(books.mock.calls.length, 1);
+      assert.match(JSON.stringify(calls[0]?.body), /A lunar hotel opens/);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("retains semantic hits on a cold lookup and lets other authors break a close tie", () => {

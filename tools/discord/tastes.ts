@@ -29,7 +29,7 @@ import {
   type Message,
 } from "./render.ts";
 import { editionOf } from "./render-offers.ts";
-import { publicOffers } from "./public-media.ts";
+import { publicOffersForWork } from "./public-media.ts";
 
 /**
  * Fewest members who must have an opinion on a book before it counts. With
@@ -179,7 +179,9 @@ async function selected(
   if (!found) return message(CLUB_TEXT.noDetails);
   const { book, details } = found;
   if (format && !details?.formats?.includes(format)) return message(CLUB_TEXT.noDetails);
-  const selectedFormat = format ?? (details?.audio ? "audio" : details?.formats?.[0]);
+  const selectedFormat =
+    format ??
+    (details?.audio || details?.formats?.includes("audio") ? "audio" : details?.formats?.[0]);
   const edition = editionOf(details, selectedFormat);
   const cards = origin.server?.canPost !== false;
   const render = (
@@ -187,20 +189,16 @@ async function selected(
     offers?: BookDetails["offers"],
   ) => {
     const entry = { book, details: details && offers ? { ...details, offers } : details };
-    const reply = detailMessage(entry, true, personal, selectedFormat);
+    const reply = detailMessage(entry, true, personal);
     if (cards || !reply.embeds?.length) return reply;
     const panel = {
       ...reply,
-      [PANEL]: detailMessage(entry, false, personal, selectedFormat).content,
+      [PANEL]: detailMessage(entry, false, personal).content,
     };
     return panel;
   };
   if (library === "pending") return message(TEXT.linkPending);
-  if (!library)
-    return render(
-      undefined,
-      await publicOffers(selectedFormat, edition.isbn, env.GOOGLE_BOOKS_KEY),
-    );
+  if (!library) return render(undefined, await publicOffersForWork(details, env.GOOGLE_BOOKS_KEY));
   const { asin: _asin, isbn: _isbn, ...common } = askedBook(book, details);
   const [asked = { title: book.title }] = fitting([
     {
@@ -217,9 +215,7 @@ async function selected(
     env.LIBRARIES.getByName(library.id).exchange(user, question, wait, library.agreement),
   ).catch(() => "offline" as const);
   if (typeof answer === "string" || answer.kind !== "suits") return render(personal);
-  const offers = answer.held
-    ? undefined
-    : await publicOffers(selectedFormat, edition.isbn, env.GOOGLE_BOOKS_KEY);
+  const offers = answer.held ? undefined : await publicOffersForWork(details, env.GOOGLE_BOOKS_KEY);
   if (
     (await before(
       deadline,

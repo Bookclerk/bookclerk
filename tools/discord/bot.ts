@@ -136,7 +136,7 @@ function prompt(form: "search" | "podcasts" | "recommend"): FirstAnswer {
     {
       search: ["Find a book", "Title, author, series, ISBN or ASIN"],
       podcasts: ["Find a podcast", "Show, episode, host or topic"],
-      recommend: ["Recommend books", "Theme (shared in a book club)"],
+      recommend: ["Recommend books", "Theme (public in a server)"],
     } as const
   )[form];
   return {
@@ -456,21 +456,33 @@ export async function onCommand(
       return onClubCommand(context, origin, command);
     case "search":
     case "recommend": {
-      if (command.name === "recommend" && command.theme !== undefined)
-        return recommendTheme(context, origin, command.theme);
-      context.later(
-        privateAnswer(context, origin, command).catch(() =>
-          editAnswer(
-            origin.application,
-            origin.token,
-            message(TEXT.searchUnavailable),
-            GLOBAL_EDIT_ATTEMPT_MS,
-          ),
-        ),
-      );
-      return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
+      if (command.name === "recommend") {
+        if (command.theme !== undefined) return recommendTheme(context, origin, command.theme);
+        // Never publish the patron's library picks by defaulting a channel command to their shelf.
+        if (origin.server) return prompt("recommend");
+      }
+      return deferPrivate(context, origin, command);
     }
   }
+}
+
+/** Acknowledge the reader privately before touching any link or library. */
+function deferPrivate(
+  context: Context,
+  origin: Origin,
+  command: Extract<Command, { name: "search" | "recommend" }>,
+): FirstAnswer {
+  context.later(
+    privateAnswer(context, origin, command).catch(() =>
+      editAnswer(
+        origin.application,
+        origin.token,
+        message(TEXT.searchUnavailable),
+        GLOBAL_EDIT_ATTEMPT_MS,
+      ),
+    ),
+  );
+  return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
 }
 
 /**
@@ -564,6 +576,11 @@ export async function onButton(
         )
       );
     }
+    case "personal":
+      return (
+        (await commandRefusal(context.env, origin.user.id)) ??
+        deferPrivate(context, origin, { name: "recommend", theme: undefined })
+      );
     case "form":
       return prompt(button.form);
     case "help":

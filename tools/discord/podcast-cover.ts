@@ -10,9 +10,14 @@ const COVERS = new Map<string, RegExp>([
   ["substackcdn.com", /^feed\/podcast\/[0-9]+$/],
 ]);
 
+/** TWiT uses escaped spaces in some show folders. Allow no other escapes. */
+const TWIT_ALBUM =
+  /^https:\/\/elroy\.twit\.tv\/sites\/default\/files\/styles\/twit_album_art_2048x2048\/public\/images\/shows\/[a-zA-Z0-9_-]+(?:%20[a-zA-Z0-9_-]+)*\/album_art\/(?:audio|hd)\/[a-zA-Z0-9_-]+\.jpg$/;
+
 /** A Discord thumbnail from the catalog's limited CDN field. Never request the image from this Worker. */
 export function podcastThumbnail(value: unknown) {
   if (typeof value !== "string" || value.length > 384) return {};
+  if (TWIT_ALBUM.test(value)) return { thumbnail: { url: value } };
   const match =
     /^https:\/\/([a-z0-9.-]+)\/([a-zA-Z0-9_/-]+)\/[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png)$/.exec(value);
   const host = match?.[1],

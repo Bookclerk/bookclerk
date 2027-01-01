@@ -84,6 +84,8 @@ export interface Embed {
   readonly fields?: readonly {
     /** Heading, up to 256 UTF-16 code units. */
     readonly name: string;
+    /** Lay short facts out side by side when the client has room. */
+    readonly inline?: boolean;
     /** Body, up to 1,024 UTF-16 code units. */
     readonly value: string;
   }[];

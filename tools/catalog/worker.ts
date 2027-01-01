@@ -15,6 +15,7 @@ import { unifiedSearch, verifiedFields } from "./unified-search.ts";
 import { routedSearch } from "./routed-search.ts";
 import { FieldMaps, parseFields, type Collection } from "./field-search.ts";
 import { capacityGrant, SearchCapacity } from "./capacity.ts";
+import { displayRecord } from "./book-display.ts";
 import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
 import {
   DEFAULT_SUGGESTIONS,
@@ -933,7 +934,7 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
   const out: Record<string, RecordAnswer[]> = {};
   const truncated: string[] = [];
   for (const [prefix, found] of results) {
-    out[formatPrefix(prefix)] = found.records;
+    out[formatPrefix(prefix)] = found.records.map(displayRecord);
     if (found.truncated) truncated.push(formatPrefix(prefix));
   }
   return json(

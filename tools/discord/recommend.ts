@@ -20,7 +20,14 @@ import {
 import { editAnswer } from "./discord.ts";
 import type { Origin } from "./interactions.ts";
 import { askedBook, clubTaste } from "./tastes.ts";
-import { describeTheme, shortlist, themeScores, titleKey } from "./theme.ts";
+import {
+  describeTheme,
+  relatedBooks,
+  shortlist,
+  themeScores,
+  titleKey,
+  titleMatch,
+} from "./theme.ts";
 import {
   CLUB_TEXT,
   EPHEMERAL,
@@ -153,15 +160,27 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
   const found = await searchTheme(env, clubs, user.id, guild, idea?.query ?? theme, deadline);
   if (found === undefined) return message(CLUB_TEXT.noTheme);
   const club = guild === undefined ? [] : await before(deadline, () => clubs.works(guild));
+  const match = idea ? undefined : titleMatch(theme, found);
+  // Charge one optional search to the usual reader, club and daily limits.
+  // Never spend the final eight seconds reserved for the one metadata batch.
+  const until = Math.min(Date.now() + 5000, deadline - 8000);
+  const related =
+    match && until > Date.now()
+      ? await searchTheme(env, clubs, user.id, guild, match.query, until).catch(() => undefined)
+      : undefined;
   // The ranked shelf already has titles and authors. Losing an optional
   // lookup should only cost its descriptions or its ranking adjustment.
-  const candidates = idea ? shortlist(found, club) : found;
+  const candidates = match
+    ? relatedBooks(match, [...found, ...(related ?? [])], club)
+    : idea
+      ? shortlist(found, club)
+      : found;
   const asked = [candidates.map((book) => book.work), club.slice(0, MAX_BOOKS)];
   const [theirs, ours] = await Promise.all(
     asked.map((works) => bookDetails(env, clubs, works, deadline).catch(() => undefined)),
   );
   const details = new Map([...(theirs ?? []), ...(ours ?? [])]);
-  const scored = themeScores(idea, candidates, details);
+  const scored = themeScores(idea, candidates, details, match);
   const ranked = rank(scored, details, club);
   const tastes =
     guild === undefined
@@ -200,6 +219,6 @@ export function recommendTheme(context: Context, origin: Origin, theme: string):
     await editAnswer(origin.application, origin.token, shown, GLOBAL_EDIT_ATTEMPT_MS);
   };
   context.later(work());
-  const flags = clubOf(origin) === undefined ? EPHEMERAL : 0;
+  const flags = origin.server === undefined ? EPHEMERAL : 0;
   return { type: RESPONSE.deferred, data: { flags } };
 }
