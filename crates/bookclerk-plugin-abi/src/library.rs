@@ -426,6 +426,12 @@ pub fn check_match_query(params: &MatchQuery) -> Result<i64> {
         if book.title.trim().is_empty() {
             return Err(PluginError::invalid_params("a book needs a title"));
         }
+        if !matches!(
+            book.format.as_deref(),
+            None | Some("audio" | "ebook" | "print")
+        ) {
+            return Err(PluginError::invalid_params("unknown book format"));
+        }
         let ids = [&book.asin, &book.isbn];
         if ids
             .into_iter()
@@ -455,10 +461,24 @@ pub fn check_match_query(params: &MatchQuery) -> Result<i64> {
 /// the plugin.
 pub fn check_book_matches(answer: &BookMatches, asked: &MatchQuery) -> Result<()> {
     let sound = answer.books.len() == asked.books.len()
-        && answer.books.iter().all(|book| {
+        && answer.books.iter().zip(&asked.books).all(|(book, query)| {
+            let limit = if !asked.with_offers {
+                0
+            } else if query.format.is_some() {
+                6
+            } else {
+                1
+            };
             book.percent <= 100
                 && (book.known || book.percent == 0)
-                && book.offers.len() <= usize::from(asked.with_offers)
+                && book.offers.len() <= limit
+                && (book.held || book.library_url.is_none())
+                && book.offers.iter().all(|offer| {
+                    matches!(offer.audience.as_deref(), None | Some("public" | "member"))
+                        && offer.credits.is_none_or(|credits| {
+                            credits > 0 && offer.audience.as_deref() == Some("member")
+                        })
+                })
                 && (asked.with_offers || book.sample_url.is_none())
         });
     if sound {

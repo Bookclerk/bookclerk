@@ -2,7 +2,7 @@
 // to a redirect, and never print request bodies, headers, URLs or errors.
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  CASES,
+  PODCAST_CASES,
   CONTROLS,
   PUBLIC_CASES,
   type Observation,
@@ -102,12 +102,14 @@ function summary(times: number[]) {
  * @param secret - Single-run preview secret.
  * @param send - Local proxy transport.
  * @param log - Receives aggregate fields only.
+ * @param podcasts - Include the post-deployment podcast binding checks.
  * @returns True if the replay completed with all checks passing.
  */
 export async function replaySearch(
   secret: string,
   send: typeof fetch,
   log: (text: string) => void,
+  podcasts = true,
 ): Promise<boolean> {
   if (!/^[a-f0-9]{64}$/.test(secret)) return false;
   for (let attempt = 0; attempt < 15; attempt++) {
@@ -121,13 +123,18 @@ export async function replaySearch(
     if (attempt === 14 || ping?.ok) return false;
     await delay(3000);
   }
+  const extra = podcasts ? PODCAST_CASES : [];
   const runs = new Map<ReplayCase, Sample[]>();
-  for (const name of [...Array.from({ length: 5 }, () => PUBLIC_CASES).flat(), ...CONTROLS]) {
+  for (const name of [
+    ...Array.from({ length: 5 }, () => PUBLIC_CASES).flat(),
+    ...extra,
+    ...CONTROLS,
+  ]) {
     const result = await measure(name, secret, send).catch(() => undefined);
     if (result) runs.set(name, [...(runs.get(name) ?? []), result]);
   }
   let passed = true;
-  for (const name of CASES) {
+  for (const name of [...PUBLIC_CASES, ...extra, ...CONTROLS]) {
     const list = runs.get(name) ?? [];
     const attempts = PUBLIC_CASES.some((entry) => entry === name) ? 5 : 1;
     const failures =
@@ -159,8 +166,11 @@ export async function replaySearch(
 }
 
 if (import.meta.filename !== undefined && process.argv[1] === import.meta.filename) {
-  const ok = await replaySearch(process.env["STAGE_KEY"] ?? "", fetch, console.log).catch(
-    () => false,
-  );
+  const ok = await replaySearch(
+    process.env["STAGE_KEY"] ?? "",
+    fetch,
+    console.log,
+    process.env["PODCAST_REPLAY"] === "1",
+  ).catch(() => false);
   if (!ok) throw new Error("Discord replay failed. Check the aggregate results.");
 }

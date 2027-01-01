@@ -32,6 +32,9 @@ const ADMINISTRATOR = 0x8n;
 /** What the bot needs in a channel: View Channel, Send Messages, Embed Links. */
 const POSTING = 0x400n | 0x800n | 0x4000n;
 
+/** Attach Files lets the bot upload public catalog covers. Pairing works without it. */
+const ATTACH_FILES = 0x8000n;
+
 /** Permission bit for posting a poll. */
 const POLLS = 1n << 49n;
 
@@ -39,7 +42,7 @@ const POLLS = 1n << 49n;
 const HISTORY = 0x1_0000n;
 
 /** What adding the bot to a server asks for: all that its commands use there. */
-export const SERVER_PERMISSIONS = POSTING | POLLS | HISTORY;
+export const SERVER_PERMISSIONS = POSTING | ATTACH_FILES | POLLS | HISTORY;
 
 /** Most days Discord keeps a poll open. */
 export const MAX_POLL_DAYS = 32;
@@ -125,6 +128,14 @@ export type Command =
       readonly scope: "library" | "global" | undefined;
     }
   | {
+      /** Ask the public podcast catalog. */
+      readonly name: "podcasts";
+      /** Search for a show or an episode. */
+      readonly kind: "show" | "episode";
+      /** What to look for. */
+      readonly query: string;
+    }
+  | {
       /** Show books for the person, or books for a theme. */
       readonly name: "recommend";
       /** What they should be about. */
@@ -198,8 +209,32 @@ export type Button =
       readonly books: readonly number[];
     }
   | {
+      /** Open a new command prompt. */
+      readonly name: "form";
+      readonly form: "search" | "recommend" | "podcasts";
+    }
+  | {
+      /** A private help page. */
+      readonly name: "help";
+      readonly topic: "books" | "podcasts" | "account" | "club" | "server";
+    }
+  | {
+      /** A short-lived handle only the patron's library can open. */
+      readonly name: "detail";
+      readonly workId: string;
+    }
+  | {
+      /** A public show, episode or episode page. */
+      readonly name: "podcast";
+      readonly show: number;
+      readonly episode?: string;
+      readonly after?: string;
+    }
+  | {
       /** See how a recommended book goes with oneself. */
       readonly name: "suits";
+      /** Format selected on the private detail card. */
+      readonly format?: "audio" | "ebook" | "print";
       /** Its work id in the global catalog. */
       readonly work: string;
     }
@@ -413,6 +448,13 @@ function parseCommand(data: Record<string, unknown>): Command | undefined {
       }
       return { name, query: query.slice(0, MAX_QUERY), scope };
     }
+    case "podcasts": {
+      const query = option(data, "query");
+      const kind = find(data, "kind")?.["value"] ?? "show";
+      return query && (kind === "show" || kind === "episode")
+        ? { name, query: query.slice(0, MAX_QUERY), kind }
+        : undefined;
+    }
     case "recommend":
       return { name, theme: option(data, "theme")?.slice(0, MAX_QUERY) };
     case "taste": {
@@ -480,16 +522,63 @@ function parseChosen(data: Record<string, unknown>): number[] | undefined {
  */
 function parseButton(data: Record<string, unknown>): Button | undefined {
   const id = data["custom_id"];
-  if (typeof id !== "string") return undefined;
+  if (typeof id !== "string" || id.length > 100) return undefined;
+  const values = data["values"];
+  const chosen =
+    Array.isArray(values) && values.length === 1 && typeof values[0] === "string"
+      ? String(values[0])
+      : "";
+  if (id === "help") {
+    switch (chosen) {
+      case "books":
+      case "podcasts":
+      case "account":
+      case "club":
+      case "server":
+        return { name: "help", topic: chosen };
+      default:
+        return undefined;
+    }
+  }
+  if (id.startsWith("form:")) {
+    const form = id.slice(5);
+    return form === "search" || form === "podcasts" || form === "recommend"
+      ? { name: "form", form }
+      : undefined;
+  }
+  if (id === "ld" || id.startsWith("ld:")) {
+    const workId = id === "ld" ? chosen : id.slice(3);
+    return /^[A-Za-z0-9_-]{44,91}$/.test(workId) ? { name: "detail", workId } : undefined;
+  }
+  if (id.startsWith("details:")) {
+    const work = id.slice(8);
+    return isWorkId(work) ? { name: "suits", work } : undefined;
+  }
+  if (id.startsWith("format:")) {
+    const [, format, work, extra] = id.split(":");
+    return extra === undefined &&
+      (format === "audio" || format === "ebook" || format === "print") &&
+      isWorkId(work)
+      ? { name: "suits", work, format }
+      : undefined;
+  }
+  if (id === "podcast" || id.startsWith("show:") || id.startsWith("episodes:")) {
+    const [action, raw, key, extra] = (id === "podcast" ? chosen : id).split(":");
+    const show = Number(raw);
+    if (!raw || !/^[1-9][0-9]{0,14}$/.test(raw) || extra !== undefined) return undefined;
+    if (action === "show" && key === undefined) return { name: "podcast", show };
+    if (!key || !/^[0-9a-f]{16}$/.test(key)) return undefined;
+    if (id === "podcast" && action === "episode") return { name: "podcast", show, episode: key };
+    if (action === "episodes" && id !== "podcast") return { name: "podcast", show, after: key };
+    return undefined;
+  }
   if (id === "cancel" || id === "clearclub") return { name: id };
   if (id === "pick") {
     const [book, more] = parseChosen(data) ?? [];
     return book === undefined || more !== undefined ? undefined : { name: "pick", book };
   }
   if (id === "suits") {
-    const values: unknown = data["values"];
-    const [work, more] = Array.isArray(values) ? (values as unknown[]) : [];
-    return isWorkId(work) && more === undefined ? { name: id, work } : undefined;
+    return isWorkId(chosen) ? { name: id, work: chosen } : undefined;
   }
   const [name, rest, extra] = id.split(":");
   if (rest === undefined || extra !== undefined) return undefined;
@@ -532,6 +621,25 @@ export function parseInteraction(body: string): Interaction | undefined {
   if (json["type"] === 4) {
     const suggest = parseSuggest(data);
     return suggest === undefined ? undefined : { kind: "suggest", origin, suggest };
+  }
+  if (json["type"] === 5) {
+    const fields = data["components"];
+    if (!Array.isArray(fields) || fields.length !== 1) return undefined;
+    const row: unknown = fields[0];
+    if (!isObject(row) || row["type"] !== 18) return undefined;
+    const input = row["component"];
+    if (!isObject(input) || input["type"] !== 4 || input["custom_id"] !== "query") return undefined;
+    const value = input["value"];
+    if (typeof value !== "string" || !value.trim() || value.length > MAX_QUERY) return undefined;
+    const query = value.trim();
+    switch (data["custom_id"]) {
+      case "prompt:search":
+        return { kind: "command", origin, command: { name: "search", query, scope: undefined } };
+      case "prompt:recommend":
+        return { kind: "command", origin, command: { name: "recommend", theme: query } };
+      case "prompt:podcasts":
+        return { kind: "command", origin, command: { name: "podcasts", kind: "show", query } };
+    }
   }
   return undefined;
 }

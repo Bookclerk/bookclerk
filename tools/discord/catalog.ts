@@ -2,10 +2,10 @@
 // no limit of its own there, so the limits are here: per person, per server
 // and per day.
 
-import { before, inTime } from "./answers.ts";
+import { before, inTime, type Context } from "./answers.ts";
 import { allowed, type Env } from "./env.ts";
 import { type ClubBook, type Clubs } from "./clubs.ts";
-import { isWorkId } from "./interactions.ts";
+import { isWorkId, type Origin } from "./interactions.ts";
 import { isObject } from "./library-key.ts";
 import { oneLine } from "./render.ts";
 
@@ -31,7 +31,7 @@ export const MAX_BOOK_TEXT = 200;
 const MAX_AUTHORS = 3;
 
 /** Longest description kept, in characters. */
-export const MAX_DESCRIPTION = 220;
+export const MAX_DESCRIPTION = 3000;
 
 /** Most entries read from a list of names or genres. */
 export const MAX_LIST = 64;
@@ -56,6 +56,10 @@ const SEARCH_COST = 5;
 
 /** The catalog Worker's `CatalogBooks` entrypoint, as far as it is used. */
 export interface CatalogBooks {
+  /** Public shows and episode matches. Optional during rollout. */
+  searchPodcasts?(text: string, kind: "show" | "episode", limit: number): Promise<unknown>;
+  /** Public details and a page of episodes for one show. */
+  podcast?(show: number, episode?: string, after?: string): Promise<unknown>;
   /**
    * Books whose title starts like a text.
    *
@@ -96,6 +100,29 @@ export type FoundBook = CatalogBook & {
 
 /** What the catalog knows about a book beyond its title. */
 export interface BookDetails {
+  /** A validated public cover reference for the outgoing file upload. */
+  readonly cover?: string;
+  /** Publication date as written. */
+  readonly published?: string;
+  /** Formats observed on confirmed editions. */
+  readonly formats?: readonly ("audio" | "ebook" | "print")[];
+  /** A representative edition for each known format. */
+  readonly editions?: readonly {
+    format: "audio" | "ebook" | "print";
+    asin?: string;
+    isbn?: string;
+  }[];
+  /** The selected recording's duration. */
+  readonly minutes?: number;
+  /** Names credited for the recording. */
+  readonly narrators?: readonly string[];
+  /** Verified public offers for the selected edition. */
+  readonly offers?: readonly {
+    store: string;
+    url: string;
+    price: string;
+    format: "audio" | "ebook" | "print";
+  }[];
   /** The start of its description in one line; empty when it has none. */
   readonly description: string;
   /** Its genres and subjects, each in one line. */
@@ -161,9 +188,12 @@ function textsOf(value: unknown): string[] {
  * @returns The names in one line, empty for anything else.
  */
 function seriesOf(value: unknown): string {
-  const names = (Array.isArray(value) ? (value as unknown[]) : [])
-    .slice(0, MAX_LIST)
-    .map((one) => (isObject(one) ? one["name"] : undefined));
+  const names = (Array.isArray(value) ? (value as unknown[]) : []).slice(0, MAX_LIST).map((one) => {
+    if (!isObject(one)) return undefined;
+    const name = textOf(one["name"], MAX_BOOK_TEXT);
+    const place = textOf(one["place"], 32);
+    return name && place ? name + " #" + place.replace(/^#/, "") : name;
+  });
   return oneLine(textsOf(names).join(", "), MAX_BOOK_TEXT);
 }
 
@@ -246,7 +276,43 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
   const details = new Map<string, BookDetails>();
   for (const entry of (value as unknown[]).slice(0, MAX_BOOKS)) {
     if (!isObject(entry) || !isWorkId(entry["id"])) continue;
+    const parts = entry["editions"];
+    const editions: NonNullable<BookDetails["editions"]>[number][] = [];
+    if (Array.isArray(parts))
+      for (const part of (parts as unknown[]).slice(0, 3)) {
+        if (!isObject(part)) continue;
+        const format = part["format"];
+        if (format !== "audio" && format !== "ebook" && format !== "print") continue;
+        if (editions.some((e) => e.format === format)) continue;
+        editions.push({
+          format,
+          ...identifier(part, "asin", /^[0-9A-Z]{10}$/),
+          ...identifier(part, "isbn", /^[0-9]{13}$/),
+        });
+      }
+    const formats = editions.map((e) => e.format);
+    if (entry["audio"] === true && !formats.includes("audio")) formats.unshift("audio");
+    const cover = entry["coverId"];
+    const minutes = entry["minutes"];
+    const published = textOf(entry["published"], 64);
+    const narrators = textsOf(entry["narrators"]).slice(0, 4);
     details.set(entry["id"], {
+      ...(formats.length ? { formats } : {}),
+      ...(editions.length ? { editions } : {}),
+      ...(typeof cover === "number" &&
+      Number.isSafeInteger(cover) &&
+      cover > 0 &&
+      cover <= 2_147_483_647
+        ? { cover: "attachment://cover-" + cover + ".jpg" }
+        : {}),
+      ...(typeof minutes === "number" &&
+      Number.isSafeInteger(minutes) &&
+      minutes > 0 &&
+      minutes < 1_000_000
+        ? { minutes }
+        : {}),
+      ...(narrators.length ? { narrators } : {}),
+      ...(published ? { published } : {}),
       description: textOf(entry["description"], MAX_DESCRIPTION),
       genres: textsOf(entry["genres"]),
       audio: entry["audio"] === true,
@@ -268,9 +334,10 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
 async function within<T>(
   answer: Promise<unknown>,
   read: (reply: unknown) => T | undefined,
+  timeout = WAIT_MS,
 ): Promise<T | undefined> {
   try {
-    return read(await inTime(answer, WAIT_MS));
+    return read(await inTime(answer, timeout));
   } catch {
     return undefined;
   }
@@ -365,6 +432,25 @@ async function canBrowse(
   if (guild !== undefined && !(await before(deadline, () => allowed(env.LIMIT_CLUB, guild))))
     return false;
   return before(deadline, () => clubs.countCall(DAILY_BROWSING, cost));
+}
+
+/** Charge private binding calls before sending any podcast query. */
+export async function podcastCall(
+  context: Context,
+  origin: Origin,
+  deadline: number,
+  search: boolean,
+  read: (catalog: CatalogBooks) => Promise<unknown>,
+): Promise<unknown> {
+  const { env, clubs } = context;
+  const catalog = env.CATALOG;
+  if (!catalog) return undefined;
+  if (
+    !(await before(deadline, () => allowed(env.LIMIT_THEMES, origin.user.id))) ||
+    !(await canBrowse(env, clubs, origin.server?.guild, search ? SEARCH_COST : 1, deadline))
+  )
+    return { ok: false, reason: "limited" };
+  return before(deadline, () => read(catalog), search ? SEARCH_WAIT_MS : LOOKUP_MS);
 }
 
 /**
@@ -491,8 +577,12 @@ export async function lookUp(
   if (env.CATALOG === undefined) return undefined;
   if (!(await allowed(env.LIMIT_THEMES, user))) return undefined;
   if (!(await clubs.countCall(DAILY_BROWSING))) return undefined;
-  return within(env.CATALOG.books([work]), (reply) => {
-    const book = readBooks(reply)?.find((one) => one.work === work);
-    return book === undefined ? undefined : { book, details: readDetails(reply)?.get(work) };
-  });
+  return within(
+    env.CATALOG.books([work]),
+    (reply) => {
+      const book = readBooks(reply)?.find((one) => one.work === work);
+      return book === undefined ? undefined : { book, details: readDetails(reply)?.get(work) };
+    },
+    LOOKUP_MS,
+  );
 }

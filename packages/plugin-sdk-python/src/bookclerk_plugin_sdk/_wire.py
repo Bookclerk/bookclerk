@@ -10430,6 +10430,8 @@ def _write_library_book(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     for item, elem in zip(items, v["editions"], strict=True):
         _library_edition_codec.write(item, elem, caps)
     s.set_bool(16, v["held"])
+    if v.get("libraryUrl") is not None:
+        s.set_text(7, v["libraryUrl"])
 
 
 def _read_library_book(s: _StructReader, caps: _CapTable) -> Any:
@@ -10448,18 +10450,21 @@ def _read_library_book(s: _StructReader, caps: _CapTable) -> Any:
     series_position = s.get_text(3)
     if not (series_position == ""):
         out["seriesPosition"] = series_position
+    library_url = s.get_text(7)
+    if not (library_url == ""):
+        out["libraryUrl"] = library_url
     return out
 
 
-_library_book_codec = _Codec(1, 7, _write_library_book, _read_library_book)
-"""Wire codec for ``LibraryBook`` (1 data words, 7 pointers)."""
+_library_book_codec = _Codec(1, 8, _write_library_book, _read_library_book)
+"""Wire codec for ``LibraryBook`` (1 data words, 8 pointers)."""
 
 
 def _write_library_book_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     kind = v["kind"]
     if kind == "ok":
         s.set_u16(0, 0)
-        _library_book_codec.write(s.init_struct(0, 1, 7), v["value"], caps)
+        _library_book_codec.write(s.init_struct(0, 1, 8), v["value"], caps)
     elif kind == "err":
         s.set_u16(0, 1)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
@@ -10470,7 +10475,7 @@ def _write_library_book_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 def _read_library_book_reply(s: _StructReader, caps: _CapTable) -> Any:
     disc = s.get_u16(0)
     if disc == 0:
-        return {"kind": "ok", "value": _library_book_codec.read(s.get_struct(0, 1, 7), caps)}
+        return {"kind": "ok", "value": _library_book_codec.read(s.get_struct(0, 1, 8), caps)}
     elif disc == 1:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
     raise ValueError(f"unknown LibraryBookReply union member: {disc}")
@@ -11405,6 +11410,8 @@ def _write_match_book(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_text(5, v["genres"])
     if v.get("description") is not None:
         s.set_text(6, v["description"])
+    if v.get("format") is not None:
+        s.set_text(7, v["format"])
 
 
 def _read_match_book(s: _StructReader, caps: _CapTable) -> Any:
@@ -11429,16 +11436,19 @@ def _read_match_book(s: _StructReader, caps: _CapTable) -> Any:
     description = s.get_text(6)
     if not (description == ""):
         out["description"] = description
+    format = s.get_text(7)
+    if not (format == ""):
+        out["format"] = format
     return out
 
 
-_match_book_codec = _Codec(0, 7, _write_match_book, _read_match_book)
-"""Wire codec for ``MatchBook`` (0 data words, 7 pointers)."""
+_match_book_codec = _Codec(0, 8, _write_match_book, _read_match_book)
+"""Wire codec for ``MatchBook`` (0 data words, 8 pointers)."""
 
 
 def _write_match_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["patronId"])
-    items = s.init_struct_list(1, len(v["books"]), 0, 7)
+    items = s.init_struct_list(1, len(v["books"]), 0, 8)
     for item, elem in zip(items, v["books"], strict=True):
         _match_book_codec.write(item, elem, caps)
     s.set_bool(0, v["withOffers"])
@@ -11447,7 +11457,7 @@ def _write_match_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 def _read_match_query(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "patronId": s.get_text(0),
-        "books": [_match_book_codec.read(item, caps) for item in s.get_struct_list(1, 0, 7)],
+        "books": [_match_book_codec.read(item, caps) for item in s.get_struct_list(1, 0, 8)],
         "withOffers": s.get_bool(0),
     }
 
@@ -11462,6 +11472,12 @@ def _write_book_offer(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(1, v["currency"])
     if v.get("url") is not None:
         s.set_text(2, v["url"])
+    if v.get("audience") is not None:
+        s.set_text(3, v["audience"])
+    if v.get("credits") is not None:
+        s.set_u32(1, v["credits"])
+    if v.get("observedAt") is not None:
+        s.set_text(4, v["observedAt"])
 
 
 def _read_book_offer(s: _StructReader, caps: _CapTable) -> Any:
@@ -11473,22 +11489,33 @@ def _read_book_offer(s: _StructReader, caps: _CapTable) -> Any:
     url = s.get_text(2)
     if not (url == ""):
         out["url"] = url
+    audience = s.get_text(3)
+    if not (audience == ""):
+        out["audience"] = audience
+    credits = s.get_u32(1)
+    if not (credits == 0):
+        out["credits"] = credits
+    observed_at = s.get_text(4)
+    if not (observed_at == ""):
+        out["observedAt"] = observed_at
     return out
 
 
-_book_offer_codec = _Codec(1, 3, _write_book_offer, _read_book_offer)
-"""Wire codec for ``BookOffer`` (1 data words, 3 pointers)."""
+_book_offer_codec = _Codec(1, 5, _write_book_offer, _read_book_offer)
+"""Wire codec for ``BookOffer`` (1 data words, 5 pointers)."""
 
 
 def _write_book_match(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(0, v["known"])
     s.set_u32(1, v["percent"])
     s.set_bool(1, v["held"])
-    items = s.init_struct_list(0, len(v["offers"]), 1, 3)
+    items = s.init_struct_list(0, len(v["offers"]), 1, 5)
     for item, elem in zip(items, v["offers"], strict=True):
         _book_offer_codec.write(item, elem, caps)
     if v.get("sampleUrl") is not None:
         s.set_text(1, v["sampleUrl"])
+    if v.get("libraryUrl") is not None:
+        s.set_text(2, v["libraryUrl"])
 
 
 def _read_book_match(s: _StructReader, caps: _CapTable) -> Any:
@@ -11496,27 +11523,30 @@ def _read_book_match(s: _StructReader, caps: _CapTable) -> Any:
         "known": s.get_bool(0),
         "percent": s.get_u32(1),
         "held": s.get_bool(1),
-        "offers": [_book_offer_codec.read(item, caps) for item in s.get_struct_list(0, 1, 3)],
+        "offers": [_book_offer_codec.read(item, caps) for item in s.get_struct_list(0, 1, 5)],
     }
     sample_url = s.get_text(1)
     if not (sample_url == ""):
         out["sampleUrl"] = sample_url
+    library_url = s.get_text(2)
+    if not (library_url == ""):
+        out["libraryUrl"] = library_url
     return out
 
 
-_book_match_codec = _Codec(1, 2, _write_book_match, _read_book_match)
-"""Wire codec for ``BookMatch`` (1 data words, 2 pointers)."""
+_book_match_codec = _Codec(1, 3, _write_book_match, _read_book_match)
+"""Wire codec for ``BookMatch`` (1 data words, 3 pointers)."""
 
 
 def _write_book_matches(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    items = s.init_struct_list(0, len(v["books"]), 1, 2)
+    items = s.init_struct_list(0, len(v["books"]), 1, 3)
     for item, elem in zip(items, v["books"], strict=True):
         _book_match_codec.write(item, elem, caps)
 
 
 def _read_book_matches(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "books": [_book_match_codec.read(item, caps) for item in s.get_struct_list(0, 1, 2)],
+        "books": [_book_match_codec.read(item, caps) for item in s.get_struct_list(0, 1, 3)],
     }
 
 

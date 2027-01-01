@@ -234,6 +234,51 @@ describe("interaction", () => {
   }
 
   /**
+   * Read only the exact prompt, single label and single text box the bot sent.
+   * The modal names its command, so no field can change the search scope.
+   *
+   * @param data - Modal submission.
+   * @returns The same command a slash interaction would have produced.
+   */
+  function modalOracle(data: Json | undefined): object | undefined {
+    const rows = at(data, "components");
+    if (!Array.isArray(rows) || rows.length !== 1 || at(rows[0], "type") !== 18) return undefined;
+    const box = at(rows[0], "component");
+    if (at(box, "custom_id") !== "query" || at(box, "type") !== 4) return undefined;
+    const raw = at(box, "value");
+    if (typeof raw !== "string" || raw.length > 100 || raw.trim().length === 0) return undefined;
+    const query = raw.trim();
+    const prompt = at(data, "custom_id");
+    if (prompt === "prompt:search") return { command: { name: "search", query, scope: undefined } };
+    if (prompt === "prompt:recommend") return { command: { name: "recommend", theme: query } };
+    if (prompt === "prompt:podcasts") return { command: { name: "podcasts", kind: "show", query } };
+    return undefined;
+  }
+
+  /**
+   * A podcast menu selects a show or episode. Buttons return to a show or continue one page.
+   *
+   * @param id - Component id.
+   * @param chosen - The sole menu value, when present.
+   * @returns The selection only for a canonical decimal show number and complete episode key.
+   */
+  function podcastOracle(id: string, chosen: string): object | undefined {
+    const menu = id === "podcast";
+    const raw = menu ? chosen : id;
+    const match = /^(show|episodes?):([0-9]{1,15})(?::([0-9a-f]{16}))?$/.exec(raw);
+    if (!match) return undefined;
+    const [, action, digits, key] = match;
+    const show = Number(digits);
+    if (show <= 0 || String(show) !== digits) return undefined;
+    if (action === "show" && !key) return { button: { name: "podcast", show } };
+    if (menu && action === "episode" && key)
+      return { button: { name: "podcast", show, episode: key } };
+    if (!menu && action === "episodes" && key)
+      return { button: { name: "podcast", show, after: key } };
+    return undefined;
+  }
+
+  /**
    * What the Worker should make of the `data` of an interaction.
    *
    * @param kind - The interaction's type.
@@ -241,18 +286,45 @@ describe("interaction", () => {
    * @returns The command or button, or undefined.
    */
   function dataOracle(kind: Json | undefined, data: Json | undefined): object | undefined {
+    if (kind === 5) return modalOracle(data);
     if (kind === 3) {
       const id = at(data, "custom_id");
       if (id === "cancel" || id === "clearclub") return { button: { name: id } };
-      if (typeof id !== "string") return undefined;
+      if (typeof id !== "string" || id.length > 100) return undefined;
+      const values = at(data, "values");
+      const chosen =
+        Array.isArray(values) && values.length === 1 && typeof values[0] === "string"
+          ? values[0]
+          : "";
+      if (id === "help")
+        return ["books", "podcasts", "account", "club", "server"].includes(chosen)
+          ? { button: { name: "help", topic: chosen } }
+          : undefined;
+      const form = ["search", "podcasts", "recommend"].find((name) => id === "form:" + name);
+      if (form) return { button: { name: "form", form } };
+      if (id === "ld" || id.startsWith("ld:")) {
+        const handle = id === "ld" ? chosen : id.substring(3);
+        return handle.length >= 44 &&
+          handle.length <= 91 &&
+          [...handle].every((c) => B64.includes(c))
+          ? { button: { name: "detail", workId: handle } }
+          : undefined;
+      }
+      if (id === "suits" || id.startsWith("details:")) {
+        const work = id === "suits" ? chosen : id.substring(8);
+        return workId(work) ? { button: { name: "suits", work } } : undefined;
+      }
+      for (const format of ["audio", "ebook", "print"]) {
+        const prefix = "format:" + format + ":";
+        const work = id.substring(prefix.length);
+        if (id.startsWith(prefix) && workId(work))
+          return { button: { name: "suits", work, format } };
+      }
+      const podcast = podcastOracle(id, chosen);
+      if (podcast) return podcast;
       if (id.startsWith("nominate:")) {
         const work = id.slice(9);
         return workId(work) ? { button: { name: "nominate", work } } : undefined;
-      }
-      if (id === "suits") {
-        const [work, ...more] = [at(data, "values") ?? []].flat();
-        const listed = Array.isArray(at(data, "values")) && more.length === 0;
-        return listed && workId(work) ? { button: { name: id, work } } : undefined;
       }
       const books = chosenOracle(data);
       if (id === "pick")
@@ -303,7 +375,13 @@ describe("interaction", () => {
     if (name === "unlink" || name === "default")
       return { command: { name, library: optionOracle(data, "library")?.substring(0, 100) } };
     const query = optionOracle(data, "query");
-    if (name !== "search" || query === undefined) return undefined;
+    if (query === undefined) return undefined;
+    if (name === "podcasts") {
+      const collection = at(entryOracle(data, "kind"), "value") ?? "show";
+      if (collection !== "show" && collection !== "episode") return undefined;
+      return { command: { name, query: query.substring(0, 100), kind: collection } };
+    }
+    if (name !== "search") return undefined;
     const options = at(data, "options");
     if (!Array.isArray(options)) return undefined;
     const scopes = options.filter((o) => at(o, "name") === "scope");
@@ -366,6 +444,20 @@ describe("interaction", () => {
       ...JSON_PARTS,
       '"type":3,',
       '"type":4,',
+      '"type":5,',
+      '"type":18,',
+      '"name":"podcasts",',
+      '{"name":"kind","value":"episode"},',
+      '"custom_id":"help",',
+      '"custom_id":"prompt:search",',
+      '"custom_id":"query",',
+      "form:",
+      "ld:",
+      "format:audio:",
+      "details:",
+      "episode:",
+      "episodes:",
+      "show:",
       '"context":1,',
       '"focused":true,',
       '"name":"nominate",',
@@ -441,13 +533,67 @@ describe("frame", () => {
     return typeof value === "string" && value.length <= MAX_TEXT && plain(value, MAX_TEXT) !== "";
   }
 
+  /** A library link needs a holding, a public origin and exactly one work id. */
+  function libraryPage(book: Json | undefined): object {
+    const libraryUrl = at(book, "libraryUrl");
+    if (at(book, "held") !== true || !linkOracle(libraryUrl)) return {};
+    const url = new URL(libraryUrl);
+    const [root, books, id, extra] = url.pathname.split("/");
+    if (root || books !== "books" || extra !== undefined || url.hostname.endsWith(".example"))
+      return {};
+    return id && id.length <= 128 && [...id].every((c) => B64.includes(c)) ? { libraryUrl } : {};
+  }
+
+  /** Personal fields never survive in a shared announcement. */
+  function privateFields(book: Json): object {
+    const workId = at(book, "workId");
+    const description = at(book, "description");
+    const seriesPosition = at(book, "seriesPosition");
+    const held = at(book, "held");
+    const access = held === true ? undefined : suitsOracle(at(book, "access"));
+    const raw = at(book, "formats");
+    const formats: string[] = [];
+    if (Array.isArray(raw) && raw.length <= 3) {
+      for (const item of raw) {
+        if (
+          typeof item === "string" &&
+          ["audio", "ebook", "print"].includes(item) &&
+          !formats.includes(item)
+        )
+          formats.push(item);
+      }
+    }
+    const validHandle =
+      typeof workId === "string" &&
+      workId.length >= 44 &&
+      workId.length <= 91 &&
+      [...workId].every((c) => B64.includes(c));
+    const synopsis =
+      typeof description === "string" &&
+      description.length <= 3000 &&
+      plain(description, 3000) !== "";
+    return {
+      ...(validHandle ? { workId } : {}),
+      ...(synopsis ? { description } : {}),
+      ...(shown(at(book, "series")) && shown(seriesPosition) ? { seriesPosition } : {}),
+      ...(formats.length ? { formats } : {}),
+      ...(typeof held === "boolean" ? { held } : {}),
+      ...(access ? { access } : {}),
+      ...libraryPage(book),
+    };
+  }
+
   /**
    * The books of a message, with nothing but what the bot uses.
    *
    * @param json - The object that holds them.
+   * @param personal - True only in private answers to a patron.
    * @returns The list, or undefined.
    */
-  function booksOracle(json: Json | undefined): { books: object[]; more: number } | undefined {
+  function booksOracle(
+    json: Json | undefined,
+    personal: boolean,
+  ): { books: object[]; more: number } | undefined {
     const books = at(json, "books");
     const more = at(json, "more");
     if (!Array.isArray(books) || books.length > MAX_BOOKS) return undefined;
@@ -468,6 +614,7 @@ describe("frame", () => {
       out.push({
         title,
         authors,
+        ...(personal ? privateFields(book) : {}),
         ...(readers && narrators.every(shown) ? { narrators } : {}),
         ...(shown(series) ? { series } : {}),
         ...(typeof minutes === "number" &&
@@ -488,18 +635,14 @@ describe("frame", () => {
    * @returns True when it is.
    */
   function coverOracle(value: Json | undefined): value is string {
-    if (typeof value !== "string" || value.length > MAX_COVER) return false;
+    if (typeof value !== "string" || value.length > MAX_COVER || /[?#]/.test(value)) return false;
     const host = COVER_HOSTS.find((one) => value.startsWith(`https://${one}/`));
     if (host === undefined) return false;
     // Characters a browser would write another way, and dot segments.
     const rest = value.slice(`https://${host}`.length);
     if (/[^!-~]|["<>]/.test(rest)) return false;
-    const [path = "", ...after] = rest.split(/(?=[?#])/);
-    if (/[\\^`{}]/.test(path) || after.some((part) => part.startsWith("?") && part.includes("'")))
-      return false;
-    if (after.some((part) => part.startsWith("#")) && rest.slice(rest.indexOf("#")).includes("`"))
-      return false;
-    return !path.split("/").some((part) => /^(\.|%2e){1,2}$/i.test(part));
+    if (/[\\^`{}]/.test(rest)) return false;
+    return !rest.split("/").some((part) => /^(\.|%2e){1,2}$/i.test(part));
   }
 
   /**
@@ -511,12 +654,85 @@ describe("frame", () => {
   function linkOracle(value: Json | undefined): value is string {
     if (typeof value !== "string" || value.length > MAX_COVER) return false;
     const host = /^https:[/]{2}([^/?#]+)[/]/.exec(value)?.[1];
-    if (host === undefined || host.includes("@")) return false;
+    if (host === undefined || host.includes("@") || /[?#]/.test(value)) return false;
     try {
-      return new URL(value).toString() === value;
+      const url = new URL(value);
+      const labels = url.hostname.split(".");
+      return (
+        url.toString() === value &&
+        labels.length > 1 &&
+        labels.every((part) => /^[a-z0-9-]+$/.test(part)) &&
+        /^[a-z]{2,63}$/.test(labels.at(-1) ?? "") &&
+        ![
+          "internal",
+          "invalid",
+          "local",
+          "localhost",
+          "lan",
+          "home",
+          "arpa",
+          "intranet",
+          "corp",
+          "test",
+          "onion",
+          "localdomain",
+        ].includes(labels.at(-1) ?? "")
+      );
     } catch {
       return false;
     }
+  }
+
+  /** The monetary part shared by legacy prices and explicit quotes. */
+  function priceOracle(price: Json | undefined): object | undefined {
+    const amount = at(price, "amount");
+    const currency = at(price, "currency");
+    const url = at(price, "url");
+    if (
+      typeof amount !== "number" ||
+      amount % 1 !== 0 ||
+      amount < 0 ||
+      amount > 1e8 ||
+      typeof currency !== "string" ||
+      currency.length !== 3 ||
+      ![...currency].every((ch) => ch >= "A" && ch <= "Z")
+    )
+      return undefined;
+    return { amount, currency, ...(linkOracle(url) ? { url } : {}) };
+  }
+
+  /** Only quotes for the selected edition with an explicit audience. */
+  function quotesOracle(raw: Json | undefined): object[] {
+    const out: object[] = [];
+    if (!Array.isArray(raw) || raw.length > 6) return out;
+    for (const row of raw) {
+      const price = priceOracle(row);
+      const store = at(row, "store");
+      const audience = at(row, "audience");
+      if (!price || !shown(store) || (audience !== "public" && audience !== "member")) continue;
+      const credits = at(row, "credits");
+      const observedAt = at(row, "observedAt");
+      const member =
+        audience === "member" &&
+        typeof credits === "number" &&
+        credits % 1 === 0 &&
+        credits >= 1 &&
+        credits <= 100;
+      const dated =
+        typeof observedAt === "string" &&
+        /^[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$/.test(
+          observedAt,
+        ) &&
+        !Number.isNaN(new Date(observedAt).getTime());
+      out.push({
+        ...price,
+        store,
+        audience,
+        ...(member ? { credits } : {}),
+        ...(dated ? { observedAt } : {}),
+      });
+    }
+    return out;
   }
 
   /**
@@ -530,23 +746,16 @@ describe("frame", () => {
       at(json, key),
     );
     if (held !== true && held !== false) return undefined;
-    const amount = at(price, "amount");
-    const currency = at(price, "currency");
-    const url = at(price, "url");
-    const paid =
-      typeof amount === "number" &&
-      amount % 1 === 0 &&
-      amount >= 0 &&
-      amount <= 1e8 &&
-      typeof currency === "string" &&
-      currency.length === 3 &&
-      [...currency].every((ch) => ch >= "A" && ch <= "Z");
+    const paid = held ? undefined : priceOracle(price);
+    const offers = held ? [] : quotesOracle(at(json, "offers"));
     return {
       ...(typeof percent === "number" && percent % 1 === 0 && percent >= 0 && percent <= 100
         ? { percent }
         : {}),
       held,
-      ...(paid ? { price: { amount, currency, ...(linkOracle(url) ? { url } : {}) } } : {}),
+      ...libraryPage(json),
+      ...(paid ? { price: paid } : {}),
+      ...(offers.length ? { offers } : {}),
       ...(linkOracle(sample) ? { sample } : {}),
     };
   }
@@ -584,7 +793,7 @@ describe("frame", () => {
         const suits = suitsOracle(answer);
         return suits === undefined ? undefined : { type, nonce, answer: { kind, ...suits } };
       }
-      const list = kind === "books" ? booksOracle(answer) : undefined;
+      const list = kind === "books" ? booksOracle(answer, true) : undefined;
       return list === undefined ? undefined : { type, nonce, answer: { kind, ...list } };
     }
     const id = at(json, "id");
@@ -597,7 +806,7 @@ describe("frame", () => {
       return { type, id, kind, hash };
     if (type === "unlink" && discordId(user)) return { type, id, user };
     if (type === "unpair" && discordId(guild)) return { type, id, guild };
-    const list = type === "added" ? booksOracle(json) : undefined;
+    const list = type === "added" ? booksOracle(json, false) : undefined;
     if (list === undefined || list.books.length === 0 || !discordId(guild)) return undefined;
     return { type, id, guild, ...list };
   }
@@ -623,6 +832,10 @@ describe("frame", () => {
       '"amount":-1,',
       '"currency":"usd",',
       '"held":1,',
+      '"audience":"member",',
+      '"credits":1,',
+      '"formats":["audio","print","print"],',
+      '"libraryUrl":"https://node.local/books/1",',
       "https://a:b@shop.example/x",
       "https://shop.example",
       "100001",
@@ -887,9 +1100,61 @@ describe("the catalog's themes", () => {
           const odd = scheme === "asin" ? /[^0-9A-Z]/ : /[^0-9]/;
           assert.equal(one[scheme], told && !odd.test(value) ? value : undefined);
         }
+        const cover = at(from, "coverId");
+        assert.equal(
+          one.cover,
+          typeof cover === "number" && Number.isInteger(cover) && cover >= 1 && cover < 2 ** 31
+            ? "attachment://cover-" + cover + ".jpg"
+            : undefined,
+        );
+        const duration = at(from, "minutes");
+        assert.equal(
+          one.minutes,
+          typeof duration === "number" &&
+            Number.isInteger(duration) &&
+            duration > 0 &&
+            duration <= 999999
+            ? duration
+            : undefined,
+        );
+        const media = at(from, "editions");
+        const seen = new Map<string, object>();
+        if (Array.isArray(media)) {
+          for (const row of media.slice(0, 3)) {
+            const format = at(row, "format");
+            if (
+              typeof format !== "string" ||
+              !["print", "audio", "ebook"].includes(format) ||
+              seen.has(format)
+            )
+              continue;
+            const asin = at(row, "asin");
+            const isbn = at(row, "isbn");
+            seen.set(format, {
+              format,
+              ...(typeof asin === "string" && asin.length === 10 && !/[^A-Z0-9]/.test(asin)
+                ? { asin }
+                : {}),
+              ...(typeof isbn === "string" && isbn.length === 13 && !/[^0-9]/.test(isbn)
+                ? { isbn }
+                : {}),
+            });
+          }
+        }
+        assert.deepEqual(one.editions ?? [], [...seen.values()]);
+        const formats = [...seen.keys()];
+        if (one.audio && !seen.has("audio")) formats.unshift("audio");
+        assert.deepEqual(one.formats ?? [], formats);
+        assert.ok((one.narrators?.length ?? 0) <= 4);
         assert.ok(one.description.length <= MAX_DESCRIPTION && one.genres.length <= MAX_LIST);
-        for (const line of [one.description, one.series, ...one.genres]) {
-          assert.ok(line.length <= 220);
+        for (const line of [
+          one.description,
+          one.series,
+          ...one.genres,
+          ...(one.narrators ?? []),
+          one.published ?? "",
+        ]) {
+          assert.ok(line.length <= (line === one.description ? MAX_DESCRIPTION : 220));
           assert.doesNotMatch(line, /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u);
         }
       }

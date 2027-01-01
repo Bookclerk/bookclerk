@@ -231,8 +231,52 @@ fn recommended_book(item: Recommendation, keys: &StoreKeys) -> StoreBook {
     }
 }
 
+/// A public web app with normal sign-in. A local DNS answer, a failed
+/// lookup or a name with both private and public addresses gives no link.
+async fn book_origin(state: &AppState) -> Option<String> {
+    let origin = {
+        let config = state.config.read().await;
+        if !config.daemon.auth.enabled {
+            return None;
+        }
+        crate::webhooks::public_web_origin(config.integrations.effective_public_origin())?
+    };
+    let url = url::Url::parse(&origin).ok()?;
+    let host = url.domain()?;
+    let lookup = tokio::net::lookup_host((host, url.port_or_known_default()?));
+    let mut addresses = tokio::time::timeout(Duration::from_millis(500), lookup)
+        .await
+        .ok()?
+        .ok()?
+        .peekable();
+    addresses.peek()?;
+    addresses
+        .all(|addr| match addr.ip() {
+            std::net::IpAddr::V4(ip) => crate::webhooks::is_global_v4(ip),
+            std::net::IpAddr::V6(ip) => crate::webhooks::is_global_v6(ip),
+        })
+        .then_some(origin)
+}
+
+/// Addresses only a single library book. The work id cannot change the
+/// route, supply a query parameter or include a sign-in token.
+fn book_url(origin: Option<&str>, work_id: &str) -> Option<String> {
+    let origin = origin?;
+    (!work_id.is_empty()
+        && work_id.len() <= 128
+        && work_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+    .then(|| format!("{origin}/books/{work_id}"))
+}
+
 #[async_trait]
 impl LibraryServices for DaemonLibrary {
+    async fn public_book_url(&self, work_id: &str) -> Option<String> {
+        let state = self.state().ok()?;
+        book_url(book_origin(&state).await.as_deref(), work_id)
+    }
+
     async fn find_books(
         &self,
         library: &LibraryStore,
@@ -493,23 +537,40 @@ impl LibraryServices for DaemonLibrary {
             })
             .collect();
         let taste = patron_matches(&state, library, patron, scope, books);
-        let (matches, sold) = if query.with_offers {
+        let needs_prices = query.with_offers && held.iter().any(Option::is_none);
+        let (matches, sold) = if needs_prices {
             tokio::join!(taste, offers(&state, library, patron, &query.books))
         } else {
             (taste.await, Vec::new())
         };
         let mut sold = sold.into_iter();
+        // A holding may have arrived while a store was looking up a price.
+        let held = if needs_prices {
+            held_for(library, &query.books, scope)
+                .await
+                .map_err(|err| failed("confirm the books of a match", &err))?
+        } else {
+            held
+        };
+        let origin = if held.iter().any(Option::is_some) {
+            book_origin(&state).await
+        } else {
+            None
+        };
         Ok(BookMatches {
             books: matches
                 .into_iter()
                 .zip(held)
                 .map(|(percent, held)| {
-                    let Sold { offer, sample_url } = sold.next().unwrap_or_default();
+                    let Sold { offers, sample_url } = sold.next().unwrap_or_default();
                     BookMatch {
                         known: percent.is_some(),
                         percent: percent.map_or(0, |percent| percent.get().into()),
                         held: held.is_some(),
-                        offers: offer.into_iter().collect(),
+                        offers: if held.is_some() { Vec::new() } else { offers },
+                        library_url: held
+                            .as_deref()
+                            .and_then(|id| book_url(origin.as_deref(), id)),
                         sample_url,
                     }
                 })
@@ -560,20 +621,94 @@ async fn held_for(
 /// Where one book is sold and can be heard.
 #[derive(Default)]
 struct Sold {
-    /// The lowest price, when the patron may see it.
-    offer: Option<BookOffer>,
+    /// Prices for this edition, when the patron may see them.
+    offers: Vec<BookOffer>,
     /// A store's audio sample.
     sample_url: Option<String>,
 }
 
-/// What a price answered by the stores says to the patron it was asked for.
-fn offer_of(best: PurchaseHint, keys: &StoreKeys) -> Option<BookOffer> {
-    Some(BookOffer {
-        plugin_key: keys.0.get(&best.source)?.clone(),
-        price_cents: u32::try_from(best.price_cents?).ok()?,
-        currency: best.currency?,
-        url: best.url.filter(|url| is_public_url(url)),
-    })
+/// Store searches may return other editions with the same title. A
+/// selected format needs positive evidence of the requested product.
+fn edition_matches(book: &MatchBook, hint: &PurchaseHint) -> bool {
+    match book.format.as_deref() {
+        None => true,
+        Some("audio") => {
+            let asin = book.asin.as_deref().filter(|id| !id.trim().is_empty());
+            let isbn = book.isbn.as_deref().filter(|id| !id.trim().is_empty());
+            if hint.product_id.trim().is_empty() || (asin.is_none() && isbn.is_none()) {
+                return false;
+            }
+            // Stores such as Chirp use their own product numbers even
+            // when Discover matched the ISBN or the same recording.
+            hint.matched_recording
+                || (hint.source.eq_ignore_ascii_case("audible")
+                    && asin.is_some_and(|id| id.eq_ignore_ascii_case(&hint.product_id)))
+                || isbn.is_some_and(|id| id.eq_ignore_ascii_case(&hint.product_id))
+        }
+        // The Discover purchase lookup currently asks audiobook stores.
+        Some(_) => false,
+    }
+}
+
+/// Returns the linked member price and comparable public price separately.
+/// A member-only primary must never be mistaken for a public price.
+fn quotes(
+    book: &MatchBook,
+    response: &PurchaseHintsResponse,
+    keys: &StoreKeys,
+    linked: &[String],
+) -> Vec<BookOffer> {
+    let mut out = Vec::new();
+    for hint in &response.hints {
+        if !edition_matches(book, hint) {
+            continue;
+        }
+        let (Some(key), Some(currency)) = (keys.0.get(&hint.source), &hint.currency) else {
+            continue;
+        };
+        if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
+            continue;
+        }
+        let member = linked
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(&hint.source));
+        let public = hint.list_price_cents.or_else(|| {
+            (hint.member_price_cents.is_none() && hint.member_price_label.is_none())
+                .then_some(hint.price_cents)
+                .flatten()
+        });
+        for (audience, amount) in [
+            ("member", hint.member_price_cents.filter(|_| member)),
+            ("public", public),
+        ] {
+            let Some(price_cents) = amount.and_then(|cents| u32::try_from(cents).ok()) else {
+                continue;
+            };
+            out.push(BookOffer {
+                plugin_key: key.clone(),
+                price_cents,
+                currency: currency.clone(),
+                url: hint
+                    .url
+                    .clone()
+                    .filter(|url| is_public_url(url) && !url.contains(['?', '#'])),
+                audience: Some(audience.to_owned()),
+                // PurchaseHint only confirms a store accepts credits for
+                // this title. It cannot confirm this account can use one.
+                credits: None,
+                observed_at: hint.priced_at.map(|at| at.to_rfc3339()),
+            });
+        }
+    }
+    let selected = book.format.is_some();
+    out.sort_by_key(|offer| {
+        (
+            selected && offer.audience.as_deref() != Some("member"),
+            offer.price_cents,
+        )
+    });
+    out.truncate(if selected { 6 } else { 1 });
+    out
 }
 
 /// Asks the stores where each of `books` is sold and can be heard, within
@@ -590,8 +725,9 @@ async fn offers(
     books: &[MatchBook],
 ) -> Vec<Sold> {
     let started = tokio::time::Instant::now();
+    let sources = state.sources.read().await.clone();
     let queries: Vec<PurchaseHintsQuery> = {
-        let stores = linked_stores(library, patron).await;
+        let stores = linked_stores(library, patron, &sources).await;
         let query = |book: &MatchBook| PurchaseHintsQuery {
             title: book.title.clone(),
             authors: book.authors.clone(),
@@ -605,12 +741,6 @@ async fn offers(
         };
         books.iter().map(query).collect()
     };
-    // Closed when it cannot be read: a price is then not shown.
-    let sees_prices = user_may(library, patron, MemberControl::SeePrices)
-        .await
-        .unwrap_or(false);
-    // A copy, so that a slow store never keeps a plugin change waiting.
-    let sources = state.sources.read().await.clone();
     // A task of its own, which goes on when the time here is up.
     let asked = bookclerk_config::task::spawn({
         let (sources, library, queries) = (sources.clone(), library.clone(), queries.clone());
@@ -639,19 +769,29 @@ async fn offers(
         }
         Err(_) => (Vec::new(), StoreKeys(HashMap::new())),
     };
+    // A link or permission can be revoked while the stores answer.
+    let sees_prices = user_may(library, patron, MemberControl::SeePrices)
+        .await
+        .unwrap_or(false);
+    let linked = linked_stores(library, patron, &sources).await;
     let mut found = found.into_iter();
     let lookups = books.iter().map(|book| {
-        let answer = found.next().unwrap_or_default();
-        let (keys, sources) = (&keys, &sources);
+        let mut answer = found.next().unwrap_or_default();
+        let (keys, sources, linked) = (&keys, &sources, &linked);
         async move {
+            answer.hints.retain(|hint| edition_matches(book, hint));
+            if book.format.is_some() && answer.hints.is_empty() {
+                return Sold::default();
+            }
             let query = sample_query(book, &answer.hints);
             let sample = resolve_title_sample(&query, sources, is_public_url);
             let sample = tokio::time::timeout_at(started + OFFERS_TIMEOUT, sample).await;
             Sold {
-                offer: answer
-                    .best
-                    .filter(|_| sees_prices)
-                    .and_then(|best| offer_of(best, keys)),
+                offers: if sees_prices {
+                    quotes(book, &answer, keys, linked)
+                } else {
+                    Vec::new()
+                },
                 // It was checked without the space around it.
                 sample_url: sample.ok().flatten().map(|url| url.trim().to_owned()),
             }
@@ -684,11 +824,30 @@ fn sample_query(book: &MatchBook, sold: &[PurchaseHint]) -> TitleMetaQuery {
 
 /// The stores `patron` has an account at through any of their identities,
 /// whose member prices are theirs; none when that cannot be read.
-async fn linked_stores(library: &LibraryStore, patron: i64) -> Vec<String> {
+async fn linked_stores(
+    library: &LibraryStore,
+    patron: i64,
+    sources: &SourceRegistry,
+) -> Vec<String> {
     let read = async {
         let mut links = Vec::new();
         for identity in library.list_portal_identities_for_user(patron).await? {
-            links.extend(library.list_account_links(identity.id).await?);
+            for link in library.list_account_links(identity.id).await? {
+                let Some(account) = library
+                    .get_account(&link.plugin_key, &link.account_id)
+                    .await?
+                else {
+                    continue;
+                };
+                if account.connection_status == "active"
+                    && account.marketplace.eq_ignore_ascii_case(STORE_REGION)
+                    && sources
+                        .get(&account.source)
+                        .is_some_and(|source| source.plugin_key() == link.plugin_key)
+                {
+                    links.push(account);
+                }
+            }
         }
         Ok::<_, LibraryError>(links)
     };

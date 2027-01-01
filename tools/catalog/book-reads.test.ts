@@ -449,6 +449,56 @@ describe("getBooks", () => {
     assert.equal("asin" in book, false);
   });
 
+  it("groups confirmed formats without borrowing identifiers from other editions", async () => {
+    const edition = (n: number, fields: Record<string, unknown>) =>
+      record(n, RECORD_KINDS.edition, {
+        title: "Clock",
+        work: id("work", 1),
+        publishers: [],
+        authors: [],
+        series: [],
+        inSeries: [],
+        languages: [],
+        covers: [],
+        identifiers: [],
+        ...fields,
+      });
+    const records = store(
+      "records",
+      [
+        record(1, RECORD_KINDS.work, { title: "Clock", authors: [], subjects: [] }),
+        ...[21, 22, 23, 24, 25, 26].map((n) => record(1, RECORD_KINDS.editionOf, LINK_NAME, n)),
+        record(1, RECORD_KINDS.audioEdition, { audio: [["asin", "B00AAAAAA1"]] }, 21),
+        record(1, RECORD_KINDS.audioEdition, { audio: [["isbn", "9780306406157"]] }, 22),
+        edition(21, {
+          media: "audio",
+          recording: { seconds: 601, narrators: [{ name: "A. Voice" }] },
+        }),
+        edition(22, { media: "audio", covers: [-1, 88], identifiers: [["isbn", "9780306406157"]] }),
+        edition(23, { media: "ebook", identifiers: [["isbn", "9780261102217"]] }),
+        edition(24, {
+          media: "print",
+          work: id("work", 2),
+          identifiers: [["isbn", "9780306406157"]],
+        }),
+        edition(25, { media: "print" }),
+        edition(26, { media: "print", identifiers: [["isbn", "9780441172719"]] }),
+      ],
+      1,
+    );
+    const got = await getBooks([id("work", 1)], { ...live(), manifest: { ...manifest, records } });
+    assert.ok(got.ok);
+    const [book] = got.value;
+    assert.deepEqual(book?.editions, [
+      { format: "audio", asin: "B00AAAAAA1" },
+      { format: "ebook", isbn: "9780261102217" },
+      { format: "print", isbn: "9780441172719" },
+    ]);
+    assert.equal(book?.coverId, 88);
+    assert.equal(book?.minutes, 11);
+    assert.deepEqual(book?.narrators, ["A. Voice"]);
+  });
+
   it("names one audio edition by both identifiers where it can", async () => {
     const asin = (value: string): [string, string] => ["asin", value];
     const isbn = (value: string): [string, string] => ["isbn", value];

@@ -11,6 +11,7 @@ import { BOT_HOST, sha256 } from "../src/connection.ts";
 import { COVER_HOSTS, MAX_BOOKS, PING, PONG, write } from "../src/frames.ts";
 import * as guest from "../src/guest.ts";
 import { describe, GIVE_UP_MS, MAX_LOOKUPS, MAX_SENDS } from "../src/posts.ts";
+import { selections } from "../src/selections.ts";
 import {
   book,
   BOT,
@@ -324,10 +325,11 @@ each("searches as the patron, and shows the first matches", async (w) => {
     books: { title: string; authors: string[] }[];
     more: number;
   };
-  assert.deepEqual(w.calls.at(-1), ["search", { query: "dune", forPatron: "7", limit: 50 }]);
+  assert.deepEqual(w.calls[0], ["search", { query: "dune", forPatron: "7", limit: 50 }]);
   assert.equal(found.books.length, 10);
   assert.equal(found.more, 3);
-  assert.deepEqual(found.books[0], { title: "T", authors: ["A, B"] });
+  assert.equal(found.books[0]?.title, "T");
+  assert.deepEqual(found.books[0]?.authors, ["A, B"]);
   assert.ok(found.books.every((one) => one.title.length <= 200));
   const count = w.calls.length;
   assert.deepEqual(await ask(w, { kind: "search", query: "\u200b" }), {
@@ -336,6 +338,156 @@ each("searches as the patron, and shows the first matches", async (w) => {
     more: 0,
   });
   assert.equal(w.calls.length, count);
+});
+
+each("binds fresh private details to this library, patron and Discord user", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const id = "7ea3c000-d059-4fe3-a038-1579f3cae6be";
+  const libraryUrl = "https://library.example.org/books/" + id;
+  const description = "A true story. ".repeat(40).trim();
+  const saved = book(1, {
+    workId: id,
+    description,
+    libraryUrl,
+    seriesPosition: "1.5",
+    names: [{ kind: "series", id: "s", name: "Tales" }],
+  });
+  w.books.set("e1", saved);
+  const found = (await ask(w, { kind: "search", query: "book" })) as {
+    books: { workId: string; description: string; formats: string[] }[];
+  };
+  const [row] = found.books;
+  assert.ok(row);
+  assert.equal(row.workId.length, 91);
+  assert.ok(!JSON.stringify(found).includes(id));
+  assert.ok(row.description.length <= 220);
+  assert.deepEqual(row.formats, ["audio"]);
+  const selection = { kind: "detail", workId: row.workId };
+  const opened = await ask(w, selection);
+  assert.deepEqual(opened, {
+    kind: "books",
+    more: 0,
+    books: [
+      {
+        title: "Book 1",
+        authors: [],
+        description,
+        series: "Tales",
+        seriesPosition: "1.5",
+        held: true,
+        libraryUrl,
+        formats: ["audio"],
+      },
+    ],
+  });
+  assert.deepEqual(w.calls.at(-1), ["get", { book: { workId: id }, forPatron: "7" }]);
+  const expired = await selections(w.store, NOW + 900_000, ID.user, "7");
+  assert.equal(await expired?.open(row.workId), undefined);
+  const other = await selections(w.store, NOW, "another", "7");
+  assert.equal(await other?.open(row.workId), undefined);
+  w.links.set(ID.user, "9");
+  assert.deepEqual(await ask(w, selection), { kind: "refused", reason: "expired" });
+  w.links.set(ID.user, "7");
+  w.books.set("e1", { ...saved, held: false });
+  assert.deepEqual(await ask(w, selection), { kind: "refused", reason: "not_allowed" });
+  w.books.delete("e1");
+  assert.deepEqual(await ask(w, selection), { kind: "refused", reason: "not_allowed" });
+});
+
+each("reopens only the same private shelf entries, including books not yet held", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const id = "7ea3c000-d059-4fe3-a038-1579f3cae6be";
+  const libraryUrl = "https://library.example.org/books/" + id;
+  w.books.set("e1", book(1, { workId: id, description: "A true story.", libraryUrl }));
+  const shelves = w.ctx.discover?.shelves;
+  assert.ok(shelves);
+  const url = "https://www.audible.com/pd/B00ABCDE01";
+  w.matches.set("Dune", {
+    ...UNKNOWN_MATCH,
+    offers: [
+      {
+        pluginKey: "platform:bookclerk/source-audible",
+        currency: "USD",
+        priceCents: 999,
+        audience: "member",
+        url,
+      },
+    ],
+  });
+  let asin = "B00ABCDE01";
+  const ctx = w.with({
+    discover: {
+      ...w.ctx.discover,
+      shelves: {
+        list: (patron) => shelves.list(patron),
+        get: async () => ({
+          books: [
+            { title: "Book 1", workId: id, asin: "B000000007", narrators: "Reader", listings: [] },
+            { title: "Dune", asin, narrators: "A reader", listings: [] },
+            { title: "Another", isbn: "9780441172719", listings: [] },
+          ],
+        }),
+      },
+    },
+  });
+  const askShelf = async (question: object, desk = ctx) => {
+    const text = JSON.stringify({ type: "ask", nonce: "q", user: ID.user, question });
+    await guest.onMessage(desk, socketOf(w) as unknown as HostWebSocket, text);
+    return (
+      socketOf(w).sent.at(-1) as unknown as {
+        answer: {
+          books: {
+            workId: string;
+            libraryUrl?: string;
+            access?: { offers?: { url?: string; amount: number; audience: string }[] };
+          }[];
+        };
+      }
+    ).answer;
+  };
+  const list = await askShelf({ kind: "recommend" });
+  assert.equal(list.books.length, 3);
+  assert.ok(!JSON.stringify(list).includes(id));
+  assert.doesNotMatch(JSON.stringify(list), /"libraryUrl"|"offers"|"amount"|B00ABCDE01/);
+  assert.match(JSON.stringify(list), /A true story/);
+  const open = (i: number) => askShelf({ kind: "detail", workId: list.books[i]?.workId });
+  assert.equal((await open(0)).books[0]?.libraryUrl, libraryUrl);
+  // An unavailable or mismatched holding cannot be treated as absent.
+  const books = ctx.library?.books;
+  assert.ok(books);
+  const selected = { kind: "detail", workId: list.books[0]?.workId };
+  const before = w.calls.filter(([name]) => name === "matches").length;
+  for (const get of [
+    async () => {
+      throw new HostError("rate_limited");
+    },
+    async () => book(2, { workId: "other", held: false }),
+    () => new Promise<never>(() => {}),
+  ]) {
+    assert.deepEqual(await askShelf(selected, { ...ctx, library: { books: { ...books, get } } }), {
+      kind: "refused",
+      reason: "failed",
+    });
+  }
+  assert.deepEqual(await askShelf(selected, { ...ctx, library: {} }), {
+    kind: "refused",
+    reason: "failed",
+  });
+  assert.equal(w.calls.filter(([name]) => name === "matches").length, before);
+  w.books.set("e1", book(1, { workId: id, held: false }));
+  await open(0);
+  assert.equal(w.calls.filter(([name]) => name === "matches").length, before + 1);
+  const quote = (await open(1)).books[0]?.access?.offers?.[0];
+  assert.equal(quote?.url, url);
+  assert.equal(quote?.audience, "member");
+  assert.equal(quote?.amount, 999);
+  assert.equal((await open(2)).books[0]?.access, undefined);
+  asin = "B00ABCDE02";
+  assert.deepEqual(await open(1), { kind: "refused", reason: "expired" });
+  w.links.set(ID.user, "9");
+  assert.deepEqual(await open(0), { kind: "refused", reason: "expired" });
 });
 
 each("recommends each book once, from the first shelves that hold any", async (w) => {
@@ -594,6 +746,7 @@ test("sends no private cover address to the bot", () => {
   assert.ok(edition);
   for (const coverUrl of [
     "https://media.home.example/a.jpg?token=abc",
+    "https://covers.libro.fm/a.jpg?token=abc",
     "https://covers.libro.fm.home.example/a.jpg",
     `https://covers.libro.fm/${"a".repeat(500)}`,
   ])
@@ -688,6 +841,66 @@ each("tells a person how one book suits them", async (w) => {
   w.matches.set("Dune", { ...match, sampleUrl: `https://cdn.example/${"x".repeat(600)}` });
   const { sample: __, ...silent } = said;
   assert.deepEqual(await ask(w, question), silent);
+});
+
+each("keeps prices edition-specific and suppresses stale offers on a holding", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const question = { kind: "suits", book: { title: "Dune", format: "audio", asin: "B00ABCDE01" } };
+  const url = "https://www.audible.com/pd/B00ABCDE01";
+  const libraryUrl = "https://library.example.org/books/w1";
+  const offer = {
+    pluginKey: "platform:bookclerk/source-audible",
+    currency: "USD",
+    priceCents: 999,
+    url,
+  };
+  const offers = [
+    { ...offer, audience: "member", credits: 1 },
+    { ...offer, audience: "public", priceCents: 1599 },
+  ];
+  w.matches.set("Dune", { ...UNKNOWN_MATCH, offers, libraryUrl });
+  const price = { amount: 999, currency: "USD", url };
+  assert.deepEqual(await ask(w, question), {
+    kind: "suits",
+    held: false,
+    price,
+    offers: [
+      { ...price, store: "audible", audience: "member", credits: 1 },
+      { ...price, store: "audible", audience: "public", amount: 1599 },
+    ],
+  });
+  assert.deepEqual(await ask(w, { kind: "suits", book: { ...question.book, format: "print" } }), {
+    kind: "suits",
+    held: false,
+  });
+  w.matches.set("Dune", { ...UNKNOWN_MATCH, offers, held: true, libraryUrl });
+  assert.deepEqual(await ask(w, question), { kind: "suits", held: true, libraryUrl });
+  w.matches.set("Dune", {
+    ...UNKNOWN_MATCH,
+    offers,
+    held: true,
+    libraryUrl: "https://library.home/books/w1?token=abc",
+  });
+  assert.deepEqual(await ask(w, question), { kind: "suits", held: true });
+});
+
+each("drops an answer if another patron took the link during a lookup", async (w, t) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const patrons = w.ctx.patrons;
+  assert.ok(patrons);
+  let reads = 0;
+  t.mock.method(patrons, "linked", async () => (++reads === 1 ? "7" : "8"));
+  w.matches.set("Private", {
+    ...UNKNOWN_MATCH,
+    held: true,
+    libraryUrl: "https://books.example.org/books/w1",
+  });
+  assert.deepEqual(
+    await ask(w, { kind: "suits", book: { title: "Private", asin: "B00PRIVATE" } }),
+    { kind: "refused", reason: "not_linked" },
+  );
 });
 
 each("leaves the price out when the stores are slow", async (w, t) => {

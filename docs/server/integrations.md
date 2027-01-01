@@ -322,6 +322,11 @@ to their own account, where it works in every conversation.
    bookclerk plugins config set discord post_new_books true
    ```
 
+To show global catalog covers in searches and recommendations, allow
+**Attach Files** in the channels where people use those commands. This
+permission is optional. If Discord refuses an upload, the bot keeps the
+book details and controls.
+
 New books are posted together every 15 minutes, up to 10 with their cover,
 author, narrator and length, and the rest as a number. Everyone in the
 channel sees them, also the books you hide from some patrons, so think about

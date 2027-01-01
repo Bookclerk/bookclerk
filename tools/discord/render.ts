@@ -2,21 +2,44 @@
 // through `plain`, so it can only ever show up as plain text: no links, no
 // mentions, no formatting, no second line.
 
-import { MAX_DESCRIPTION, type BookDetails, type SearchResult } from "./catalog.ts";
+import type { BookDetails, SearchResult } from "./catalog.ts";
 import { MAX_NOMINATIONS, MAX_PER_PERSON, MAX_POLL, MIN_POLL } from "./clubs.ts";
 import type { ClubBook, Nomination, PastPick, Round } from "./clubs.ts";
 import type { Tally } from "./discord.ts";
-import type { AnswerRefusal, Book, BookList, CodeKind, Price, Suits } from "./frames.ts";
+import {
+  isCover,
+  isOfferUrl,
+  type AnswerRefusal,
+  type Book,
+  type BookList,
+  type CodeKind,
+} from "./frames.ts";
+import { libraryResults, libraryDetail, catalogResults } from "./render-books.ts";
+import {
+  duration,
+  EPHEMERAL,
+  MAX_CONTENT,
+  message,
+  oneLine,
+  plain,
+  type Embed,
+  type Message,
+} from "./render-parts.ts";
 
-/** Longest message Discord accepts, in characters. */
-export const MAX_CONTENT = 2000;
-
-/** Message flag: only the person who used the command sees it. */
-export const EPHEMERAL = 64;
-
-/** Message flag: Discord adds no link previews. */
-export const SUPPRESS_EMBEDS = 4;
-
+export { detailMessage, themeMessage, type Recommended } from "./render-books.ts";
+export { helpMessage, type HelpTopic } from "./render-help.ts";
+export {
+  COLOR,
+  EPHEMERAL,
+  MAX_CONTENT,
+  SUPPRESS_EMBEDS,
+  message,
+  oneLine,
+  plain,
+  type ActionRow,
+  type Embed,
+  type Message,
+} from "./render-parts.ts";
 /** The website. */
 const SITE = "https://bookclerk.app";
 
@@ -32,155 +55,10 @@ function smallPrint(before: string, after: string): string {
   return `\n-# ${before}[Bookclerk](<${SITE}>)${after}`;
 }
 
-/** A button under a message. */
-interface ButtonComponent {
-  /** Component type: button. */
-  readonly type: 2;
-  /** 1 primary, 2 secondary, 4 destructive. */
-  readonly style: 1 | 2 | 4;
-  /** What it says. */
-  readonly label: string;
-  /** What Discord sends back when it is pressed. */
-  readonly custom_id: string;
-}
-
-/** A button that opens a page. Discord tells the bot nothing about it. */
-interface LinkComponent {
-  /** Component type: button. */
-  readonly type: 2;
-  /** A link. */
-  readonly style: 5;
-  /** What it says. */
-  readonly label: string;
-  /** The page. */
-  readonly url: string;
-}
-
-/** A menu under a message. */
-interface MenuComponent {
-  /** Component type: a menu with fixed entries. */
-  readonly type: 3;
-  /** What Discord sends back when something was chosen. */
-  readonly custom_id: string;
-  /** What it says before. */
-  readonly placeholder: string;
-  /** Fewest entries to choose. */
-  readonly min_values: number;
-  /** Most entries to choose. */
-  readonly max_values: number;
-  /** The entries, 1 to 25. */
-  readonly options: readonly {
-    /** What the entry says, at most 100 characters. */
-    readonly label: string;
-    /** What it stands for. */
-    readonly value: string;
-    /** A second line. */
-    readonly description?: string;
-  }[];
-}
-
-/** A poll, as it is created. */
-interface Poll {
-  /** What it asks. */
-  readonly question: { /** At most 300 characters. */ readonly text: string };
-  /** The answers, at most {@link MAX_POLL}. */
-  readonly answers: readonly {
-    /** What the answer shows. */
-    readonly poll_media: { /** At most {@link MAX_ANSWER} characters. */ readonly text: string };
-  }[];
-  /** How long it runs, in hours. */
-  readonly duration: number;
-  /** Whether a person may choose several. */
-  readonly allow_multiselect: boolean;
-}
-
-/** One book of a post, as a card beside the text. */
-export interface Embed {
-  /** Its title, in Discord's Markdown. */
-  readonly title: string;
-  /** Who wrote and reads it, its series and length. */
-  readonly description?: string;
-  /** Colour of the card's edge. */
-  readonly color: number;
-  /** Its cover. */
-  readonly thumbnail?: { /** Address of the picture. */ readonly url: string };
-}
-
-/** A message in Discord's shape. */
-export interface Message {
-  /** The text, in Discord's Markdown. */
-  readonly content: string;
-  /** Flag bits. */
-  readonly flags: number;
-  /** Nobody is ever mentioned. */
-  readonly allowed_mentions: { /** Kinds of mention that notify. */ readonly parse: readonly [] };
-  /** Cards under the text. */
-  readonly embeds?: readonly Embed[];
-  /** Buttons, in rows. Empty removes the buttons of an edited message. */
-  readonly components: readonly {
-    /** Component type: a row. */
-    readonly type: 1;
-    /** The row's buttons, or its one menu. */
-    readonly components: readonly (ButtonComponent | LinkComponent | MenuComponent)[];
-  }[];
-  /** A poll under the text. Only a new message can have one. */
-  readonly poll?: Poll;
-}
-
 /** A library as the person sees it in a list. */
 export interface ListedLibrary {
   /** Its name. */
   readonly name: string;
-}
-
-/**
- * Outside text in one line, for a place where Discord reads no formatting.
- *
- * @param text - Untrusted text.
- * @param max - Longest result, in UTF-16 code units.
- * @returns The text without control characters, cut between characters.
- */
-export function oneLine(text: string, max: number): string {
-  const line = text.replaceAll(/[\p{Cc}\p{Cf}\p{Cs}\p{Z}]+/gu, " ").trim();
-  if (line.length <= max) return line;
-  let cut = "";
-  for (const char of line) {
-    if (cut.length + char.length > max - 1) break;
-    cut += char;
-  }
-  return `${cut.trimEnd()}…`;
-}
-
-/**
- * Makes outside text safe to put in a message: one line, cut to a length,
- * and with every ASCII punctuation character escaped, so Discord reads none
- * of it as a link, a mention or formatting.
- *
- * @param text - Untrusted text.
- * @param max - Most characters kept, before escaping.
- * @returns Text for a message's content.
- */
-export function plain(text: string, max: number): string {
-  const line = text.replaceAll(/[\p{Cc}\p{Cf}\p{Cs}\p{Z}]+/gu, " ").trim();
-  const chars = [...line];
-  const cut = chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : line;
-  return cut.replaceAll(/[!-/:-@[-`{-~]/g, String.raw`\$&`);
-}
-
-/**
- * A message with fixed text.
- *
- * @param content - Text that is already safe.
- * @param flags - Extra flags.
- * @returns The message.
- */
-export function message(content: string, flags = 0): Message {
-  return {
-    content,
-    flags: flags | SUPPRESS_EMBEDS,
-    allowed_mentions: { parse: [] },
-    components: [],
-  };
 }
 
 /**
@@ -224,13 +102,21 @@ function bookText(heading: string, list: BookList): string {
  * @param kind - Which one.
  * @param library - The library's name.
  * @param list - The books.
+ * @param cards - Whether Discord permits embeds where the command ran.
  * @returns The message.
  */
 export function booksMessage(
-  kind: "search" | "recommend",
+  kind: "search" | "recommend" | "detail",
   library: string,
   list: BookList,
+  cards = true,
 ): Message {
+  if (kind === "detail") {
+    const [book] = list.books;
+    return book === undefined
+      ? message("This book is no longer available in your library.")
+      : libraryDetail(library, book, cards);
+  }
   const name = plain(library, 80);
   if (list.books.length === 0)
     return message(
@@ -238,18 +124,23 @@ export function booksMessage(
         ? `Nothing in **${name}** matches.`
         : `**${name}** has no recommendations for you yet.`,
     );
-  return message(
-    bookText(kind === "search" ? `Found in **${name}**` : `For you, from **${name}**`, list),
-  );
+  const heading = kind === "search" ? `Found in **${name}**` : `For you, from **${name}**`;
+  return libraryResults(heading, list, cards, bookText(heading, list));
 }
 
 /**
  * A private search of the catalog in its own order, without club buttons.
  *
  * @param result - Books, or why they could not be fetched.
+ * @param details - Optional evidence for each catalog work.
+ * @param cards - Whether Discord permits embeds here.
  * @returns The replacement for the deferred message.
  */
-export function catalogMessage(result: SearchResult): Message {
+export function catalogMessage(
+  result: SearchResult,
+  details: ReadonlyMap<string, BookDetails> = new Map(),
+  cards = true,
+): Message {
   switch (result) {
     case "limited":
       return message(TEXT.searchLimited);
@@ -258,35 +149,19 @@ export function catalogMessage(result: SearchResult): Message {
     case "unavailable":
       return message(TEXT.searchUnavailable);
     default: {
-      const books = result.books.map(({ title, authors }) => ({
-        title,
-        authors: authors === "" ? [] : [authors],
-      }));
-      return booksMessage(
-        "search",
-        result.titlesOnly ? "Global catalog (titles only)" : "Global catalog",
-        { books, more: 0 },
+      const name = result.titlesOnly ? "Global catalog (titles only)" : "Global catalog";
+      if (result.books.length === 0) return message(`Nothing in **${plain(name, 80)}** matches.`);
+      return catalogResults(
+        `Found in **${plain(name, 80)}**`,
+        result.books.map((book) => ({ book, details: details.get(book.work) })),
+        cards,
       );
     }
   }
 }
 
-/** Colour of the bot's cards. */
-const COLOR = 0xb4_53_09;
-
-/**
- * A running time in words.
- *
- * @param minutes - Whole minutes, at least one.
- * @returns Such as `11 h 22 min`.
- */
-function duration(minutes: number): string {
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return [hours > 0 ? `${String(hours)} h` : "", rest > 0 ? `${String(rest)} min` : ""]
-    .filter((part) => part !== "")
-    .join(" ");
-}
+/** Amber accent for new additions in a paired channel. */
+const ADDED_COLOR = 0xb4_53_09;
 
 /**
  * One book as a card. Its texts are bounded so that ten cards always fit in
@@ -312,8 +187,8 @@ function bookCard(book: Book): Embed {
   return {
     title: plain(book.title, 90),
     ...(description === "" ? {} : { description }),
-    color: COLOR,
-    ...(book.cover === undefined ? {} : { thumbnail: { url: book.cover } }),
+    color: ADDED_COLOR,
+    ...(isCover(book.cover) && isOfferUrl(book.cover) ? { thumbnail: { url: book.cover } } : {}),
   };
 }
 
@@ -455,20 +330,6 @@ export const TEXT = {
   unknown: "The bot does not know that command. It may have changed; try `/help`.",
   addBot:
     "Add Bookclerk to a server you manage, or to your own account to use it anywhere on Discord.",
-  help:
-    [
-      "Search for books with or without a Bookclerk library.",
-      "`/link` links your account with a code from Bookclerk",
-      "`/search` looks in your linked library, or the global catalog if you have none. Choose `scope:global` to search the catalog anytime",
-      "`/recommend` shows books picked for you, or books for a theme such as `cozy mystery`",
-      "`/libraries` and `/default` list your libraries and choose one",
-      "`/taste` chooses whether your taste helps clubs choose books",
-      "`/unlink` ends a link, `/forget` deletes everything the bot keeps about you",
-      "`/pair` and `/unpair` choose where a server's new books are posted",
-      "`/nominate`, `/nominations` and `/withdraw` fill a server's list for its next read",
-      "`/vote` and `/pick` settle it, `/picks` shows earlier ones",
-      "`/addbot` adds the bot to another server, or to your account",
-    ].join("\n") + smallPrint("", " is a free audiobook library that you run yourself."),
 } as const;
 
 /**
@@ -752,154 +613,6 @@ export function clearMessage(): Message {
           { type: 2, style: 2, label: "Cancel", custom_id: "cancel" },
         ],
       },
-    ],
-  };
-}
-
-/** A recommended book. */
-export interface Recommended {
-  /** The book. */
-  readonly book: ClubBook & { /** Its catalog id. */ readonly work: string };
-  /** What is known about it. */
-  readonly details: BookDetails | undefined;
-}
-
-/** Most genres named on a card. */
-const GENRES_SHOWN = 3;
-
-/** Longest genre worth naming; longer ones are library subject headings. */
-const MAX_GENRE = 30;
-
-/**
- * A menu to see how one of the books goes with whoever opens it.
- *
- * @param books - The books, 1 to 5.
- * @returns The row of the message.
- */
-function suitsMenu(books: readonly Recommended["book"][]): Message["components"][number] {
-  const component = {
-    type: 3,
-    custom_id: "suits",
-    placeholder: "See how one suits you, only for your eyes",
-    min_values: 1,
-    max_values: 1,
-    options: books.map(({ work, title }, at) => ({
-      label: oneLine(`${String(at + 1)}. ${title}`, MAX_LABEL),
-      value: work,
-    })),
-  } as const;
-  return { type: 1, components: [component] };
-}
-
-/** Longest address of a link, so that two of them always fit in a message. */
-const MAX_LINK = 600;
-
-/**
- * A link a person can press, with the server it leads to as its text.
- *
- * @param url - An address of {@link isLink}'s shape.
- * @param label - Safe text before the server's name.
- * @returns Discord's Markdown for it.
- */
-function link(url: string, label: string): string {
-  const target = url.replaceAll("(", "%28").replaceAll(")", "%29");
-  const text = label + plain(new URL(url).host, 60);
-  return target.length > MAX_LINK ? text : `[${text}](<${target}>)`;
-}
-
-/**
- * A price in words.
- *
- * @param price - The price.
- * @returns Such as `$12.99 at www.audible.com`, with a link when known.
- */
-function priceText(price: Price): string {
-  const { amount, currency, url } = price;
-  // Any three capitals are a currency to `Intl`; unknown ones get 2 digits.
-  const format = new Intl.NumberFormat("en-US", { style: "currency", currency });
-  const digits = format.resolvedOptions().maximumFractionDigits ?? 2;
-  const text = amount === 0 ? "free" : plain(format.format(amount / 10 ** digits), 40);
-  return url === undefined ? text : `${text} at ${link(url, "")}`;
-}
-
-/**
- * How a book goes with the person who asked.
- *
- * @param library - Their library's name.
- * @param book - The book.
- * @param suits - What the library said.
- * @returns The message, for them alone.
- */
-export function suitsMessage(
-  library: string,
-  book: Pick<ClubBook, "title" | "authors">,
-  suits: Suits,
-): Message {
-  const { percent, held, price, sample } = suits;
-  const name = `**${plain(library, 80)}**`;
-  const lines = [
-    named(book),
-    percent === undefined
-      ? `${name} can't tell yet how it goes with your taste.`
-      : `A ${String(percent)}% match with your taste, says ${name}.`,
-    held ? "It is in your library." : "",
-    price === undefined || held ? "" : `Lowest price: ${priceText(price)}`,
-    sample === undefined ? "" : link(sample, "Hear a sample from "),
-  ];
-  return message(lines.filter((line) => line !== "").join("\n"));
-}
-
-/**
- * Books for a theme: a card for each, a menu to see how one suits the
- * reader, and in a server a button to nominate each.
- *
- * @param theme - What was asked for.
- * @param books - The books, 1 to 5.
- * @param show - What the message can have.
- * @param show.cards - Cards. Discord drops them without a word where the bot
- *   may not embed links, so the books are then named in the text.
- * @param show.buttons - Buttons to nominate the books.
- * @returns The message.
- */
-export function themeMessage(
-  theme: string,
-  books: readonly Recommended[],
-  show: { readonly cards: boolean; readonly buttons: boolean },
-): Message {
-  const cards = books.map(({ book, details }, at): Embed => {
-    const genres = (details?.genres ?? [])
-      .filter((genre) => genre.length <= MAX_GENRE)
-      .slice(0, GENRES_SHOWN);
-    const facts = [
-      book.authors === "" ? "" : `by ${plain(book.authors, 60)}`,
-      genres.map((genre) => plain(genre, MAX_GENRE)).join(", "),
-      details?.audio === true ? "audiobook" : "",
-    ].filter((part) => part !== "");
-    const about = plain(details?.description ?? "", MAX_DESCRIPTION);
-    const description = [facts.join(" · "), about].filter((line) => line !== "").join("\n");
-    return {
-      title: `${String(at + 1)}. ${plain(book.title, 90)}`,
-      ...(description === "" ? {} : { description }),
-      color: COLOR,
-    };
-  });
-  const buttons = books.map(({ book }, at): ButtonComponent => ({
-    type: 2,
-    style: 2,
-    label: `Nominate ${String(at + 1)}`,
-    custom_id: `nominate:${book.work}`,
-  }));
-  const heading = `Books for **${plain(theme, 100)}**`;
-  // Most people in a club have no library and first meet it here.
-  const from = smallPrint("From ", ", the audiobook library you run yourself.");
-  const lines = books.map(({ book }, at) => `${String(at + 1)}. ${named(book)}`);
-  return {
-    ...message((show.cards ? heading : listText(heading, lines, MAX_CONTENT - from.length)) + from),
-    // As for new books: hiding link previews would hide the cards.
-    ...(show.cards ? { flags: 0, embeds: cards } : {}),
-    components: [
-      ...(show.buttons ? [{ type: 1, components: buttons } as const] : []),
-      suitsMenu(books.map((one) => one.book)),
     ],
   };
 }

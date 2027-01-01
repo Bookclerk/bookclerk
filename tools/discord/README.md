@@ -27,7 +27,9 @@ the [Discord bot ADR](../../docs/adr/discord-bot.md).
 | `frames.ts` | The protocol with libraries, and the sans-IO parser for their messages |
 | `library.ts` | The Durable Object that holds one library's sockets and waiting questions |
 | `routing.ts`, `migrations/` | The D1 database: libraries, links, pairings, codes and book clubs |
-| `render.ts` | Every message the bot writes, and the escaping of outside text |
+| `render*.ts` | Help topics, book cards, detail views, store links and escaping |
+| `podcasts.ts` | Show and episode results and detail controls |
+| `public-media.ts` | Bounded thumbnail attachments and public ISBN price lookups |
 | `discord.ts` | The calls to Discord's API |
 | `scripts/setup.ts` | Checks the application's secrets, and registers the commands and the address with Discord, and adds the website to the application's description |
 
@@ -60,7 +62,7 @@ Messages are JSON text of at most 16 KiB. A library's heartbeat is exactly
 
 | From the Worker | What it means |
 | --- | --- |
-| `ask` | A `question` from a Discord `user`: `search`, `recommend`, `tastes`, `suits`, `link` or `pair` |
+| `ask` | A `question` from a Discord `user`: `search`, `recommend`, `tastes`, `suits`, `detail`, `link` or `pair` |
 | `unlinked`, `unpaired` | Someone ended it in Discord. Kept for a library that is offline |
 | `unreadable` | A message was not understood |
 
@@ -74,7 +76,40 @@ taste, and is answered with `likely`, `neutral`, `unlikely` or `unknown` for
 each. `suits` asks about one book for the patron's own eyes. Its answer says
 whether the library has it (`held`), and may have the match in `percent`, a
 `price` (`amount` in minor units, `currency`, `url`) and the address of a
-`sample`. Both questions wait in memory only.
+`sample`. Updated libraries may answer with separate `offers` for a
+confirmed edition, labeled by store and member or public price. A holding
+supersedes these offers. Both questions wait in memory only.
+
+## Browse on Discord
+
+Open `/help` and choose a topic or a search form. In a server, a theme
+entered in the recommendation form follows the same sharing rules as
+`/recommend`. Book search results and individual details are private.
+
+The first books have cards and numbered buttons. The menu reaches the rest.
+A card includes the known formats, series and position, and a short description
+when available. Late metadata, a missing cover or a channel without Embed
+Links still leaves a readable result. The global catalog samples editions,
+so a missing format does not mean none exists.
+
+Opening a book asks about the person pressing the control. A linked library
+can return prices for connected stores on an exact audiobook match. For a
+holding the bot shows a link only if the library supplies a public HTTPS
+book page with sign-in. Private library results carry short-lived selections
+bound to that patron. The plugin checks them again on `detail`. Update
+both Bookclerk and the Discord plugin for these features. Older libraries
+can still return plain results.
+
+The Worker looks up a public ISBN in the US Apple storefront and optionally
+Google Books for ebooks. Set the optional Actions secret
+`GOOGLE_BOOKS_KEY` to enable the latter. A store link without a price
+means no reliable quote was available. Global cover thumbnails are bounded
+JPEG attachments, fetched by numeric Open Library cover ID.
+
+Use `/podcasts` to search shows or choose `kind:episode` to search episodes.
+Select a show for its directory links and available episode pages. The
+catalog has episodes for only some shows. Podcast queries are private and
+always go to the public podcast catalog, even with a linked library.
 
 ## Book search
 
@@ -154,6 +189,11 @@ credentials, real users, routing data or WebSockets are involved. The
 preview signs fixed synthetic interactions and replaces the entire Discord
 transport with local mailboxes. The deployment job is skipped.
 
+Select **podcast_replay** to include real show and episode reads after
+deploying the catalog methods and paired metadata. This also disables
+deployment. The gate checks selection IDs and rejects an unrelated detail
+lookup even when the search succeeded.
+
 The runner sends only fixed case names to Wrangler on loopback. A random
 run credential expires in 15 minutes. Five rounds cover global title,
 author, series, theme, recommendation, nomination autocomplete, ISBN, ASIN
@@ -167,6 +207,11 @@ Open Library seed returned *The Hobbit* for ISBN `9780261102217` and
 *The Fourth House* for ASIN `B009GG3Q82`. Both must match. The same
 seed lacked `B08G9PRS1K`, so an informative miss is expected there.
 Separate synthetic identifier controls check the rendering path.
+The exclusion replay requires results for `author:herbert -author:frank`.
+The cards must show a matching author and every returned credit is checked
+for the excluded name, including those beyond the display limit. The
+catalog discovery replay covers title restrictions with excluded authors.
+A match can be through an alternate title or edition.
 When ranked search reports `not_loaded`, `notLoaded` counts those replies,
 `titlesOnly` counts labeled fallbacks and `unavailable` counts rendered
 error messages. These still fail the ranked search check. `blocked` counts
@@ -219,10 +264,12 @@ Without any of the settings below it posts a notice and deploys nothing.
    deploy creates the D1 database.
 3. It applies `migrations/`.
 4. It waits until `/v1/interactions` refuses an unsigned request.
-5. It sets that adding the bot to a server asks for View Channel, Send
-   Messages, Embed Links, Create Polls and Read Message History, which
-   `/pick` needs to read the votes. Adding it to a person's own account asks
-   for nothing more than its commands. Then it registers `COMMANDS`
+5. Adding the bot to a server asks for View Channel, Send Messages, Embed
+   Links, Attach Files, Create Polls and Read Message History. The bot uses
+   Attach Files for global catalog covers. If Discord refuses an upload, the
+   bot retries without the covers and keeps the controls. Pairing still works.
+   `/pick` uses Read Message History to read the votes. Adding the bot to a
+   person's own account asks only for its commands. Then it registers `COMMANDS`
    (`commands.ts`), replacing the ones Discord has. Someone who added the bot
    to their own account gets all but the ones for pairing and for a club's
    list, which need the bot in the server.

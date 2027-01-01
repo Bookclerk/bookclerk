@@ -1,0 +1,474 @@
+// Discovery messages. Lists contain display metadata and selection handles only.
+// Only the private detail path accepts holdings, library links or prices.
+
+import type { BookDetails, CatalogBook } from "./catalog.ts";
+import {
+  isCover,
+  isOfferUrl,
+  type Book,
+  type BookList,
+  type Format,
+  type Suits,
+} from "./frames.ts";
+import { libraryAccess, storeAccess, type Access } from "./render-offers.ts";
+import {
+  COLOR,
+  duration,
+  MAX_CONTENT,
+  message,
+  oneLine,
+  plain,
+  type ActionRow,
+  type ButtonComponent,
+  type Embed,
+  type MenuComponent,
+  type Message,
+} from "./render-parts.ts";
+
+/** A ranked work plus any optional facts that arrived in time. */
+export interface Recommended {
+  /** Catalog identity and display names. */
+  readonly book: CatalogBook;
+  /** Public metadata only. */
+  readonly details: BookDetails | undefined;
+}
+
+/** Display names shared by result rows, detail and format controls. */
+const FORMATS = { audio: "Audiobook", ebook: "Ebook", print: "Print" } as const;
+
+/** Visible cards on a phone. All results stay accessible through the select. */
+const PREVIEW = 3;
+
+/** One compact card for each of the club's nomination buttons. */
+const CLUB_SIZE = 5;
+
+/** Fields used by either list without any private pricing information. */
+interface Listing {
+  /** Catalog work ID or an expiring, sealed library selection handle. */
+  readonly handle: string | undefined;
+  /** Title in plain text. */
+  readonly title: string;
+  /** Author names, comma-separated. */
+  readonly authors: string;
+  /** Series with its position, if known. */
+  readonly series: string;
+  /** Short genre labels from the catalog. */
+  readonly genres: string;
+  /** Confirmed formats only. */
+  readonly formats: readonly Format[];
+  /** Narrators of the audiobook edition. */
+  readonly narrators: string;
+  /** Audiobook duration in minutes, if known. */
+  readonly minutes: number | undefined;
+  /** Publication date as supplied by the catalog. */
+  readonly published: string;
+  /** Synopsis before truncating for a particular view. */
+  readonly description: string;
+  /** A public catalog attachment or a validated library image. */
+  readonly cover: string | undefined;
+}
+
+/**
+ * Normalizes public metadata for a list or the expanded view.
+ *
+ * @param entry - The ranked book, optionally enriched.
+ * @returns Display fields that are safe to include in a public message after escaping.
+ */
+function catalogListing({ book, details }: Recommended): Listing {
+  const formats = new Set<Format>();
+  if (details?.audio) formats.add("audio");
+  for (const format of details?.formats ?? []) formats.add(format);
+  for (const edition of details?.editions ?? []) formats.add(edition.format);
+  const cover = details?.cover;
+  return {
+    handle: book.work,
+    title: book.title,
+    authors: book.authors,
+    series: details?.series ?? "",
+    genres: (details?.genres ?? [])
+      .filter((g) => g.length <= 30)
+      .slice(0, 3)
+      .join(", "),
+    formats: [...formats],
+    narrators: details?.narrators?.join(", ") ?? "",
+    minutes: details?.minutes,
+    published: details?.published ?? "",
+    description: details?.description ?? "",
+    // Only the delivery layer can turn a catalog cover number into an upload.
+    cover:
+      cover !== undefined && /^attachment:\/\/cover-[1-9][0-9]*\.jpg$/.test(cover)
+        ? cover
+        : undefined,
+  };
+}
+
+/**
+ * Normalizes one book in a private reply from a library.
+ *
+ * @param book - The library's answer.
+ * @returns Metadata without the library link.
+ */
+function localListing(book: Book): Listing {
+  return {
+    handle: book.workId && /^[A-Za-z0-9_-]{44,91}$/.test(book.workId) ? book.workId : undefined,
+    title: book.title,
+    authors: book.authors.join(", "),
+    series:
+      book.series && book.seriesPosition
+        ? `${book.series} · Book ${book.seriesPosition}`
+        : (book.series ?? ""),
+    genres: "",
+    formats: book.formats ?? [],
+    narrators: book.narrators?.join(", ") ?? "",
+    minutes: book.minutes,
+    published: "",
+    description: book.description ?? "",
+    cover: isCover(book.cover) && isOfferUrl(book.cover) ? book.cover : undefined,
+  };
+}
+
+/**
+ * Trims a synopsis at a useful break and escapes it within a final wire budget.
+ *
+ * @param value - Untrusted synopsis.
+ * @param limit - Maximum source length in UTF-16 code units.
+ * @param budget - Maximum escaped length in UTF-16 code units.
+ * @returns A bounded plain excerpt.
+ */
+function synopsis(value: string, limit: number, budget: number): string {
+  let short = oneLine(value, limit);
+  if (plain(short, limit).length > budget) short = oneLine(short, Math.floor(budget / 2));
+  const space = short.lastIndexOf(" ");
+  if (short.endsWith("…") && space > short.length * 0.75) short = short.slice(0, space) + "…";
+  return plain(short, limit);
+}
+
+/**
+ * Creates one numbered card without leaking any private metadata.
+ * At most ten cards fit because each uses at most 590 UTF-16 code units.
+ *
+ * @param item - Public or private list fields.
+ * @param index - Position in the result set, starting at zero.
+ * @returns A compact embed suitable for mobile.
+ */
+function previewCard(item: Listing, index: number): Embed {
+  const title = `${String(index + 1)}. ${plain(item.title, 78)}`;
+  const by = item.authors ? `by ${plain(item.authors, 48)}` : "";
+  const formats = item.formats.map((f) => FORMATS[f]).join(" · ");
+  const facts = [plain(item.series, 48), formats].filter(Boolean).join(" · ");
+  const metadata = [by, facts].filter(Boolean).join("\n");
+  const about = synopsis(item.description, 140, 580 - title.length - metadata.length);
+  const description = [metadata, about].filter(Boolean).join("\n");
+  return {
+    title,
+    color: COLOR,
+    ...(description ? { description } : {}),
+    ...(item.cover ? { thumbnail: { url: item.cover } } : {}),
+  };
+}
+
+/**
+ * Creates direct buttons for visible books, then a menu for every addressable
+ * book. Numbering always follows the original result order.
+ *
+ * @param entries - Books, optionally with sealed handles for private selection.
+ * @param local - Whether to use library-only handlers.
+ * @param shown - Number of direct detail buttons.
+ * @param club - Whether club members can nominate a book from this message.
+ * @returns At most two direct rows and one single-select menu.
+ */
+function controls(
+  entries: readonly Listing[],
+  local: boolean,
+  shown: number,
+  club: boolean,
+): ActionRow[] {
+  const direct: ButtonComponent[] = [];
+  const nominations: ButtonComponent[] = [];
+  const options: MenuComponent["options"][number][] = [];
+  const seen = new Set<string>();
+  for (const [index, item] of entries.entries()) {
+    const id = item.handle;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const n = String(index + 1);
+    const description = oneLine([item.authors, item.series].filter(Boolean).join(" · "), 100);
+    options.push({
+      label: oneLine(`${n}. ${item.title}`, 100),
+      value: id,
+      ...(description ? { description } : {}),
+    });
+    if (index < shown)
+      direct.push({
+        type: 2,
+        style: 2,
+        label: `Details ${n}`,
+        custom_id: (local ? "ld:" : "details:") + id,
+      });
+    if (club)
+      nominations.push({ type: 2, style: 2, label: `Nominate ${n}`, custom_id: "nominate:" + id });
+  }
+  const rows: ActionRow[] = [];
+  if (direct.length) rows.push({ type: 1, components: direct });
+  if (nominations.length) rows.push({ type: 1, components: nominations });
+  if (options.length)
+    rows.push({
+      type: 1,
+      components: [
+        {
+          type: 3,
+          custom_id: local ? "ld" : "suits",
+          placeholder:
+            options.length > shown
+              ? `View all ${String(options.length)} books · private details`
+              : "Choose a book for private details",
+          min_values: 1,
+          max_values: 1,
+          options,
+        },
+      ],
+    });
+  return rows;
+}
+
+/**
+ * Lists ranked public works, or books in a private library. The select keeps
+ * the original source order even when only the first few cards are visible.
+ *
+ * @param header - Safe Markdown.
+ * @param entries - Up to ten books.
+ * @param cards - Whether Discord permits embeds.
+ * @param source - Which handlers and visible result count to use.
+ * @param club - Whether to show nomination controls.
+ * @returns A message for the existing response's original visibility.
+ */
+function results(
+  header: string,
+  entries: readonly Listing[],
+  cards: boolean,
+  source: "search" | "theme" | "library",
+  club = false,
+): Message {
+  const shown = source === "theme" ? CLUB_SIZE : PREVIEW;
+  const components = controls(entries, source === "library", shown, club);
+  if (!cards) {
+    const lines = entries.map(({ title, authors }, i) => {
+      const by = authors ? ` by ${plain(authors, 30)}` : "";
+      return `${String(i + 1)}. **${plain(title, 46)}**${by}`;
+    });
+    // Preserve every title first, then spend spare space on the leading
+    // books' known formats, series and short synopses.
+    let free = MAX_CONTENT - [header, ...lines].join("\n").length;
+    for (const [i, item] of entries.slice(0, shown).entries()) {
+      const summary = [plain(item.series, 48), ...item.formats.map((f) => FORMATS[f])]
+        .filter(Boolean)
+        .join(" · ");
+      if (summary && free > summary.length) {
+        lines[i] += "\n" + summary;
+        free -= summary.length + 1;
+      }
+      if (item.description && free > 55) {
+        const about = synopsis(item.description, 95, free - 1);
+        lines[i] += "\n" + about;
+        free -= about.length + 1;
+      }
+    }
+    return { ...message([header, ...lines].join("\n")), components };
+  }
+  // Earlier libraries may not have supplied a selection handle for every
+  // item. Keep those books visible even when there is no menu to open them.
+  const visible =
+    source === "library" && entries.some((x) => !x.handle) ? entries : entries.slice(0, shown);
+  const hint =
+    visible.length < entries.length
+      ? `\n-# Showing ${String(visible.length)} of ${String(entries.length)} · Choose any book below.`
+      : "";
+  return { ...message(header + hint), flags: 0, embeds: visible.map(previewCard), components };
+}
+
+/**
+ * Renders a catalog search without any club actions.
+ *
+ * @param heading - Safe heading including the search scope.
+ * @param books - Ordered catalog matches.
+ * @param cards - Whether Discord permits embeds.
+ * @returns A private search result.
+ */
+export function catalogResults(
+  heading: string,
+  books: readonly Recommended[],
+  cards: boolean,
+): Message {
+  return results(heading, books.slice(0, 10).map(catalogListing), cards, "search");
+}
+
+/**
+ * Renders personal suggestions or a search in a linked library.
+ *
+ * @param heading - Safe heading including the library name.
+ * @param list - Books from the library.
+ * @param cards - Whether Discord permits embeds.
+ * @param fallback - Bounded legacy list when no enhancements are possible.
+ * @returns A private response with local selection handles when supplied.
+ */
+export function libraryResults(
+  heading: string,
+  list: BookList,
+  cards: boolean,
+  fallback: string,
+): Message {
+  const entries = list.books.map(localListing);
+  if (!entries.some((x) => x.handle || x.cover || x.description || x.formats.length || x.series))
+    return message(fallback);
+  const more = list.more > 0 ? ` · ${String(list.more)} more in your library` : "";
+  return results(heading + more, entries, cards, "library");
+}
+
+/**
+ * Renders the ranked catalog books for a theme, including in public channels.
+ *
+ * @param theme - The person's requested theme.
+ * @param books - Ranked catalog matches.
+ * @param show - Whether Discord permits embeds and the server supports nominations.
+ * @returns Result cards with direct private detail controls.
+ */
+export function themeMessage(
+  theme: string,
+  books: readonly Recommended[],
+  show: { readonly cards: boolean; readonly buttons: boolean },
+): Message {
+  const header = `Books for **${plain(theme, 100)}**\n-# Book details open privately.`;
+  return results(
+    header,
+    books.slice(0, CLUB_SIZE).map(catalogListing),
+    show.cards,
+    "theme",
+    show.buttons,
+  );
+}
+
+/**
+ * Renders a fresh private book lookup. Holdings and price lines stay outside
+ * the truncatable synopsis so long descriptions can never hide them.
+ *
+ * @param item - Normalized metadata.
+ * @param cards - Whether the channel permits embeds.
+ * @param format - Selected edition format, if known.
+ * @param access - Private status lines and link buttons.
+ * @param formats - Optional buttons to view a different edition.
+ * @returns A replacement for the original private deferred response.
+ */
+function expanded(
+  item: Listing,
+  cards: boolean,
+  format: Format | undefined,
+  access: Access,
+  formats: ActionRow[],
+): Message {
+  const audio = format === "audio" || format === undefined;
+  const edition = [
+    format ? FORMATS[format] : "",
+    audio && item.minutes ? duration(item.minutes) : "",
+    plain(item.published, 28),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const titles = [
+    item.authors ? `by **${plain(item.authors, 100)}**` : "",
+    plain(item.series, 100),
+    plain(item.genres, 72),
+    item.formats.length ? `**Formats** · ${item.formats.map((f) => FORMATS[f]).join(" · ")}` : "",
+    edition && (item.formats.length > 1 || item.minutes || item.published) ? edition : "",
+    audio && item.narrators ? `Narrated by ${plain(item.narrators, 90)}` : "",
+  ].filter(Boolean);
+  const title = plain(item.title, 120);
+  const heading = access.lines.join("\n");
+  const components = [...access.rows, ...formats];
+  if (!cards) {
+    const text = [`**${title}**`, heading, ...titles].filter(Boolean);
+    const selected: string[] = [];
+    let free = MAX_CONTENT;
+    for (const line of text) {
+      if (line.length + 1 <= free) {
+        selected.push(line);
+        free -= line.length + 1;
+      }
+    }
+    if (free > 32 && item.description)
+      selected.push(synopsis(item.description, free - 1, free - 1));
+    return { ...message(selected.join("\n")), embeds: [], components };
+  }
+  const facts = titles.join("\n");
+  const about = synopsis(item.description, 3000, 4096 - facts.length - 2);
+  const description = [facts, about].filter(Boolean).join("\n\n");
+  return {
+    ...message(heading),
+    flags: 0,
+    components,
+    embeds: [
+      {
+        title,
+        color: COLOR,
+        ...(description ? { description } : {}),
+        ...(item.cover ? { thumbnail: { url: item.cover } } : {}),
+      },
+    ],
+  };
+}
+
+/**
+ * Displays a library's freshly authorized lookup to its reader alone.
+ *
+ * @param library - Library name.
+ * @param book - The specific book returned to this patron.
+ * @param cards - Whether Discord permits embeds.
+ * @returns The reader's book and, if supplied, an authenticated library destination.
+ */
+export function libraryDetail(library: string, book: Book, cards: boolean): Message {
+  const item = localListing(book);
+  const access =
+    book.held === true
+      ? libraryAccess(library, book.libraryUrl)
+      : book.access
+        ? storeAccess(undefined, "audio", { library, suits: book.access })
+        : { lines: [`From **${plain(library, 80)}**`], rows: [] };
+  return expanded(item, cards, undefined, access, []);
+}
+
+/**
+ * Displays a private catalog detail for the person who selected a book.
+ *
+ * @param entry - Public catalog metadata.
+ * @param cards - Whether Discord permits embeds.
+ * @param personal - Optional current reader's fresh library answer.
+ * @param format - Requested format. Defaults to the first confirmed one.
+ * @returns An edit of the private reply, never of the original club message.
+ */
+export function detailMessage(
+  entry: Recommended,
+  cards = true,
+  personal?: { readonly library: string; readonly suits?: Suits },
+  format?: Format,
+): Message {
+  const item = catalogListing(entry);
+  if (format && !item.formats.includes(format))
+    return message(
+      "That edition is no longer listed. Open the book again for the available formats.",
+    );
+  const selected = format ?? item.formats[0];
+  const choices = item.formats
+    .filter((f) => f !== selected)
+    .map((f): ButtonComponent => ({
+      type: 2,
+      style: 2,
+      label: FORMATS[f],
+      custom_id: `format:${f}:${entry.book.work}`,
+    }));
+  return expanded(
+    item,
+    cards,
+    selected,
+    storeAccess(entry.details, selected, personal),
+    choices.length ? [{ type: 1, components: choices }] : [],
+  );
+}

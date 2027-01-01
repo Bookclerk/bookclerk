@@ -127,6 +127,34 @@ impl ContentSource for TwoBookStore {
         }))
     }
 
+    /// A listing under a store-native product number, like a Chirp search
+    /// result. Requests without an ISBN exercise the older bare-hint path.
+    async fn purchase_hint_answers(
+        &self,
+        opts: &[bookclerk_source::PurchaseHintOpts],
+    ) -> bookclerk_source::Result<Vec<bookclerk_source::PricedAnswer>> {
+        use bookclerk_source::records::{Identifier, IdentifierScheme};
+        let mut answers = Vec::new();
+        for query in opts {
+            let hint = self.purchase_hint(query).await?;
+            let mut answer = bookclerk_source::PricedAnswer::from(hint);
+            if let (Some(_), Some(hint)) = (&query.isbn, &answer.hint) {
+                let mut record = listed("TB-1", "Wolf Hall", "Hilary Mantel");
+                record.identifiers.push(Identifier {
+                    scheme: IdentifierScheme::Isbn,
+                    value: "978-1-4272-0823-1".into(),
+                    marketplace: None,
+                });
+                answer.records.push(bookclerk_source::PricedListing {
+                    record,
+                    hint: hint.clone(),
+                });
+            }
+            answers.push(answer);
+        }
+        Ok(answers)
+    }
+
     fn answers_catalog_detail_by_product_id(&self) -> bool {
         true
     }
@@ -685,16 +713,19 @@ async fn a_match_offers_the_price_the_patron_pays() {
         assert!(answer.books[0].offers.is_empty(), "nobody sells it");
         answer.books[1].clone()
     };
-    let offer = |price_cents| {
+    let offer = |price_cents, member: bool| {
         [BookOffer {
             plugin_key: "twobooks".into(),
             price_cents,
             currency: "USD".into(),
             url: Some("https://twobooks.example/wolf-hall".into()),
+            audience: Some(if member { "member" } else { "public" }.into()),
+            ..BookOffer::default()
         }]
     };
-    let stranger = ask().await;
-    assert_eq!(stranger.offers, offer(2999));
+    let mut stranger = ask().await;
+    assert!(stranger.offers[0].observed_at.take().is_some());
+    assert_eq!(stranger.offers, offer(2999, false));
     assert_eq!(
         stranger.sample_url.as_deref(),
         Some("https://twobooks.example/TB-1.mp3")
@@ -721,7 +752,9 @@ async fn a_match_offers_the_price_the_patron_pays() {
         .link_account(identity.id, "twobooks", "acct", "twobooks")
         .await
         .unwrap();
-    assert_eq!(ask().await.offers, offer(1499), "a member's price");
+    let mut member = ask().await;
+    assert!(member.offers[0].observed_at.take().is_some());
+    assert_eq!(member.offers, offer(1499, true), "a member's price");
 
     bookclerk_control_plane::set_member_control_overrides(
         &fixture.library,
@@ -736,6 +769,74 @@ async fn a_match_offers_the_price_the_patron_pays() {
     let hidden = ask().await;
     assert!(hidden.offers.is_empty(), "{hidden:?}");
     assert!(hidden.sample_url.is_some(), "a sample is no price");
+}
+
+#[tokio::test]
+async fn a_verified_native_product_supplies_the_selected_audio_price_and_sample() {
+    let fixture = Fixture::new().await;
+    fixture
+        .state
+        .sources
+        .write()
+        .await
+        .register(Arc::new(TwoBookStore::default()));
+    let services = fixture.services();
+    let book = |isbn: Option<&str>, format: &str| MatchBook {
+        title: "Wolf Hall".into(),
+        isbn: isbn.map(str::to_owned),
+        format: Some(format.into()),
+        ..MatchBook::default()
+    };
+    let query = MatchQuery {
+        patron_id: fixture.patron.to_string(),
+        books: vec![
+            book(Some("9781427208231"), "audio"),
+            book(Some("9780441478125"), "audio"),
+            book(None, "audio"),
+            book(Some("9781427208231"), "print"),
+        ],
+        with_offers: true,
+    };
+    let ask = async || {
+        let mut answer = services
+            .matches(&fixture.library, fixture.patron, None, &query)
+            .await
+            .unwrap();
+        let verified = answer.books.remove(0);
+        for other in answer.books {
+            assert!(other.offers.is_empty(), "{other:?}");
+            assert_eq!(other.sample_url, None);
+        }
+        assert_eq!(
+            verified.sample_url.as_deref(),
+            Some("https://twobooks.example/TB-1.mp3")
+        );
+        verified.offers
+    };
+    let public = ask().await;
+    assert_eq!(public.len(), 1);
+    assert_eq!(public[0].price_cents, 2999);
+
+    let identity = fixture
+        .library
+        .link_portal_identity_to_user("test", "riley", fixture.patron, None)
+        .await
+        .unwrap();
+    fixture
+        .library
+        .upsert_account("twobooks", "acct", "us", None, true, "twobooks")
+        .await
+        .unwrap();
+    fixture
+        .library
+        .link_account(identity.id, "twobooks", "acct", "twobooks")
+        .await
+        .unwrap();
+    let linked = ask().await;
+    assert_eq!(linked.len(), 2);
+    assert_eq!(linked[0].price_cents, 1499);
+    assert_eq!(linked[0].audience.as_deref(), Some("member"));
+    assert_eq!(linked[1..], public);
 }
 
 #[tokio::test]
@@ -773,12 +874,19 @@ async fn a_slow_stores_price_is_left_out_and_kept_for_the_next_ask() {
 #[test]
 fn an_offer_needs_a_price_a_currency_and_a_public_link() {
     let keys = StoreKeys(HashMap::from([("shop".into(), "platform:shop".into())]));
+    let offer_of = |hint| {
+        let answer = PurchaseHintsResponse {
+            hints: vec![hint],
+            ..Default::default()
+        };
+        quotes(&MatchBook::default(), &answer, &keys, &[]).pop()
+    };
     let hint = |change: fn(&mut PurchaseHint)| {
         let mut hint = PurchaseHint::link("shop", "1", None, Some("https://shop.example/1".into()));
         hint.price_cents = Some(0);
         hint.currency = Some("EUR".into());
         change(&mut hint);
-        offer_of(hint, &keys)
+        offer_of(hint)
     };
     let free = hint(|_| ()).expect("free is a price");
     assert_eq!(
@@ -788,11 +896,97 @@ fn an_offer_needs_a_price_a_currency_and_a_public_link() {
     assert_eq!(hint(|hint| hint.price_cents = None), None);
     assert_eq!(hint(|hint| hint.price_cents = Some(-1)), None);
     assert_eq!(hint(|hint| hint.currency = None), None);
+    assert_eq!(hint(|hint| hint.currency = Some("invalid".into())), None);
     assert_eq!(hint(|hint| hint.source = "gone".into()), None);
-    for url in ["http://shop.example/1", "https://me:pw@shop.example/1"] {
+    for url in [
+        "http://shop.example/1",
+        "https://me:pw@shop.example/1",
+        "https://shop.example/1?code=secret",
+    ] {
         let mut hint = PurchaseHint::link("shop", "1", None, Some(url.into()));
         hint.price_cents = Some(1);
         hint.currency = Some("EUR".into());
-        assert_eq!(offer_of(hint, &keys).expect("an offer").url, None, "{url}");
+        assert_eq!(offer_of(hint).expect("an offer").url, None, "{url}");
+    }
+}
+
+#[test]
+fn quotes_require_the_selected_product_and_the_viewers_own_membership() {
+    let keys = StoreKeys(HashMap::from([(
+        "audible".into(),
+        "platform:audible".into(),
+    )]));
+    let mut book = MatchBook {
+        asin: Some("B00WOLF001".into()),
+        format: Some("audio".into()),
+        ..Default::default()
+    };
+    let hint = PurchaseHint {
+        source: "audible".into(),
+        product_id: "B00WOLF001".into(),
+        currency: Some("USD".into()),
+        price_cents: Some(1199),
+        member_price_cents: Some(1199),
+        list_price_cents: Some(2199),
+        credits_accepted: Some(true),
+        credit_price: Some(1),
+        ..Default::default()
+    };
+    let linked = ["audible".into()];
+    let mut answer = PurchaseHintsResponse {
+        hints: vec![hint],
+        member_stores: linked.to_vec(),
+        ..Default::default()
+    };
+    let own = quotes(&book, &answer, &keys, &linked);
+    assert_eq!(own.len(), 2);
+    assert_eq!(
+        (
+            own[0].audience.as_deref(),
+            own[0].price_cents,
+            own[0].credits
+        ),
+        (Some("member"), 1199, None)
+    );
+    let other = quotes(&book, &answer, &keys, &[]);
+    assert_eq!(other, own[1..]);
+    assert_eq!(
+        (
+            other[0].audience.as_deref(),
+            other[0].price_cents,
+            other[0].credits
+        ),
+        (Some("public"), 2199, None)
+    );
+    answer.hints[0].list_price_cents = None;
+    assert!(quotes(&book, &answer, &keys, &[]).is_empty());
+    answer.hints[0].credits_accepted = None;
+    assert_eq!(quotes(&book, &answer, &keys, &linked)[0].credits, None);
+    book.format = Some("print".into());
+    assert!(quotes(&book, &answer, &keys, &linked).is_empty());
+    book.format = Some("audio".into());
+    book.asin = Some("B00OTHER01".into());
+    assert!(quotes(&book, &answer, &keys, &linked).is_empty());
+}
+
+#[test]
+fn a_library_url_can_only_name_a_work_on_the_checked_origin() {
+    assert_eq!(book_url(None, "wrk_1"), None);
+    let origin = crate::webhooks::public_web_origin(Some("https://books.example.org"));
+    assert_eq!(
+        book_url(origin.as_deref(), "wrk_1").as_deref(),
+        Some("https://books.example.org/books/wrk_1")
+    );
+    for work in ["", "../logout", "read?token=t", "secret#key"] {
+        assert_eq!(book_url(origin.as_deref(), work), None);
+    }
+    for invalid in [
+        "http://library.example.org",
+        "https://192.168.0.1",
+        "https://reader.local",
+        "https://private",
+        "https://user@books.example.org",
+    ] {
+        assert_eq!(crate::webhooks::public_web_origin(Some(invalid)), None);
     }
 }

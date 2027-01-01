@@ -31,8 +31,61 @@ export const COVER_HOSTS: readonly string[] = [
   "www.graphicaudio.net",
 ];
 
+/**
+ * Whether a link is a credential-free public HTTPS address. No local
+ * suffixes, literal IP addresses, query strings or fragments cross here.
+ *
+ * @param value - The proposed URL.
+ * @returns Whether a store page or sample may use it.
+ */
+export function isOfferUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 500 || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return (
+    url.href === value &&
+    url.protocol === "https:" &&
+    url.username === "" &&
+    url.password === "" &&
+    !/[?#]/.test(value) &&
+    /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,63}$/.test(url.hostname) &&
+    !/\.(?:internal|invalid|local|localhost|lan|home|arpa|intranet|corp|test|onion|localdomain)$/.test(
+      url.hostname,
+    )
+  );
+}
+
+/**
+ * Whether a patron can be shown a library book link. Only the daemon
+ * can establish the configured public origin and verify the holding.
+ *
+ * @param value - The proposed book URL.
+ * @returns Whether the private detail may link to this page.
+ */
+export function isLibraryUrl(value: unknown): value is string {
+  if (!isOfferUrl(value)) return false;
+  const url = new URL(value);
+  return !url.hostname.endsWith(".example") && /^\/books\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname);
+}
+
+/** An edition's confirmed media kind. */
+export type Format = "audio" | "ebook" | "print";
+
 /** One book as the bot shows it. */
 export interface Book {
+  /** Private availability on a fresh recommendation detail only. */
+  readonly access?: Suits;
+  /** A short-lived sealed selection for this patron. Never a raw library id. */
+  readonly workId?: string;
+  /** Plain text about the work. */
+  readonly description?: string;
+  /** The place in the named series, as the source wrote it. */
+  readonly seriesPosition?: string;
+  /** Known edition formats. */
+  readonly formats?: readonly Format[];
+  /** Whether this is a holding visible to the patron. Private details only. */
+  readonly held?: boolean;
+  /** The configured public page of a visible holding. Private details only. */
+  readonly libraryUrl?: string;
   /** The title. */
   readonly title: string;
   /** Author names, at most five. */
@@ -57,6 +110,8 @@ export interface BookList {
 
 /** A book of the global catalog that the bot asks about. */
 export interface AskedBook {
+  /** The selected edition's format. Its identifiers must refer to this edition. */
+  readonly format?: Format;
   /** Its title. */
   readonly title: string;
   /** Who wrote it, comma-separated. */
@@ -92,8 +147,24 @@ export interface Price {
   readonly url?: string;
 }
 
+/** A quote for the selected edition, for this patron only. */
+export interface Offer extends Price {
+  /** Storefront name without any account identifiers. */
+  readonly store: string;
+  /** Whether paying this amount requires a linked account. */
+  readonly audience: "public" | "member";
+  /** Confirmed redemption cost, never the reader's balance. */
+  readonly credits?: number;
+  /** When the store quoted this price, in RFC 3339. */
+  readonly observedAt?: string;
+}
+
 /** How one book goes with a patron. */
 export interface Suits {
+  /** The configured public page of a visible holding. */
+  readonly libraryUrl?: string;
+  /** At most six edition-specific quotes for an unheld work. */
+  readonly offers?: readonly Offer[];
   /** How well it goes with their taste, 0 to 100; absent when unknown. */
   readonly percent?: number;
   /** Whether the library has it. */
@@ -117,6 +188,8 @@ export type Answer =
 
 /** What the bot asks. */
 export type Question =
+  /** Look up a private selection, checking the patron's current access again. */
+  | { readonly kind: "detail"; readonly workId: string }
   | { readonly kind: "search"; readonly query: string }
   | { readonly kind: "recommend" }
   /** How these books go with the patron's taste, for a book club. */
@@ -245,7 +318,10 @@ function parseAsked(value: unknown): AskedBook | undefined {
     if (typeof text !== "string") return undefined;
     book[field] = text;
   }
-  return book;
+  const format = value["format"];
+  if (format === undefined) return book;
+  if (format !== "audio" && format !== "ebook" && format !== "print") return undefined;
+  return { ...book, format };
 }
 
 /**
@@ -277,6 +353,12 @@ function parseQuestion(value: unknown): Question | undefined {
   if (!isObject(value)) return undefined;
   const { kind, query, code, name, guild } = value;
   switch (kind) {
+    case "detail": {
+      const id = value["workId"];
+      return typeof id === "string" && /^[A-Za-z0-9_-]{44,91}$/.test(id)
+        ? { kind, workId: id }
+        : undefined;
+    }
     case "search":
       return typeof query === "string" ? { kind, query } : undefined;
     case "recommend":

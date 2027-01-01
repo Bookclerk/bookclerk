@@ -167,6 +167,21 @@ export const COMMANDS: readonly CommandDefinition[] = [
     },
   ),
   command(
+    "podcasts",
+    "Search public podcasts separately from books",
+    text("query", "A show, host or episode topic", true),
+    {
+      type: 3,
+      name: "kind",
+      description: "Look for shows or individual episodes",
+      required: false,
+      choices: [
+        { name: "Shows", value: "show" },
+        { name: "Episodes", value: "episode" },
+      ],
+    },
+  ),
+  command(
     "recommend",
     "Show books picked for you, or books for a theme",
     text("theme", "Such as cozy mystery. Leave it out for your own library's picks", false),

@@ -1,0 +1,12 @@
+{
+  "show": 7,
+  "id": "0123456789abcdef",
+  "title": "A night among the stars",
+  "at": 1770000000,
+  "notes": "Visit https://private.invalid to join.",
+  "page": "https://podcasts.apple.com/podcast/id12345?i=98765",
+  "feed": "https://private.invalid/rss",
+  "enclosure": "https://private.invalid/media",
+  "transcripts": ["secret"],
+  "artwork": "https://private.invalid/cover"
+}

@@ -1,0 +1,87 @@
+// Mutate service data and compare the actual links and selections with an independent allowlist.
+import assert from "node:assert/strict";
+import { it } from "vitest";
+import { podcastPage, podcastResults } from "./podcasts.ts";
+import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
+
+/** Reconstruct the only permitted episode URLs from the parsed host and path segments. */
+function permitted(raw: string) {
+  try {
+    const url = new URL(raw);
+    const [, base, id] = url.pathname.split("/");
+    if (!id) return false;
+    if (
+      url.hostname === "open.spotify.com" &&
+      base === "episode" &&
+      id.length === 22 &&
+      !/[^A-Za-z0-9]/u.test(id)
+    )
+      return raw === "https://open.spotify.com/episode/" + id;
+    const show = id.slice(2);
+    const episode = url.searchParams.get("i") ?? "";
+    const valid = (s: string) =>
+      s.length > 0 && s.length <= 16 && s[0] !== "0" && !/[^0-9]/u.test(s);
+    return (
+      valid(show) &&
+      valid(episode) &&
+      raw === "https://podcasts.apple.com/podcast/id" + show + "?i=" + episode
+    );
+  } catch {
+    return false;
+  }
+}
+
+it("preserves exact public episode ids and never forwards arbitrary destinations", () => {
+  const corpus = seeds("podcast");
+  const fragments = [
+    "..",
+    "@",
+    "https://private.invalid",
+    "?i=1",
+    "#x",
+    "%2F",
+    "\n",
+    "0",
+    ":",
+    "A",
+    "/",
+    ">",
+    "[",
+    "🐱",
+  ];
+  const origin = {
+    application: "app",
+    token: "interaction",
+    direct: true,
+    user: { id: "user", name: "reader" },
+  };
+  for (let seed = -corpus.length; seed <= 1000; seed++) {
+    const rand = rng(seed);
+    const [, text] = corpus[seed + corpus.length] ?? choose(rand, corpus);
+    const input = JSON.parse(text) as { id: string; page: string; title: string };
+    const page = seed < 0 ? input.page : mutate(rand, input.page, fragments);
+    const id = seed < 0 ? input.id : mutate(rand, input.id, fragments);
+    const selected = { ...input, page };
+    const card = podcastPage(origin, 7, input.id, undefined, {
+      ok: true,
+      value: { show: 7, title: "Sky", selected },
+    });
+    const links = card.components
+      .flatMap((row) => row.components)
+      .flatMap((c) => ("url" in c ? [c.url] : []));
+    assert.deepEqual(links, [
+      ...(permitted(page) ? [page] : []),
+      "https://podcastindex.org/podcast/7",
+    ]);
+    assert.doesNotMatch(JSON.stringify(card), /secret|private\.invalid|@everyone|thumbnail/u);
+    const answer = podcastResults(origin, "episode", {
+      ok: true,
+      value: { episodes: [{ ...selected, id }] },
+    });
+    const accepted = id.length === 16 && [...id].every((c) => "0123456789abcdef".includes(c));
+    const values = answer.components
+      .flatMap((row) => row.components)
+      .flatMap((c) => (c.type === 3 ? c.options.map((o) => o.value) : []));
+    assert.deepEqual(values, accepted ? ["episode:7:" + id] : []);
+  }
+});

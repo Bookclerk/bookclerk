@@ -3,6 +3,7 @@
 // lookup, records, names and MCP routes over the published files.
 
 import assert from "node:assert/strict";
+import { createExecutionContext } from "cloudflare:test";
 import { describe, it } from "vitest";
 
 import { importSecret, signToken } from "./access.ts";
@@ -47,15 +48,16 @@ import {
 } from "./podcast-records.ts";
 import type { PodcastData, RecordAnswer, WorkData } from "./records.ts";
 import { EPISODE_SETS_KEY, episodeSetsBytes, setPiecePath } from "./episode-sets.ts";
-import { showKey } from "./episode-embed.ts";
+import { episodeKey, showKey } from "./episode-embed.ts";
 import { showTerm } from "./episode-search.ts";
 import { SEARCH_FILES, searchFilePath } from "./search-files.ts";
 import { searchSet } from "./test-support/search-set.ts";
 import { MANIFEST_KEY } from "./storage.ts";
-import { publishEpisodes } from "./show-episodes.ts";
+import { episodesKey, gzip, publishEpisodes } from "./show-episodes.ts";
 import { seed } from "./test-support/fuzz.ts";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import {
+  CatalogBooks,
   CHANGED_PATH,
   EPISODES_PATH,
   handle,
@@ -64,6 +66,8 @@ import {
   NAMES_PATH,
   RECORDS_PATH,
   SIMILAR_PODCASTS_PATH,
+  searchPodcastsForWorker,
+  podcastForWorker,
   type Deps,
   type Env,
 } from "./worker.ts";
@@ -523,6 +527,199 @@ describe("podcasts through the Worker", () => {
       );
     return { objects, bucket: memoryBucket(objects), id: formatId(await podcastWorkId(1)) };
   })();
+
+  it("validates bucket settings on both podcast entrypoints", async () => {
+    const books = new CatalogBooks(createExecutionContext(), { B2_BUCKET: "bad_bucket" } as Env);
+    await assert.rejects(async () => books.searchPodcasts("history", "show", 10), /B2_BUCKET/);
+    await assert.rejects(async () => books.podcast(1), /B2_BUCKET/);
+  });
+
+  it("searches and browses the same pinned podcast pair without exposing feed or media fields", async () => {
+    const files = new Map((await published).objects);
+    const encoder = new TextEncoder();
+    const encode = (value: unknown) => encoder.encode(JSON.stringify(value));
+    const hash = async (bytes: Uint8Array) =>
+      Array.from(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes))),
+        (b) => b.toString(16).padStart(2, "0"),
+      ).join("");
+    const first = "0000000000000001";
+    const sets = ["shows", "seed-00"].map((name) => {
+      const own = searchSet([
+        {
+          n: BigInt("0x" + (name === "shows" ? showKey(1) : episodeKey(1, first))),
+          title: "Tudor history",
+          authors: ["100", "History hour"],
+          near: { 0: 1 },
+        },
+        ...Array.from({ length: 20 }, (_, i) => ({
+          n: BigInt("0x" + showKey(i + 30)),
+          title: "Other " + String(i),
+          near: { 1: 1 },
+        })),
+      ]);
+      const set = { name, gone: 0, about: 0, search: own.manifest };
+      for (const file of SEARCH_FILES)
+        files.set(
+          setPiecePath(set, file, 0),
+          own.files.get(searchFilePath(own.manifest.generation, file)) ?? new Uint8Array(),
+        );
+      return set;
+    });
+    const manifest = files.get(PODCAST_MANIFEST_KEY);
+    assert.ok(manifest);
+    const search = episodeSetsBytes({ sets, retired: [] });
+    files.set(EPISODE_SETS_KEY, search);
+    const release = await hash(encoder.encode((await hash(manifest)) + ":" + (await hash(search))));
+    const env = { PODCAST_RELEASE: release };
+    const root = "podcast-release/v2/" + release + "/";
+    const staged = new Map([...files].map(([key, data]) => [root + key, data]));
+    const readRange = memoryRanges(staged);
+    const deps: Deps = {
+      readRange,
+      bucket: memoryBucket(staged),
+      now: () => NOW,
+      readBlock: (path, index, size, count) =>
+        readRange(path, index * 65536, Math.min(count * 65536, size - index * 65536), size),
+    };
+    const show = await searchPodcastsForWorker("Tudor history", "show", 1, env, deps);
+    assert.ok(show.ok && "podcasts" in show.value);
+    assert.equal(show.value.podcasts[0]?.show, 1);
+    const hits = await searchPodcastsForWorker("Tudor history", "episode", 1, env, deps);
+    assert.ok(hits.ok && "episodes" in hits.value);
+    assert.equal(hits.value.episodes[0]?.id, first);
+    assert.equal(hits.value.episodes[0]?.podcast, "History hour");
+    const invalid = { ok: false, reason: "invalid" },
+      missing = { ok: false, reason: "missing" },
+      offline = { ok: false, reason: "not_loaded" };
+    assert.deepEqual(await searchPodcastsForWorker("", "episode", 10, env, deps), invalid);
+    assert.deepEqual(
+      await searchPodcastsForWorker("words", "book" as "show", 10, env, deps),
+      invalid,
+    );
+    assert.deepEqual(
+      await searchPodcastsForWorker("words", "show", 10, { PODCAST_RELEASE: "invalid" }, deps),
+      offline,
+    );
+    assert.deepEqual(
+      await searchPodcastsForWorker("words", "show", 10, env, {
+        ...deps,
+        readRange: memoryRanges(),
+      }),
+      offline,
+    );
+    assert.deepEqual(await podcastForWorker(0, undefined, undefined, env, deps), invalid);
+    assert.deepEqual(await podcastForWorker(1, "../../", undefined, env, deps), invalid);
+    assert.deepEqual(await podcastForWorker(1, first, first, env, deps), invalid);
+    assert.deepEqual(
+      await podcastForWorker(1, undefined, undefined, { PODCAST_RELEASE: "invalid" }, deps),
+      offline,
+    );
+    assert.deepEqual(await podcastForWorker(5, undefined, undefined, env, deps), missing);
+    const page = "https://open.spotify.com/episode/" + "a".repeat(22);
+    const rows = Array.from({ length: 11 }, (_, i) =>
+      JSON.stringify({
+        id: (i + 1).toString(16).padStart(16, "0"),
+        at: 100 - i,
+        title: "Story " + String(i),
+        notes: "News @private https://private.test/",
+        season: 1,
+        number: 2,
+        seconds: 90,
+        explicit: true,
+        page: i === 0 ? page : "https://open.spotify.com/episode/?private",
+        tags: { transcripts: ["private"] },
+        guid: "private",
+        url: "private",
+      }),
+    );
+    const packed = await gzip(
+      [JSON.stringify({ show: 1, hour: 0, tags: {} }), ...rows, ""].join("\n"),
+    );
+    staged.set(episodesKey(1), packed);
+    const base = await podcastForWorker(1, undefined, undefined, env, deps);
+    assert.ok(base.ok && base.value.episodes === undefined);
+    assert.deepEqual(await podcastForWorker(1, first, undefined, env, deps), missing);
+    staged.set(root + episodesKey(1), packed);
+    const fallback = await podcastForWorker(1, first, undefined, env, deps);
+    assert.ok(fallback.ok && fallback.value.selected?.id === first);
+    const header = JSON.stringify({ show: 1, hour: 0, tags: {} });
+    staged.set(
+      root + episodesKey(1),
+      await gzip([header, JSON.stringify({ id: first, title: "Brief" }), ""].join("\n")),
+    );
+    const brief = await podcastForWorker(1, first, undefined, env, deps);
+    assert.ok(brief.ok && brief.value.selected?.notes === "");
+    staged.set(
+      root + episodesKey(1),
+      await gzip([header, JSON.stringify({ id: first, title: "@private" }), ""].join("\n")),
+    );
+    assert.deepEqual(await podcastForWorker(1, first, undefined, env, deps), offline);
+    staged.set(root + episodesKey(1), packed);
+    const directory = encode({ 1: [0, packed.byteLength, await hash(packed)] });
+    const shards = Array<unknown>(256).fill(null);
+    shards[0] = [await hash(directory), directory.byteLength, packed.byteLength];
+    const publish = async (obj: unknown) => {
+      const bytes = encode(obj);
+      const pin = await hash(bytes);
+      const base = "podcast-details/v1/" + pin + "/";
+      staged.set(base + "manifest.json", bytes);
+      staged.set(base + "00.idx", directory);
+      staged.set(base + "00.bin", packed);
+      return { base, pin };
+    };
+    const { base: path, pin } = await publish({ release, shards });
+    const get = (show = 1, episode?: string, after?: string, details = pin) =>
+      podcastForWorker(show, episode, after, { ...env, PODCAST_DETAILS: details }, deps);
+    const firstPage = await get();
+    assert.ok(firstPage.ok);
+    const { value } = firstPage;
+    assert.equal(value.title, "The History Hour");
+    assert.equal(value.apple, 5001);
+    assert.equal(value.total, 11);
+    assert.equal(value.episodes?.length, 10);
+    assert.equal(value.episodes?.[1]?.page, undefined);
+    assert.equal(value.next, "000000000000000a");
+    assert.doesNotMatch(JSON.stringify(value), /private|guid|transcripts|feed|tags/i);
+    const older = await get(1, undefined, value.next);
+    assert.ok(older.ok && older.value.episodes?.length === 1 && !older.value.next);
+    const episode = await get(1, first);
+    assert.ok(episode.ok);
+    assert.deepEqual(episode.value.selected, {
+      id: first,
+      at: 100,
+      title: "Story 0",
+      notes: "News",
+      season: 1,
+      number: 2,
+      seconds: 90,
+      explicit: true,
+      page,
+    });
+    assert.equal(episode.value.episodes, undefined);
+    assert.deepEqual(await get(1, undefined, "f".repeat(16)), missing);
+    assert.deepEqual(await get(1, "f".repeat(16)), missing);
+    assert.deepEqual(await get(2, first), missing);
+    for (const bad of [
+      "broken",
+      "0".repeat(64),
+      (await publish([])).pin,
+      (await publish({ release: "x", shards })).pin,
+      (await publish({ release, shards: Array<null>(256).fill(null) })).pin,
+      (await publish({ release, shards: [["x", -1, 0], ...shards.slice(1)] })).pin,
+      (
+        await publish({
+          release,
+          shards: [[await hash(directory), directory.length, 0], ...shards.slice(1)],
+        })
+      ).pin,
+    ])
+      assert.deepEqual(await get(1, first, undefined, bad), offline);
+    for (const key of ["00.bin", "00.idx", "manifest.json"]) {
+      staged.set(path + key, new Uint8Array());
+      assert.deepEqual(await get(1, first), offline);
+    }
+  });
 
   it("finds a show by its feed, GUID, numbers and title", async () => {
     const work = await podcastWorkId(1);

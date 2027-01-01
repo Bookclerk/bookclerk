@@ -60,6 +60,12 @@ pub struct PluginDownload {
 /// Scopes, budgets and parameters are checked before a call arrives here.
 #[async_trait]
 pub trait LibraryServices: Send + Sync {
+    /// A public, token-free page for a held work the patron may see.
+    /// Hosts that cannot verify a public web app return no link.
+    async fn public_book_url(&self, _work_id: &str) -> Option<String> {
+        None
+    }
+
     /// Finds books of the library by words, best first.
     ///
     /// # Arguments
@@ -370,9 +376,16 @@ impl Library for HostLibrary {
         self.admit_library(&LibraryArea::Books.read_scope())?;
         let (name, patron) = check_book_lookup(&params)?;
         let scope = self.store.plugin_view(patron).await?;
-        self.store
+        let mut book = self
+            .store
             .plugin_book_detail(name, &self.plugin_key, scope.as_ref())
-            .await
+            .await?;
+        if patron.is_some() && book.held {
+            if let Some(host) = (self.services)() {
+                book.library_url = host.public_book_url(&book.work_id).await;
+            }
+        }
+        Ok(book)
     }
 
     async fn names(&self, params: NameQuery) -> Result<NamePage> {
@@ -513,10 +526,15 @@ impl Discover for HostLibrary {
         self.admit_discover(LibraryArea::Matches)?;
         let patron = check_match_query(&params)?;
         let scope = self.store.plugin_view(Some(patron)).await?;
-        let answer = self
+        let mut answer = self
             .running()?
             .matches(&self.store, patron, scope, &params)
             .await?;
+        if !self.scopes.contains(&LibraryArea::Books.read_scope()) {
+            for book in &mut answer.books {
+                book.library_url = None;
+            }
+        }
         check_book_matches(&answer, &params)?;
         Ok(answer)
     }

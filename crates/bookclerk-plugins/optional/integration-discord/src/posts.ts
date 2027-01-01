@@ -10,7 +10,14 @@
 import type { HostWebSocket, LibraryBinding, LibraryBooks } from "@bookclerk/plugin-sdk/workerd";
 import { codeOf, namesOf, titleOf } from "./answers.ts";
 import { sha256 } from "./connection.ts";
-import { COVER_HOSTS, MAX_BOOKS, write, type Book, type RequestRefusal } from "./frames.ts";
+import {
+  COVER_HOSTS,
+  isOfferUrl,
+  MAX_BOOKS,
+  write,
+  type Book,
+  type RequestRefusal,
+} from "./frames.ts";
 import { oneLine } from "./settings.ts";
 import type { Post, Store } from "./store.ts";
 
@@ -47,7 +54,9 @@ const MAX_MINUTES = 100_000;
  */
 function isShown(cover: string): boolean {
   return (
-    cover.length <= MAX_COVER && COVER_HOSTS.some((host) => cover.startsWith(`https://${host}/`))
+    cover.length <= MAX_COVER &&
+    isOfferUrl(cover) &&
+    COVER_HOSTS.some((host) => cover.startsWith(`https://${host}/`))
   );
 }
 

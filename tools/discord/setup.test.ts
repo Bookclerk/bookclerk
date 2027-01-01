@@ -106,7 +106,8 @@ describe("setup", () => {
         "0": {
           oauth2_install_params: {
             scopes: ["applications.commands", "bot"],
-            permissions: "562949953506304",
+            // Include Attach Files for catalog covers on server installs only.
+            permissions: "562949953539072",
           },
         },
         "1": { oauth2_install_params: { scopes: ["applications.commands"], permissions: "0" } },

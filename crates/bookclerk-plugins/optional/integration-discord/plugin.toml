@@ -50,6 +50,11 @@ path = "posts.js"
 type = "js"
 
 [[modules]]
+name = "selections.js"
+path = "selections.js"
+type = "js"
+
+[[modules]]
 name = "settings.js"
 path = "settings.js"
 type = "js"

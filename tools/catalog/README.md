@@ -1097,6 +1097,14 @@ one ASCII colon and the lowercase SHA-256 hex of
 The Worker checks both digests together, even when a route needs just one.
 It scopes cached ranges to that prefix and keeps pending reads request-local.
 
+For Discord episode pages, set `CATALOG_PODCAST_DETAILS` to the SHA-256
+of the optional display manifest at `podcast-details/v1/<digest>/manifest.json`.
+This sets the Worker variable `PODCAST_DETAILS`. Upload all page files before
+the manifest and verify that its release matches `PODCAST_RELEASE`. The
+reader checks the manifest, shard and show before returning public fields.
+Clear the setting or use `off` to disable the supplement. These files
+contain display metadata only and do not extend episode search coverage.
+
 Before publishing, verify every content-named catalog file, feed list and
 state file against the show manifest. Require the original state used to
 produce the sets. Enumerate each search set with `setPieces`, checking size,

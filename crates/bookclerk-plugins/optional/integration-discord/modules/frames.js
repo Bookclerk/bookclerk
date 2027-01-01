@@ -24,6 +24,38 @@ export const COVER_HOSTS = [
     "m.media-amazon.com",
     "www.graphicaudio.net",
 ];
+/**
+ * Whether a link is a credential-free public HTTPS address. No local
+ * suffixes, literal IP addresses, query strings or fragments cross here.
+ *
+ * @param value - The proposed URL.
+ * @returns Whether a store page or sample may use it.
+ */
+export function isOfferUrl(value) {
+    if (typeof value !== "string" || value.length > 500 || !URL.canParse(value))
+        return false;
+    const url = new URL(value);
+    return (url.href === value &&
+        url.protocol === "https:" &&
+        url.username === "" &&
+        url.password === "" &&
+        !/[?#]/.test(value) &&
+        /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,63}$/.test(url.hostname) &&
+        !/\.(?:internal|invalid|local|localhost|lan|home|arpa|intranet|corp|test|onion|localdomain)$/.test(url.hostname));
+}
+/**
+ * Whether a patron can be shown a library book link. Only the daemon
+ * can establish the configured public origin and verify the holding.
+ *
+ * @param value - The proposed book URL.
+ * @returns Whether the private detail may link to this page.
+ */
+export function isLibraryUrl(value) {
+    if (!isOfferUrl(value))
+        return false;
+    const url = new URL(value);
+    return !url.hostname.endsWith(".example") && /^\/books\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname);
+}
 /** Most books the bot asks about at once, as many as the host compares. */
 export const MAX_ASKED_BOOKS = 48;
 /** Every {@link RequestRefusal}. */
@@ -88,7 +120,12 @@ function parseAsked(value) {
             return undefined;
         book[field] = text;
     }
-    return book;
+    const format = value["format"];
+    if (format === undefined)
+        return book;
+    if (format !== "audio" && format !== "ebook" && format !== "print")
+        return undefined;
+    return { ...book, format };
 }
 /**
  * Reads the books the bot asks about.
@@ -120,6 +157,12 @@ function parseQuestion(value) {
         return undefined;
     const { kind, query, code, name, guild } = value;
     switch (kind) {
+        case "detail": {
+            const id = value["workId"];
+            return typeof id === "string" && /^[A-Za-z0-9_-]{44,91}$/.test(id)
+                ? { kind, workId: id }
+                : undefined;
+        }
         case "search":
             return typeof query === "string" ? { kind, query } : undefined;
         case "recommend":

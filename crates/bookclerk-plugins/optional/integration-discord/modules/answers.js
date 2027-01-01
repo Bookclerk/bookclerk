@@ -2,8 +2,10 @@
  * What the library answers to a question from Discord. The host decides who
  * someone is and what they may see; this module only asks it.
  */
-import { MAX_BOOKS, } from "./frames.js";
+import { COVER_HOSTS, isLibraryUrl, isOfferUrl, MAX_BOOKS, } from "./frames.js";
+import { sha256 } from "./connection.js";
 import { oneLine } from "./settings.js";
+import { selections } from "./selections.js";
 /**
  * How long the stores may take to say what a book costs, in milliseconds. The
  * plugin gets one message after the other, so everyone's next question waits
@@ -31,8 +33,8 @@ const MAX_LABEL_BYTES = 128;
 const LIKELY = 80;
 /** Below this match, a club is told that a member likely would not. */
 const UNLIKELY = 40;
-/** Longest address the bot takes, in UTF-16 code units. */
-const MAX_ADDRESS = 500;
+/** Enrich only the initial three visible results, keeping search responsive. */
+const PREVIEWS = 3;
 /**
  * A refusal.
  *
@@ -75,23 +77,92 @@ export function titleOf(title) {
     return line === "" ? "Untitled" : line;
 }
 /**
- * A listed book as the bot takes it. A list shows titles and authors only.
+ * A listed book with the series and position from the same source row.
  *
  * @param book - The book.
  * @returns The book.
  */
 function listed(book) {
-    return { title: titleOf(book.title), authors: namesOf([book.authors ?? ""]) };
+    const series = oneLine(book.series ?? "", MAX_WORDS);
+    const seriesPosition = oneLine(book.seriesPosition ?? "", 50);
+    const minutes = book.lengthMinutes;
+    return {
+        title: titleOf(book.title),
+        authors: namesOf([book.authors ?? ""]),
+        ...(series ? { series, ...(seriesPosition ? { seriesPosition } : {}) } : {}),
+        ...(minutes && minutes > 0 && minutes <= 100_000 ? { minutes } : {}),
+    };
+}
+/**
+ * A short preview or a private detail. Keep the holding and link out of lists.
+ *
+ * @param book - Fresh patron-scoped library data.
+ * @param detail - Whether this is an explicit detail request.
+ * @returns Only confirmed edition facts, without raw library identifiers.
+ */
+function facts(book, detail) {
+    const named = (kind) => namesOf(book.names.filter((n) => n.kind === kind).map((n) => n.name));
+    const [series] = named("series");
+    const narrators = named("narrator");
+    const seriesPosition = oneLine(book.seriesPosition ?? "", 50);
+    const formats = [
+        ...new Set(book.editions
+            .map((e) => e.mediaKind)
+            .filter((kind) => kind === "audio" || kind === "ebook" || kind === "print")),
+    ];
+    const cover = book.editions
+        .map((e) => e.coverUrl)
+        .find((url) => isOfferUrl(url) && COVER_HOSTS.includes(new URL(url).host));
+    const minutes = book.editions.find((e) => e.mediaKind === "audio" && e.durationMinutes)?.durationMinutes;
+    const max = detail ? 3000 : 220;
+    const text = oneLine(book.description ?? "", max + 1);
+    const description = text.length <= max ? text : oneLine(text, max - 1).replace(/\s+\S+$/, "") + "…";
+    return {
+        title: titleOf(book.title),
+        authors: named("author"),
+        ...(description ? { description } : {}),
+        ...(formats.length ? { formats } : {}),
+        ...(cover ? { cover } : {}),
+        ...(narrators.length ? { narrators } : {}),
+        ...(series ? { series, ...(seriesPosition ? { seriesPosition } : {}) } : {}),
+        ...(minutes && minutes > 0 && minutes <= 100_000 ? { minutes } : {}),
+        ...(detail ? { held: book.held } : {}),
+        ...(detail && book.held && isLibraryUrl(book.libraryUrl)
+            ? { libraryUrl: book.libraryUrl }
+            : {}),
+    };
+}
+/**
+ * Reads a fresh detail for one private selection.
+ *
+ * @param desk - The bindings.
+ * @param patron - Current patron.
+ * @param user - Current Discord user.
+ * @param token - The opaque selection.
+ * @returns One authorized book, or a refusal.
+ */
+async function detail(desk, patron, user, token) {
+    const workId = await (await selections(desk.store, desk.now, user, patron))?.open(token);
+    if (!workId)
+        return recommendationDetail(desk, patron, user, token);
+    const books = desk.library?.books;
+    if (!books)
+        return refused("failed");
+    const book = await books.get({ book: { workId }, forPatron: patron });
+    if (book.workId !== workId || !book.held)
+        return refused("not_allowed");
+    return { kind: "books", books: [facts(book, true)], more: 0 };
 }
 /**
  * Finds books in the library that this patron may see.
  *
  * @param desk - The bindings.
  * @param patron - Whose view.
+ * @param user - Whose private controls.
  * @param query - What they typed.
  * @returns The first matches, and how many of the next ones there are.
  */
-async function search(desk, patron, query) {
+async function search(desk, patron, user, query) {
     const books = desk.library?.books;
     if (books === undefined)
         return refused("failed");
@@ -99,23 +170,28 @@ async function search(desk, patron, query) {
     if (words === "")
         return { kind: "books", books: [], more: 0 };
     const page = await books.search({ query: words, forPatron: patron, limit: MAX_FOUND });
+    // The ranked titles remain useful even when detail controls are unavailable.
+    const reader = await selections(desk.store, desk.now, user, patron).catch(() => undefined);
+    const shown = await Promise.all(page.books.slice(0, MAX_BOOKS).map(async (book, rank) => {
+        const workId = await reader?.seal(book.workId).catch(() => undefined);
+        const row = { ...listed(book), ...(workId ? { workId } : {}) };
+        if (rank >= PREVIEWS || !book.workId)
+            return row;
+        const read = books.get({ book: { workId: book.workId }, forPatron: patron });
+        const full = await within(read.catch(() => undefined), 1000);
+        if (full?.workId !== book.workId || !full.held)
+            return row;
+        const preview = facts(full, false);
+        return { ...row, ...preview, title: row.title, authors: row.authors };
+    }));
     return {
         kind: "books",
-        books: page.books.slice(0, MAX_BOOKS).map(listed),
+        books: shown,
         more: Math.max(0, page.books.length - MAX_BOOKS),
     };
 }
-/**
- * What the library recommends to this patron, from their first shelves.
- *
- * @param desk - The bindings.
- * @param patron - Who asked.
- * @returns Books, each once.
- */
-async function recommend(desk, patron) {
-    const shelves = desk.discover?.shelves;
-    if (shelves === undefined)
-        return refused("not_allowed");
+/** Collect distinct recommendations in shelf order, retaining identifiers only in the plugin. */
+async function shelfRows(shelves, patron) {
     const found = new Map();
     const some = (await shelves.list(patron)).filter((shelf) => shelf.books > 0);
     for (const { shelfId } of some.slice(0, MAX_SHELVES)) {
@@ -134,13 +210,102 @@ async function recommend(desk, patron) {
                 break;
             throw error;
         }
-        for (const book of page.books.map(listed)) {
+        for (const row of page.books) {
+            const book = listed(row);
             const key = JSON.stringify([book.title, book.authors]);
             if (found.size < MAX_BOOKS && !found.has(key))
-                found.set(key, book);
+                found.set(key, row);
         }
     }
-    return { kind: "books", books: [...found.values()], more: 0 };
+    return [...found.values()];
+}
+/** Bind a button to an edition on the patron's shelves, never a moving rank. */
+async function choice(row) {
+    const { workId, title, authors, asin, isbn } = row;
+    return (await sha256(JSON.stringify([workId, title, authors, asin, isbn]))).slice(0, 36);
+}
+/** Identify an audiobook only when its shelf entry has recording metadata or an Audible listing. */
+function shelfListing(row) {
+    const book = listed(row);
+    const narrators = namesOf([row.narrators ?? ""]);
+    const audio = narrators.length ||
+        book.minutes ||
+        row.listings.some(({ pluginKey, productId }) => /^platform:bookclerk\/(?:source-)?audible$/.test(pluginKey) && productId === row.asin);
+    return {
+        ...book,
+        ...(narrators.length ? { narrators } : {}),
+        ...(audio ? { formats: ["audio"] } : {}),
+    };
+}
+/** Only a matching library reply can confirm either ownership or its absence. */
+async function holding(desk, patron, row) {
+    const books = desk.library?.books;
+    if (!row.workId || !books)
+        return undefined;
+    const full = await within(books.get({ book: { workId: row.workId }, forPatron: patron }).catch(() => undefined), 1000);
+    return full?.workId === row.workId && typeof full.held === "boolean" ? full : undefined;
+}
+/** Display private previews, keeping quotes and links off the list. */
+async function recommend(desk, patron, user) {
+    const shelves = desk.discover?.shelves;
+    if (!shelves)
+        return refused("not_allowed");
+    const rows = await shelfRows(shelves, patron);
+    const reader = await selections(desk.store, desk.now, user, patron, "shelf").catch(() => undefined);
+    const books = await Promise.all(rows.map(async (row, i) => {
+        const workId = await reader?.seal(await choice(row)).catch(() => undefined);
+        const full = i < PREVIEWS ? await holding(desk, patron, row) : undefined;
+        return {
+            ...shelfListing(row),
+            ...(full?.held ? facts(full, false) : {}),
+            ...(workId ? { workId } : {}),
+        };
+    }));
+    return { kind: "books", books, more: 0 };
+}
+/** Re-read the shelf so a stale selection cannot disclose another book or another patron's price. */
+async function recommendationDetail(desk, patron, user, token) {
+    const key = await (await selections(desk.store, desk.now, user, patron, "shelf"))?.open(token);
+    if (!key)
+        return refused("expired");
+    const shelves = desk.discover?.shelves;
+    if (!shelves)
+        return refused("not_allowed");
+    for (const row of await shelfRows(shelves, patron)) {
+        if ((await choice(row)) !== key)
+            continue;
+        const full = await holding(desk, patron, row);
+        // A shelf work ID requires an authoritative answer before shopping.
+        // Store-only entries without a library ID still use Discover.matches.
+        if (row.workId && !full)
+            return refused("failed");
+        if (full?.held)
+            return { kind: "books", books: [facts(full, true)], more: 0 };
+        const item = shelfListing(row);
+        const asin = row.asin && /^[0-9A-Z]{10}$/.test(row.asin) ? row.asin : undefined;
+        const isbn = row.isbn &&
+            /^97[89][0-9]{10}$/.test(row.isbn) &&
+            [...row.isbn].reduce((sum, n, i) => sum + Number(n) * (i % 2 === 0 ? 1 : 3), 0) % 10 === 0
+            ? row.isbn
+            : undefined;
+        // These are audiobook store listings. Without a confirmed identifier
+        // the book can still be shown but a price could be for another edition.
+        if (!item.formats?.includes("audio") || (!asin && !isbn))
+            return { kind: "books", books: [item], more: 0 };
+        const reply = await suits(desk, patron, {
+            title: item.title,
+            format: "audio",
+            ...(asin ? { asin } : {}),
+            ...(isbn ? { isbn } : {}),
+        });
+        const access = reply.kind === "suits" ? reply : undefined;
+        return {
+            kind: "books",
+            books: [{ ...item, ...(access ? { access } : {}) }],
+            more: 0,
+        };
+    }
+    return refused("expired");
 }
 /**
  * How books go with this patron's taste, for a club. Only a rough word per
@@ -199,26 +364,56 @@ async function suits(desk, patron, book) {
     if (matches === undefined)
         return refused("not_allowed");
     const query = { patronId: patron, books: [book] };
-    const [found] = (await within(matches({ ...query, withOffers: true }), PRICE_MS)) ?? (await matches(query));
+    const askPrices = book.format === undefined || (book.format === "audio" && !!(book.asin || book.isbn));
+    const [found] = (askPrices ? await within(matches({ ...query, withOffers: true }), PRICE_MS) : undefined) ??
+        (await matches(query));
     if (found === undefined)
         return refused("failed");
     const { known, percent, held, offers, sampleUrl } = found;
-    const [offer] = held ? [] : offers;
-    const address = (key, url) => (url === undefined || url.length > MAX_ADDRESS ? {} : { [key]: url });
+    const usable = !held && askPrices ? offers.slice(0, 6) : [];
+    const quotes = [];
+    for (const offer of usable) {
+        const { audience, credits, observedAt, url } = offer;
+        if (audience !== "public" && audience !== "member")
+            continue;
+        // A registry key includes its host, and a path key a local directory.
+        // Use only a platform package label, with a generic fallback elsewhere.
+        const store = /^platform:bookclerk\/(?:source-)?([a-z0-9_-]{1,80})$/.exec(offer.pluginKey)?.[1] ?? "Store";
+        quotes.push({
+            store,
+            audience,
+            amount: offer.priceCents,
+            currency: offer.currency,
+            ...(isOfferUrl(url) ? { url } : {}),
+            ...(audience === "member" && credits && credits > 0 ? { credits } : {}),
+            ...(observedAt && Number.isFinite(Date.parse(observedAt)) ? { observedAt } : {}),
+        });
+    }
+    const offer = usable[0];
+    const price = quotes[0] ??
+        (offer && book.format === undefined
+            ? {
+                amount: offer.priceCents,
+                currency: offer.currency,
+                ...(isOfferUrl(offer.url) ? { url: offer.url } : {}),
+            }
+            : undefined);
     return {
         kind: "suits",
         ...(known ? { percent } : {}),
         held,
-        ...(offer === undefined
-            ? {}
-            : {
+        ...(price
+            ? {
                 price: {
-                    amount: offer.priceCents,
-                    currency: offer.currency,
-                    ...address("url", offer.url),
+                    amount: price.amount,
+                    currency: price.currency,
+                    ...(price.url ? { url: price.url } : {}),
                 },
-            }),
-        ...address("sample", sampleUrl),
+            }
+            : {}),
+        ...(quotes.length ? { offers: quotes } : {}),
+        ...(held && isLibraryUrl(found.libraryUrl) ? { libraryUrl: found.libraryUrl } : {}),
+        ...(isOfferUrl(sampleUrl) && askPrices ? { sample: sampleUrl } : {}),
     };
 }
 /**
@@ -317,16 +512,25 @@ export async function answer(desk, nonce, user, question) {
         const patron = await desk.patrons?.linked(user);
         if (patron === undefined)
             return refused("not_linked");
+        let reply;
         switch (question.kind) {
             case "search":
-                return await search(desk, patron, question.query);
+                reply = await search(desk, patron, user, question.query);
+                break;
+            case "detail":
+                reply = await detail(desk, patron, user, question.workId);
+                break;
             case "recommend":
-                return await recommend(desk, patron);
+                reply = await recommend(desk, patron, user);
+                break;
             case "tastes":
-                return await tastes(desk, patron, question.books);
+                reply = await tastes(desk, patron, question.books);
+                break;
             case "suits":
-                return await suits(desk, patron, question.book);
+                reply = await suits(desk, patron, question.book);
+                break;
         }
+        return (await desk.patrons?.linked(user)) === patron ? reply : refused("not_linked");
     }
     catch (error) {
         const code = codeOf(error);

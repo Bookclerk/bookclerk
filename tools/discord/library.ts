@@ -66,6 +66,8 @@ const NOTICE = "notice:";
 
 /** Where to put the answer to a question. */
 export interface Asked {
+  /** False when this server cannot show embedded cards. */
+  readonly cards?: boolean;
   /** The Discord application. */
   readonly application: string;
   /** The interaction's token, a credential for 15 minutes. */
@@ -85,7 +87,7 @@ export interface Asked {
  * words of a search and a person's name are sent on and never stored.
  */
 type Pending =
-  | { readonly kind: "search" | "recommend" | "link" }
+  | { readonly kind: "search" | "recommend" | "detail" | "link" }
   | { readonly kind: "pair"; readonly guild: string };
 
 /** A question waiting for its answer. */
@@ -213,7 +215,11 @@ export class LibrarySocket extends DurableObject<Env> {
    * @returns Whether it was sent.
    */
   async ask(asked: Asked, sendBy: number): Promise<AskResult> {
-    if (asked.question.kind === "search" || asked.question.kind === "recommend") {
+    if (
+      asked.question.kind === "search" ||
+      asked.question.kind === "recommend" ||
+      asked.question.kind === "detail"
+    ) {
       // A handoff can wait behind another request. Don't forward the
       // question if the original agreement has already been replaced.
       const id = await this.ctx.storage.get<string>(ID);
@@ -255,23 +261,43 @@ export class LibrarySocket extends DurableObject<Env> {
    * @param wait - How long the library has, in milliseconds.
    * @returns The answer, or why there is none.
    */
-  async exchange(user: string, question: Exchanged, wait = ANSWER_MS): Promise<Exchange> {
+  async exchange(
+    user: string,
+    question: Exchanged,
+    wait = ANSWER_MS,
+    agreement?: string,
+  ): Promise<Exchange> {
     const slow = question.kind === "suits";
     if (this.#exchanges.size >= MAX_WAITING || (slow && this.#suiting)) return "busy";
     if (slow) this.#suiting = true;
     const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
     const asked = Date.now();
+    const until = asked + wait;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const answered = new Promise<Exchange>((done) => {
-      this.#exchanges.set(nonce, done);
-      timer = setTimeout(() => done("silent"), wait);
+    const late = new Promise<null>((done) => {
+      timer = setTimeout(() => done(null), wait);
     });
-    try {
+    const answered = new Promise<Answer>((done) => this.#exchanges.set(nonce, done));
+    const destination = async () => {
       const id = await this.ctx.storage.get<string>(ID);
+      if (id === undefined || Date.now() >= until) return undefined;
+      if (
+        agreement !== undefined &&
+        (await this.#routing().linkedName(user, id, agreement)) === undefined
+      )
+        return undefined;
+      return id;
+    };
+    try {
+      // A stalled route must release the slot. Keep the send outside the
+      // race so a late permission check cannot forward a private question.
+      const id = await Promise.race([destination(), late]);
+      if (id === null || Date.now() >= until) return "silent";
       if (id === undefined || !this.#send({ type: "ask", nonce, user, question })) return "offline";
-      const answer = await answered;
-      if (typeof answer === "object" && answer.kind === "refused" && answer.reason === "not_linked")
-        await this.#routing().dropLink(user, id, asked);
+      const answer = await Promise.race([answered, late]);
+      if (answer === null || Date.now() >= until) return "silent";
+      if (answer.kind === "refused" && answer.reason === "not_linked")
+        await Promise.race([this.#routing().dropLink(user, id, asked, agreement), late]);
       return answer;
     } finally {
       clearTimeout(timer);
@@ -403,7 +429,10 @@ export class LibrarySocket extends DurableObject<Env> {
   async #settle(id: string, waiting: Waiting, answer: Answer): Promise<void> {
     // The answer has claimed the token from the alarm. A failed or stalled
     // routing check must still replace the note, without showing any books.
-    const privateRead = waiting.question.kind === "search" || waiting.question.kind === "recommend";
+    const privateRead =
+      waiting.question.kind === "search" ||
+      waiting.question.kind === "recommend" ||
+      waiting.question.kind === "detail";
     const check = this.#answerMessage(id, waiting, answer);
     const remaining = Math.max(1, waiting.until - Date.now());
     const shown = await (privateRead ? inTime(check, Math.min(remaining, CHECK_MS)) : check).catch(
@@ -425,7 +454,8 @@ export class LibrarySocket extends DurableObject<Env> {
   async #answerMessage(id: string, waiting: Waiting, answer: Answer): Promise<Message> {
     const routing = this.#routing();
     const { question, user } = waiting;
-    const privateRead = question.kind === "search" || question.kind === "recommend";
+    const privateRead =
+      question.kind === "search" || question.kind === "recommend" || question.kind === "detail";
     const name = privateRead
       ? await routing.linkedName(user, id, waiting.agreement)
       : await routing.libraryName(id);
@@ -440,8 +470,9 @@ export class LibrarySocket extends DurableObject<Env> {
     switch (question.kind) {
       case "search":
       case "recommend":
+      case "detail":
         return answer.kind === "books"
-          ? booksMessage(question.kind, name, answer)
+          ? booksMessage(question.kind, name, answer, waiting.cards !== false)
           : refusedMessage("failed");
       case "link": {
         if (answer.kind !== "done" || waiting.request === undefined)

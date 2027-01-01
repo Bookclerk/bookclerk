@@ -11,10 +11,14 @@ export const RESPONSE = {
   message: 4,
   /** "Thinking", replaced later. */
   deferred: 5,
+  /** Acknowledge a private component and edit its message later. */
+  deferredUpdate: 6,
   /** Replace the button's message. */
   update: 7,
   /** Suggestions for the option being typed. */
   suggestions: 8,
+  /** Collect fresh input without putting it in a button or a URL. */
+  modal: 9,
 } as const;
 
 /** One suggestion for an option. */
@@ -32,6 +36,11 @@ export interface FirstAnswer {
   /** The message, the flags of the note, or suggestions. */
   readonly data?:
     | Message
+    | {
+        readonly custom_id: string;
+        readonly title: string;
+        readonly components: readonly unknown[];
+      }
     | { /** Flag bits. */ readonly flags: number }
     | { /** Suggestions, at most 25. */ readonly choices: readonly Choice[] };
 }

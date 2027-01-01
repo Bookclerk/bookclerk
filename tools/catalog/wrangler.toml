@@ -28,6 +28,8 @@ subrequests = 200_000
 [vars]
 # SEARCH_ROUTING = "<verified digest>.<manifest bytes>"
 # ALIGN_BOOK_CLUSTERS = "on"
+# Optional PODCAST_DETAILS is the SHA-256 of a private display manifest bound to
+# PODCAST_RELEASE. Omit it to read only the episode pages in that release.
 # FIELD_GENERATIONS = { edition = "edition-snapshot-1" }
 B2_BUCKET = "bookclerk-catalog"
 # The sources whose scheduled import may start by itself, separated by

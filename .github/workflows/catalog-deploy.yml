@@ -25,6 +25,7 @@
 #                          may start by itself, separated by commas
 #                          (tools/catalog/import-switch.ts). Unset, none does.
 #                          Run this workflow after changing it.
+#   CATALOG_PODCAST_DETAILS  Optional SHA-256 pin for Discord episode display pages
 #   CATALOG_FIELD_SETS  collection=generation pairs separated by commas, or off
 #   CATALOG_ROUTING     SHA-256.byte-count of the verified multi-shard book release, or off
 #   CATALOG_PODCAST_RELEASE  SHA-256 pin for the paired podcast catalog and search, or off
@@ -253,6 +254,7 @@ jobs:
           DOMAIN: ${{ vars.DOMAIN }}
           IMPORTS: ${{ vars.CATALOG_SCHEDULED_IMPORTS }}
           CLEANUP: ${{ vars.CATALOG_CLEANUP }}
+          PODCAST_DETAILS: ${{ vars.CATALOG_PODCAST_DETAILS || 'off' }}
           PODCAST_RELEASE: ${{ vars.CATALOG_PODCAST_RELEASE || 'off' }}
           BOOK_SEARCH: ${{ vars.CATALOG_BOOK_SEARCH || 'off' }}
           TITLE_INDEX: ${{ vars.CATALOG_TITLE_INDEX || 'titles/v2/7d00301aa9b6ca606f68dfd906d0bc20368beab51f05420701f281a63621339a' }}
@@ -288,6 +290,11 @@ jobs:
             echo "::error::CATALOG_PODCAST_RELEASE must be a paired release SHA-256 or off"
             exit 1
           fi
+          if [[ "$PODCAST_DETAILS" == off || -z "$PODCAST_RELEASE" ]]; then PODCAST_DETAILS=""; fi
+          if [[ -n "$PODCAST_DETAILS" && ! "$PODCAST_DETAILS" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::CATALOG_PODCAST_DETAILS must be a manifest SHA-256 or off"
+            exit 1
+          fi
           if [[ "$BOOK_SEARCH" == off ]]; then BOOK_SEARCH=""; fi
           if [[ -n "$BOOK_SEARCH" && ! "$BOOK_SEARCH" =~ ^[0-9a-f]{64}$ ]]; then
             echo "::error::CATALOG_BOOK_SEARCH must be a manifest SHA-256 or off"
@@ -309,6 +316,7 @@ jobs:
             echo "ready=true"
             echo "host=api.${DOMAIN}"
             echo "podcasts=${PODCAST_RELEASE}"
+            echo "podcast_details=${PODCAST_DETAILS}"
             echo "books=${BOOK_SEARCH}"
             echo "titles=${TITLE_INDEX}"
             echo "imports=${IMPORTS}"
@@ -359,7 +367,7 @@ jobs:
           workingDirectory: tools/catalog
           # No wranglerVersion: the action then uses the wrangler that `npm
           # ci` installed from package-lock.json, the one the tests ran.
-          command: deploy${{ steps.settings.outputs.podcasts && format(' --var PODCAST_RELEASE:{0}', steps.settings.outputs.podcasts) || '' }}${{ steps.settings.outputs.books && format(' --var BOOK_SEARCH:{0}', steps.settings.outputs.books) || '' }}${{ steps.settings.outputs.titles && format(' --var TITLE_INDEX:{0}', steps.settings.outputs.titles) || '' }} --var CLEANUP:${{ steps.settings.outputs.cleanup }} --var CATALOG_HOST:${{ steps.settings.outputs.host }}${{ steps.settings.outputs.imports && format(' --var SCHEDULED_IMPORTS:{0}', steps.settings.outputs.imports) || '' }}
+          command: deploy${{ steps.settings.outputs.podcast_details && format(' --var PODCAST_DETAILS:{0}', steps.settings.outputs.podcast_details) || '' }}${{ steps.settings.outputs.podcasts && format(' --var PODCAST_RELEASE:{0}', steps.settings.outputs.podcasts) || '' }}${{ steps.settings.outputs.books && format(' --var BOOK_SEARCH:{0}', steps.settings.outputs.books) || '' }}${{ steps.settings.outputs.titles && format(' --var TITLE_INDEX:{0}', steps.settings.outputs.titles) || '' }} --var CLEANUP:${{ steps.settings.outputs.cleanup }} --var CATALOG_HOST:${{ steps.settings.outputs.host }}${{ steps.settings.outputs.imports && format(' --var SCHEDULED_IMPORTS:{0}', steps.settings.outputs.imports) || '' }}
           secrets: |
             B2_KEY_ID
             B2_APPLICATION_KEY

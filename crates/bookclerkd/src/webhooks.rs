@@ -63,6 +63,11 @@ pub fn webhook_origin(public_origin: Option<&str>, exposure: WebhooksExposure) -
         WebhooksExposure::Off => return None,
         WebhooksExposure::Auto => {}
     }
+    public_web_origin(public_origin)
+}
+
+/// An HTTPS origin with a public host, no path and no credentials.
+pub(crate) fn public_web_origin(public_origin: Option<&str>) -> Option<String> {
     let origin = crate::origin::configured_public_origin(public_origin)?;
     let url = url::Url::parse(&origin).ok()?;
     if url.scheme() != "https"
@@ -110,7 +115,7 @@ fn is_public_name(name: &str) -> bool {
 }
 
 /// True for an IPv4 address reachable from the Internet.
-fn is_global_v4(addr: Ipv4Addr) -> bool {
+pub(crate) fn is_global_v4(addr: Ipv4Addr) -> bool {
     let [a, b, c, _] = addr.octets();
     !(addr.is_private()
         || addr.is_loopback()
@@ -130,7 +135,7 @@ fn is_global_v4(addr: Ipv4Addr) -> bool {
 }
 
 /// True for an IPv6 address reachable from the Internet.
-fn is_global_v6(addr: Ipv6Addr) -> bool {
+pub(crate) fn is_global_v6(addr: Ipv6Addr) -> bool {
     if let Some(v4) = addr.to_ipv4_mapped() {
         return is_global_v4(v4);
     }
