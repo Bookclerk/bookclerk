@@ -711,6 +711,11 @@ the expected work. Neither gaps nor internal references reach the caller.
 
 ### Building and selecting sharded book search
 
+Routed book requests allow 2.5 seconds for a vector, including cold model
+startup. This overlaps term lookup. A late or unavailable vector falls
+back to words with `meaning: false`. Single-set book and podcast requests
+retain the 1.5 second allowance. These are model deadlines only.
+
 Run these offline from `tools/catalog`. The input is a read-only, private
 snapshot of the published bucket, including its record layers and
 `vectors/manifest.json`. For the first base, use the original record

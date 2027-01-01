@@ -823,8 +823,11 @@ pinned release fails closed.
   embedding texts, and `scripts/build-search.ts` builds the set from those
   and the embedding job's vectors, outside Cloudflare like the vectors.
 - A set names its model's revision. When the search's vector comes from
-  another revision, fails, or takes over 1.5 seconds, the words alone decide
-  and the answer says `"meaning": false`.
+  another revision, fails or misses its deadline, the words alone decide
+  and the answer says `"meaning": false`. The single-set deadline is
+  1.5 seconds. Routed book search allows 2.5 seconds because concurrent
+  calls sometimes need a cold model isolate even with every range cached.
+  The extra second can delay the lexical fallback when the service stalls.
 - Words are cut to English stems whatever the language. The public work
   projection also indexes overlapping pairs in unspaced text, including
   Chinese and Japanese.

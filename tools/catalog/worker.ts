@@ -1013,24 +1013,28 @@ async function vectors(request: Request, env: Env, deps: Deps): Promise<Response
   );
 }
 
-/** Longest a search waits for its vector, in milliseconds, before it goes by words alone. */
+/** Vector deadline for a single search generation and podcast queries, in milliseconds. */
 const VECTOR_MS = 1500;
+/** Allow a concurrent routed book request to start an additional model isolate. */
+const ROUTED_VECTOR_MS = 2500;
 
 /**
  * A search's vector.
  *
  * @param text - The search.
  * @param service - The Worker that makes it, where one is bound.
+ * @param deadline - Maximum time for model loading and inference, in milliseconds.
  * @returns The vector, or undefined when there is none in time: a search
  *   by words is better than no answer.
  */
 async function searchVector(
   text: string,
   service: SearchWordsService | undefined,
+  deadline = VECTOR_MS,
 ): Promise<SearchVector | undefined> {
   if (service === undefined) return undefined;
   try {
-    const made = await inTime(service.vector(text), VECTOR_MS);
+    const made = await inTime(service.vector(text), deadline);
     return made?.ok === true ? { revision: made.revision, vector: made.vector } : undefined;
   } catch {
     // The error could quote the search, so only the fact is logged.
@@ -1071,9 +1075,11 @@ async function searchLive(
       maps: fieldMaps,
       vector: (words) => {
         const then = Date.now();
-        return searchVector(words, env.SEARCH_WORDS).finally(() => {
-          if (deps.times) deps.times.embedding = Date.now() - then;
-        });
+        return searchVector(words, env.SEARCH_WORDS, pin ? ROUTED_VECTOR_MS : VECTOR_MS).finally(
+          () => {
+            if (deps.times) deps.times.embedding = Date.now() - then;
+          },
+        );
       },
       retrieve: pin
         ? (words, wanted, vector, read) =>
