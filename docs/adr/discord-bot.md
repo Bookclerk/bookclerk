@@ -71,6 +71,11 @@ learn it, and posting it in a server must be the patron's own choice.
    answer at once. A question waits in the library's object with the
    interaction's token, for at most 20 seconds, and the answer is edited in.
    A silent or offline library is reported as such.
+   Personal recommendations and searches defer before checking links.
+   The object checks the link again before showing books, so a reply from
+   before an unlink or a new agreement cannot disclose library results.
+   A failed check produces a private error. A late check cannot overwrite it.
+   Removing a library closes its pending notes as offline.
 9. **Little is kept, nothing is logged.** The database holds ids, library
    names and code hashes. Searches, a library's books and messages pass
    through and are never stored or logged. `/unlink` ends a link, `/forget` deletes a

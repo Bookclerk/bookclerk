@@ -144,6 +144,26 @@ export class Routing {
   }
 
   /**
+   * Rechecks a link before showing a private answer. A new link to the same
+   * library does not authorize the previous link's answers.
+   *
+   * @param user - Who asked.
+   * @param id - Library id.
+   * @param asked - When the question went out, Unix milliseconds.
+   * @returns The library name if that link is still confirmed.
+   */
+  async linkedName(user: string, id: string, asked: number): Promise<string | undefined> {
+    const name = await this.#db
+      .prepare(
+        `SELECT l.name FROM links k JOIN libraries l ON l.id = k.library_id
+         WHERE k.user_id = ? AND k.library_id = ? AND k.waits_until = 0 AND k.agreed_at <= ?`,
+      )
+      .bind(user, id, asked)
+      .first<string>("name");
+    return name ?? undefined;
+  }
+
+  /**
    * Changes a library's name.
    *
    * @param id - Library id.

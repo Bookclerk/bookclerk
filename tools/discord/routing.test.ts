@@ -179,9 +179,13 @@ describe("Routing", () => {
   it("keeps a link agreed to after the question, and a pairing moved after the post", async () => {
     await link(routing, ID.user, "a");
     const asked = now;
+    assert.equal(await routing.linkedName(ID.user, "a", asked), "Library A");
+    assert.equal(await routing.linkedName(ID.other, "a", asked), undefined);
     now += 1;
     // Linked again while the question waited.
     await link(routing, ID.user, "a");
+    assert.equal(await routing.linkedName(ID.user, "a", asked), undefined);
+    assert.equal(await routing.linkedName(ID.user, "a", now), "Library A");
     await routing.dropLink(ID.user, "a", asked);
     assert.equal((await routing.librariesOf(ID.user)).length, 1);
     await routing.dropLink(ID.user, "a", now);
