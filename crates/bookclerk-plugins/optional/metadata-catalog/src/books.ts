@@ -294,6 +294,32 @@ function recordRun(
 }
 
 /**
+ * Partition complete cover runs by the service's limit on distinct prefixes.
+ * Keep every id in a prefix together so a boundary never requests it twice.
+ *
+ * @param ids - Candidates and their cover, without identifying the wanted ids.
+ * @param letter - The kind of catalog record being read.
+ * @returns Sorted batches for this operation only.
+ */
+export function recordBatches(ids: readonly string[], letter: IdLetter): string[][] {
+  const batches: string[][] = [];
+  let last = "",
+    count = 0;
+  for (const id of [...new Set(ids)].sort()) {
+    const key = catalogIdHex(id, letter);
+    if (key === undefined) continue;
+    const prefix = prefixOf(key);
+    if (prefix !== last) {
+      if (count % MAX_PREFIXES === 0) batches.push([]);
+      count++;
+      last = prefix;
+    }
+    batches[batches.length - 1]!.push(id);
+  }
+  return batches;
+}
+
+/**
  * The record reads of one answer. A read the service cut short does not end
  * them: the reads after it go on, and only then does the answer fail. An
  * answer that failed at once would send fewer requests than its cover's, and
@@ -348,9 +374,7 @@ class Steps {
     needed: ReadonlySet<string>,
   ): Promise<Map<string, CatalogRecord>> {
     const all = new Map<string, CatalogRecord>();
-    const sorted = [...new Set(ids)].sort();
-    for (let at = 0; at < sorted.length; at += MAX_PREFIXES) {
-      const part = sorted.slice(at, at + MAX_PREFIXES);
+    for (const part of recordBatches(ids, letter)) {
       const wanted = part.filter((id) => needed.has(id));
       for (const [id, record] of await this.records(part, letter, wanted)) all.set(id, record);
     }

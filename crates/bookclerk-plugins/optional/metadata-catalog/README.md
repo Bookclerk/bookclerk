@@ -27,7 +27,8 @@ metadata lookups never use this command or send your library's search text.
   A translated work names its own catalog id and the original's.
 - `editions`: the work each of up to 50 identifiers belongs to, by its
   catalog id, with that work's audio editions. All of them share each
-  step's requests. The host asks this about the entries of public lists.
+  step's requests. A batch counts distinct prefixes. A prefix with many
+  neighboring records is requested only once during a step. The host asks this about the entries of public lists.
 - `search`: works by title and author. The title's hash is looked up in the
   same index, the author is compared here, and the records name no
   identifier and no person id: a likeness fills gaps and never joins two
