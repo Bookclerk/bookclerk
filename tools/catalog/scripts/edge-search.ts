@@ -129,8 +129,7 @@ function summary(phase: string, rows: Measurement[]) {
 
 try {
   await connect();
-  let windowStart = performance.now(),
-    used = 0;
+  let used = 0;
   if (podcasts) {
     operation = "record prefix lookup";
     await checkRecords(send);
@@ -148,8 +147,9 @@ try {
     const width = phase === "concurrent" ? 3 : 1;
     for (let offset = 0; offset < indices.length; offset += width) {
       if (!staging && used + width > 27) {
-        await delay(Math.max(0, 62000 - (performance.now() - windowStart)));
-        windowStart = performance.now();
+        // Cold reads can spread a burst across two quota windows. Leave a
+        // full minute after its last response before sending the next burst.
+        await delay(62_000);
         used = 0;
       }
       const batch = await Promise.all(indices.slice(offset, offset + width).map(measure));

@@ -88,16 +88,15 @@ assert.ok(selected.size || routed);
 let round = 0;
 try {
   await connect();
-  let used = 0,
-    windowStart = performance.now();
+  let used = 0;
   const times = new Map<string, number[]>();
   let failed = 0;
   for (; round < 4; round++) {
     for (const [i, test] of cases.entries()) {
       if (!staging && used >= 26) {
-        await delay(Math.max(0, 62000 - (performance.now() - windowStart)));
+        // Start the quiet period at the last response, even after a slow burst.
+        await delay(62_000);
         used = 0;
-        windowStart = performance.now();
       }
       used++;
       const start = performance.now();
