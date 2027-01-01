@@ -208,6 +208,25 @@ it("matches bare format and language terms alongside a word without relying on n
   assert.deepEqual(await titles("papers english ebook"), ["Papers"]);
 });
 
+it("fills a short lexical page with names mixed with language or format evidence", async () => {
+  const files = new Map<string, Uint8Array>();
+  const both = doc(1, "Voices", "Erin");
+  both.add("media", "audio");
+  both.add("language", "eng");
+  const name = doc(2, "English", "Luca");
+  name.add("media", "audio");
+  const reverse = doc(3, "Audio", "Morgan");
+  reverse.add("language", "eng");
+  const distractor = doc(4, "English Grammar", "Max");
+  distractor.add("media", "print");
+  await buildFields(memoryBucket(files), "work", "base", [both, name, reverse, distractor]);
+  const matches = async (q: string, filters: string[] = []) =>
+    (await unifiedSearch(q, 10, filters, source(files)))?.books.map((b) => b.title).sort();
+  assert.deepEqual(await matches("English audio"), ["Audio", "English", "Voices"]);
+  assert.deepEqual(await matches("audio English -author:Luca"), ["Audio", "Voices"]);
+  assert.deepEqual(await matches("English audio", ["media\0audio"]), ["English", "Voices"]);
+});
+
 it("enforces predicates before allowing a semantic hit, without crossing editions", async () => {
   const { files, manifest } = searchSet([
     { n: 1, title: "Dune", authors: ["Frank Herbert"], near: { 0: 1 } },
@@ -448,6 +467,10 @@ it("does not pair audio identifiers with a different print edition's metadata", 
     (await unifiedSearch("978-0-441-17271-9", 10, ["media\0" + media], sources))?.books;
   assert.equal((await filtered("audio"))?.[0]?.id, id(1));
   assert.deepEqual(await filtered("print"), []);
+  for (const condition of ["media:print", "language:eng"]) {
+    const result = await unifiedSearch(`isbn:9780441172719 ${condition}`, 10, [], sources);
+    assert.deepEqual(result?.books, [], condition);
+  }
 });
 
 it("prefers exact identifiers across alternatives, even for a work known only through an edition", async () => {
@@ -467,7 +490,10 @@ it("prefers exact identifiers across alternatives, even for a work known only th
           series: [],
           inSeries: [],
           covers: [],
-          identifiers: [["isbn13", "9780441172719"]],
+          identifiers: [
+            ["isbn13", "9780441172719"],
+            ["asin", "B000000002"],
+          ],
         },
       },
     ],
@@ -475,14 +501,44 @@ it("prefers exact identifiers across alternatives, even for a work known only th
   });
   const files = new Map<string, Uint8Array>();
   await buildFields(memoryBucket(files), "work", "base", [doc(1, "Dune", "Frank Herbert"), work]);
-  for (const text of ["Dune OR 978-0-441-17271-9", "Dune OR isbn:9780441172719"]) {
+  for (const text of [
+    "Dune OR 978-0-441-17271-9",
+    "Dune OR isbn:9780441172719",
+    "Dune OR 978-0-441-17271-9 language:eng",
+    "Dune OR author:Ada isbn:9780441172719",
+    "Dune OR asin:B000000002 language:eng",
+    "Dune OR isbn:9780441172719 Ada",
+  ]) {
     const result = await unifiedSearch(text, 10, [], source(files));
     assert.deepEqual(
       result?.books.map((b) => b.title),
       ["The Last Planet", "Dune"],
+      text,
     );
+    assert.equal(result?.books[0]?.score, 1, text);
     assert.deepEqual(result?.books[0]?.authors, ["Ada"]);
   }
+  for (const text of [
+    "Dune OR isbn:9780441172719 language:fre",
+    "Dune OR asin:B000000002 -author:Ada",
+  ]) {
+    const result = await unifiedSearch(text, 10, [], source(files));
+    assert.deepEqual(
+      result?.books.map((b) => b.title),
+      ["Dune"],
+      text,
+    );
+  }
+  const excluded = await unifiedSearch(
+    "Dune OR author:Ada -asin:B000000001",
+    10,
+    [],
+    source(files),
+  );
+  assert.deepEqual(
+    excluded?.books.map((b) => b.title),
+    ["Dune", "The Last Planet"],
+  );
   assert.deepEqual(
     (await unifiedSearch("planet -9780441172719", 10, [], source(files)))?.books,
     [],

@@ -767,13 +767,18 @@ impl LibraryStore {
             .filter(expressions::Column::WorkId.in_subquery(work_while_vouched(
                 &expression.work_id, vouched,
             )));
+        // A show and all its episodes share one search document. A holding
+        // on any of them keeps it live, even after this episode was removed.
         let event = edition_field_event(
             edition_id,
             "language",
             "language",
             &now,
             "EXISTS (SELECT 1 FROM expressions changed \
-             JOIN expressions x ON x.work_id = changed.work_id \
+             JOIN works base ON base.id = changed.work_id \
+             JOIN works w ON w.id = COALESCE(base.parent_work_id, base.id) \
+                          OR w.parent_work_id = COALESCE(base.parent_work_id, base.id) \
+             JOIN expressions x ON x.work_id = w.id \
              JOIN editions e ON e.expression_id = x.id \
              JOIN store_listings l ON l.edition_id = e.id \
              JOIN holdings h ON h.listing_id = l.id \

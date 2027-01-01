@@ -315,19 +315,20 @@ export async function unifiedSearch(
     );
   if (fields && !exact && prose.length < 4) {
     const other = query.arms.flatMap((arm, index) => {
-      if (pages[index]?.length) {
+      const page = pages[index]!;
+      if (page.length >= limit) return [];
+      if (page.length && !arm.words.length) {
         // An exact author posting can hide a longer matching name. The
         // same evidence check below must still prove every author word.
-        if (
-          pages[index].length >= limit ||
-          arm.words.length ||
-          arm.required.some((term) => term.field !== "author" || term.together)
-        )
-          return [];
+        if (arm.required.some((term) => term.field !== "author" || term.together)) return [];
         return arm.required.flatMap((term) =>
           term.words.flatMap((word) => nameKeys(word).slice(0, 2)),
         );
       }
+      // All-name and all-metadata intersections can miss "English audio"
+      // when only one word is a title. Keep the bounded word probes for
+      // short pages, even if the intersection supplied some candidates.
+      if (page.length && !query.or && existing.size >= limit) return [];
       const words = [
         ...arm.words,
         ...arm.required.flatMap((t) => (positional(t.field) ? t.words : [])),

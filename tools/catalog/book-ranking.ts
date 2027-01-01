@@ -217,9 +217,13 @@ export function visible(id: string, evidence: Evidence) {
 /** Keep numeric word scores, never all tokenized editions across all candidates and OR arms. */
 export function strengths(places: Place[], arm: Arm, known: Set<string>) {
   const only = !arm.words.length && arm.required.length === 1 ? arm.required[0] : undefined;
-  const identifier =
-    !!only?.field &&
-    ["asin", "isbn", "identifier", "olid", "oclc", "librivox"].includes(only.field);
+  // qualify already proved this alternative, including its edition constraints.
+  // Additional words and conditions must preserve an exact identifier's priority.
+  const identifier = arm.required.some(
+    ({ field }) =>
+      field !== undefined &&
+      ["asin", "isbn", "identifier", "olid", "oclc", "librivox"].includes(field),
+  );
   const words = only && (!only.field || only.field === "title") ? only.words : arm.words;
   const key = titleKey(words);
   // A full free-text credit is stronger than title fragments or the same

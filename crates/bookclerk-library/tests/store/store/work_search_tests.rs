@@ -58,9 +58,27 @@ async fn a_held_work_reads_its_titles_people_series_and_ids() {
     }
 }
 
+/// Language changes published for just this edition.
+async fn language_events(store: &LibraryStore, edition_id: &str) -> usize {
+    use crate::entities::domain_events;
+    let events = crate::test_support::uncapped(
+        domain_events::Entity::find()
+            .filter(domain_events::Column::EventType.eq("edition_updated"))
+            .all(store.db()),
+    )
+    .await
+    .unwrap();
+    let expected = serde_json::json!({"editionId": edition_id, "fields": ["language"]});
+    events
+        .iter()
+        .filter(|event| {
+            serde_json::from_str::<serde_json::Value>(&event.payload).unwrap() == expected
+        })
+        .count()
+}
+
 #[tokio::test]
 async fn a_language_fill_announces_the_held_edition_only_once() {
-    use crate::entities::domain_events;
     for profile in Profile::ALL {
         let store = store(profile).await;
         let saved = store
@@ -86,22 +104,83 @@ async fn a_language_fill_announces_the_held_edition_only_once() {
         }
         let doc = store.work_search_document(&work).await.unwrap().1.unwrap();
         assert_eq!(doc.languages, ["en"], "{profile:?}");
-        let events = crate::test_support::uncapped(
-            domain_events::Entity::find()
-                .filter(domain_events::Column::EventType.eq("edition_updated"))
-                .all(store.db()),
-        )
-        .await
-        .unwrap();
-        let expected = serde_json::json!({"editionId": saved.edition_id, "fields": ["language"]});
         assert_eq!(
-            events
-                .iter()
-                .filter(|event| {
-                    serde_json::from_str::<serde_json::Value>(&event.payload).unwrap() == expected
-                })
-                .count(),
+            language_events(&store, &saved.edition_id).await,
             1,
+            "{profile:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_language_fill_refreshes_a_show_held_through_a_sibling_episode() {
+    for profile in Profile::ALL {
+        let store = store(profile).await;
+        let mut show = NewBook::minimal("B0SHOW", "acct", "us", "Show");
+        show.content_kind = "podcast".into();
+        let show = store.upsert_book(&show).await.unwrap();
+        let episode = |product, title| {
+            let mut book = NewBook::minimal(product, "acct", "us", title);
+            book.content_kind = "episode".into();
+            book.series_asin = Some("B0SHOW".into());
+            book
+        };
+        let first = store
+            .upsert_book(&episode("B0EP1", "Trailer"))
+            .await
+            .unwrap();
+        let second = store
+            .upsert_book(&episode("B0EP2", "Interview"))
+            .await
+            .unwrap();
+        let removed = store
+            .remove_account_holdings(
+                "audible",
+                "acct",
+                HoldingSelection::Products(&["B0SHOW".into(), "B0EP1".into()]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(removed, 2, "{profile:?}");
+
+        let fill = crate::EditionEnrichment {
+            language: Some("fr".into()),
+            source: "catalog".into(),
+            confidence: 1.0,
+            ..Default::default()
+        };
+        assert!(store
+            .enrich_edition(&first.edition_id, &fill)
+            .await
+            .unwrap());
+        let work = store
+            .work_of_edition(&first.edition_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let (top, doc) = store.work_search_document(&work).await.unwrap();
+        assert_eq!(
+            Some(top),
+            store.work_of_edition(&show.edition_id).await.unwrap()
+        );
+        assert_eq!(doc.unwrap().languages, ["fr"], "{profile:?}");
+        assert_eq!(
+            language_events(&store, &first.edition_id).await,
+            1,
+            "{profile:?}"
+        );
+
+        store
+            .remove_account_holdings("audible", "acct", HoldingSelection::All)
+            .await
+            .unwrap();
+        assert!(store
+            .enrich_edition(&second.edition_id, &fill)
+            .await
+            .unwrap());
+        assert_eq!(
+            language_events(&store, &second.edition_id).await,
+            0,
             "{profile:?}"
         );
     }
