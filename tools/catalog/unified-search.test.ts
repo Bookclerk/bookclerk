@@ -363,6 +363,15 @@ it("cannot discard a mandatory predicate when a word is too long", async () => {
     const query = "Dune " + condition + "x".repeat(41);
     assert.deepEqual((await unifiedSearch(query, 10, [], sources))?.books, []);
   }
+  for (const word of ["x".repeat(41), "ß".repeat(21)]) {
+    for (const prefix of ['author:"Herbert ', '-author:"Smith ', '"Dune '])
+      assert.deepEqual(
+        (await unifiedSearch("Dune " + prefix + word + '"', 10, [], sources))?.books,
+        [],
+      );
+    const fields = { author: "Herbert " + word };
+    assert.equal(parseFields(JSON.stringify({ collection: "work", fields })), undefined);
+  }
 });
 
 it("keeps complete descriptive results without broad metadata expansion unless proof is needed", async () => {
@@ -399,4 +408,43 @@ it("keeps complete descriptive results without broad metadata expansion unless p
   sources.retrieve = async () => result;
   sources.fields = await updateFields(memoryBucket(files), "work", "base", "removed", [id(1)]);
   assert.deepEqual((await unifiedSearch(query, 1, [], sources))?.books, []);
+});
+
+it("suppresses changed and deleted semantic-only hits before limiting and fails closed on unreadable updates", async () => {
+  const files = new Map<string, Uint8Array>();
+  const store = memoryBucket(files);
+  const rows = [doc(1, "Deleted", "A."), doc(2, "Replaced", "B."), doc(3, "Kept", "C.")];
+  await buildFields(store, "work", "long", rows);
+  const sources = source(files);
+  const release = await updateFields(store, "work", "long", "removed", [
+    id(1),
+    doc(2, "Changed", "B."),
+  ]);
+  sources.fields = release;
+  let calls = 0;
+  sources.retrieve = async (_text, limit) => {
+    calls++;
+    return {
+      books: rows
+        .slice(0, limit)
+        .map(({ id, title }) => ({ id, title, authors: ["Author"], score: 1 })),
+      meaning: true,
+    };
+  };
+  const word = "x".repeat(100);
+  const answer = await unifiedSearch(word, 1, [], sources);
+  assert.equal(answer?.meaning, true);
+  assert.deepEqual(
+    answer?.books.map((b) => b.id),
+    [id(3)],
+  );
+  for (const text of [word + " -author:smith", word + " NOT abridged", '-"' + word + '"'])
+    assert.deepEqual((await unifiedSearch(text, 1, [], sources))?.books, []);
+  assert.deepEqual((await unifiedSearch(word, 1, ["media\\0audio"], sources))?.books, []);
+  assert.equal(calls, 1);
+  sources.fields = { ...release, update: "missing" };
+  await assert.rejects(unifiedSearch(word, 1, [], sources), /missing/);
+  sources.fields = { ...release, update: "cut" };
+  sources.read = async () => new Uint8Array(release.bytes - 1);
+  await assert.rejects(unifiedSearch(word, 1, [], sources), /short update/);
 });

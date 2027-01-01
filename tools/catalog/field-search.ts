@@ -4,7 +4,7 @@ import { changedHits, changedRows, itemKey, type FieldRelease } from "./field-up
 import { DISPLAY, COLLECTIONS, fieldRoot, displayRow, type Collection } from "./field-format.ts";
 export { DISPLAY, COLLECTIONS, fieldRoot, displayRow, type Collection } from "./field-format.ts";
 import { fieldLanguage, languageOfTag } from "./languages.ts";
-import { foldedWords, scriptTerms } from "./search-terms.ts";
+import { foldedWords, omittedWord, scriptTerms } from "./search-terms.ts";
 import type { RangeReader } from "./search.ts";
 
 /** Public metadata only. Addresses, credentials, intake records and raw transcripts have no fields. */
@@ -121,6 +121,11 @@ export function fieldTerms(field: PublicField, value: string): string[] {
     : scriptTerms(text, foldedWords);
   return words.filter(Boolean).map((word) => field + "\0" + word);
 }
+/** Refuse partial tokenization on input. Verbatim codes and dates have separate limits. */
+export function filterTerms(field: PublicField, value: string) {
+  return !exact.has(field) && omittedWord(value) ? [] : fieldTerms(field, value);
+}
+
 /** Validate the only inputs used to plan a search. */
 export function parseFields(body: string) {
   let input: unknown;
@@ -181,7 +186,7 @@ export function parseFields(body: string) {
     const field = PUBLIC_FIELDS.find((f) => f === name);
     if (!field || typeof text !== "string" || text.length > 256 || /[\u0000-\u001f]/u.test(text))
       return undefined;
-    const keys = fieldTerms(field, text);
+    const keys = filterTerms(field, text);
     if (!keys.length) return undefined;
     for (const key of keys) terms.add(key);
   }

@@ -496,6 +496,9 @@ When the hybrid index returns a full page with semantic matches for
 at least four non-common words, free-text search keeps that ordering
 without expanding prefixes in the metadata index. This shortcut is
 disabled for explicit conditions, alternatives and pending changes.
+A word longer than the dictionary limit can still be searched by
+meaning. Every candidate is checked for replacement or deletion first.
+A required phrase or field cannot silently lose an oversized word.
 
 The Worker reads the work release from `FIELD_GENERATIONS.work`.
 An unconfigured generation supports free text and positive conditions

@@ -1,8 +1,8 @@
 /** The library search grammar for explicit public book queries. Never used for private lookups. */
 import { stemmer } from "stemmer";
-import { PUBLIC_FIELDS, fieldTerms, parseFields, type PublicField } from "./field-search.ts";
+import { PUBLIC_FIELDS, filterTerms, parseFields, type PublicField } from "./field-search.ts";
 import { normalizeIsbn } from "./identifiers.ts";
-import { foldedWords } from "./search-terms.ts";
+import { foldedWords, omittedWord } from "./search-terms.ts";
 import { checkSearch } from "./search-request.ts";
 
 /** One word with spellings indexed at its position, as in bookclerk-search's Folder. */
@@ -143,8 +143,9 @@ export function positional(field: PublicField | undefined) {
 
 /** Conditions use the same units on the query side as on the indexing side. */
 export function conditionWords(field: PublicField | undefined, value: string) {
-  if (field === undefined || positional(field)) return pieces(value).map((p) => p.word);
-  return fieldTerms(field, value).map((k) => k.slice(field.length + 1));
+  if (field === undefined || positional(field))
+    return omittedWord(value.replace(/[‘’ʼ`]/gu, "'")) ? [] : pieces(value).map((p) => p.word);
+  return filterTerms(field, value).map((k) => k.slice(field.length + 1));
 }
 
 /** A stand-alone ISBN, product code or catalog id should not go to the embedding model. */
@@ -167,6 +168,7 @@ export function bookQuery(text: string) {
   const end = () => {
     // Preserve a code within either side of an OR as one scheme-specific condition.
     const code = identifierOf(free.join(" "));
+    if (code && !remaining) incomplete = true;
     if (code && remaining) {
       arm.required.push({
         field: code.field,
@@ -182,7 +184,7 @@ export function bookQuery(text: string) {
     remaining -= words.length;
     arm.words = words;
     if (!incomplete && arms.length < 8 && (arm.words.length || arm.required.length)) arms.push(arm);
-    rejected ||= incomplete;
+    rejected ||= incomplete || (!arm.words.length && !arm.required.length && !!arm.excluded.length);
     incomplete = false;
     free = [];
     arm = { words: [], required: [], excluded: [] };
