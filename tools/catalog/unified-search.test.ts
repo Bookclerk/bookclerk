@@ -190,6 +190,28 @@ it("fills an author prefix even with exact credits, without admitting title matc
   assert.deepEqual(result?.books.map((book) => book.title).sort(), ["Dune", "Green"]);
 });
 
+it("fills short pages for positional names without relaxing fields, phrases or filters", async () => {
+  const files = new Map<string, Uint8Array>();
+  const exact = doc(1, "Voices", "S. K.");
+  const longer = doc(2, "Spoken", "M. K.");
+  const other = doc(3, "Michael", "Michaela");
+  const print = doc(4, "Poems", "R. K.");
+  for (const field of ["narrator", "translator", "publisher", "series"] as const) {
+    exact.add(field, "Michael Kramer");
+    longer.add(field, "Michaela Jones");
+    print.add(field, "Michaela Brown");
+  }
+  for (const row of [exact, longer, other]) row.add("media", "audio");
+  print.add("media", "print");
+  await buildFields(memoryBucket(files), "work", "base", [exact, longer, other, print]);
+  const titles = async (text: string) =>
+    (await unifiedSearch(text, 10, [], source(files)))?.books.map((book) => book.title).sort();
+  assert.deepEqual(await titles("narrator:michael"), ["Poems", "Spoken", "Voices"]);
+  for (const field of ["narrator", "translator", "publisher", "series"])
+    assert.deepEqual(await titles(field + ":michael media:audio"), ["Spoken", "Voices"], field);
+  assert.deepEqual(await titles('narrator:"Michael Kramer"'), ["Voices"]);
+});
+
 it("matches bare format and language terms alongside a word without relying on new postings", async () => {
   const files = new Map<string, Uint8Array>();
   const joint = doc(2, "Papers", "Janet");

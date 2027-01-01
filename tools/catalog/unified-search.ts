@@ -1,5 +1,5 @@
 /** One bounded retrieval plan for the public API, the MCP tool and CatalogBooks. */
-import { bookQuery, nameKeys, positional, type Arm } from "./book-query.ts";
+import { bookQuery, nameField, nameKeys, positional, type Arm } from "./book-query.ts";
 import { evidenceRef, parseEvidence, type Evidence } from "./book-evidence.ts";
 import {
   COMMON,
@@ -318,11 +318,12 @@ export async function unifiedSearch(
       const page = pages[index]!;
       if (page.length >= limit) return [];
       if (page.length && !arm.words.length) {
-        // An exact author posting can hide a longer matching name. The
-        // same evidence check below must still prove every author word.
-        if (arm.required.some((term) => term.field !== "author" || term.together)) return [];
-        return arm.required.flatMap((term) =>
-          term.words.flatMap((word) => nameKeys(word).slice(0, 2)),
+        // An exact posting can hide a longer matching name in any field.
+        // Keep the other predicates for the complete evidence check below.
+        return arm.required.flatMap(({ field, together, words }) =>
+          field && nameField(field) && positional(field) && !together
+            ? words.flatMap((word) => nameKeys(word).slice(0, 2))
+            : [],
         );
       }
       // All-name and all-metadata intersections can miss "English audio"
