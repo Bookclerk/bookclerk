@@ -14,6 +14,7 @@ import { parseBookRequest } from "./book-query.ts";
 import { unifiedSearch } from "./unified-search.ts";
 import { routedSearch } from "./routed-search.ts";
 import { FieldMaps, parseFields, searchFields, type Collection } from "./field-search.ts";
+import { capacityGrant, SearchCapacity } from "./capacity.ts";
 import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
 import {
   DEFAULT_SUGGESTIONS,
@@ -457,6 +458,19 @@ function hex(bytes: Uint8Array): string {
   for (const byte of bytes) out += byte.toString(16).padStart(2, "0");
   return out;
 }
+
+/** Search, discovery and the MCP interface share a per-key burst budget. */
+const SEARCH_ROUTES = new Set([
+  SEARCH_PATH,
+  FIELD_PATH,
+  PODCAST_SEARCH_PATH,
+  EPISODE_SEARCH_PATH,
+  MOMENT_SEARCH_PATH,
+  SIMILAR_PODCASTS_PATH,
+  NAMES_PATH,
+  MCP_PATH,
+]);
+const capacity = new SearchCapacity();
 
 /** The rate limit each tier counts against. */
 const LIMITS: Readonly<Record<Tier, (env: Env) => RateLimiter>> = {
@@ -1272,6 +1286,8 @@ async function refusal(request: Request, env: Env, now: number): Promise<Respons
     return reply("missing or invalid token\n", 401, { "www-authenticate": "Bearer" });
   const { success } = await LIMITS[token.tier](env).limit({ key: token.key });
   if (!success) return reply("rate limit reached\n", 429, { "retry-after": "60" });
+  if (SEARCH_ROUTES.has(new URL(request.url).pathname) && !capacity.enter(request, token))
+    return reply("too many simultaneous searches\n", 429, { "retry-after": "1" });
   return undefined;
 }
 
@@ -1458,13 +1474,15 @@ async function session(request: Request, env: Env, deps: Deps): Promise<Response
   const { origin, pathname } = new URL(request.url);
   const failure = await sessionFailure(`${origin}${pathname}`, parsed.request, now);
   if (failure !== undefined) return json({ error: failure }, 403);
-  const tier = "basic";
-  const token = await signToken(await signingKey(env), {
-    key: await sessionKeyId(parsed.request.publicKey),
-    tier,
-    expires: now + SESSION_SECONDS,
-  });
-  return json({ token, tier, expires_in: SESSION_SECONDS }, 200);
+  const key = await sessionKeyId(parsed.request.publicKey);
+  const grant =
+    request.headers.get("x-catalog-capacity") === "registered"
+      ? await capacityGrant(env.INTAKE, key, now)
+      : undefined;
+  const tier = grant?.tier ?? "basic";
+  const expires = Math.min(now + SESSION_SECONDS, grant?.expires ?? Infinity);
+  const token = await signToken(await signingKey(env), { key, tier, expires });
+  return json({ token, tier, expires_in: expires - now }, 200);
 }
 
 /**
@@ -2004,11 +2022,15 @@ export async function handle(
   const post = POST_ROUTES.get(url.pathname);
   if (post !== undefined) {
     if (request.method !== "POST") return reply("method not allowed\n", 405, { allow: "POST" });
-    return post(
-      request,
-      env,
-      pinPodcasts(typeof deps === "function" ? deps() : deps, env.PODCAST_RELEASE),
-    );
+    try {
+      return await post(
+        request,
+        env,
+        pinPodcasts(typeof deps === "function" ? deps() : deps, env.PODCAST_RELEASE),
+      );
+    } finally {
+      capacity.leave(request);
+    }
   }
   if (url.pathname.startsWith(NOTICE_PATH)) return hubNotice(request, url, env);
   if (request.method !== "GET" && request.method !== "HEAD")

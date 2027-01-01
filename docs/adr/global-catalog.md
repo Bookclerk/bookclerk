@@ -230,12 +230,18 @@ that takes none. There is no account, no email and no CAPTCHA:
   tries or a second of work in `workerd`. The work covers the time, so it
   cannot be done ahead and hoarded; the Worker accepts a time within five
   minutes of its own.
-- The answer is a `basic` token for an hour,
+- The default answer is a `basic` token for an hour,
   `{"token", "tier", "expires_in"}`. Its key id is the SHA-256 of the
   public key. A malformed body answers 400, and a stale time, missing work
   or bad signature answers 403, each with an `error` naming which.
-- The Worker stores nothing. The same body sent again gets a token for the
+- A normal sign-in stores nothing. The same body sent again gets a token for the
   same key id and so shares its rate limit.
+
+Clients using a dedicated API key can explicitly request a registered
+capacity grant at sign-in. Only these clients trigger a D1 read by the
+verified key id. All tiers share the same retrieval and ranking. The
+per-key rate and isolate concurrency limits are listed in the
+[operator guide](../../tools/catalog/README.md#api-search-capacity).
 
 Reading needs no standing, so the plugin makes a new key pair for every
 sign-in, which is when its token ends or the host has put the idle plugin

@@ -935,3 +935,33 @@ the 24 fixed local searches, repeats and concurrent reads, then set
 `CATALOG_PODCAST_RELEASE` to the validated pin. After deploying main run
 `verify-podcasts`. Revert to the preceding pin or `off` and redeploy for
 rollback. Scheduled imports are independent and remain opt-in.
+
+### API search capacity
+
+All keys use the same reader, ranking, filters and result limits. The existing
+basic, contributor and steward bindings allow 30, 300 and 1,200 calls per
+minute per key at a Cloudflare location. In addition a Worker isolate admits
+3, 6 or 12 simultaneous discovery requests per key, respectively. Saturation
+returns 429 with a one-second retry interval, while the minute limit returns
+60 seconds. These are local capacity controls and do not provide a global
+concurrency guarantee. A client should bound concurrency on its side too.
+
+Ordinary installations keep their short-lived anonymous read keys and do
+no entitlement read. To provision a higher-capacity API client, use a
+dedicated public key for the existing signed session protocol. An operator
+records its unpadded base64url SHA-256 key id, tier and absolute expiry in
+D1. Use a parameterized statement with the approved values.
+
+```sql
+INSERT INTO catalog_capacity (key_id, tier, expires)
+VALUES (?, ?, ?)
+ON CONFLICT (key_id) DO UPDATE SET tier=excluded.tier, expires=excluded.expires;
+```
+
+The API client sends `X-Catalog-Capacity: registered` on the signed
+session request. The service looks up the verified key id after validation.
+Unknown and expired keys receive basic access. A grant caps the lifetime
+of the signed token at its own expiry or one hour, whichever is earlier.
+To stop renewals delete the grant by key id. An already issued token remains
+valid until its stated expiry. Keep contribution keys separate. Billing,
+customer records and contractual uptime terms remain outside the Worker.
