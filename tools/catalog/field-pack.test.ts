@@ -146,6 +146,7 @@ it("spills sparse postings across chunks and serves dense spans from the directo
       const d = new FieldDocument("show", String(i), "show " + i);
       d.add("genre", "news");
       if (i % 2 === 0) d.add("host", "Alice");
+      if ([1, 20482, 24592, 27998].includes(i)) d.add("year", 2003);
       yield d;
     }
   }
@@ -174,6 +175,20 @@ it("spills sparse postings across chunks and serves dense spans from the directo
     sparse?.results.map((item) => item.id),
     ["26214", "26216"],
   );
+  // The first rare row misses. The next is more than four common blocks away.
+  const fields = { genre: "news", host: "Alice", year: "2003" };
+  const left = await searchFields(query("show", fields, 2), "batch", read);
+  assert.deepEqual(
+    left?.results.map((item) => item.id),
+    ["20482", "24592"],
+  );
+  assert.ok(left?.next);
+  const right = await searchFields(query("show", fields, 2, left.next), "batch", read);
+  assert.deepEqual(
+    right?.results.map((item) => item.id),
+    ["27998"],
+  );
+  assert.equal(right?.next, null);
 });
 it("matches explicitly disclosed generation flags without assuming undisclosed values", async () => {
   const files = new Map<string, Uint8Array>();

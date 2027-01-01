@@ -477,7 +477,13 @@ export async function searchFields(
       pages[0]?.rows() ??
       Array.from({ length: Math.min(limit - hits.length, high - low + 1) }, (_, i) => low + i);
     for (const id of candidates) {
-      if (id >= low && id <= high && other.every((page) => page.has(id))) hits.push(id);
+      // The next sparse row can be millions of records away. No earlier
+      // row beyond this intersection is in the shortest sorted list.
+      if (id > high) {
+        start = id;
+        break;
+      }
+      if (id >= low && other.every((page) => page.has(id))) hits.push(id);
       if (hits.length === limit) {
         start = id + 1;
         break;
