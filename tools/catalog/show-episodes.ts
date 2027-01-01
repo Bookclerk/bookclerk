@@ -201,14 +201,16 @@ async function gunzip(bytes: Uint8Array): Promise<string | undefined> {
  *
  * @param bucket - The catalog bucket.
  * @param show - The show's Podcast Index number.
+ * @param root - Verified release prefix, or the live namespace when no release is pinned.
  * @returns What its file holds, or undefined when it has none.
  * @throws Error when the file is malformed.
  */
 export async function readShowEpisodes(
   bucket: CatalogBucket,
   show: number,
+  root = "",
 ): Promise<ShowEpisodes | undefined> {
-  const key = episodesKey(show);
+  const key = root + episodesKey(show);
   const bytes = await bucket.get(key);
   if (bytes === undefined) return undefined;
   const held = parseShowEpisodes((await gunzip(bytes)) ?? "");

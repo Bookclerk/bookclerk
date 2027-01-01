@@ -19,7 +19,7 @@ import {
 import type { Env } from "./worker.ts";
 
 /** What a daily check came to. */
-export type CheckOutcome = "not seeded" | "no export" | "current" | "started";
+export type CheckOutcome = "pinned" | "not seeded" | "no export" | "current" | "started";
 
 /** The Podcast Index import's Container and its run. */
 export class PodcastImport extends ImportObject<unknown> {
@@ -42,6 +42,7 @@ export class PodcastImport extends ImportObject<unknown> {
    *   seeded by hand, so without one nothing starts.
    */
   async check(fetcher: typeof fetch = (...args) => fetch(...args)): Promise<CheckOutcome> {
+    if (this.env.PODCAST_RELEASE !== undefined) return "pinned";
     const live = await publishedPodcasts(this.catalogBucket());
     if (live === undefined) return "not seeded";
     const response = await fetcher(EXPORT_URL, {
@@ -56,6 +57,13 @@ export class PodcastImport extends ImportObject<unknown> {
   }
 
   protected override step(state: PodcastState): Promise<PodcastState> {
+    // A tick scheduled by a prior deployment must stop before copying or publishing.
+    if (this.env.PODCAST_RELEASE !== undefined)
+      return Promise.resolve({
+        phase: "failed",
+        generation: state.generation,
+        error: "podcast release pinned",
+      });
     return podcastTick(state, { get: (path) => this.askJob(path), bucket: this.catalogBucket() });
   }
 }
@@ -63,5 +71,7 @@ export class PodcastImport extends ImportObject<unknown> {
 // Assigned rather than declared, as in wikidata-import.ts.
 PodcastImport.outboundByHost = {
   [CATALOG_HOST]: (request: Request, env: Env) =>
-    servePodcastFile(request, outboundBucket(env), env.INTAKE),
+    env.PODCAST_RELEASE !== undefined
+      ? new Response(null, { status: 503 })
+      : servePodcastFile(request, outboundBucket(env), env.INTAKE),
 };

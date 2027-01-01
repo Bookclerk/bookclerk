@@ -34,6 +34,7 @@ function fakeObject(keys: readonly string[]): { self: EpisodeSearch; calls: stri
   const storage = new Map<string, unknown>();
   const calls: string[] = [];
   const self = Object.assign(Object.create(EpisodeSearch.prototype) as object, {
+    env: {},
     ctx: {
       storage: {
         get: async (key: string) => storage.get(key),
@@ -56,6 +57,16 @@ function fakeObject(keys: readonly string[]): { self: EpisodeSearch; calls: stri
 const check = EpisodeSearch.prototype.check;
 
 describe("episode search object", () => {
+  it("suspends starts and stops the previous deployment's build when pinned", async () => {
+    const o = fakeObject([ROWS]);
+    assert.equal(await check.call(o.self, "2026-12-30"), "started");
+    Object.assign(o.self, { env: { PODCAST_RELEASE: "a".repeat(64) } });
+    assert.equal(await check.call(o.self, "2026-12-30"), "pinned");
+    await o.self.tick();
+    await o.self.tick();
+    assert.deepEqual(o.calls.slice(3), ["stop"]);
+  });
+
   it("starts the day's build of a month that has episodes, and polls it", async () => {
     const o = fakeObject([ROWS]);
     assert.equal(await check.call(o.self, "2026-12-30"), "started");
@@ -98,6 +109,12 @@ describe("episode search object", () => {
       new Request("http://catalog.internal/podcasts/manifest.json"),
     );
     assert.equal(reply.status, 404);
+    Object.assign(proxy, { env: { PODCAST_RELEASE: "a".repeat(64) } });
+    const blocked = await ContainerProxy.prototype.fetch.call(
+      proxy,
+      new Request("http://catalog.internal/podcasts/search/manifest.json"),
+    );
+    assert.equal(blocked.status, 503);
   });
 });
 

@@ -197,7 +197,8 @@ dump every four months, and its join to newer Open Library files), `librivox`,
 hourly, and the daily build of their search), besides that one
 `podcast-transcripts` (what is said in the episodes), or `vectors` (embeds
 what Open Library changed). Separate several with commas, and run the
-workflow after changing it.
+workflow after changing it. A [paired podcast release](#paired-podcast-release)
+overrides all three podcast switches.
 
 The first deploy also creates the intake database for contributions
 (`INTAKE`), and every deploy applies the migrations it lacks.
@@ -993,11 +994,36 @@ contributed audio and transcripts. The recovered seed pairs
 16 feed partitions), shows and alike (216,700 shows apiece). Episode coverage
 is partial. The seed does not grant rights to publish transcript content.
 
+For this seed the public field generations are
+`show=public-pod-1,episode=public-pod-2`. Verify the metadata files against
+the same source before selecting them alongside the release. Their
+generation names are separate from the manifest digest. Disable these
+two collections or restore the matching selections when rolling back.
+Only show and episode filters check the podcast pair.
+
+The episode page route uses only reviewed public pages under the same
+release prefix, if present. It returns 404 when a page is missing and
+503 when the pair is unavailable. The hourly change route returns 503
+while pinned. A client should retain its last live cursor.
+
 Run `catalog-deploy` with `stage-podcasts` on the review branch, compare
 the 24 fixed local searches, repeats and concurrent reads, then set
 `CATALOG_PODCAST_RELEASE` to the validated pin. After deploying main run
 `verify-podcasts`. Revert to the preceding pin or `off` and redeploy for
-rollback. Scheduled imports are independent and remain opt-in.
+rollback.
+
+Keep `podcast-index`, `podcast-feeds` and `podcast-transcripts` out of
+`CATALOG_SCHEDULED_IMPORTS` before switching. Drain existing feed workflows
+first. A configured pin blocks new runs, callbacks and queue processing,
+even if someone enables these switches. The next tick stops a running
+podcast import or search build. Queue messages are acknowledged and the
+original waiting files remain in the live bucket. Intake and vesting of
+Apple claims in D1 continue.
+
+Before enabling any live podcast job, remove the pin, verify the matching
+show state, search sets, feed state and original build rows, and review
+the waiting files and resource budget. A read-only snapshot alone
+cannot seed live imports. All scheduled imports default to off.
 
 ### Measure production workload costs
 

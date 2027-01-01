@@ -20,6 +20,26 @@ export const IMPORT_SOURCES = [
 export type ImportSource = (typeof IMPORT_SOURCES)[number];
 
 /**
+ * A selected podcast snapshot has no writable feed state. Even a bad pin
+ * must keep the live import, embedding and transcript queues idle.
+ *
+ * @param env - The Worker settings.
+ * @param source - A podcast job.
+ * @returns Whether this job can run against the live namespace.
+ */
+export function podcastImportEnabled(
+  env: {
+    /** Digest pin of the read-only catalog and search pair. */
+    readonly PODCAST_RELEASE?: string;
+    /** Operators must also opt in to each source. */
+    readonly SCHEDULED_IMPORTS?: string;
+  },
+  source: "podcast-index" | "podcast-feeds" | "podcast-transcripts",
+): boolean {
+  return env.PODCAST_RELEASE === undefined && importEnabled(env.SCHEDULED_IMPORTS, source);
+}
+
+/**
  * Whether a source's scheduled import is turned on.
  *
  * @param setting - The SCHEDULED_IMPORTS variable: source names separated

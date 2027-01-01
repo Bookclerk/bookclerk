@@ -390,7 +390,11 @@ describe("the route hubs call", () => {
   });
 
   it("listens to nobody while the checks are off, or to one who calls without end", async () => {
-    for (const over of [{ SCHEDULED_IMPORTS: "" }, { PODCAST_NOTICES: undefined }])
+    for (const over of [
+      { SCHEDULED_IMPORTS: "" },
+      { PODCAST_NOTICES: undefined },
+      { PODCAST_RELEASE: "a".repeat(64) },
+    ])
       assert.deepEqual([(await call("POST", "", env(over))).status, told], [410, []]);
     const LIMIT_BASIC = { limit: async () => ({ success: false }) };
     assert.deepEqual([(await call("POST", "", env({ LIMIT_BASIC }))).status, told], [429, []]);

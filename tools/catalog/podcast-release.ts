@@ -1,4 +1,4 @@
-/** Read a verified pair of immutable podcast manifests. Only interactive readers use this pin. */
+/** Read a verified pair of immutable podcast manifests. A configured pin suspends podcast jobs. */
 import { EPISODE_SETS_KEY, parseEpisodeSets, type EpisodeSets } from "./episode-sets.ts";
 import {
   parsePodcastManifest,
@@ -10,6 +10,8 @@ import type { Deps } from "./worker.ts";
 
 /** One pair of manifests and its own isolate-local search caches. */
 export interface PodcastPair {
+  /** Immutable bucket prefix for a show's episode pages, including the trailing slash. */
+  root: string;
   /** Matching show catalog, including the state fingerprint. */
   catalog: PodcastManifest;
   /** Matching episode, show and similarity search sets. */
@@ -66,6 +68,7 @@ export function pinPodcasts(deps: Deps, pin?: string): Deps {
       const search = parseEpisodeSets(JSON.parse(new TextDecoder().decode(searchBytes)));
       if (!catalog || !search) return undefined;
       const pair = {
+        root,
         catalog,
         search,
         episodes: new SetCache(),

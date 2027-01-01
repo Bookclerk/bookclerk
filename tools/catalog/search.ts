@@ -334,7 +334,6 @@ export interface WordDirectory {
  * @param sets - The sets.
  * @param most - Most bytes read.
  * @param how - How the search is cut into terms.
- * @param includeTitles - Charge title postings to the shared byte budget on the routed path.
  * @returns Each set's lists, that of a title that is the search among them
  *   (TITLE_SHARE); undefined when neither it nor a word of the search tells
  *   works apart.
@@ -344,7 +343,6 @@ export async function wordLists(
   sets: readonly WordDirectory[],
   most: number,
   how: Weighing,
-  includeTitles = false,
 ): Promise<WordLists[] | undefined> {
   const words = [...new Set(how.terms(text))].slice(0, MAX_LOOKUPS);
   const pairs = [...new Set(how.pairs?.(text))].slice(0, MAX_PAIRS);
@@ -357,7 +355,16 @@ export async function wordLists(
       return set.lookup([...terms, ...extra]);
     }),
   );
-  const titled = found.map((entries) => entries.slice(terms.length));
+  // Reserve exact matches first. Never fetch a partial posting or spend a
+  // separate allowance for each of the queried title and series variants.
+  let bytes = 0;
+  const titled = found.map((entries) =>
+    entries.slice(terms.length).filter((entry) => {
+      if (entry.length > most - bytes) return false;
+      bytes += entry.length;
+      return true;
+    }),
+  );
   const works = sets.reduce((sum, set) => sum + set.works, 0);
   const counted = terms
     .map((_, i) => {
@@ -371,14 +378,6 @@ export async function wordLists(
     })
     .filter((term) => term.works === 0 || term.length > 0)
     .sort((a, b) => a.works - b.works);
-  // Charge title postings to the same budget before ordinary words.
-  let bytes = 0;
-  if (includeTitles)
-    for (const entries of titled)
-      for (const [i, entry] of entries.entries()) {
-        if (entry.length > most - bytes) entries[i] = { ...entry, length: 0 };
-        else bytes += entry.length;
-      }
   const rarest = counted.filter(({ pair }) => !pair).slice(0, MAX_TERMS);
   const kept = counted
     .filter((term) => term.pair || rarest.includes(term))
@@ -776,6 +775,18 @@ export async function weighRows(
   const title = titleTerm(text);
   const titleOf = ({ rows, at }: Candidate): string => rows.wholeTitle(at, text) ?? "";
   candidates.sort(byFit);
+  // Existing book generations predate BM25F name weights. On a lexical
+  // fallback prefer the author's own books to repeated mentions. Limit
+  // decoding to the same short list inspected for title matches.
+  if (!meaning && spelled) {
+    for (const [i, candidate] of candidates.slice(0, TITLES_READ).entries()) {
+      if (sets[candidate.set]?.titles !== "ranked") continue;
+      const work = candidate.rows.work(candidate.at);
+      if (work?.authors.some((author) => foldedWords(author).join(" ") === spelled))
+        candidates[i] = { ...candidate, score: 1 };
+    }
+    candidates.sort(byFit);
+  }
   const others = candidates.filter((own, i) => {
     const same =
       i < TITLES_READ &&
@@ -791,8 +802,21 @@ export async function weighRows(
   titled.sort(
     (a, b) => b.level - a.level || Number(whole.has(b)) - Number(whole.has(a)) || byFit(a, b),
   );
-  const lead = titled.slice(0, MAX_TITLED).map((own) => ({ ...own, score: 1 }));
-  const rest = [...others, ...titled.slice(MAX_TITLED).filter(({ score }) => score > 0)];
+  // Copies of a book consume only one of the leading slots. Shows and
+  // episodes have distinct identities and retain their own deduplication.
+  const promoted = new Set<bigint>();
+  const lead: Candidate[] = [];
+  const rest = [...others];
+  for (const own of titled) {
+    if (lead.length < MAX_TITLED) {
+      if (sets[own.set]?.titles === "ranked") {
+        const work = own.rows.work(own.at);
+        if (!work?.title || promoted.has(work.copyKey)) continue;
+        promoted.add(work.copyKey);
+      }
+      lead.push({ ...own, score: 1 });
+    } else if (own.score > 0) rest.push(own);
+  }
   const after = rest.sort(byFit).map((own) => ({ ...own, score: Math.min(own.score, 1) }));
   return { candidates: [...lead, ...after], meaning: meaning !== undefined };
 }
