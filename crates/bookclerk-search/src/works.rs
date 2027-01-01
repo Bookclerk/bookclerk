@@ -1127,6 +1127,25 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_language_word_keeps_its_spelling_in_titles_and_identifiers() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        let mut spoken = described("Voyage", "Ann", "");
+        spoken.languages.push("en".into());
+        let mut other = described("En Route", "Ann", "");
+        other.identifiers.push("en".into());
+        index
+            .replace_with(&[spoken, other, described("English Garden", "Ann", "")])
+            .unwrap();
+        let mut found = ids(&index, "English");
+        found.sort();
+        assert_eq!(found, ["english garden", "voyage"]);
+        assert_eq!(ids(&index, "title:route -English"), ["en route"]);
+        assert_eq!(ids(&index, "title:English"), ["english garden"]);
+        assert_eq!(ids(&index, "language:English"), ["voyage"]);
+    }
+
+    #[test]
     fn library_and_catalog_find_the_same_works_by_name_and_public_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let index = WorkSearchIndex::open(dir.path()).unwrap();

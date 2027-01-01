@@ -21,14 +21,23 @@ publishEr:orbit	The Eye of the World
 genre:"science fiction"	Dune
 subject:ecology	Dune
 media:audio	The Eye of the World
+audio	The Eye of the World
+title:eye -audio	-
 media:aud	-
 media:audiq	-
 language:eng	Dune
 language:English	Dune
 language:en-US	Dune
+English	Dune
+eng	Dune
+en	Dune
+title:dune -English	-
+title:dune -eng	-
+title:dune NOT en	-
 "small gods"	Small Gods
 title:small AND author:pratchett	Small Gods
 tolkien OR herbert	Dune|The Hobbit
+tolkien OR author:herbert	Dune|The Hobbit
 fantasy -abridged	The Hobbit
 fantasy NOT abridged	The Hobbit
 dune author:tolkien	-

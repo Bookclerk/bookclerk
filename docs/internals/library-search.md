@@ -70,8 +70,11 @@ keep the full phrase.
 
 Publisher, genre, language and format come from counted listings,
 trusted editions and enrichment. Language and media filters also require
-complete values after normalization. A language supplied for a recording or
-text counts even when the store listing has none. An untrusted listing
+complete values after normalization. A bare word such as `English`, `eng`
+or `en` also matches the English language code. The same rule applies
+to exclusions. Searches in titles and other names keep the word as typed.
+A language supplied for a recording or text counts even when the store
+listing has none. An untrusted listing
 cannot add a search alias. The public
 [catalog search](../adr/global-catalog.md#search) accepts the same forms.
 Its structured edition filters also check that the requested facts can

@@ -7,6 +7,7 @@
 //! search by meaning needs ([`crate::blend`]). See
 //! `docs/internals/library-search.md`, *How words are scored*.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use tantivy::query::{
@@ -17,7 +18,7 @@ use tantivy::schema::{Field, IndexRecordOption};
 use tantivy::{Searcher, Term};
 
 use crate::query::{Alternative, SearchField, SearchTerm, SearchText};
-use crate::text::Folder;
+use crate::text::{language_key, Folder};
 use crate::{Result, SearchError};
 
 /// Words so common in names that a match may lack them.
@@ -145,9 +146,14 @@ impl Fields {
         }
     }
 
-    /// Fields that match one complete value, with their weights in a
-    /// search that names no field. These fields have no phrase positions.
-    fn whole(&self, field: Option<SearchField>) -> impl Iterator<Item = (Field, f32)> {
+    /// Fields that match a complete value, with their weights and lookup
+    /// terms. For a bare word, try its language code only in the language
+    /// field. Explicit language filters already carry the normalized code.
+    fn whole<'a>(
+        &self,
+        field: Option<SearchField>,
+        word: &'a str,
+    ) -> impl Iterator<Item = (Field, f32, Cow<'a, str>)> {
         [
             (SearchField::Identifier, self.identifiers, 1.0),
             (SearchField::Language, self.languages, 0.7),
@@ -156,8 +162,11 @@ impl Fields {
         ]
         .into_iter()
         .filter_map(move |(kind, place, worth)| match field {
-            None => Some((place, worth)),
-            Some(asked) if asked == kind => Some((place, 1.0)),
+            None if kind == SearchField::Language => {
+                Some((place, worth, Cow::Owned(language_key(word))))
+            }
+            None => Some((place, worth, Cow::Borrowed(word))),
+            Some(asked) if asked == kind => Some((place, 1.0, Cow::Borrowed(word))),
             Some(_) => None,
         })
     }
@@ -520,8 +529,8 @@ impl<'a> Matcher<'a> {
             }
         }
         if let [word] = term.words.as_slice() {
-            for (field, _) in self.fields.whole(term.field) {
-                places.push(exact(field, word));
+            for (field, _, key) in self.fields.whole(term.field, word) {
+                places.push(exact(field, &key));
             }
         }
         Box::new(BooleanQuery::union(places))
@@ -532,13 +541,13 @@ impl<'a> Matcher<'a> {
     fn word(&mut self, word: &str, field: Option<SearchField>, score: f32) -> Result<BoxQuery> {
         let mut ways: Vec<BoxQuery> = Vec::new();
         let mut known = false;
-        for (place, worth) in self.fields.whole(field) {
-            let value = scored(exact(place, word), worth * score);
+        for (place, worth, key) in self.fields.whole(field, word) {
+            let value = scored(exact(place, &key), worth * score);
             if field.is_some() {
                 return Ok(value);
             }
             ways.push(value);
-            known = known || self.holds(place, word)?;
+            known = known || self.holds(place, &key)?;
         }
         let names = self.fields.names(field);
         let stem = self.folder.stem(word);
@@ -590,8 +599,8 @@ impl<'a> Matcher<'a> {
     /// usual inverse document frequency.
     fn rarity(&mut self, word: &str, field: Option<SearchField>) -> Result<f32> {
         let mut holding = 0;
-        for (place, _) in self.fields.whole(field) {
-            holding = holding.max(self.count(place, word)?);
+        for (place, _, key) in self.fields.whole(field, word) {
+            holding = holding.max(self.count(place, &key)?);
         }
         let stem = self.folder.stem(word);
         for (place, _) in self.fields.names(field) {
