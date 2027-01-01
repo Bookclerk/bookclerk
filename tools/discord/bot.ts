@@ -268,6 +268,21 @@ async function unlink(
 }
 
 /**
+ * Check the same bounded allowance for commands and nomination buttons.
+ *
+ * @param env - Bindings.
+ * @param user - Discord user id.
+ * @returns A private refusal, or undefined to continue.
+ */
+async function commandRefusal(env: Env, user: string): Promise<FirstAnswer | undefined> {
+  const permitted = await inTime(allowed(env.LIMIT_COMMANDS, user), COMMAND_LIMIT_MS).catch(
+    () => undefined,
+  );
+  if (permitted === undefined) return say(TEXT.commandUnavailable);
+  return permitted ? undefined : say(TEXT.tooManyTries);
+}
+
+/**
  * Answers a command.
  *
  * @param context - Bindings and database.
@@ -282,11 +297,8 @@ export async function onCommand(
 ): Promise<FirstAnswer> {
   const { env, routing } = context;
   const user = origin.user.id;
-  const permitted = await inTime(allowed(env.LIMIT_COMMANDS, user), COMMAND_LIMIT_MS).catch(
-    () => undefined,
-  );
-  if (permitted === undefined) return say(TEXT.commandUnavailable);
-  if (!permitted) return say(TEXT.tooManyTries);
+  const denied = await commandRefusal(env, user);
+  if (denied) return denied;
   // Discord tells the bot of no other way who belongs to a club.
   if (origin.server?.installed === true && command.name !== "forget" && command.name !== "taste")
     context.later(routing.seeMember(origin.server.guild, user));
@@ -373,7 +385,10 @@ export async function onButton(
       return confirm(context, origin, button);
     case "suits":
       return onSuits(context, origin, await route(context.routing, origin), button.work);
-    case "nominate":
+    case "nominate": {
+      const denied = await commandRefusal(context.env, origin.user.id);
+      return denied ?? onClubButton(context, origin, button);
+    }
     case "vote":
     case "pick":
     case "clearclub":

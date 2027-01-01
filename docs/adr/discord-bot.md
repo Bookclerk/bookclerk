@@ -124,6 +124,12 @@ learn it, and posting it in a server must be the patron's own choice.
     Genres they share with what the server nominated and picked move them up.
     That is the club's shared list, not a record of anyone's taste. Linked
     members' tastes count as decision 19 says.
+    A nomination from a command or button normally confirms in the channel.
+    If the lookup or write takes more than 600 ms after the command check,
+    the bot defers privately so a refusal stays private. The club still sees
+    the accepted book in `/nominations`. Each step has a four-second limit.
+    A timed-out lookup cannot add a book. If a write cannot be confirmed,
+    the bot directs the reader to check the list before retrying.
 17. **A club's list and who takes part are the exceptions to decision 9.** The
     database keeps
     a server's current nominations and its last 200 picks. Who nominated a

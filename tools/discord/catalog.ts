@@ -316,8 +316,11 @@ export async function findBook(
   text: string,
 ): Promise<CatalogBook | "none" | "away"> {
   if (env.CATALOG === undefined) return "away";
-  if (!(await allowed(env.LIMIT_CLUB, guild))) return "away";
-  if (!(await clubs.countCall(DAILY_CALLS))) return "away";
+  // Reserve time for the book read. A late allowance must not start
+  // another request after the nomination has already reported a timeout.
+  const deadline = Date.now() + WAIT_MS;
+  if (!(await allowed(env.LIMIT_CLUB, guild)) || Date.now() >= deadline) return "away";
+  if (!(await clubs.countCall(DAILY_CALLS)) || Date.now() >= deadline) return "away";
   let refused = false;
   const reply = env.CATALOG.find(text).then((value) => {
     // "Not an id" is an answer too.
