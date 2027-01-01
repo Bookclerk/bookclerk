@@ -440,11 +440,12 @@ export class Clubs {
    * @returns True when it may be asked.
    */
   async countCall(limit: number, calls = 1): Promise<boolean> {
+    if (calls > limit) return false;
     // At the limit nothing is written, so a flood costs one read each.
     const counted = await this.#db
       .prepare(
         `INSERT INTO catalog_calls (day, calls) VALUES (?1, ?3)
-         ON CONFLICT (day) DO UPDATE SET calls = calls + ?3 WHERE calls < ?2
+         ON CONFLICT (day) DO UPDATE SET calls = calls + ?3 WHERE calls + ?3 <= ?2
          RETURNING calls`,
       )
       .bind(Math.floor(this.#now() / DAY_MS), limit, calls)

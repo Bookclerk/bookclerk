@@ -117,6 +117,23 @@ describe("Routing", () => {
     assert.equal(await routing.pairing(ID.guild), undefined);
   });
 
+  it("distinguishes a link being confirmed from no links and respects the selected library", async () => {
+    assert.equal(await routing.destination(ID.user), undefined);
+    await routing.reserveLink(ID.user, "a");
+    assert.equal(await routing.destination(ID.user), "pending");
+    now += RESERVE_MS;
+    assert.equal(await routing.destination(ID.user), undefined);
+    await pair(routing, ID.guild, "a", ID.channel);
+    await link(routing, ID.user, "b");
+    await routing.reserveLink(ID.user, "a");
+    const b = { id: "b", name: "Library B" };
+    assert.deepEqual(await routing.destination(ID.user, ID.guild), b);
+    await link(routing, ID.user, "a");
+    await routing.choose(ID.user, "b");
+    assert.deepEqual(await routing.destination(ID.user), b);
+    assert.deepEqual(await routing.destination(ID.user, ID.guild), { id: "a", name: "Library A" });
+  });
+
   it("holds a place while the library decides, within the limit", async () => {
     for (let i = 1; i < MAX_LINKS; i++) {
       await routing.addLibrary(`l${String(i)}`, { name: "L", secretHash: "h" });

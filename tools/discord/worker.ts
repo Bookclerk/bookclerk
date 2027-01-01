@@ -11,7 +11,7 @@
 // - DELETE /v1/libraries: a library deletes itself and everything of its own.
 // - GET /v1/connect: a library's WebSocket (frames.ts, library.ts).
 
-import { kept, type FirstAnswer } from "./answers.ts";
+import { inTime, kept, RESPONSE, type FirstAnswer } from "./answers.ts";
 import { onButton, onCommand } from "./bot.ts";
 import { onSuggest } from "./club.ts";
 import { Clubs } from "./clubs.ts";
@@ -50,6 +50,9 @@ export const MAX_SERVER_CHECKS = 500;
 
 /** After how many checks in a row without an answer the run stops. */
 const MAX_FAILURES = 3;
+
+/** All autocomplete reads together, leaving time for Discord's reply, in ms. */
+const SUGGEST_MS = 2200;
 
 /** Headers on every answer. */
 const SECURITY_HEADERS: Readonly<Record<string, string>> = {
@@ -166,7 +169,13 @@ async function interact(
     case "button":
       return json(kept(direct, await onButton(context, interaction.origin, interaction.button)));
     case "suggest":
-      return json(await onSuggest(context, interaction.origin, interaction.suggest));
+      // Discord can't defer autocomplete. A stalled limit or database read
+      // has the same outcome as an unavailable catalog.
+      return json(
+        await inTime(onSuggest(context, interaction.origin, interaction.suggest), SUGGEST_MS).catch(
+          () => ({ type: RESPONSE.suggestions, data: { choices: [] } }),
+        ),
+      );
   }
 }
 
