@@ -812,7 +812,7 @@ it("skips both retrieval and embedding only for an absent mandatory base key", a
     return undefined;
   };
   const filter = ["title\0mountains"];
-  assert.deepEqual(await unifiedSearch("journey to a distant world", 10, filter, sources), {
+  assert.deepEqual(await unifiedSearch("journey to a world", 10, filter, sources), {
     books: [],
     meaning: false,
   });
@@ -833,6 +833,34 @@ it("skips both retrieval and embedding only for an absent mandatory base key", a
     throw new Error("unavailable");
   };
   await assert.rejects(unifiedSearch("travel", 10, filter, sources), /unavailable/);
+});
+
+it("reserves the metadata budget for ISBN matches when a ranked service is available", async () => {
+  const files = new Map<string, Uint8Array>();
+  const isbn = "9780441172719";
+  // Leave less than one directory entry free. This plan proves the title
+  // from the ISBN candidates and never needs the title directory.
+  const rows = Array.from({ length: 30 }, (_, i) => {
+    const title = "Mountains " + i;
+    const row = new FieldDocument("work", id(i + 1), title);
+    row.add("title", title);
+    row.add("identifier", row.id);
+    row.add("isbn", isbn);
+    row.add("description", "x".repeat(252_993));
+    return row;
+  });
+  await buildFields(memoryBucket(files), "work", "base", rows);
+  const sources = source(files);
+  const read = sources.read;
+  let remaining = 8 * 1024 * 1024;
+  sources.read = async (...args) => {
+    remaining -= args[2];
+    return read(...args);
+  };
+  sources.retrieve = async () => assert.fail("ISBN search should only read metadata");
+  const found = await unifiedSearch(isbn, rows.length, ["title\0mountains"], sources);
+  assert.equal(found?.books.length, rows.length);
+  assert.ok(remaining >= 0 && remaining < ENTRY);
 });
 
 it("shares six slots with ranked reads and starts title metadata before the ranking finishes", async () => {

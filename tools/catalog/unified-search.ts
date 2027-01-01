@@ -243,20 +243,6 @@ export async function unifiedSearch(
   const allowance = budget(shared);
   const { read } = allowance;
   const release = fields && typeof fields !== "string" ? fields : undefined;
-  // Structured filters are exact across every arm. For a selective name or
-  // identifier, a missing directory key can save an entire semantic search.
-  // Do not infer absence for free text, prefixes, exclusions or a base with
-  // replacements. Updates can add terms that are absent from the base.
-  const selective = filters.find((key) =>
-    /^(?:title|series|author|identifier|asin|isbn)\0.{7,}$/u.test(key),
-  );
-  if (
-    typeof fields === "string" &&
-    retrieve &&
-    selective &&
-    (await absentFilter(selective, fields, read, maps))
-  )
-    return { books: [], meaning: false };
   // With no free words, use metadata directly. Only title and series clauses
   // also have ranked name postings worth consulting to break ties.
   const explicitOnly =
@@ -317,6 +303,26 @@ export async function unifiedSearch(
     only && filters.length && !exact && !only.required.length
       ? [...new Set(only.words.filter((word) => !COMMON.has(word)))]
       : [];
+  const runRanking =
+    retrieve && lexical && (!explicitOnly || rankedNames) && (!query.code || !fields)
+      ? retrieve
+      : undefined;
+  // Only probe a mandatory key that the primary plan reads anyway. The
+  // request memoizes that exact range. Prose, identifier and update paths
+  // can skip that directory or supply a replacement absent from the base.
+  const selective = filters.find((key) =>
+    /^(?:title|series|author|identifier|asin|isbn)\0.{7,}$/u.test(key),
+  );
+  if (
+    typeof fields === "string" &&
+    runRanking &&
+    !exact &&
+    prose.length < 4 &&
+    selective &&
+    query.arms.some((arm) => anchors(arm, filters).includes(selective)) &&
+    (await absentFilter(selective, fields, read, maps))
+  )
+    return { books: [], meaning: false };
   // For a filtered description, broad language and format postings can
   // dominate every page and obscure the rare descriptive words. Retrieve
   // small independent name, plot and description lists. Every candidate
@@ -349,8 +355,8 @@ export async function unifiedSearch(
     );
   const [started, hybrid, changes] = await Promise.all([
     !simple && fields && !semanticOnly ? primaryPages() : undefined,
-    retrieve && lexical && (!explicitOnly || rankedNames) && (!query.code || !fields)
-      ? retrieve(
+    runRanking
+      ? runRanking(
           lexical,
           wanted,
           query.meaning ? sources.vector(query.meaning) : Promise.resolve(undefined),
