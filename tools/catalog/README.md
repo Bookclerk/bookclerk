@@ -488,7 +488,9 @@ limit. Explicit search, `search_books` and `CatalogBooks.search` understand
 `fields` object described below. Conditions apply to all ranked hits,
 including semantic ones. Edition facts are kept together. A print
 edition in English and an audio edition in French cannot prove English
-audio is available.
+audio is available. Exact ISBNs and product codes take priority even
+within alternatives. A work with no title or author of its own can
+display those of a confirmed edition.
 
 The Worker reads the work release from `FIELD_GENERATIONS.work`.
 An unconfigured generation supports free text and positive conditions

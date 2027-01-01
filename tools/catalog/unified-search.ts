@@ -240,16 +240,19 @@ export async function unifiedSearch(
   const ranked = matches.map((match) => ({ ...match, name: named(match.profile, known) }));
   const byName = ranked.some((m) => m.name.every);
   const unique = new Map<string, FoundBook>();
-  for (const { book, name, retrieved } of ranked) {
+  const identified = new Set<string>();
+  for (const { book, name, retrieved, profile } of ranked) {
     if (query.or && (!name.score || (byName && !name.every))) continue;
     if (!retrieved && !name.score && !exact) continue;
-    const score = exact ? 1 : scoreBook(book, name, byName, meaning);
+    if (exact || profile.identifier) identified.add(book.id);
+    const score = identified.has(book.id) ? 1 : scoreBook(book, name, byName, meaning);
     if (!score) continue;
     if (score > (unique.get(book.id)?.score ?? 0)) unique.set(book.id, { ...book, score });
   }
   const priorOrder = new Map([...existing.keys()].map((id, i) => [id, i]));
   const books = Array.from(unique.values()).sort(
     (a, b) =>
+      Number(identified.has(b.id)) - Number(identified.has(a.id)) ||
       b.score - a.score ||
       (priorOrder.get(a.id) ?? MAX_FOUND) - (priorOrder.get(b.id) ?? MAX_FOUND) ||
       a.id.localeCompare(b.id),
