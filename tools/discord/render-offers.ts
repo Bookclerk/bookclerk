@@ -106,11 +106,21 @@ export function editionOf(details: BookDetails | undefined, format: Format | und
   const legacy = !edition && format === "audio" ? details : undefined;
   const asin = edition?.asin ?? legacy?.asin;
   const isbn = edition?.isbn ?? (asin ? undefined : legacy?.isbn);
-  const valid =
-    isbn &&
+  return { asin, isbn: validIsbn(isbn) ? isbn : undefined };
+}
+
+/** Check a public ISBN before creating any search button. */
+export function validIsbn(isbn: string | undefined): isbn is string {
+  return (
+    !!isbn &&
     /^97[89][0-9]{10}$/.test(isbn) &&
-    [...isbn].reduce((sum, n, i) => sum + Number(n) * (i % 2 === 0 ? 1 : 3), 0) % 10 === 0;
-  return { asin, isbn: valid ? isbn : undefined };
+    [...isbn].reduce((sum, n, i) => sum + Number(n) * (i % 2 === 0 ? 1 : 3), 0) % 10 === 0
+  );
+}
+
+/** A search link carries no price or stock assertion. */
+function isbnSearch(isbn: string) {
+  return linkButton(`https://www.thriftbooks.com/browse/?b.search=${isbn}`, "Search ThriftBooks");
 }
 
 /**
@@ -137,15 +147,11 @@ function storeLookups(details: BookDetails, format: Format): LinkComponent[] {
   const { isbn } = identifiers;
   if (!isbn) return buttons;
   // A valid ISBN can be out of print. Offer a search without claiming a listing.
-  if (format === "print" || disc)
-    buttons.push(
-      linkButton(`https://www.thriftbooks.com/browse/?b.search=${isbn}`, "Search ThriftBooks"),
-    );
-  else if (format === "ebook")
+  if (format !== "ebook") buttons.push(isbnSearch(isbn));
+  else
     buttons.push(
       linkButton(`https://play.google.com/store/search?q=${isbn}&c=books`, "Search Google Play"),
     );
-  else buttons.push(linkButton(`https://libro.fm/audiobooks/${isbn}`, "Find on Libro.fm"));
   return buttons;
 }
 
@@ -214,6 +220,8 @@ export function storeAccess(
     }
     if (!links.length) links.push(...storeLookups(details, format));
   }
+  if (!format && !links.length && validIsbn(details?.unspecified?.isbn))
+    links.push(isbnSearch(details.unspecified.isbn));
   if (allowLegacyAudio && isOfferUrl(suits?.sample)) {
     const host = new URL(suits.sample).host;
     links.unshift(linkButton(suits.sample, `Hear a sample · ${host}`));

@@ -4384,7 +4384,8 @@ The tests and corpora live in `tools/discord/` (see the
 - **Catalog themes** (`readFound` and `readDetails` in `catalog.ts`). They
   read what the catalog answers to a search by theme and what it knows about
   books.
-  - Corpus: `corpus/found/` and `corpus/details/`.
+  - Corpus: `corpus/found/` and `corpus/details/`. `unspecified.json` checks
+    that a search-only ISBN stays separate and disappears when the format is known.
   - Oracle: an independent choice of the entries with a work id, a title and
     a score from 0 to 1, in the same order. Every kept text is one bounded
     line.

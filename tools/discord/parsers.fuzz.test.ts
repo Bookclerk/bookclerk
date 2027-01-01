@@ -1267,6 +1267,22 @@ describe("the catalog's themes", () => {
         const formats = [...seen.keys()];
         if (one.audio && !seen.has("audio")) formats.unshift("audio");
         assert.deepEqual(one.formats ?? [], formats);
+        const reference = at(at(from, "unspecified"), "isbn");
+        assert.equal(
+          one.unspecified?.isbn,
+          !formats.length &&
+            typeof reference === "string" &&
+            reference.length === 13 &&
+            ["978", "979"].includes(reference.slice(0, 3)) &&
+            !/[^0-9]/.test(reference)
+            ? reference
+            : undefined,
+        );
+        if (one.unspecified)
+          assert.ok(
+            one.unspecified.imprint.length <= 160 &&
+              !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(one.unspecified.imprint),
+          );
         assert.ok((one.narrators?.length ?? 0) <= 4);
         assert.ok(one.description.length <= MAX_DESCRIPTION && one.genres.length <= MAX_LIST);
         for (const line of [

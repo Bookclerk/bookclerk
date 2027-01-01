@@ -529,6 +529,42 @@ describe("getBooks", () => {
     ]);
   });
 
+  it("reads an explicit numbered series from a subtitle and never gives a recording a page count", async () => {
+    const title = "Red Rising";
+    for (const [subtitle, place] of [
+      ["Book I of the Red Rising Trilogy", "1"],
+      ["Volume 2 of the Red Rising Trilogy", "2"],
+    ] as const) {
+      const book = await oneBook(title, [
+        edition(21, {
+          title,
+          subtitle,
+          media: "audio",
+          pages: 1,
+          publishers: ["Recorded Books"],
+          inSeries: [{ name: "Red Rising Saga" }],
+        }),
+      ]);
+      assert.deepEqual(book.series, [{ name: "Red Rising Trilogy", place }]);
+      assert.equal(book.editions?.[0]?.imprint, "Recorded Books");
+    }
+  });
+
+  it("keeps an untyped edition separate from audio, print and ebook IDs", async () => {
+    const title = "Red Rising";
+    const row = edition(21, {
+      title,
+      identifiers: [["isbn", "9781473642409"]],
+      languages: ["eng"],
+    });
+    const only = await oneBook(title, [row]);
+    assert.deepEqual(only.unspecified, { isbn: "9781473642409", imprint: "English" });
+    assert.equal(only.editions, undefined);
+    const mixed = await oneBook(title, [row, edition(22, { title, media: "print" })]);
+    assert.equal(mixed.unspecified, undefined);
+    assert.deepEqual(mixed.editions, [{ format: "print" }]);
+  });
+
   it("chooses the title’s own series, cover and description ahead of a translated imprint", async () => {
     const title = "The Hitchhiker's Guide to the Galaxy";
     const book = await oneBook(title, [

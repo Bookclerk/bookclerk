@@ -262,7 +262,27 @@ describe("private editions and prices", () => {
     assert.deepEqual(urls(detailMessage(entry)), []);
     assert.deepEqual(urls(detailMessage(entry, true, undefined, "ebook")), []);
     const lookups = detailMessage({ book: BOOK, details: { ...DETAILS, offers: [] } });
-    assert.deepEqual(urls(lookups), [MEMBER.url, "https://libro.fm/audiobooks/9781470380281"]);
+    assert.deepEqual(urls(lookups), [
+      MEMBER.url,
+      "https://www.thriftbooks.com/browse/?b.search=9781470380281",
+    ]);
+  });
+
+  it("displays a sparse edition without inferring a format or showing subject prefixes", () => {
+    const details = {
+      audio: false,
+      series: "",
+      description: "",
+      genres: ["series:Red Rising", "franchise:Red Rising", "genre:science fiction"],
+      unspecified: { isbn: "9781473642409", imprint: "Hodder & Stoughton · 2014" },
+    };
+    const reply = detailMessage({ book: BOOK, details });
+    valid(reply);
+    const text = reply.embeds?.[0]?.description ?? "";
+    assert.match(text, /science fiction/);
+    assert.doesNotMatch(text, /series:|genre:|franchise:|Audiobook|Print|Ebook/);
+    assert.match(text, /Format not listed.*2014.*9781473642409/);
+    assert.deepEqual(urls(reply), ["https://www.thriftbooks.com/browse/?b.search=9781473642409"]);
   });
 
   it("confines a legacy price and audio sample to the audiobook", () => {

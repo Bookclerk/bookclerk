@@ -115,6 +115,8 @@ export interface BookDetails {
     asin?: string;
     isbn?: string;
   }[];
+  /** Search-only reference for a public edition whose format is unknown. */
+  readonly unspecified?: { readonly isbn: string; readonly imprint: string };
   /** The selected recording's duration. */
   readonly minutes?: number;
   /** Names credited for the recording. */
@@ -297,12 +299,21 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
       }
     const formats = editions.map((e) => e.format);
     if (entry["audio"] === true && !formats.includes("audio")) formats.unshift("audio");
+    const extra = entry["unspecified"];
+    const unspecified =
+      !formats.length &&
+      isObject(extra) &&
+      typeof extra["isbn"] === "string" &&
+      /^97[89][0-9]{10}$/.test(extra["isbn"])
+        ? { isbn: extra["isbn"], imprint: textOf(extra["imprint"], 160) }
+        : undefined;
     const cover = entry["coverId"];
     const minutes = entry["minutes"];
     const published = textOf(entry["published"], 64);
     const narrators = textsOf(entry["narrators"]).slice(0, 4);
     details.set(entry["id"], {
       ...(formats.length ? { formats } : {}),
+      ...(unspecified ? { unspecified } : {}),
       ...(editions.length ? { editions } : {}),
       ...(typeof cover === "number" &&
       Number.isSafeInteger(cover) &&

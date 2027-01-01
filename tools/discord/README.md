@@ -110,9 +110,9 @@ The Worker looks up a public ISBN in the US Apple storefront and optionally
 Google Books for ebooks. Set the optional Actions secret
 `GOOGLE_BOOKS_KEY` to enable the latter. A store link without a price
 means no reliable quote was available. With a valid ISBN, a button can
-search ThriftBooks for print and audio discs or Google Play for ebooks.
-These searches use the selected edition's ISBN. Check the store for
-availability.
+search Google Play for ebooks or ThriftBooks for other editions.
+If the catalog has an ISBN but no format, the bot offers a search
+without requesting a price. Check the store for availability.
 
 The Worker fetches a bounded JPEG by numeric Open Library cover ID.
 If the fetch times out or Discord refuses the upload, Discord can display

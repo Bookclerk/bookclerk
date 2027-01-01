@@ -674,7 +674,11 @@ The work's own series and description take precedence. To fill gaps,
 prefer editions matching its title and original language, using the
 languages of matching untranslated editions when the original language
 is unknown. A conflicting translation can establish a format without
-supplying its cover, series number or store identifiers. A missing work
+supplying its cover, series number or store identifiers. A publisher subtitle
+can fill in a position when it names the series and number together. Audio
+imprints omit placeholder page counts. With no typed editions, a confirmed
+ISBN can accompany the imprint in `unspecified` for a manual search. It
+stays separate from the identifiers of recordings. A missing work
 yields an empty list. The caller can also receive `not_loaded` or `invalid`.
 
 The same binding exposes `searchPodcasts(text, kind, limit)` for one

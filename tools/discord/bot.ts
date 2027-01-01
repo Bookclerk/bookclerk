@@ -14,8 +14,7 @@ import {
 } from "./answers.ts";
 import type { Source } from "./discovery-source.ts";
 import { nextBooks } from "./render-books.ts";
-import { bookPage } from "./catalog.ts";
-import { bookDetails, searchCatalog } from "./catalog.ts";
+import { bookDetails, bookPage, searchCatalog } from "./catalog.ts";
 import { podcastDetail, podcastSearch } from "./podcasts.ts";
 import { onClubButton, onClubCommand } from "./club.ts";
 import { editAnswer } from "./discord.ts";

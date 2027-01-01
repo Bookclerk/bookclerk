@@ -89,6 +89,8 @@ export interface Book extends BookLine {
     readonly asin?: string;
     readonly isbn?: string;
   }[];
+  /** A confirmed edition without a media type. Its ISBN is for search alone. */
+  readonly unspecified?: { readonly isbn: string; readonly imprint: string };
   /** Narrators credited on the chosen audio edition. */
   readonly narrators?: readonly string[];
   /** Duration of that recording. */
@@ -536,11 +538,17 @@ function orderedEditions(
  * @param entry - One edition record.
  * @param data - Its validated edition metadata.
  * @param language - Display name of the edition's language.
+ * @param audio - Audio catalog rows often use a placeholder page count.
  * @returns A short imprint for the selected format, when available.
  */
-function imprintOf(entry: RecordAnswer, data: EditionData, language: string | undefined): string {
+function imprintOf(
+  entry: RecordAnswer,
+  data: EditionData,
+  language: string | undefined,
+  audio: boolean,
+): string {
   const facts = entry.resolved;
-  const pages = facts?.pages?.value ?? data.pages;
+  const pages = audio ? undefined : (facts?.pages?.value ?? data.pages);
   return [
     facts?.publisher?.value ?? data.publishers?.[0],
     facts?.published?.value ?? data.published,
@@ -550,6 +558,18 @@ function imprintOf(entry: RecordAnswer, data: EditionData, language: string | un
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+/** Only accept an explicit number and series name together in a publisher subtitle. */
+function subtitleNumber(text: string) {
+  const match =
+    /^(?:book|volume) ([1-9][0-9]{0,2}|i{1,3}|iv|vi{0,3}|ix|x) of (?:the )?(.{1,90} (?:saga|series|trilogy|quartet|cycle))$/i.exec(
+      text.trim(),
+    );
+  if (!match) return undefined;
+  const digits = match[1]!.toUpperCase();
+  const numeral = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"].indexOf(digits);
+  return { name: match[2]!, place: numeral < 0 ? digits : String(numeral + 1) };
 }
 
 /**
@@ -600,6 +620,8 @@ function presentation(
   let series: Book["series"] = [];
   let blurb: string | undefined;
   let subtitle: string | undefined;
+  let numbered: ReturnType<typeof subtitleNumber>;
+  let unspecified: Book["unspecified"];
   let minutes: number | undefined;
   let narrators: string[] | undefined;
   for (const { entry, ed, language, priority } of orderedEditions(record, title, keys, data)) {
@@ -613,14 +635,25 @@ function presentation(
     if (!series.length || (!series.some((s) => s.place) && parts.some((s) => s.place)))
       series = parts;
     blurb ||= entry.description?.text;
-    subtitle ||= entry.resolved?.subtitle?.value ?? ed.subtitle;
+    const label = entry.resolved?.subtitle?.value ?? ed.subtitle;
+    if (label) {
+      numbered ??= subtitleNumber(label);
+      subtitle ||= label;
+    }
+    if (!format && !unspecified) {
+      const isbn = ed.identifiers?.find(
+        ([scheme]) => scheme === "isbn" || scheme === "isbn13",
+      )?.[1];
+      if (isbn && /^97[89][0-9]{10}$/.test(isbn))
+        unspecified = { isbn, imprint: imprintOf(entry, ed, language, false) };
+    }
     coverId ??= ed.covers?.find((id) => Number.isSafeInteger(id) && id > 0);
     if (
       !format ||
       !put(
         format,
         [...(ed.identifiers ?? []), ...(link?.identifiers ?? [])],
-        imprintOf(entry, ed, language),
+        imprintOf(entry, ed, language, format === "audio"),
       ) ||
       format !== "audio"
     )
@@ -635,11 +668,12 @@ function presentation(
       record.audio.find((a) => a.identifiers.some(([k]) => k === "asin")) ?? record.audio[0]!;
     put("audio", audio.identifiers);
   }
-  const description = blurb || subtitle;
+  if (numbered && !series.some((s) => s.place)) series = [numbered];
+  const description = blurb || (subtitle && !subtitleNumber(subtitle) ? subtitle : undefined);
   return {
     ...(!record.description?.text && description ? { description } : {}),
     ...(!record.resolved?.series?.length && series.length ? { series } : {}),
-    ...(formats.size ? { editions: [...formats.values()] } : {}),
+    ...(formats.size ? { editions: [...formats.values()] } : unspecified ? { unspecified } : {}),
     ...(coverId ? { coverId } : {}),
     ...(minutes ? { minutes } : {}),
     ...(narrators?.length ? { narrators: narrators.slice(0, 6) } : {}),

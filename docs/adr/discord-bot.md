@@ -220,8 +220,10 @@ learn it, and posting it in a server must be the patron's own choice.
     built from the same numeric ID. For podcasts, the catalog and bot
     both check the host and static image path before Discord can display
     the artwork. Neither Worker needs to fetch a publisher's image.
-    An ISBN search at ThriftBooks for print and audio discs or Google
-    Play for ebooks makes no claim about stock or price.
+    Use an ISBN search at Google Play for ebooks and ThriftBooks for
+    other editions. If the format is unknown, that ISBN can support
+    a search only. Never use it to request prices or infer a format.
+    A search link makes no claim about stock or price.
 27. **Read a short theme as a story request.** A query like
     `snarky space travel` can match a name on a notebook. For familiar
     combinations only, describe the story in a single catalog search.

@@ -11,7 +11,7 @@ import {
   type Format,
   type Suits,
 } from "./frames.ts";
-import { libraryAccess, storeAccess, type Access } from "./render-offers.ts";
+import { libraryAccess, storeAccess, validIsbn, type Access } from "./render-offers.ts";
 import {
   COLOR,
   duration,
@@ -87,13 +87,15 @@ function catalogListing({ book, details }: Recommended): Listing {
     authors: book.authors,
     series: details?.series ?? "",
     genres: (details?.genres ?? [])
+      .filter((g) => !/^(?:series|franchise|form):/i.test(g))
+      .map((g) => g.replace(/^genre:\s*/i, ""))
       .filter((g) => g.length <= 30)
       .slice(0, 3)
       .join(", "),
     formats: [...formats],
     narrators: details?.narrators?.join(", ") ?? "",
     minutes: details?.minutes,
-    published: details?.published ?? "",
+    published: details?.unspecified?.imprint || details?.published || "",
     description: details?.description ?? "",
     // Only the delivery layer can turn a catalog cover number into an upload.
     cover:
@@ -328,7 +330,7 @@ function layout(
     resultItem(
       item.title,
       item.authors,
-      item.series.replace(/ #([^,]+)/g, " · Book $1") || item.genres,
+      item.series.replace(/ #([^,]+)/g, " · Book $1") || item.genres || item.published,
       item.formats.map((f) => FORMATS[f]).join(" · "),
       synopsis(item.description, 165, 320),
       (page.menu.custom_id === "ld" ? "ld:" : "details:") + item.handle!,
@@ -479,7 +481,7 @@ function expanded(
   const title = plain(item.title, 120);
   const heading = access.lines.join("\n");
   const components = [...access.rows, ...formats];
-  if (!components.length && !item.description && !item.formats.length) {
+  if (!components.length && !item.description && !item.formats.length && !imprint) {
     components.push({
       type: 1,
       components: [{ type: 2, style: 2, label: "New search", custom_id: "form:search" }],
@@ -574,6 +576,17 @@ export function detailMessage(
     selected,
     storeAccess(entry.details, selected, personal),
     choices.length ? [{ type: 1, components: choices }] : [],
-    entry.details?.editions?.find((e) => e.format === selected)?.imprint,
+    entry.details?.editions?.find((e) => e.format === selected)?.imprint ??
+      (entry.details?.unspecified
+        ? [
+            "Format not listed",
+            entry.details.unspecified.imprint,
+            validIsbn(entry.details.unspecified.isbn)
+              ? "ISBN " + entry.details.unspecified.isbn
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : ""),
   );
 }

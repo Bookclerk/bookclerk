@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import type { BookDetails } from "./catalog.ts";
-import { storeAccess } from "./render-offers.ts";
+import { editionOf, storeAccess } from "./render-offers.ts";
 
 /** An older hardcover whose ISBN returned a 404 at the previous storefront. */
 const SPACE_TRAVEL: BookDetails = {
@@ -71,6 +71,34 @@ describe("unpriced edition searches", () => {
         url: "https://www.thriftbooks.com/browse/?b.search=9780739322208",
       },
     ]);
+  });
+
+  it("offers a plain ISBN search when no format was supplied but never uses it for pricing", () => {
+    const unknown = {
+      audio: false,
+      description: "",
+      genres: [],
+      series: "",
+      unspecified: { isbn: "9781473642409", imprint: "English" },
+    };
+    assert.equal(editionOf(unknown, undefined).isbn, undefined);
+    assert.equal(editionOf(unknown, "audio").isbn, undefined);
+    const access = storeAccess(unknown, undefined, undefined);
+    const link = access.rows[0]?.components[0];
+    assert.ok(link?.type === 2 && link.style === 5);
+    assert.equal(link.url, "https://www.thriftbooks.com/browse/?b.search=9781473642409");
+    assert.deepEqual(
+      storeAccess(
+        { ...unknown, unspecified: { ...unknown.unspecified, isbn: "9781473642400" } },
+        undefined,
+        undefined,
+      ).rows,
+      [],
+    );
+    assert.deepEqual(
+      storeAccess(unknown, undefined, { library: "Mine", suits: { held: true } }).rows,
+      [],
+    );
   });
 
   it("keeps invalid checksums and extra query parameters out of search buttons", () => {
