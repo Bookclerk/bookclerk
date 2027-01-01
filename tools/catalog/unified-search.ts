@@ -400,23 +400,29 @@ export async function unifiedSearch(
         .filter((id) => !ids.has(id))
         .map((id) => lookup(fieldTerms("identifier", id), 1)),
     );
-  if (fields && !exact && prose.length < 4) {
+  // After checking the whole name, a full semantic page can still miss
+  // a three-word title with a typo. Intersect the other two stems for
+  // each possible miss instead of expanding eight single-word postings.
+  // A language or format hint still needs the broad mixed-field path.
+  const stems =
+    fields && simple && only && !ids.size && !release && meaning && existing.size >= limit
+      ? anchors(only, [], true)
+      : [];
+  const repairName = stems.length === 3 && stems.every((term) => term.startsWith("~"));
+  if (repairName) {
+    const pairs = await Promise.all(
+      stems.map((skip) =>
+        lookup(
+          stems.filter((term) => term !== skip),
+          4,
+        ),
+      ),
+    );
+    for (const id of pairs.flat()) ids.add(id);
+  } else if (fields && !exact && prose.length < 4) {
     const other = query.arms.flatMap((arm, index) => {
       const page = pages[index]!;
       if (page.length >= limit) return [];
-      // Once the name intersection has run, a full semantic page for three
-      // distinct content words doesn't need broad single-word expansions.
-      // Keep those for short pages, changed rows, conditions and mixed
-      // language or format searches, where they can supply missing names.
-      if (
-        simple &&
-        !release &&
-        meaning &&
-        existing.size >= limit &&
-        new Set(arm.words.filter((word) => !COMMON.has(word))).size >= 3 &&
-        anchors(arm, [], true).every((key) => key.startsWith("~"))
-      )
-        return [];
       if (page.length && !arm.words.length) {
         // An exact posting can hide a longer matching name in any field.
         // Keep the other predicates for the complete evidence check below.
@@ -467,7 +473,9 @@ export async function unifiedSearch(
     for (const side of query.arms) {
       const places = qualify(evidence, side, exact ? [...exact, ...filters] : filters);
       if (!places) continue;
-      const share = query.or ? 0 : textShare(evidence, side.words, known);
+      // The extra pairs only repair names. A matching passage on a partial
+      // title must not displace an already complete semantic result.
+      const share = query.or || repairName ? 0 : textShare(evidence, side.words, known);
       const profile = strengths(places, side, known);
       matches.push({
         book: share && !prior ? { ...book, score: share } : book,
@@ -481,6 +489,7 @@ export async function unifiedSearch(
   const unique = new Map<string, FoundBook>();
   const identified = new Set<string>();
   for (const { book, name, retrieved, profile } of ranked) {
+    if (repairName && !retrieved && !name.every) continue;
     if (query.or && (!name.score || (byName && !name.every))) continue;
     if (!retrieved && !name.score && !exact) continue;
     if (exact || profile.identifier) identified.add(book.id);

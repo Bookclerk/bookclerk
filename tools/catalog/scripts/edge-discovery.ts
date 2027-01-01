@@ -81,8 +81,11 @@ if (selected.has("work") || routed) {
     book(
       "Dune",
       (p) =>
-        !!p.books?.some((b) => b.title.toLowerCase() === "dune") &&
-        p.books.some((b) => b.authors.some((name) => /herbert/i.test(name))),
+        !!p.books?.some(
+          (b) =>
+            b.title.toLowerCase() === "dune" &&
+            b.authors.some((name) => /frank herbert/i.test(name)),
+        ) && p.books.every((b) => b.authors.some((name) => /herbert/i.test(name))),
       { author: "Frank Herbert" },
     );
     book(

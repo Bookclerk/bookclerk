@@ -634,8 +634,14 @@ it("keeps complete descriptive results without broad metadata expansion unless p
 it("checks complete three-word names before skipping broad probes on a full semantic page", async () => {
   const files = new Map<string, Uint8Array>();
   const words = "lighthouse keeper grief";
-  const book = doc(1, "The Lighthouse Keeper", "Alex West");
-  await buildFields(memoryBucket(files), "work", "base", [book]);
+  const book = doc(1, "The Lighthouse", "Alex West");
+  const incidental = doc(4, "Small Desert", "Maya");
+  incidental.add("description", "a small desert planet");
+  await buildFields(memoryBucket(files), "work", "base", [
+    book,
+    doc(3, "Silver Moon Sailor", "Sam"),
+    incidental,
+  ]);
   const sources = source(files);
   const read = sources.read;
   let displays = 0;
@@ -663,8 +669,14 @@ it("checks complete three-word names before skipping broad probes on a full sema
     assert.ok(displays > 0, text);
   }
   meaning = true;
-  const exact = await unifiedSearch("lighthouse keeper west", 1, [], sources);
+  const partial = await unifiedSearch("small desert planet", 1, [], sources);
+  assert.equal(partial?.books[0]?.id, hit.id);
+  const exact = await unifiedSearch("lighthouse alex west", 1, [], sources);
   assert.equal(exact?.books[0]?.id, id(1));
+  for (const terms of ["silver moon sailro", "silver mono sailor", "silvre moon sailor"]) {
+    const typo = await unifiedSearch(terms, 1, [], sources);
+    assert.equal(typo?.books[0]?.id, id(3), terms);
+  }
 });
 
 it("suppresses changed and deleted semantic-only hits before limiting and fails closed on unreadable updates", async () => {

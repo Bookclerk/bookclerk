@@ -682,10 +682,11 @@ at least four non-common words, free-text search keeps that ordering
 without expanding prefixes in the metadata index. This shortcut is
 disabled for explicit conditions, alternatives and pending changes.
 With three distinct non-common words and a full semantic page the
-reader still checks the complete name intersection. It skips broader
-one-word fallbacks unless a word also names a language or format.
-This can omit partial matches from metadata when a name is misspelled.
-Short pages and lexical-only results keep the extra probes.
+reader still checks the complete name intersection. When that misses,
+it tries each pair of stems for up to four candidates and verifies the
+full name with spelling tolerance. Partial name or plot hits alone cannot
+displace the semantic page through these probes. Language and format
+hints, short pages and lexical-only results keep the broader lookups.
 A word longer than the dictionary limit can still be searched by
 meaning. Every candidate is checked for replacement or deletion first.
 A required phrase or field cannot silently lose an oversized word.
