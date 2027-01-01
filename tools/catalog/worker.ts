@@ -2000,10 +2000,16 @@ let deployed: { settings: string; bucket: CatalogBucket } | undefined;
  * @param ctx - The request's context, which lets a block be written to the
  *   cache after the answer.
  * @param times - Counts the block reads and how long they took.
+ * @param cache - Storage for immutable data, isolated per staging run.
  * @returns The dependencies.
  * @throws Error naming a missing or malformed bucket setting.
  */
-function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, times?: ReadTimes): Deps {
+function deployedDeps(
+  env: Env,
+  ctx: Pick<ExecutionContext, "waitUntil">,
+  times?: ReadTimes,
+  cache: Cache = caches.default,
+): Deps {
   const config = bucketConfig(env);
   const settings = JSON.stringify([config.bucket, config.keyId, config.key]);
   if (deployed?.settings !== settings) deployed = { settings, bucket: b2Bucket(config) };
@@ -2014,7 +2020,7 @@ function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, times?
       ? {
           times,
           titles: titleChecks(
-            caches.default,
+            cache,
             config.bucket,
             (work) => ctx.waitUntil(work),
             MANIFEST_TTL,
@@ -2032,8 +2038,8 @@ function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, times?
           },
         }
       : {}),
-    readBlock: bucketBlocks(bucket, caches.default, (work) => ctx.waitUntil(work), times),
-    readRange: bucketRanges(bucket, caches.default, (work) => ctx.waitUntil(work), times),
+    readBlock: bucketBlocks(bucket, cache, (work) => ctx.waitUntil(work), times),
+    readRange: bucketRanges(bucket, cache, (work) => ctx.waitUntil(work), times),
     now: () => Math.floor(Date.now() / 1000),
   };
 }
@@ -2211,15 +2217,25 @@ export async function runCleanup(
   log(JSON.stringify({ cleanup: result }));
 }
 
+/** Run one catalog request with a cache chosen only by the entry point. */
+export async function catalogRequest(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  cache: Cache,
+): Promise<Response> {
+  const times = new ReadTimes();
+  const start = Date.now();
+  const response = await handle(request, env, () => deployedDeps(env, ctx, times, cache));
+  // What a slow answer waited for shows in the answer, not in a log.
+  if (times.cache.count + times.bucket.count > 0)
+    response.headers.set("server-timing", times.header(Date.now() - start));
+  return response;
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const times = new ReadTimes();
-    const start = Date.now();
-    const response = await handle(request, env, () => deployedDeps(env, ctx, times));
-    // What a slow answer waited for shows in the answer, not in a log.
-    if (times.cache.count + times.bucket.count > 0)
-      response.headers.set("server-timing", times.header(Date.now() - start));
-    return response;
+    return catalogRequest(request, env, ctx, caches.default);
   },
   // The import's cron fires every four months and starts a run only when
   // SCHEDULED_IMPORTS names the source; the object ignores a start while a

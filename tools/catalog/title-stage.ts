@@ -1,5 +1,6 @@
 /** Ephemeral Actions-only entry point. No contribution, import or administrative routes. */
-import worker, {
+import {
+  catalogRequest,
   SESSION_PATH,
   LOOKUP_PATH,
   RECORDS_PATH,
@@ -67,6 +68,13 @@ export default {
     )
       return new Response(null, { status: 404 });
     // Wrangler proxies through a transient host. Both ends sign a fixed staging origin.
-    return worker.fetch(new Request("https://stage.invalid" + url.pathname, request), env, ctx);
+    // One empty namespace per benchmark. Never evict or prime the live range cache.
+    const cache = await caches.open("catalog-stage-" + env.STAGE_UNTIL);
+    return catalogRequest(
+      new Request("https://stage.invalid" + url.pathname, request),
+      env,
+      ctx,
+      cache,
+    );
   },
 };

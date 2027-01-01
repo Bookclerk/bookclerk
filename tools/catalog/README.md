@@ -569,6 +569,12 @@ unchecked. Wrangler starts a Cloudflare remote preview for up to 15
 minutes of access, with independent session signing and a random gateway
 secret. Only the session, lookup, record and book search routes are reachable. No
 intake, scheduled tasks, imports or production routes are bound. Only use title-stage.toml with wrangler dev --remote.
+
+Each preview opens a separate Cloudflare cache named for its expiry time.
+The first request starts with empty block and range caches. Later requests
+in that run can reuse immutable reads. A fresh namespace does not flush
+upstream storage, the model service or a running isolate. Check the hit and
+bucket counts in the replay log when comparing initial and warm latencies.
 Never deploy it as the public Worker. The job stops the preview proxy. The gateway refuses traffic after its deadline.
 
 The job compares the public plugin answers for fixed examples with and
