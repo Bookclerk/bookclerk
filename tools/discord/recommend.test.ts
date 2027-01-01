@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it, vi } from "vitest";
 
 import type { BookDetails, FoundBook } from "./catalog.ts";
-import { rank } from "./recommend.ts";
+import { rank, relatedDeadline } from "./recommend.ts";
 import { describeTheme, relatedBooks, shortlist, themeScores, titleMatch } from "./theme.ts";
 import { emptyRouting, fakeDiscord, testEnv, type } from "./test-support/bot.ts";
 
@@ -287,6 +287,17 @@ describe("short reader themes", () => {
     const body = JSON.stringify(calls[0]?.body);
     assert.match(body, /Silver Moon/);
     assert.doesNotMatch(body, /Moon Calendar/);
+  });
+
+  it("gives a cold follow-up its available time inside the shared 19-second budget", () => {
+    const start = 1_800_000_000_000;
+    const deadline = start + 19_000;
+    assert.equal(relatedDeadline(start + 500, deadline), start + 10_500);
+    // A 4.875-second first read left only five seconds for this query in the failed replay.
+    assert.equal(relatedDeadline(start + 4875, deadline), start + 14_000);
+    assert.equal(relatedDeadline(start + 11_000, deadline), start + 14_000);
+    assert.equal(relatedDeadline(start + 11_001, deadline), undefined);
+    assert.equal(relatedDeadline(deadline, deadline), undefined);
   });
 
   it("reserves metadata time when an exact title lookup is cold", async () => {

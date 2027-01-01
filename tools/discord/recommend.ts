@@ -40,6 +40,20 @@ import {
 /** Most books in one answer, as many as a row of buttons holds. */
 export const RECOMMENDED = 5;
 
+/**
+ * Give a cold related-title search up to ten seconds while preserving at
+ * least five for metadata. Skip a second charge if it has under three
+ * seconds to return useful matches. Both reads share the original budget.
+ *
+ * @param now - Start of the optional search in Unix milliseconds.
+ * @param deadline - End of the original command's read budget.
+ * @returns The optional search deadline, or undefined when there is too little time.
+ */
+export function relatedDeadline(now: number, deadline: number): number | undefined {
+  const until = Math.min(now + 10_000, deadline - 5000);
+  return until - now >= 3000 ? until : undefined;
+}
+
 /** How far resembling the club's books can lift a score from 0 to 1. */
 const CLUB_WEIGHT = 0.2;
 
@@ -162,10 +176,9 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
   const club = guild === undefined ? [] : await before(deadline, () => clubs.works(guild));
   const match = idea ? undefined : titleMatch(theme, found);
   // Charge one optional search to the usual reader, club and daily limits.
-  // Never spend the final eight seconds reserved for the one metadata batch.
-  const until = Math.min(Date.now() + 5000, deadline - 8000);
+  const until = relatedDeadline(Date.now(), deadline);
   const related =
-    match && until > Date.now()
+    match && until !== undefined
       ? await searchTheme(env, clubs, user.id, guild, match.query, until).catch(() => undefined)
       : undefined;
   // The ranked shelf already has titles and authors. Losing an optional
