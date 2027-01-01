@@ -213,7 +213,8 @@ interface ShowsAbout {
  * @returns What the set holds.
  */
 function showWork(own: EmbeddedShow, vector: Int8Array, about: ShowsAbout): SetWork {
-  const { key, title, author = "", language = "", notes } = own;
+  // A row already made from a legacy export may have omitted the notes.
+  const { key, title, author = "", language = "", notes = "" } = own;
   const { show } = episodeOf(key);
   const names = [title, author, ...(about.known.get(show)?.hosts ?? [])];
   return {

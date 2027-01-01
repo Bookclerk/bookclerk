@@ -1878,7 +1878,9 @@ ten of the first run, then one for each month.
 **The shows** have a set of their own, `shows`: there are more than a hundred
 episodes for each, which would crowd them out. The weekly run leaves the texts
 of new and changed shows and the numbers of those taken off. The hourly run
-embeds them into rows under `podcasts/found/shows/`. The export day, source
+embeds them into rows under `podcasts/found/shows/`. For older exports still
+in the queue, the embedding text supplies the words of the description.
+The export day, source
 file number and piece determine their order, so retrying an older export
 cannot supersede a newer change. A second set, `alike`, has the same shows with other
 vectors, for [similar podcasts](#similar-podcasts).

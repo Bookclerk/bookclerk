@@ -303,6 +303,28 @@ describe("shows the weekly list left", () => {
   const text = (show: number, more = ""): string =>
     `${JSON.stringify({ id: "0".repeat(32), show, title: `Show ${show}`, author: "Ann Host", words: "About.", text: `Show ${show}\u001fAbout.${more}` })}\n`;
 
+  it("keeps the words of a pending export from before the separate words field", async () => {
+    const key = `${folder}/texts-000.jsonl`;
+    const old = {
+      id: "0".repeat(32),
+      show: 7,
+      author: "Ann Host",
+      title: "Seas",
+      text: "Seas\u001f\u001fSeashore.",
+    };
+    const objects = new Map([[key, new TextEncoder().encode(JSON.stringify(old))]]);
+    const { service, batches } = fakeModel();
+    await embedShows(memoryBucket(objects), key, 0, service);
+    assert.equal(batches[0]?.[0], old.text);
+    const [, row] = kept(objects, `podcasts/found/shows/${exported}-ff-0-0.jsonl.gz`) as [
+      unknown,
+      Record<string, unknown>,
+    ];
+    assert.equal(row.author, old.author);
+    assert.equal(row.notes, "Seas\nSeashore.");
+    assert.ok(!objects.has(key));
+  });
+
   it("are kept as rows of their own set, a piece at a time, and their file goes", async () => {
     const texts = Array.from({ length: PIECE_EPISODES + 1 }, (_, i) => text(i + 1));
     texts[0] = text(1, "x".repeat(10_000));

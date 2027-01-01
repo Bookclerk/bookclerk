@@ -589,6 +589,18 @@ describe("what a search for podcasts counts", () => {
     return { set, read, search };
   };
 
+  it("can rebuild shows from pending version 1 texts and rows already missing notes", async () => {
+    const { vector } = quantize([...vectorOf({ 1: 1 })]);
+    const legacy = showRow(
+      { id: "0".repeat(32), show: 1, title: "Seas", text: "Seas\u001fSeashore" },
+      Buffer.from(vector.buffer).toString("base64"),
+    );
+    const { notes: _notes, ...damaged } = JSON.parse(show(2, "Mountains")) as EmbeddedEpisode;
+    const { search } = await shows([legacy, JSON.stringify(damaged)]);
+    assert.equal((await search("seashore"))[0]?.[0], 1);
+    assert.equal((await search("mountains"))[0]?.[0], 2);
+  });
+
   it("finds words in text without spaces, and only the ones asked for", async () => {
     const { search } = await shows([
       show(1, "毎日の歴史", { words: "日本の歴史を語る番組です。" }),
