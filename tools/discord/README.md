@@ -256,6 +256,8 @@ needs no extra ranked title lookup because the bot sorts those books by
 position. Broad or incomplete postings still use ranking.
 Ambiguous results use the full detail batch. The probe costs
 one daily lookup and uses at most two seconds of the same deadline.
+If a numbered edition changes the series, the bot can make one
+corrective field lookup under the same quota and deadline.
 
 Asking for
 a specific trilogy or tetralogy limits which volumes qualify. Conflicting

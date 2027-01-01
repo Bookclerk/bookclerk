@@ -297,26 +297,25 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
   // A reader explicitly asking for a trilogy should not get its later sequels.
   const requested = words(query);
   const subset = / (?:trilogy|tetralogy)$/.test(requested) ? requested : undefined;
-  const field = subset ?? choice?.part.key ?? key(query);
-  const until = relatedDeadline(Date.now(), deadline);
-  let related: Recommended[] = [];
-  let loadedMembers = false;
-  if (
-    until &&
-    field.length >= 2 &&
-    field.length <= 120 &&
-    field.split(" ").length <= 12 &&
-    (choice || !identifier(query))
-  ) {
-    const hits = await searchTheme(
+  let field = subset ?? choice?.part.key ?? key(query);
+  const expand = async (name: string, siblings: boolean) => {
+    const until = relatedDeadline(Date.now(), deadline);
+    if (!until || name.length < 2 || name.length > 120 || name.split(" ").length > 12)
+      return undefined;
+    return searchTheme(
       env,
       clubs,
       user.id,
       server?.guild,
-      'series:"' + field + '"',
+      'series:"' + name + '"',
       until,
-      member ? "siblings" : "rank",
+      siblings ? "siblings" : "rank",
     ).catch(() => undefined);
+  };
+  let related: Recommended[] = [];
+  let loadedMembers = false;
+  if (choice || !identifier(query)) {
+    const hits = await expand(field, !!member);
     if (hits?.length) {
       if (member) {
         // Hydrate the anchor and its siblings together. Keep the anchor
@@ -341,7 +340,19 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
     if (resolve(fallback, query)) entries = fallback;
   }
   const selected = (member ? resolve(entries, query) : choice) ?? resolve(related, query);
-  if (member && selected?.part.key !== choice?.part.key) related = [];
+  if (member && selected && selected.part.key !== choice?.part.key) {
+    // A numbered edition can supersede an unnumbered work-level tag.
+    // Never reuse field-only evidence from the other series. Allow one
+    // metered correction inside the original budget, without recursion.
+    const corrected = subset ?? selected.part.key;
+    if (corrected !== field) {
+      field = corrected;
+      const hits = await expand(field, true);
+      related = hits?.length
+        ? await load(context, additionalBooks(entries, hits, field), deadline)
+        : [];
+    }
+  }
   const cards = server?.canPost !== false;
   if (selected) {
     const books = collect(entries, related, selected, subset);

@@ -351,6 +351,30 @@ describe("one public series and private work details", () => {
     ]);
   });
 
+  it("recovers a numbered series after a conflicting work-level subject", async () => {
+    const anchor = work(2, "Outbound", "Voyagers", "2");
+    const start = work(1, "First Flight", "Voyagers", "1");
+    const wrong = work(9, "Wrong anthology");
+    const { binding, search, books } = catalog([anchor, wrong], [start, anchor]);
+    search
+      .mockImplementationOnce(async () => ({ ok: true, value: { books: [anchor, wrong] } }))
+      .mockImplementationOnce(async () => ({ ok: true, value: { books: [wrong] } }));
+    const find = async () => ({
+      ok: true,
+      value: [{ id: anchor.id, genres: ["series:Collected Works"] }],
+    });
+    await type("series", { query: "Outbound" }, {}, testEnv({ CATALOG: { ...binding, find } }));
+    assert.deepEqual(
+      search.mock.calls.map(([q]) => q),
+      ["Outbound", 'series:"collected works"', 'series:"voyagers"'],
+    );
+    assert.deepEqual(books.mock.calls, [
+      [[anchor.id, wrong.id], true],
+      [[start.id], true],
+    ]);
+    assert.deepEqual(sections(edited()).titles, ["Book 1 · First Flight", "Book 2 · Outbound"]);
+  });
+
   it("retains full disambiguation on absent, conflicting, foreign or failed work metadata", async () => {
     const anchor = work(4, "Iron Gold", "Red Rising", "4");
     const other = work(9, "Other title", "Another Series", "7");
