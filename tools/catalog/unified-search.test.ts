@@ -2,11 +2,12 @@
 import type { RecordAnswer } from "./records.ts";
 import { reverseLinks } from "./scripts/field-links.ts";
 import assert from "node:assert/strict";
+import { hash } from "node:crypto";
 import { URL } from "node:url";
 import { readFileSync } from "node:fs";
 import { it } from "vitest";
 import { formatId } from "./ids.ts";
-import { FieldMaps, parseFields } from "./field-search.ts";
+import { ENTRY, FieldMaps, parseFields } from "./field-search.ts";
 import { buildFields, updateFields } from "./scripts/field-pack.ts";
 import { FieldDocument, workDocument } from "./scripts/field-documents.ts";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
@@ -447,4 +448,59 @@ it("suppresses changed and deleted semantic-only hits before limiting and fails 
   sources.fields = { ...release, update: "cut" };
   sources.read = async () => new Uint8Array(release.bytes - 1);
   await assert.rejects(unifiedSearch(word, 1, [], sources), /short update/);
+});
+
+it("probes a name separately when broad postings exhaust both pages on unprovable editions", async () => {
+  const files = new Map<string, Uint8Array>();
+  const rows = Array.from({ length: 9 }, (_, i) => {
+    const row = doc(i + 1, "Volume " + i, "J.R.R. Tolkien");
+    row.add("author", "J. R. R. Tolkien");
+    row.parts.push({});
+    row.add("language", "eng");
+    row.add("media", "print");
+    row.parts.push({});
+    row.add("language", i === 8 ? "eng" : "fre");
+    row.add("media", "audio");
+    return row;
+  });
+  await buildFields(memoryBucket(files), "work", "base", rows);
+  // Split one continuous span into nine valid blocks. The first eight
+  // all match as works, but only the ninth is an English audio edition.
+  const key = hash("sha256", "media\0audio", "buffer");
+  const index = key.readUInt16BE(0);
+  const root = "fields/v1/work/base/";
+  const path = root + (index >>> 4).toString(16).padStart(3, "0") + ".idx";
+  const original = Buffer.from(files.get(path)!);
+  assert.equal(original.length, ENTRY);
+  const spans = Buffer.concat(
+    rows.map((_, i) => {
+      const item = Buffer.from(original);
+      item.writeUInt32BE(i, 16);
+      item.writeUInt32BE(i, 20);
+      item.writeUInt16BE(4, 34);
+      return item;
+    }),
+  );
+  files.set(path, spans);
+  const sizes = Buffer.from(files.get(root + "sizes.bin")!);
+  sizes.writeUInt32BE(spans.length, index * 12 + 4);
+  for (let n = index & ~15; n < (index & ~15) + 16; n++) {
+    if (n > index) sizes.writeUInt32BE(spans.length, n * 12);
+    sizes.writeUInt32BE(spans.length, n * 12 + 8);
+  }
+  files.set(root + "sizes.bin", sizes);
+  const sources = source(files);
+  const filters = parseFields(
+    JSON.stringify({ collection: "work", fields: { language: "English", media: "audio" } }),
+  )!;
+  for (const [text, terms] of [
+    ["JRR Tolkien", filters.terms],
+    ["JRR Tolkien language:English media:audio", []],
+  ] as const) {
+    const result = await unifiedSearch(text, 10, terms, sources);
+    assert.deepEqual(
+      result?.books.map((b) => b.id),
+      [id(9)],
+    );
+  }
 });

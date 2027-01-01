@@ -198,16 +198,28 @@ export async function unifiedSearch(
   if (simple && hybrid && (!fields || (!changes && (hybrid.books[0]?.score === 1 || description))))
     return hybrid;
   const proof = fields ? proofs(fields, read) : undefined;
-  const lookup = async (terms: string[], take: number) => {
+  const lookup = async (terms: string[], take: number, primary = false) => {
     if (!fields || !terms.length) return [];
-    const page = await searchFields(
-      { collection: "work", terms, names: [], limit: take, cursor: undefined },
-      fields,
-      read,
-      maps,
-      proof?.capture,
-    );
-    return page?.results.map((r) => r.id) ?? [];
+    // A sparse name plus a common language or format can exhaust a page
+    // before the first matching edition. Bound the extra scan to one page
+    // for a single short conjunction, never per fallback or semantic ID.
+    const pages = primary && hard && !query.or && !query.code && terms.length <= 6 ? 2 : 1;
+    let cursor: string | undefined;
+    const matches: string[] = [];
+    for (let i = 0; i < pages; i++) {
+      const page = await searchFields(
+        { collection: "work", terms, names: [], limit: take - matches.length, cursor },
+        fields,
+        read,
+        maps,
+        proof?.capture,
+      );
+      if (!page) break;
+      matches.push(...page.results.map((r) => r.id));
+      if (!page.next || matches.length >= take) break;
+      cursor = page.next;
+    }
+    return matches;
   };
   const perArm = Math.max(
     4,
@@ -215,9 +227,22 @@ export async function unifiedSearch(
   );
   const exact = query.code ? fieldTerms(query.code.field, query.code.value) : undefined;
   const pages = await Promise.all(
-    query.arms.map((arm) => lookup(exact ?? anchors(arm, filters), perArm)),
+    query.arms.map((arm) => lookup(exact ?? anchors(arm, filters), perArm, true)),
   );
   const ids = new Set(pages.flat());
+  // A broad edition predicate can split a rare name across many pages.
+  // Probe the name alone too and require full proof below for every ID.
+  const only = query.arms.length === 1 ? query.arms[0] : undefined;
+  if (fields && !exact && only?.words.length && only.words.length <= 3 && ids.size < limit) {
+    const required = only.required.filter((t) => positional(t.field));
+    if (filters.length || required.length < only.required.length) {
+      const names = await lookup(
+        anchors({ ...only, required }, []),
+        Math.min(MAX_FOUND - ids.size, 20),
+      );
+      for (const id of names) ids.add(id);
+    }
+  }
   // Resolve high-ranked semantic candidates by id, even far beyond the first page of a broad filter.
   if (fields && hard)
     await Promise.all(
@@ -225,7 +250,7 @@ export async function unifiedSearch(
         .filter((id) => !ids.has(id))
         .map((id) => lookup(fieldTerms("identifier", id), 1)),
     );
-  if (fields && pages.some((rows) => !rows.length) && !exact) {
+  if (fields && !exact && (only ? !ids.size : pages.some((rows) => !rows.length))) {
     const other = query.arms.flatMap((arm, index) => {
       if (pages[index]?.length) return [];
       const words = [

@@ -178,10 +178,23 @@ export function qualify(evidence: Evidence, arm: Arm, filters: readonly string[]
 /** The display form is intentionally smaller than the private evidence used for verification. */
 export function visible(id: string, evidence: Evidence) {
   const display = evidence.parts[0]!;
-  const names = (part: Values) =>
-    Array.from(
-      new Set((part.author ?? []).filter((value) => !parseId(value) && !/^Q\d+$/.test(value))),
-    );
+  const names = (part: Values) => {
+    const seen = new Set<string>();
+    const authors = [];
+    for (const value of part.author ?? []) {
+      if (!value || parseId(value) || /^Q\d+$/.test(value)) continue;
+      // Keep the first published spelling of initials shared by several editions.
+      const key =
+        pieces(value)
+          .map(({ word }) => word)
+          .join(" ") || value;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      authors.push(value);
+      if (authors.length === 6) break;
+    }
+    return authors;
+  };
   let authors = names(display);
   let title = display.title?.find((name) => !parseId(name));
   // Records known only from their editions may lack a work title or resolved author.
@@ -193,7 +206,7 @@ export function visible(id: string, evidence: Evidence) {
   return {
     id,
     title: title?.slice(0, 512) ?? "",
-    authors: authors.slice(0, 6).map((value) => value.slice(0, 128)),
+    authors: authors.map((value) => value.slice(0, 128)),
   };
 }
 
