@@ -622,6 +622,11 @@ audio is available. Exact ISBNs and product codes take priority even
 within alternatives. A work with no title or author of its own can
 display those of a confirmed edition.
 
+When the hybrid index returns a full page with semantic matches for
+at least four non-common words, free-text search keeps that ordering
+without expanding prefixes in the metadata index. This shortcut is
+disabled for explicit conditions, alternatives and pending changes.
+
 The Worker reads the work release from `FIELD_GENERATIONS.work`.
 An unconfigured generation supports free text and positive conditions
 provable from the title and author display row. Requests requiring
