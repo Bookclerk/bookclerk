@@ -218,6 +218,14 @@ export function strengths(places: Place[], arm: Arm, known: Set<string>) {
     ["asin", "isbn", "identifier", "olid", "oclc", "librivox"].includes(only.field);
   const words = only && (!only.field || only.field === "title") ? only.words : arm.words;
   const key = titleKey(words);
+  // A full free-text credit is stronger than title fragments or the same
+  // words scattered across different contributors. Never join credits.
+  const credited =
+    arm.words.length > 1 &&
+    places.some(
+      ({ field, forms }) =>
+        field === "author" && forms.length === arm.words.length && phrase(forms, arm.words),
+    );
   let exact = false,
     together = false;
   if (words.length)
@@ -241,15 +249,15 @@ export function strengths(places: Place[], arm: Arm, known: Set<string>) {
     if (found) known.add(word);
     return { word, found, guess };
   });
-  return { scores, exact, together, identifier };
+  return { scores, exact, together, identifier, credited };
 }
 
 /** Only guess a spelling if neither a name nor a description supplied the word. */
 export function named(
-  { scores, exact, together }: ReturnType<typeof strengths>,
+  { scores, exact, together, credited }: ReturnType<typeof strengths>,
   known: ReadonlySet<string>,
 ) {
-  if (!scores.length) return { exact: false, every: true, score: 0.9 };
+  if (!scores.length) return { exact: false, every: true, score: 0.9, credited: false };
   const common = scores.every(({ word }) => COMMON.has(word));
   let sum = 0,
     every = true;
@@ -260,6 +268,7 @@ export function named(
   }
   return {
     exact,
+    credited,
     every,
     score: Math.min(1, (0.9 * sum) / scores.length + (exact ? 0.1 : together ? 0.03 : 0)),
   };
@@ -273,6 +282,9 @@ export function scoreBook(
   meaning: boolean,
 ) {
   if (name.exact) return 1;
+  // An incidental name scores at most 0.6 × 0.93 + 0.4 = 0.958.
+  // Keep hybrid ordering within the band below whole titles.
+  if (name.credited) return 0.96 + 0.039 * book.score;
   if (byName) return Math.min(0.999, 0.6 * (name.every ? name.score : 0) + 0.4 * book.score);
   return Math.min(
     0.999,

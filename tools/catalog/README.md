@@ -646,8 +646,10 @@ limit. Explicit search, `search_books` and `CatalogBooks.search` understand
 including semantic ones. Edition facts are kept together. A print
 edition in English and an audio edition in French cannot prove English
 audio is available. Exact ISBNs and product codes take priority even
-within alternatives. A work with no title or author of its own can
-display those of a confirmed edition.
+within alternatives. When merging name and semantic matches, a complete
+multiword author credit follows whole titles and precedes scattered name
+matches. A work with no title or author of its own can display those of
+a confirmed edition.
 
 For a description longer than 32 words, place `author:"Frank Herbert"`,
 `-abridged` or `NOT author:herbert` outside quoted prose. The planner

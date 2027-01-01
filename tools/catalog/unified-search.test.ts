@@ -636,3 +636,28 @@ it("finds filtered descriptions and plots outside the routed semantic page witho
     assert.deepEqual(excluded?.books, []);
   }
 });
+
+it("places complete author credits after exact titles and before incidental mentions", async () => {
+  const files = new Map<string, Uint8Array>();
+  const separate = doc(4, "Notes", "Frank");
+  separate.add("author", "Herbert");
+  await buildFields(memoryBucket(files), "work", "base", [
+    doc(1, "Dune", "Frank Herbert"),
+    doc(2, "Frank Herbert", "A. Writer"),
+    doc(3, "The Secrets of Frank Herbert", "B. Writer"),
+    separate,
+  ]);
+  const sources = source(files);
+  sources.retrieve = async () => ({
+    meaning: true,
+    books: [
+      { id: id(3), title: "The Secrets of Frank Herbert", authors: ["B. Writer"], score: 0.99 },
+      { id: id(4), title: "Notes", authors: ["Frank", "Herbert"], score: 0.98 },
+    ],
+  });
+  const found = await unifiedSearch("Frank Herbert", 10, [], sources);
+  assert.deepEqual(
+    found?.books.map((b) => b.title),
+    ["Frank Herbert", "Dune", "The Secrets of Frank Herbert", "Notes"],
+  );
+});
