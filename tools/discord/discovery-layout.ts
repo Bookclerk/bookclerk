@@ -2,7 +2,7 @@
 // checking the attachments. An edit of a deferred reply sets the flag, the
 // initial acknowledgement only carries the privacy flag.
 import type { ActionRow, ButtonComponent, Embed, MenuComponent, Message } from "./render-parts.ts";
-import { message as note, oneLine, plain } from "./render-parts.ts";
+import { message as note, oneLine, plain, SERIES_PAGE } from "./render-parts.ts";
 
 /** Permanent flag on a reply composed of layout components. */
 export const V2 = 1 << 15;
@@ -13,7 +13,7 @@ export const LIST = Symbol("book results");
 /** Private detail in a channel without the Embed Links permission. */
 export const PANEL = Symbol("detail fallback");
 
-/** Optional extended reading in a private work card. Disclosure is local to the client. */
+/** Work card fields with optional extended reading. Disclosure is local to the client. */
 export const MORE = Symbol("work details");
 
 /** Presentation hints for the HTTP transport only. */
@@ -37,7 +37,7 @@ export interface Item {
 export interface BookPage {
   /** Private search or public recommendation heading. */
   readonly title: string;
-  /** All selected books, up to ten, in rank order. */
+  /** Ranked books, or up to 25 series members in reading order. */
   readonly menu: MenuComponent;
   /** The visible page of books. */
   readonly rows: readonly Item[];
@@ -47,6 +47,8 @@ export interface BookPage {
   readonly club: boolean;
   /** Whether this is a list of suggestions. */
   readonly theme: boolean;
+  /** Display series members with their catalog positions and private pages of five. */
+  readonly series?: boolean;
 }
 
 /** Plain text or trusted escaped Markdown within a result group. */
@@ -107,14 +109,17 @@ function podcasts(message: Message, cards: readonly Embed[]) {
 
 /** Provide private paging and a single confirmation flow for public nominations. */
 function books(page: BookPage) {
-  const { offset, menu, rows, club, theme } = page;
+  const { offset, menu, rows, club, theme, series } = page;
   const count = menu.options.length;
-  const range = String(offset + 1) + "–" + String(offset + rows.length) + " of " + String(count);
+  const through = String(offset + rows.length);
+  const range = rows.length === 1 ? through : String(offset + 1) + "–" + through;
   const actions: ButtonComponent[] = [];
+  const step = series ? SERIES_PAGE : 3;
+  const prefix = series ? "volumes:" : theme ? "ideas:" : "page:";
   if (menu.custom_id === "suits" && offset > 0)
-    actions.push(button("Previous", (theme ? "ideas:" : "page:") + String(offset - 3)));
+    actions.push(button("Previous", prefix + String(offset - step)));
   if (menu.custom_id === "suits" && offset + rows.length < count)
-    actions.push(button("Next", (theme ? "ideas:" : "page:") + String(offset + 3)));
+    actions.push(button("Next", prefix + String(offset + step)));
   if (club) actions.push({ type: 2, style: 1, label: "Nominate…", custom_id: "propose" });
   const controls: ActionRow[] = actions.length ? [{ type: 1, components: actions }] : [];
   controls.push({
@@ -122,16 +127,23 @@ function books(page: BookPage) {
     components: [
       {
         ...menu,
-        placeholder: club
-          ? "Open a book privately"
-          : count === 1
-            ? "Open book privately"
-            : "Choose a book · " + String(count) + " results",
+        placeholder: series
+          ? "Choose a book for private details"
+          : club
+            ? "Open a book privately"
+            : count === 1
+              ? "Open book privately"
+              : "Choose a book · " + String(count) + " results",
       },
     ],
   });
   return {
-    header: theme && rows.length === count ? page.title : page.title + " · " + range,
+    header:
+      (theme || series) && rows.length === count
+        ? page.title
+        : series
+          ? page.title + " · Showing " + range
+          : page.title + " · " + range + " of " + String(count),
     rows,
     color: theme ? 0xe2_93_53 : 0x4c_b6_b0,
     controls,
@@ -164,12 +176,21 @@ function facts(card: Embed) {
   return (card.fields ?? []).map(({ name, value }) => "**" + name + "** · " + value);
 }
 
-/** Single private book detail using a native thumbnail and controls without a legacy embed. */
+/** Single work with a byline, distinct access, metadata and synopsis blocks. */
 function panel(reply: Display, card: Embed, compact: string) {
   const image = card.thumbnail?.url;
-  const heading = ["## " + card.title, card.description].filter(Boolean).join("\n");
-  const body = [reply.content, ...facts(card)].filter(Boolean).join("\n");
-  let free = 3980 - heading.length - body.length;
+  const fields = card.fields ?? [];
+  const series = fields.find((field) => field.name === "Series");
+  const heading = ["## " + card.title, card.description, series ? "-# " + series.value : ""]
+    .filter(Boolean)
+    .join("\n");
+  const about = fields.find((field) => field.name === "About the book");
+  const facts = fields
+    .filter((field) => field !== series && field !== about)
+    .map(({ name, value }) => "**" + name + "** · " + value);
+  const synopsis = about ? "**About the book**\n" + about.value : "";
+  const divider = { type: 14 as const, spacing: 1, divider: true };
+  let free = 3980 - heading.length - reply.content.length - facts.join("").length - synopsis.length;
   const items = (reply[MORE] ?? []).flatMap(({ label, body }) => {
     if (free < label.length + 64) return [];
     free -= label.length;
@@ -189,7 +210,9 @@ function panel(reply: Display, card: Embed, compact: string) {
       ? [text(compact)]
       : [
           title,
-          ...(body ? [text(body)] : []),
+          ...(reply.content ? [divider, text(reply.content)] : []),
+          ...(facts.length ? [divider, ...facts.map(text)] : []),
+          ...(synopsis ? [divider, text(synopsis)] : []),
           ...(items.length ? [{ type: 24 as const, items }] : []),
         ];
   return {
@@ -220,22 +243,30 @@ export function wireMessage(message: Display) {
   if (
     !parts ||
     !parts.rows.length ||
-    parts.rows.length > (page?.theme ? 5 : 3) ||
+    parts.rows.length > (page?.theme || page?.series ? 5 : 3) ||
     parts.rows.length > cards.length
   )
     return message;
   const { header, rows, color, controls } = parts;
   // Separate cards do not need dividers and each keeps its own Details button.
-  if (page?.theme && rows.length > 3) {
+  if (page?.series || (page?.theme && rows.length > 3)) {
+    // Five fully illustrated cards cost 35 components. A middle page
+    // needs five more for Previous, Next and the select. Share the first
+    // heading rather than dropping a cover or action at the 40-item cap.
+    const share =
+      page.series && rows.length === SERIES_PAGE && controls[0]?.components.length === 2;
     return {
       flags: V2,
       allowed_mentions: message.allowed_mentions,
       components: [
-        text(header),
+        ...(share ? [] : [text(header)]),
         ...rows.map((item, i) => ({
           type: 17 as const,
           accent_color: color,
-          components: row(item, cards[i]!),
+          components: row(
+            share && i === 0 ? { ...item, heading: header + "\n" + item.heading } : item,
+            cards[i]!,
+          ),
         })),
         ...controls,
       ],

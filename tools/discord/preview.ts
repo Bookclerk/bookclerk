@@ -533,12 +533,20 @@ function matchesIdeas(reply: Message, works: readonly string[], kind: ReplayCase
     panels.length !== 5 ||
     menu?.type !== 3 ||
     menu.custom_id !== "suits" ||
-    menu.options.length !== 5 ||
+    (kind === "series-book" ? menu.options.length < 5 : menu.options.length !== 5) ||
     menu.options.some((o) => !works.includes(o.value))
   )
     return false;
   const choices = menu.options.map((o) => o.label + " " + (o.description ?? ""));
-  if (kind === "cult") {
+  if (kind === "series-book") {
+    if (
+      !/red rising/i.test(reply.content) ||
+      ["Red Rising", "Golden Son", "Morning Star", "Iron Gold", "Dark Age"].some(
+        (title, i) => menu.options[i]?.label !== "Book " + String(i + 1) + " · " + title,
+      )
+    )
+      return false;
+  } else if (kind === "cult") {
     const labels = choices.join("\n");
     if (
       ["Solaris", "Neuromancer", "Fahrenheit 451"].filter((title) => labels.includes(title))
@@ -742,19 +750,11 @@ function matches(
     case "catalog-error":
     case "timeout":
       return trace.calls === 1 && text === TEXT.searchUnavailable;
-    case "series-book": {
-      const menu = reply.components[0]?.components[0];
+    case "series-book":
       return (
         trace.calls === 4 &&
-        reply.embeds?.length === 1 &&
-        /red rising/i.test(reply.embeds[0]!.title) &&
-        menu?.type === 3 &&
-        menu.custom_id === "suits" &&
-        ["Red Rising", "Golden Son", "Morning Star"].every(
-          (title, i) => menu.options[i]?.label === "Book " + String(i + 1) + " · " + title,
-        )
+        matchesIdeas(reply, [...trace.works, ...trace.seed.map((book) => book.work)], name)
       );
-    }
     case "book": {
       const action = reply.components[0]?.components[0];
       return (

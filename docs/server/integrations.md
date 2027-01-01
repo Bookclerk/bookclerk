@@ -245,8 +245,9 @@ with its available formats and public store links. Choose **My access
 & prices** to check your library and connected prices privately.
 
 Try `/series` with a series name or a book such as `Golden Son`. The
-channel sees one series and the books found in reading order. Select a
-book for private details. If no series can be confirmed, the bot shows
+channel sees one series with up to five books in reading order. Choose
+**Next** for a private page, or pick any book from the menu for
+private details. If no series can be confirmed, the bot shows
 the best matching book instead.
 
 Use `/recommend` with any catalog query. Try `funny sci-fi`,

@@ -14,6 +14,7 @@ import {
 import { libraryAccess, storeAccess, validIsbn, type Access } from "./render-offers.ts";
 import {
   COLOR,
+  SERIES_PAGE,
   duration,
   MAX_CONTENT,
   message,
@@ -355,6 +356,57 @@ function layout(
   return result;
 }
 
+/**
+ * Present one series in reading order. Its public selector keeps the
+ * catalog positions when later pages refresh each work independently.
+ *
+ * @param name - Series name or a private continuation heading.
+ * @param menu - All volumes offered on this result.
+ * @param offset - First visible menu entry, zero-based.
+ * @param books - Up to five entries for this page in menu order.
+ * @returns Individual cards and one menu with private details.
+ */
+export function seriesResults(
+  name: string,
+  menu: MenuComponent,
+  offset: number,
+  books: readonly Recommended[],
+): Message {
+  const count = menu.options.length;
+  const label = String(count) + (count === 1 ? " book found" : " books found");
+  const title = "## " + plain(name, 90) + "\n-# " + label;
+  const visible = books.slice(0, SERIES_PAGE).map(catalogListing);
+  const rows = visible.map((item, i) => {
+    const choice = menu.options[offset + i]!;
+    const number = /^Book (\d{1,5}(?:\.\d{1,3})?) · /u.exec(choice.label)?.[1];
+    return resultItem(
+      item.title,
+      item.authors || choice.description || "",
+      number ? "Book " + number : "Position not listed",
+      item.formats.map((format) => FORMATS[format]).join(" · "),
+      synopsis(item.description, 142, 232),
+      "details:" + choice.value,
+    );
+  });
+  const reply = {
+    ...message(title),
+    flags: 0,
+    embeds: rows.map(({ heading, excerpt }, i) => {
+      const cover = visible[i]?.cover;
+      const facts = heading.split("\n").slice(1);
+      return {
+        title: plain(visible[i]!.title, 78),
+        description: [...facts, excerpt].filter(Boolean).join("\n"),
+        color: COLOR,
+        ...(cover ? { thumbnail: { url: cover } } : {}),
+      };
+    }),
+    components: [{ type: 1 as const, components: [menu] }],
+    [LIST]: { title, rows, menu, offset, club: false, theme: false, series: true },
+  };
+  return reply;
+}
+
 /** A private page of the same public work IDs, reloaded without resending a query. */
 export function nextBooks(
   menu: MenuComponent,
@@ -539,7 +591,7 @@ function expanded(item: Listing, cards: boolean, access: Access, details?: BookD
         ...(item.cover ? { thumbnail: { url: item.cover } } : {}),
       },
     ],
-    ...(more.length ? { [MORE]: more } : {}),
+    [MORE]: more,
   };
   return reply;
 }

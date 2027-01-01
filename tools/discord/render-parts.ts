@@ -4,6 +4,9 @@
 /** Longest message Discord accepts, in characters. */
 export const MAX_CONTENT = 2000;
 
+/** Maximum visible books on a series page, under the message component limit. */
+export const SERIES_PAGE = 5;
+
 /** Message flag: only the person who used the command sees it. */
 export const EPHEMERAL = 64;
 

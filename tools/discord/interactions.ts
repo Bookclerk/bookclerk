@@ -224,6 +224,12 @@ export type Button =
       readonly theme: boolean;
     }
   | {
+      /** Open a private page from a series menu. */
+      readonly name: "volumes";
+      /** Start of a five-book window in the original signed menu. */
+      readonly offset: number;
+    }
+  | {
       /** Ask only the clicker's linked library for private suggestions. */
       readonly name: "personal";
     }
@@ -567,6 +573,8 @@ function parseButton(data: Record<string, unknown>): Button | undefined {
   if (id === "propose") return { name: "propose" };
   if (/^(?:ideas|page):[0369]$/.test(id))
     return { name: "page", theme: id.startsWith("ideas:"), offset: Number(id.at(-1)) };
+  if (/^volumes:(?:0|5|10|15|20)$/.test(id))
+    return { name: "volumes", offset: Number(id.slice("volumes:".length)) };
   if (id === "help") {
     switch (chosen) {
       case "books":

@@ -347,6 +347,9 @@ describe("interaction", () => {
         if (id === "page:" + offset || id === "ideas:" + offset)
           return { button: { name: "page", offset, theme: id.startsWith("ideas:") } };
       }
+      for (const offset of [0, 5, 10, 15, 20]) {
+        if (id === "volumes:" + offset) return { button: { name: "volumes", offset } };
+      }
       if (id === "help")
         return ["books", "podcasts", "account", "club", "server"].includes(chosen)
           ? { button: { name: "help", topic: chosen } }
@@ -593,6 +596,8 @@ describe("interaction", () => {
       "ld:",
       "format:audio:",
       "details:",
+      "volumes:",
+      '"custom_id":"volumes:20",',
       "episode:",
       "episodes:",
       "a-1000809998543",

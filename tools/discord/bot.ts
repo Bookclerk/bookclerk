@@ -15,8 +15,9 @@ import {
   type FirstAnswer,
 } from "./answers.ts";
 import type { Source } from "./discovery-source.ts";
-import { nextBooks } from "./render-books.ts";
+import { nextBooks, seriesResults } from "./render-books.ts";
 import { bookDetails, bookPage, searchCatalog } from "./catalog.ts";
+import { SERIES_PAGE } from "./render-parts.ts";
 import { podcastDetail, podcastSearch } from "./podcasts.ts";
 import { seriesSearch } from "./series.ts";
 import { publicBook } from "./render-public.ts";
@@ -607,13 +608,15 @@ export async function onButton(
         },
       };
     }
+    case "volumes":
     case "page": {
       const menu = source?.menu;
       if (!menu || button.offset >= menu.options.length) return say(TEXT.unknown);
       const denied = await commandRefusal(context.env, origin.user.id);
       if (denied) return denied;
-      const entries = menu.options.slice(button.offset, button.offset + 3);
-      const shared = !!origin.server?.installed && source.club && button.theme;
+      const series = button.name === "volumes";
+      const entries = menu.options.slice(button.offset, button.offset + (series ? SERIES_PAGE : 3));
+      const shared = !series && !!origin.server?.installed && source.club && button.theme;
       const page = bookPage(
         context.env,
         context.clubs,
@@ -625,10 +628,17 @@ export async function onButton(
           const results = entries.map(
             ({ value, label }) =>
               books.get(value) ?? {
-                book: { work: value, title: label.replace(/^\d+\. /, ""), authors: "" },
+                book: {
+                  work: value,
+                  title: series
+                    ? label.replace(/^Book \d+(?:\.\d+)? · /, "")
+                    : label.replace(/^\d+\. /, ""),
+                  authors: "",
+                },
                 details: undefined,
               },
           );
+          if (series) return seriesResults("Books in this series", menu, button.offset, results);
           return nextBooks(menu, button.offset, results, button.theme, shared);
         })
         .catch(() => message(TEXT.searchUnavailable));

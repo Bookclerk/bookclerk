@@ -95,7 +95,7 @@ The forms use the same rules as the commands.
 | --- | --- | --- |
 | `/help`, `/addbot` | The starter guide or invite | Help topics and forms you open |
 | `/book` | The query and one work, including public store links and prices | **My access & prices** checks your own library and accounts |
-| `/series` | One matching series with books in reading order, or the best matching book | Individual books opened from the menu |
+| `/series` | One matching series with books in reading order, or the best matching book | Later pages and books opened from the cards or menu |
 | **Private search** in `/help` | Nothing | All scopes, results, pages and selections |
 | `/podcasts` | The search and first results for shows or episodes | Show details, episode lists and episode details |
 | `/recommend` | Your query and up to five suggestions | The form, book details and **My private picks** |
@@ -130,8 +130,10 @@ and a short description. Choose **Details** beside a book or select one
 from the menu. Every selection starts a separate private reply so a
 slow lookup cannot replace a newer choice.
 
-One detail view covers all known formats. It can show the series,
-genres, recording length and narrators. Expand **Full synopsis** for a
+One detail view covers all known formats. The series and position
+sit beside the cover with the author. Separate text blocks show
+library access when requested, genres, formats, recording length,
+narrators and a short synopsis. Expand **Full synopsis** for a
 longer description and **Edition details** for the available publisher,
 date, language and length by format. The catalog groups equivalent
 series names when their positions agree and uses the library's genre
@@ -185,8 +187,10 @@ publisher's feed or downloads transcripts.
 Try `/book` with a title, author, series name or description. Pasted
 ISBNs, ASINs and catalog work or edition IDs use identifier lookup.
 `/series` accepts a series name or a book such as `Golden Son`. It can
-follow a ranked search with one metered series field query. The menu
-lists up to 25 distinct books found, with any unknown positions last.
+follow a ranked search with one metered series field query. Up to five
+books appear together with their own covers, format labels, excerpts
+and **Details** buttons. **Next** and **Previous** open a private page.
+The menu lists up to 25 distinct books, with unknown positions last.
 If membership is uncertain, the best general book match appears instead.
 
 To browse privately, choose **Link your library** in `/help`, then
@@ -301,7 +305,7 @@ exact public work IDs selected from both responses can reach the catalog.
 
 The `/book` check expects just the strongest match for `The Hobbit`
 and its private access button. The `/series` check resolves `Golden Son`
-and checks the first three books of Red Rising in order.
+and checks five separate cards for Red Rising in reading order.
 
 Three more controls run `snarky space travel`, `funny sci-fi` and
 `cult classic sci-fi` once each.

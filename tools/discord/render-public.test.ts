@@ -57,6 +57,31 @@ describe("public book card", () => {
     }
   });
 
+  it("separates the byline, format facts and synopsis into readable blocks", () => {
+    for (const entry of [
+      details,
+      { ...details, editions: [], description: "A mining colony on Mars." },
+    ]) {
+      const wire = wireMessage(publicBook({ book, details: entry }, true));
+      const panel = wire.components[0];
+      assert.ok(panel?.type === 17);
+      const blocks = panel.components.map((part) => {
+        if (part.type === 9) return part.components[0]?.content;
+        if (part.type === 10) return part.content;
+        return String(part.type);
+      });
+      assert.match(blocks[0]!, /Red Rising.*\nby .*Pierce Brown.*\n-# Red Rising.*Book 1/);
+      assert.equal(blocks[1], "14");
+      assert.equal(blocks[2], "**Genres** · Science Fiction");
+      assert.match(blocks[3]!, /^\*\*Formats\*\* · Audiobook/);
+      assert.match(blocks[4]!, /^\*\*Recording\*\*/);
+      assert.equal(blocks[5], "14");
+      assert.match(blocks[6]!, /^\*\*About the book\*\*\n/);
+      if (entry === details) assert.equal(blocks[7], "24");
+      else assert.equal(blocks.length, 7);
+    }
+  });
+
   it("uses verified public prices but never accepts an attached personal offer, sample, or holding", () => {
     const price = {
       format: "audio" as const,

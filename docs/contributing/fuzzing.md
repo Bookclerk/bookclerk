@@ -4377,7 +4377,8 @@ The tests and corpora live in `tools/discord/` (see the
   are accepted only in a show menu. A component interaction can carry the message
   that offered those controls.
   - Corpus: `corpus/interaction/`. `series_menu.json` covers selection of
-    the final work from a full 25-book series menu.
+    the final work from a full 25-book series menu. `series_page.json`
+    checks the separate five-book offsets for a private continuation.
   - Oracle: an independent reading that says who did what and where, with
     the permission bits taken by division. Check the form fields, selected
     IDs and page offsets. Reconstruct the source application's public menu

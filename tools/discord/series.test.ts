@@ -5,6 +5,7 @@ import { readDetails, MAX_BOOKS, MAX_BOOK_TEXT, MAX_LIST, type CatalogBooks } fr
 import { V2 } from "./discovery-layout.ts";
 import type { Message } from "./render-parts.ts";
 import { TEXT } from "./render.ts";
+import { sections } from "./test-support/sections.ts";
 import {
   emptyRouting,
   fakeDiscord,
@@ -71,9 +72,8 @@ describe("one public series and private work details", () => {
     assert.equal(calls.length, 1);
     const call = calls.pop()!;
     assert.match(call.line, /^PATCH \/webhooks\/\d+\/interaction-token\/messages\/@original$/);
-    const payload = call.body as unknown as Message;
-    assert.deepEqual(payload.allowed_mentions, { parse: [] });
-    return payload;
+    assert.deepEqual(call.body["allowed_mentions"], { parse: [] });
+    return call.body;
   }
 
   it("resolves a member title, orders the matching books and opens the reader’s private work", async () => {
@@ -108,11 +108,15 @@ describe("one public series and private work details", () => {
     assert.equal(books.mock.calls.length, 2);
     assert.ok(books.mock.calls.every(([, list]) => list));
     const reply = edited();
-    assert.equal(reply.embeds?.length, 1);
-    assert.equal(reply.embeds[0]?.title, "Red Rising");
-    assert.match(reply.embeds[0]?.description ?? "", /6 books found[\s\S]*Position not listed/);
-    const menu = reply.components[0]?.components[0];
-    assert.ok(menu?.type === 3 && menu.custom_id === "suits");
+    const { menu, text, buttons, direct } = sections(reply);
+    assert.match(text, /^## Red Rising\n-# 6 books found · Showing 1–5/);
+    assert.doesNotMatch(text, /Light Bringer/);
+    assert.deepEqual(buttons, ["volumes:5", "suits"]);
+    assert.deepEqual(
+      direct,
+      menu.options.slice(0, 5).map((o) => "details:" + o.value),
+    );
+    assert.equal(menu.placeholder, "Choose a book for private details");
     assert.deepEqual(
       menu.options.map((o) => o.label),
       [
@@ -137,6 +141,163 @@ describe("one public series and private work details", () => {
     assert.deepEqual(details, { type: 5, data: { flags: 64 } });
     assert.match(JSON.stringify(edited()), /Golden Son/);
     assert.deepEqual(books.mock.calls.at(-1), [[second.id]]);
+    const member = {
+      permissions: "0",
+      user: ID.other,
+      message: { ...reply, application_id: ID.application },
+    };
+    assert.deepEqual(await interact(3, { custom_id: direct[0] }, member, env), {
+      type: 5,
+      data: { flags: 64 },
+    });
+    assert.match(JSON.stringify(edited()), /Red Rising/);
+    assert.deepEqual(await interact(3, { custom_id: "volumes:5" }, member, env), {
+      type: 5,
+      data: { flags: 64 },
+    });
+    const page = sections(edited());
+    assert.match(page.text, /Books in this series[\s\S]*Light Bringer[\s\S]*Position not listed/);
+    assert.match(page.text, /6 books found · Showing 6\n/);
+    assert.doesNotMatch(page.text, /Book 6\b|Golden Son/);
+    assert.deepEqual(page.direct, ["details:" + missing.id]);
+    assert.deepEqual(page.buttons, ["volumes:0", "suits"]);
+    assert.deepEqual(page.menu, menu);
+    assert.deepEqual(books.mock.calls.at(-1), [[missing.id]]);
+    assert.equal(search.mock.calls.length, 2);
+  });
+
+  it("keeps five illustrated cards within Discord's limit on every signed page", async () => {
+    const list = Array.from({ length: 25 }, (_, i) => ({
+      ...work(i + 1, "Volume " + String(i + 1), "Archives", String(i + 1)),
+      coverId: i + 1,
+      audio: true,
+      description: "Meet the crew in volume " + String(i + 1) + ". " + "At sea. ".repeat(80),
+    }));
+    const { env, books, search } = catalog([list[0]!], [...list].reverse());
+    const sent: Record<string, unknown>[] = [];
+    // Simulate cover uploads with JPEG markers. No external requests.
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url.startsWith("https://covers.openlibrary.org/b/id/"))
+        return new Response(new Uint8Array([255, 216, 255, 224, 0, 2, 255, 217]), {
+          headers: { "Content-Type": "image/jpeg" },
+        });
+      assert.equal(init.method, "PATCH");
+      assert.ok(init.body instanceof FormData);
+      const raw = init.body.get("payload_json");
+      assert.ok(typeof raw === "string");
+      sent.push(JSON.parse(raw) as Record<string, unknown>);
+      return new Response(null, { status: 204 });
+    });
+    const server = { permissions: "0" };
+    assert.deepEqual(await type("series", { query: "Archives" }, server, env), {
+      type: 5,
+      data: { flags: 0 },
+    });
+    for (const [step, offset] of [0, 5, 0, 5, 10, 15, 20].entries()) {
+      if (step) {
+        const message = { ...sent[step - 1], application_id: ID.application };
+        const next = await interact(
+          3,
+          { custom_id: "volumes:" + offset },
+          { ...server, user: ID.other, message },
+          env,
+        );
+        assert.deepEqual(next, { type: 5, data: { flags: 64 } });
+      }
+      const visible = list.slice(offset, offset + 5);
+      if (step) assert.deepEqual(books.mock.calls.at(-1), [visible.map((book) => book.id)]);
+      const body = sent[step]!;
+      const page = sections(body);
+      assert.deepEqual(
+        page.direct,
+        visible.map((book) => "details:" + book.id),
+      );
+      assert.deepEqual(
+        page.menu.options.map((item) => item.value),
+        list.map((book) => book.id),
+      );
+      assert.deepEqual(page.buttons, [
+        ...(offset === 0 ? [] : ["volumes:" + (offset - 5)]),
+        ...(offset === 20 ? [] : ["volumes:" + (offset + 5)]),
+        "suits",
+      ]);
+      assert.equal(page.text.match(/Meet the crew/g)?.length, 5);
+      assert.equal(page.text.match(/Audiobook/g)?.length, 5);
+      assert.doesNotMatch(page.text, /At sea\. (?:At sea\. ){30}/);
+      const json = JSON.stringify(body);
+      assert.ok((json.match(/"type":\d+/g)?.length ?? 0) <= 40);
+      assert.equal(json.match(/"type":17/g)?.length, 5);
+      assert.equal(json.match(/"type":11/g)?.length, 5);
+      for (const book of visible)
+        assert.ok(json.includes("attachment://cover-" + book.coverId + ".jpg"));
+    }
+    assert.equal(search.mock.calls.length, 2);
+    assert.equal(books.mock.calls.length, 8);
+  });
+
+  it("ignores changed numbering and displays the original menu title for a missing work", async () => {
+    const list = Array.from({ length: 7 }, (_, i) =>
+      work(i + 1, "Volume " + (i + 1), "Archives", String(i + 1)),
+    );
+    const { env, books } = catalog([list[0]!], list);
+    await type("series", { query: "Archives" }, { permissions: "0" }, env);
+    const message = { ...edited(), application_id: ID.application };
+    books.mockResolvedValueOnce({
+      ok: true,
+      value: [work(7, "Volume 7", "Another series", "35"), work(99, "Stranger")],
+    });
+    const next = await interact(3, { custom_id: "volumes:5" }, { permissions: "0", message }, env);
+    assert.deepEqual(next, { type: 5, data: { flags: 64 } });
+    const page = sections(edited());
+    assert.match(page.text, /Volume 6.*Pierce Brown.*Book 6.*Volume 7.*Book 7/s);
+    assert.doesNotMatch(page.text, /Stranger|Another series|Book 35/);
+    assert.deepEqual(
+      page.direct,
+      list.slice(5).map((book) => "details:" + book.id),
+    );
+  });
+
+  it("fails privately on invalid pages and never runs another query", async () => {
+    const list = Array.from({ length: 6 }, (_, i) =>
+      work(i + 1, "Book " + (i + 1), "Archives", String(i + 1)),
+    );
+    const { env, binding, books, search } = catalog([list[0]!], list);
+    await type("series", { query: "Archives" }, { permissions: "0" }, env);
+    const message = { ...edited(), application_id: ID.application };
+    for (const custom_id of [
+      "volumes:1",
+      "volumes:05",
+      "volumes:5:0",
+      "volumes:-5",
+      "volumes:10",
+      "volumes:25",
+    ]) {
+      const answer = await interact(3, { custom_id }, { permissions: "0", message }, env);
+      assert.equal(answer.data?.content, TEXT.unknown);
+      assert.equal((answer.data?.flags ?? 0) & 64, 64);
+    }
+    for (const source of [
+      undefined,
+      { ...message, application_id: "other" },
+      { ...message, components: [] },
+    ]) {
+      const answer = await interact(
+        3,
+        { custom_id: "volumes:5" },
+        { permissions: "0", message: source },
+        env,
+      );
+      assert.equal(answer.data?.content, TEXT.unknown);
+    }
+    await interact(
+      3,
+      { custom_id: "volumes:5" },
+      { permissions: "0", message },
+      testEnv({ CATALOG: binding, LIMIT_THEMES: SHUT }),
+    );
+    assert.equal(edited().content, TEXT.searchLimited);
+    assert.equal(books.mock.calls.length, 2);
+    assert.equal(search.mock.calls.length, 2);
   });
 
   it("keeps commas in a series name and does not infer missing numbers from rank", async () => {
@@ -152,10 +313,17 @@ describe("one public series and private work details", () => {
     );
     await type("series", { query: name }, { permissions: "0", bot: "0" }, env);
     const reply = edited();
-    assert.equal(reply.flags, V2);
+    assert.equal(reply["flags"], V2);
     assert.deepEqual(search.mock.calls[1], ['series:"earth wind and stars"', 25]);
-    const text = JSON.stringify(reply);
-    assert.match(text, /Origins.*First.*Second.*Last.*Position not listed.*More/);
+    const { text, titles } = sections(reply);
+    assert.deepEqual(titles, [
+      "Book 0 · Origins",
+      "Book 1.5 · First",
+      "Book 2 · Second",
+      "Book 10 · Last",
+      "More",
+    ]);
+    assert.match(text, /Origins.*First.*Second.*Last.*More.*Position not listed/s);
     assert.doesNotMatch(text, /Annual/);
   });
 
@@ -170,7 +338,7 @@ describe("one public series and private work details", () => {
     const reply = edited();
     assert.deepEqual(search.mock.calls[1], ['series:"red rising"', 25]);
     assert.deepEqual(books.mock.calls[1], [[first.id, other.id], true]);
-    assert.equal(reply.embeds?.[0]?.title, "Red Rising");
+    assert.match(sections(reply).text, /^## Red Rising\n/);
     assert.doesNotMatch(JSON.stringify(reply), /Another edition|Tetralogy/);
   });
 
@@ -187,8 +355,8 @@ describe("one public series and private work details", () => {
     const reply = edited();
     assert.deepEqual(search.mock.calls[1], ['series:"wheel of time"', 25]);
     assert.equal(books.mock.calls.length, 1);
-    assert.equal(reply.embeds?.[0]?.title, "Wheel of Time");
-    assert.match(reply.embeds?.[0]?.description ?? "", /The Great Hunt$/);
+    assert.match(sections(reply).text, /^## Wheel of Time\n/);
+    assert.deepEqual(sections(reply).titles, ["Book 2 · The Great Hunt"]);
   });
 
   it("keeps an explicitly named trilogy separate from the wider saga", async () => {
@@ -197,8 +365,7 @@ describe("one public series and private work details", () => {
     await type("series", { query: "The Red Rising Trilogy" }, { permissions: "0" }, env);
     const reply = edited();
     assert.deepEqual(search.mock.calls[1], ['series:"red rising trilogy"', 25]);
-    assert.equal(reply.embeds?.[0]?.title, "Red Rising Trilogy");
-    assert.match(reply.embeds?.[0]?.description ?? "", /2 books found/);
+    assert.match(sections(reply).text, /^## Red Rising Trilogy\n-# 2 books found/);
     assert.doesNotMatch(JSON.stringify(reply), /Iron Gold/);
   });
 
@@ -206,7 +373,7 @@ describe("one public series and private work details", () => {
     const { env } = catalog([], [first, second]);
     await type("series", { query: "Red Rising" }, { permissions: "0" }, env);
     const reply = edited();
-    assert.match(reply.embeds?.[0]?.description ?? "", /2 books found/);
+    assert.match(sections(reply).text, /2 books found/);
   });
 
   it("shows just the strongest work if it has no known series, even when a namesake has one", async () => {
@@ -235,7 +402,7 @@ describe("one public series and private work details", () => {
     assert.equal(search.mock.calls.length, 0);
     search.mockRejectedValueOnce(new Error("away"));
     await type("series", { query: first.id }, { permissions: "0" }, env);
-    assert.equal(edited().embeds?.length, 1);
+    assert.equal(sections(edited()).direct.length, 1);
     assert.equal(search.mock.calls.length, 1);
     await type("series", { query: "Uncatalogued" }, { permissions: "0" }, catalog([], []).env);
     assert.match(edited().content, /couldn’t find/);
@@ -248,8 +415,8 @@ describe("one public series and private work details", () => {
     const { env } = catalog([list[0]!], list);
     await type("series", { query: "Archives" }, { permissions: "0" }, env);
     const reply = edited();
-    const menu = reply.components[0]?.components[0];
-    assert.ok(menu?.type === 3 && menu.options.length === 25);
+    const { menu } = sections(reply);
+    assert.equal(menu.options.length, 25);
     for (const options of [
       menu.options,
       [...menu.options, { label: "More", value: work(26, "More").id }],
@@ -266,7 +433,7 @@ describe("one public series and private work details", () => {
         env,
       );
       assert.deepEqual(response, { type: 5, data: { flags: 64 } });
-      const details = edited();
+      const details = edited() as unknown as Message;
       assert.match(JSON.stringify(details), /Volume 25/);
       const another = details.components
         .flatMap((row) => row.components)
@@ -287,10 +454,11 @@ describe("one public series and private work details", () => {
     await type("series", { query: "Stars OR title something" }, { permissions: "0" }, env);
     const reply = edited();
     assert.deepEqual(search.mock.calls[1], ['series:"stars or title something"', 25]);
-    const menu = reply.components[0]?.components[0];
-    assert.ok(menu?.type === 3 && menu.options.length === MAX_BOOKS);
+    const { menu, text } = sections(reply);
+    assert.equal(menu.options.length, MAX_BOOKS);
     assert.ok(menu.options.every((o) => o.label.length <= 100));
-    assert.ok((reply.embeds?.[0]?.description?.length ?? Infinity) <= 4096);
+    assert.ok(text.length <= 4000);
+    assert.doesNotMatch(text, /(?<!\\)@everyone/);
   });
 
   it("keeps structured memberships bounded and ignores malformed catalog entries", () => {

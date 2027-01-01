@@ -17,18 +17,11 @@ import {
   type CatalogBook,
 } from "./catalog.ts";
 import { editAnswer } from "./discord.ts";
-import { PANEL } from "./discovery-layout.ts";
 import type { Origin } from "./interactions.ts";
 import { relatedDeadline } from "./recommend.ts";
 import { catalogMessage, TEXT, type Recommended } from "./render.ts";
-import {
-  COLOR,
-  message,
-  oneLine,
-  plain,
-  type MenuComponent,
-  type Message,
-} from "./render-parts.ts";
+import { seriesResults } from "./render-books.ts";
+import { SERIES_PAGE, message, oneLine, type MenuComponent, type Message } from "./render-parts.ts";
 import { publicBook } from "./render-public.ts";
 
 /** A catalog membership, with no inferred position when the evidence is missing. */
@@ -184,48 +177,22 @@ function collect(
     .slice(0, MAX_BOOKS);
 }
 
-/** A single card and a selector with the same labels and order, even without embeds. */
-function card(name: string, books: readonly Member[], cards: boolean): Message {
-  const title = plain(name, 90);
-  const by = books[0]?.book.authors;
-  const count = String(books.length) + (books.length === 1 ? " book found" : " books found");
-  const heading = [by ? plain(by, 75) : "", count].filter(Boolean).join(" · ");
-  const options: MenuComponent["options"][number][] = [];
-  const lines = [heading, ""];
-  let unknown = false;
-  for (const { book, number } of books) {
-    if (number === undefined && !unknown) {
-      lines.push("**Position not listed**");
-      unknown = true;
-    }
-    const prefix = number === undefined ? "" : String(number);
-    lines.push((prefix ? "**" + prefix + "** · " : "• ") + plain(book.title, 60));
-    options.push({
-      value: book.work,
-      label: oneLine((prefix ? "Book " + prefix + " · " : "") + book.title, 100),
-      ...(book.authors ? { description: oneLine(book.authors, 100) } : {}),
-    });
-  }
-  const cover = books[0]?.details?.cover;
-  const description = lines.join("\n");
-  const menu: MenuComponent = {
+/** A complete selector for private details. Never use the result rank as a position. */
+function seriesMenu(books: readonly Member[]): MenuComponent {
+  return {
     type: 3,
     custom_id: "suits",
     placeholder: "Choose a book for private details",
     min_values: 1,
     max_values: 1,
-    options,
-  };
-  return {
-    ...message(""),
-    flags: 0,
-    embeds: [{ title, description, color: COLOR, ...(cover ? { thumbnail: { url: cover } } : {}) }],
-    components: [{ type: 1, components: [menu] }],
-    ...(cards
-      ? {}
-      : {
-          [PANEL]: "**" + title + "**\n" + heading + "\nChoose a book below for private details.",
-        }),
+    options: books.map(({ book, number }) => {
+      const prefix = number === undefined ? "" : "Book " + String(number) + " · ";
+      return {
+        value: book.work,
+        label: oneLine(prefix + book.title, 100),
+        ...(book.authors ? { description: oneLine(book.authors, 100) } : {}),
+      };
+    }),
   };
 }
 
@@ -310,7 +277,7 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
     if (books.length) {
       const labels = books.flatMap(memberships).filter((part) => part.key === selected.part.key);
       const label = labels.find((part) => words(part.name) === field)?.name ?? selected.part.name;
-      return card(label, books, cards);
+      return seriesResults(label, seriesMenu(books), 0, books.slice(0, SERIES_PAGE));
     }
   }
   if (!entries[0]) return message("I couldn’t find a matching series or book.");

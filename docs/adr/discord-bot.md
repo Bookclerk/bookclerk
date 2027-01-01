@@ -283,7 +283,11 @@ learn it, and posting it in a server must be the patron's own choice.
     including book titles. Use the strongest supported membership to
     make one bounded series field search. Reuse the existing budget and
     deadline. Sort known positions, keep unknown ones separate and show
-    the count found. The public menu opens a private book detail. If
+    the count found. Share up to five volume cards, with a menu for
+    all matches. A private continuation reads only the work IDs in
+    the selected window of that menu. On middle pages share the first
+    heading with the first book so the two navigation buttons and menu
+    fit alongside five covers. Every selection opens privately. If
     membership cannot be confirmed, share the best general book match.
 
 ### How a book goes with a patron

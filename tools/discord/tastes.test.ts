@@ -447,7 +447,7 @@ describe("how one book suits a person", () => {
       const answering = library.answer(answer);
       await choose(0);
       await answering;
-      assert.match(last() ?? "", /couldn’t confirm availability/);
+      assert.match(JSON.stringify(discord.at(-1)?.body), /couldn’t confirm availability/);
       assert.doesNotMatch(
         JSON.stringify(discord.at(-1)?.body),
         /In your library|Open in my library|Member price/,
@@ -456,7 +456,7 @@ describe("how one book suits a person", () => {
     assert.deepEqual(await routing.librariesOf(ID.user), []);
     await link(routing, ID.user, (await FakeLibrary.register()).id);
     await choose(0);
-    assert.match(last() ?? "", /couldn’t confirm availability/);
+    assert.match(JSON.stringify(discord.at(-1)?.body), /couldn’t confirm availability/);
   });
 
   it("asks a library for one book at a time", async () => {

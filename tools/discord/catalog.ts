@@ -7,7 +7,7 @@ import { allowed, type Env } from "./env.ts";
 import { type ClubBook, type Clubs } from "./clubs.ts";
 import { isWorkId, type Origin } from "./interactions.ts";
 import { isObject } from "./library-key.ts";
-import { oneLine } from "./render.ts";
+import { SERIES_PAGE, oneLine } from "./render-parts.ts";
 
 /** Most questions to the catalog a day, over all servers. */
 export const DAILY_CALLS = 50_000;
@@ -638,11 +638,12 @@ export async function bookDetails(
  * @param env - Service bindings.
  * @param clubs - Shared daily quota.
  * @param user - Reader asking for this page.
- * @param works - Public IDs from the signed select.
+ * @param works - Up to five public IDs from the signed select.
  * @returns Names and facts for available books, or undefined at a quota.
  */
 export async function bookPage(env: Env, clubs: Clubs, user: string, works: readonly string[]) {
-  if (!env.CATALOG || !works.length || works.length > 3 || !works.every(isWorkId)) return undefined;
+  if (!env.CATALOG || !works.length || works.length > SERIES_PAGE || !works.every(isWorkId))
+    return undefined;
   if (
     !(await inTime(allowed(env.LIMIT_THEMES, user), WAIT_MS)) ||
     !(await inTime(clubs.countCall(DAILY_BROWSING), WAIT_MS))
