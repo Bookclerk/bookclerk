@@ -4441,7 +4441,7 @@ function cidrError(raw: string): string | null {
 }
 
 /** Newest compatibility date the pinned workerd binary honors. */
-export const WORKERD_PIN_COMPAT_DATE = "2026-12-17";
+export const WORKERD_PIN_COMPAT_DATE = "2026-12-23";
 
 /** Author flags allowed on this pin. Required together for Python guests. */
 export const PYTHON_COMPATIBILITY_FLAGS = [
