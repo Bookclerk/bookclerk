@@ -25,10 +25,26 @@ finish. A shared message can remain active while multiple readers use it.
 2. **Open personal actions privately.** **Check pricing** and **Details**
    use the library of the reader pressing the control. Use a catalog work
    ID for a public catalog result. Recheck the link before returning
-   personal prices.
+   personal prices. Only private replies show quoted amounts.
+   **Check pricing** shows the title, match, ownership or prices
+   and actions. Both private views can include a score and a locally
+   rendered PNG attachment comparing up to six named interests, using
+   the library's own scale. Ask for these only on a single private match.
+   The club comparison never requests these dimensions. A private book lookup and **Details** from a list show the
+   full work and its prices. The optional `withAccess` search flag asks
+   the library to include a fresh first holding only on a private lookup.
    A confirmed holding suppresses every shopping link and can have a
    sign-in link to the library's own public HTTPS page. Never edit the
-   shared message with an individual reader's answer.
+   shared message with an individual reader's answer. For an unheld
+   audiobook, the library can supply its own Discover page for a verified
+   store and product. Require the same public origin and read scope as
+   a holding link. Keep personal quotes visible and restrict store buttons
+   to the lowest verified cash price per format and currency, including
+   ties. Omit generic searches from these linked replies.
+   Offer **Add to wishlist** only for an unheld, identified book with
+   an optional wishlist grant. Separate the sealed selection's purpose
+   from reading a book. Recheck the patron, permission and holdings on
+   selection. Keep the idempotent confirmation private.
 3. **Show one work across formats.** Keep author and series next to
    the cover. Separate access, facts and the synopsis into text blocks.
    Expand longer text and edition notes with Discord's

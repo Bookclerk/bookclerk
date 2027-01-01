@@ -298,11 +298,13 @@ hear of new books. It is a TypeScript plugin that runs in `workerd`, in
 
 ### Turn it on
 
-1. Approve the plugin in **Settings → Plugins**. Two permissions are optional.
+1. Approve the plugin in **Settings → Plugins**. Three permissions are optional.
    The bot needs access to library recommendations to show each patron
    their picks. Without the permission to see
    how well any book goes with each patron's taste, the bot can't tell how a
-   book suits someone, and nobody's taste counts for a book club. The plugin
+   book suits someone, and nobody's taste counts for a book club. Grant
+   wishlist write access to let linked readers save a book from Discord.
+   If you upgraded, review this permission in the plugin's settings. The plugin
    connects out to `discord.bookclerk.app`, so your library needs no
    public address.
 2. Give your library a name people will recognize:
@@ -348,16 +350,29 @@ name, ownership status, personal prices or library links. The titles
 can still reveal what interests you. When someone chooses
 **Check pricing** on a shared library card, the bot looks up the displayed
 title in the public catalog and checks that the title and author match.
-Each reader gets their own answer. Catalog cards can show public store prices.
+Each reader gets a short private answer with the title, availability
+and relevant links. Only private replies show prices. Use
+`/book private:true` to see the full book description and pricing
+together. Opening **Details** from a list also gives the full view.
 
 Only you see how the book matches your taste, whether your library has
-it and any personal prices or samples. If you own it and your
+it and any personal prices or samples. When your library knows your
+match, both private views can show a percentage and a chart comparing
+up to six of your interests with the book. If you own it and your
 library provides a public HTTPS link, choose **Open in my library**.
 If the library has the book but no public address, open Bookclerk and
-search for the title. For other books, store links are grouped by
-format. An exact audiobook match can include prices from your connected
-stores. A button labeled **Search** lets you check the store for price
-and availability.
+search for the title. For a book you don't have, an exact audiobook match
+can include your connected store prices. Choose **Open in Discover** to
+see the recording on your library's website when it has a public address
+and a matching store listing. The private reply links to the lowest-priced
+stores for each format and currency, including ties. On public catalog
+cards, a button labeled **Search** lets you check price and availability.
+
+Choose **Add to wishlist** on either private view to save an unowned
+book with a matching ASIN or ISBN. Discord confirms the save privately.
+Repeated taps leave one entry. No purchase is made. The wishlist follows
+your library's usual visibility and sync settings. If the button expires
+after 15 minutes, check pricing again.
 
 In a server that installed the bot, your taste can also help its
 [book club](#run-a-book-club) choose. `/taste` turns that off. To end a

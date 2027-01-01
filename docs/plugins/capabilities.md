@@ -599,7 +599,7 @@ changes. Neither includes the other.
 | `patrons:read` | The names of all patrons | None: a lookup |
 | `discover.search:read` | Books in the connected stores | None: a lookup |
 | `discover.shelves:read` | What the library recommends to each patron | None: a lookup |
-| `discover.matches:read` | How well any book goes with each patron's taste, whether they have it, and what it costs them | None: a lookup |
+| `discover.matches:read` | Each patron's book matches, ownership and prices. With `library.books:read`, up to six named interests and their relative strengths | None: a lookup |
 | `plugins.<event>:read` | An event other plugins send, from any plugin or, as `plugins.<event>@<plugin key>:read`, from one | That event |
 | `plugins.<event>:write` | Nothing: the plugin sends this event, and other plugins can receive it | That event |
 

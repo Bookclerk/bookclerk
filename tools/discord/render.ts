@@ -125,7 +125,12 @@ export function booksMessage(
         ? `Nothing in **${name}** matches.`
         : `**${name}** has no recommendations for you yet.`,
     );
-  if (kind === "search") return linkedBook(list.books[0]!, cards, { library });
+  if (kind === "search") {
+    const first = list.books[0]!;
+    return first.held || first.access
+      ? libraryDetail(library, first, cards)
+      : linkedBook(first, cards, { library });
+  }
   const heading = `For you, from **${name}**`;
   return libraryResults(heading, list, cards, bookText(heading, list));
 }

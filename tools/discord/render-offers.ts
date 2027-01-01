@@ -1,8 +1,10 @@
-// Work details are private. A known holding wins over store metadata,
+// Reader pricing and library actions are private. A known holding wins over store metadata,
 // including stale quotes from older peers.
 
+import { RADAR } from "./discovery-layout.ts";
 import type { BookDetails } from "./catalog.ts";
 import {
+  isDiscoverUrl,
   isLibraryUrl,
   isOfferUrl,
   type Format,
@@ -10,7 +12,15 @@ import {
   type Price,
   type Suits,
 } from "./frames.ts";
-import { oneLine, plain, type ActionRow, type LinkComponent } from "./render-parts.ts";
+import {
+  message,
+  oneLine,
+  plain,
+  type ActionRow,
+  type ButtonComponent,
+  type LinkComponent,
+  type Message,
+} from "./render-parts.ts";
 import { editionOf, isbnSearch, pricedPage, storeLookups, validIsbn } from "./storefronts.ts";
 
 export { editionOf, validIsbn };
@@ -77,9 +87,14 @@ function money(price: Price): string {
  *
  * @param price - One quoted amount.
  * @param offer - Additional details supplied by newer library plugins.
+ * @param compact - Omit the amount on the button when the line directly above it gives the quote.
  * @returns Display lines and, where available, a link labeled with the actual host.
  */
-function quote(price: Price, offer?: Offer): { line: string; button?: LinkComponent } {
+function quote(
+  price: Price,
+  offer?: Offer,
+  compact = false,
+): { line: string; button?: LinkComponent } {
   const url = isOfferUrl(price.url) ? price.url : undefined;
   const store = offer?.store ?? (url ? new URL(url).hostname : "Your library");
   const cost = money(price);
@@ -95,40 +110,63 @@ function quote(price: Price, offer?: Offer): { line: string; button?: LinkCompon
   const line = `Audio · **${plain(store, 32)}** · ${label} ${plain(cost, 35)}${currency}${credits}${when}`;
   if (!url) return { line };
   const host = new URL(url).host.replace(/^www\./, "");
-  return { line, button: linkButton(url, `Audio · ${oneLine(host, 40)} · ${cost}`) };
+  return {
+    line,
+    button: linkButton(url, compact ? oneLine(host, 60) : `Audio · ${oneLine(host, 40)} · ${cost}`),
+  };
+}
+
+/** A purchase button comparable only within one format and currency. */
+interface Choice {
+  /** Cash amount in the currency's minor units. */
+  readonly amount: number;
+  /** ISO 4217 code, never converted across markets. */
+  readonly currency: string;
+  /** Omitted when the store has no safe direct destination. */
+  readonly button: LinkComponent | undefined;
 }
 
 /**
- * Group a format's offers before considering unpriced searches. Verified
- * links always take precedence over searches for the same format.
+ * Combine verified library and public prices for one format. The linked
+ * reader gets all lowest-price ties in each currency. A cheaper offer
+ * without a safe URL remains in the text and never promotes a higher one.
  *
- * @param details - Only public metadata for the current work.
- * @param format - Which medium to show on each button.
- * @param links - Any links supplied by the reader's library for this format.
- * @returns Store pages and searches for this medium in display order.
+ * @param details - Public work metadata, absent on local selections.
+ * @param format - Medium for this group of prices.
+ * @param personal - Library quotes, or undefined for a public-only lookup.
+ * @returns Store buttons, with search fallbacks only for public prices.
  */
 function destinations(
   details: BookDetails | undefined,
   format: Format,
-  links: LinkComponent[],
+  personal?: readonly Choice[],
 ): LinkComponent[] {
-  if (!details) return links;
-  const pages = new Map<string, LinkComponent>();
+  const choices = [...(personal ?? [])];
   if (editionOf(details, format).isbn) {
-    for (const offer of details.offers ?? []) {
+    for (const offer of details?.offers ?? []) {
       if (offer.format !== format) continue;
       const page = pricedPage(offer);
-      if (page && !pages.has(page.store))
-        pages.set(
-          page.store,
-          linkButton(page.url, LABELS[format] + " · " + page.store + " · " + page.price),
-        );
+      if (!page) continue;
+      // pricedPage accepts only US dollar amounts with exactly two decimals.
+      choices.push({
+        amount: Number(page.price.replace(/\D/g, "")),
+        currency: "USD",
+        button: linkButton(page.url, LABELS[format] + " · " + page.store + " · " + page.price),
+      });
     }
   }
-  if (pages.size || links.length) return [...links, ...pages.values()];
-  return storeLookups(details, format).map((page) =>
-    linkButton(page.url, LABELS[format] + " · " + page.label),
-  );
+  if (!personal && !choices.length && details)
+    return storeLookups(details, format).map((page) =>
+      linkButton(page.url, LABELS[format] + " · " + page.label),
+    );
+  return choices.flatMap(({ button, amount, currency }) => {
+    if (
+      !button ||
+      (personal && choices.some((other) => other.currency === currency && other.amount < amount))
+    )
+      return [];
+    return [button];
+  });
 }
 
 /**
@@ -138,11 +176,13 @@ function destinations(
  *
  * @param details - Catalog metadata for this work, absent for local results.
  * @param personal - Current reader's fresh library result, if linked.
+ * @param compact - Restrict a pricing follow-up to purchase and access actions.
  * @returns Private status lines and grouped links, or the holding alone.
  */
 export function storeAccess(
   details: BookDetails | undefined,
   personal?: { readonly library: string; readonly suits?: Suits },
+  compact = false,
 ): Access {
   const suits = personal?.suits;
   if (personal && !suits)
@@ -160,43 +200,85 @@ export function storeAccess(
 
   const { asin, isbn } = editionOf(details, "audio");
   const recording = !details || asin || isbn ? suits : undefined;
-  const quotes: LinkComponent[] = [];
+  const quotes: Choice[] = [];
   if (recording?.offers?.length) {
     const sorted = recording.offers
       .slice(0, 6)
       .sort((a, b) => Number(b.audience === "member") - Number(a.audience === "member"));
     for (const offer of sorted) {
-      const { line, button } = quote(offer, offer);
-      lines.push(line);
-      if (button) quotes.push(button);
+      const { line, button } = quote(offer, offer, compact);
+      // A price check needs only the best cash quotes in each currency.
+      // Preserve verified credit alternatives even when their cash price is higher.
+      if (
+        !compact ||
+        offer.credits ||
+        !sorted.some(
+          (other) =>
+            other.currency === offer.currency &&
+            (other.amount < offer.amount ||
+              (other.amount === offer.amount &&
+                other.store === offer.store &&
+                other.audience === "member" &&
+                offer.audience === "public")),
+        )
+      )
+        lines.push(line);
+      quotes.push({ ...offer, button });
     }
   } else if (recording?.price) {
-    const { line, button } = quote(recording.price);
+    const { line, button } = quote(recording.price, undefined, compact);
     lines.push(line);
-    if (button) quotes.push(button);
+    quotes.push({ ...recording.price, button });
   }
 
-  const audio = destinations(details, "audio", quotes);
-  if (isOfferUrl(recording?.sample) && !audio.some(({ url }) => url === recording.sample)) {
-    const host = new URL(recording.sample).host;
-    audio.unshift(linkButton(recording.sample, `Hear a sample · ${host}`));
+  const pricedOnly = !!suits || compact;
+  const audio = destinations(details, "audio", pricedOnly ? quotes : undefined);
+  const ebooks = destinations(details, "ebook", pricedOnly ? [] : undefined);
+  const print = destinations(details, "print", pricedOnly ? [] : undefined);
+  const actions: (ButtonComponent | LinkComponent)[] = [];
+  if (suits?.wishlistId && !suits.held) {
+    actions.push({
+      type: 2,
+      style: 1,
+      label: "Add to wishlist",
+      custom_id: "wish:" + suits.wishlistId,
+    });
   }
-  const groups = [audio, destinations(details, "ebook", []), destinations(details, "print", [])];
+  if (isDiscoverUrl(recording?.discoverUrl)) {
+    actions.push(linkButton(recording.discoverUrl, "Open in Discover"));
+  }
+  if (
+    !compact &&
+    isOfferUrl(recording?.sample) &&
+    !audio.some(({ url }) => url === recording.sample)
+  ) {
+    const host = new URL(recording.sample).host;
+    actions.push(linkButton(recording.sample, `Hear a sample · ${host}`));
+  }
+  if (pricedOnly && !quotes.length && !audio.length && !ebooks.length && !print.length)
+    lines.push("No verified store prices are available right now.");
+  const groups =
+    compact && audio.length === 1 && actions.length < 2
+      ? [[...actions, ...audio], ebooks, print]
+      : [actions, audio, ebooks, print];
   const rows: ActionRow[] = [];
   const seen = new Set<string>();
   for (const links of groups) {
-    const distinct = links.filter(({ url }) => {
+    const distinct = links.filter((link) => {
+      if (!("url" in link)) return true;
+      const { url } = link;
       if (seen.has(url)) return false;
       seen.add(url);
       return true;
     });
-    // At most eight audio links (sample, six quotes and Apple) and
-    // two each for the other formats. Keep the extra row for audio.
+    // Up to seven tied audio links. Linked results have no print
+    // provider, leaving one row for wishlist, Discover and the audio sample.
     const size = distinct.length > 3 ? Math.ceil(distinct.length / 2) : 3;
     for (let i = 0; i < distinct.length; i += size)
       rows.push({ type: 1, components: distinct.slice(i, i + size) });
   }
   if (
+    !pricedOnly &&
     !rows.length &&
     !details?.audio &&
     !details?.formats?.length &&
@@ -207,4 +289,27 @@ export function storeAccess(
     rows.push({ type: 1, components: [linkButton(page.url, page.label)] });
   }
   return { lines, rows };
+}
+
+/**
+ * A private receipt for a work already visible on the original card.
+ *
+ * @param title - Book name to disambiguate successive price checks.
+ * @param details - Verified catalog facts when the item is public.
+ * @param personal - Access rights freshly resolved for the person pressing the button.
+ * @returns Price or ownership, without another synopsis, cover or menu.
+ */
+export function pricingMessage(
+  title: string,
+  details: BookDetails | undefined,
+  personal?: Parameters<typeof storeAccess>[1],
+): Message {
+  const access = storeAccess(details, personal, true);
+  const content = ["**" + plain(title, 96) + "**", ...access.lines].join("\n");
+  const radar = personal?.suits?.percent !== undefined ? personal.suits.radar : undefined;
+  return {
+    ...message(content),
+    components: access.rows,
+    ...(radar?.length ? { [RADAR]: radar } : {}),
+  };
 }

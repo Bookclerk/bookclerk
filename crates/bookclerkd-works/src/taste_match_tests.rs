@@ -553,9 +553,27 @@ async fn a_patrons_matches_are_read_from_their_own_taste() {
             },
         ]
     };
-    let answer = patron_matches(&state, &library, reader, None, books()).await;
-    let known: Vec<bool> = answer.iter().map(Option::is_some).collect();
+    let answer = patron_matches(&state, &library, reader, None, books(), None).await;
+    let known: Vec<bool> = answer.iter().map(|item| item.percent.is_some()).collect();
     assert_eq!(known, [true, true, false], "the last says nothing");
+    assert!(answer.iter().all(|item| item.radar.is_empty()));
+    let embedded = model.texts_embedded();
+    let request = || {
+        Some(PatronRadar {
+            limit: 6,
+            genres: Some("Fantasy"),
+        })
+    };
+    for (book, item) in books().into_iter().zip(answer) {
+        let detail = patron_matches(&state, &library, reader, None, vec![book], request()).await;
+        assert_eq!(detail[0].percent, item.percent);
+        assert_eq!(detail[0].radar.is_empty(), item.percent.is_none());
+    }
+    assert_eq!(
+        model.texts_embedded(),
+        embedded,
+        "same vectors for both shapes"
+    );
 
     let other = library
         .create_user(
@@ -565,6 +583,15 @@ async fn a_patrons_matches_are_read_from_their_own_taste() {
         )
         .await
         .unwrap();
-    let nothing = patron_matches(&state, &library, other.id, None, books()).await;
-    assert_eq!(nothing, [None; 3], "nobody else's taste stands in");
+    let nothing = patron_matches(
+        &state,
+        &library,
+        other.id,
+        None,
+        vec![books().remove(0)],
+        request(),
+    )
+    .await;
+    assert_eq!(nothing[0].percent, None, "nobody else's taste stands in");
+    assert!(nothing[0].radar.is_empty());
 }

@@ -1,7 +1,8 @@
 // The few calls the bot makes to Discord's HTTP API, and the sans-IO
 // reading of Discord's replies. No reply text is ever logged or passed on.
 
-import { readable, V2, wireMessage } from "./discovery-layout.ts";
+import { radarImage } from "./taste-radar.ts";
+import { readable, V2, wireMessage, type Display, RADAR } from "./discovery-layout.ts";
 import { coverFile, coverSource } from "./public-media.ts";
 import { isSnowflake } from "./interactions.ts";
 import { isObject } from "./library-key.ts";
@@ -298,7 +299,7 @@ export async function answeredMessage(
  * @returns The best available body and its JSON-only fallback.
  */
 export async function withCovers(
-  original: Message,
+  original: Display,
 ): Promise<{ body: Message | FormData; fallback: Message }> {
   const names = new Set<string>();
   for (const embed of original.embeds ?? []) {
@@ -306,7 +307,9 @@ export async function withCovers(
     if (url?.startsWith("attachment://") && names.size < 5)
       names.add(url.slice("attachment://".length));
   }
-  if (!names.size) return { body: original, fallback: original };
+  const axes = original[RADAR];
+  if (!names.size && !axes) return { body: original, fallback: original };
+  const chart = axes ? await radarImage(axes).catch(() => undefined) : undefined;
   const loaded = await Promise.all(
     [...names].map(async (name) => {
       const signal = AbortSignal.timeout(950);
@@ -314,7 +317,10 @@ export async function withCovers(
       return { name, file, remote: file || signal.aborted ? coverSource(name)?.url : undefined };
     }),
   );
-  const files = loaded.flatMap(({ name, file }) => (file ? [{ name, file }] : []));
+  const files: { name: string; file: Blob }[] = loaded.flatMap(({ name, file }) =>
+    file ? [{ name, file }] : [],
+  );
+  if (chart) files.push({ name: "taste.png", file: chart });
   const cleaned = (all: boolean): Message => ({
     ...original,
     embeds: (original.embeds ?? []).map((embed) => {
@@ -331,7 +337,7 @@ export async function withCovers(
   body.set(
     "payload_json",
     JSON.stringify({
-      ...wireMessage(cleaned(false)),
+      ...wireMessage(cleaned(false), !!chart),
       attachments: files.map(({ name }, id) => ({ id, filename: name })),
     }),
   );

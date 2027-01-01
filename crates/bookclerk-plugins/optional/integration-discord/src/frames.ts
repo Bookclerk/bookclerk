@@ -67,12 +67,28 @@ export function isLibraryUrl(value: unknown): value is string {
   return !url.hostname.endsWith(".example") && /^\/books\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname);
 }
 
+/**
+ * Check the store and product path for an unheld recording in Discover.
+ * The daemon verifies the public origin and the recording match.
+ *
+ * @param value - Address supplied with a private match.
+ * @returns Whether the page is safe to include in the personal reply.
+ */
+export function isDiscoverUrl(value: unknown): value is string {
+  if (!isOfferUrl(value)) return false;
+  const url = new URL(value);
+  return (
+    !url.hostname.endsWith(".example") &&
+    /^\/books\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname)
+  );
+}
+
 /** An edition's confirmed media kind. */
 export type Format = "audio" | "ebook" | "print";
 
 /** One book as the bot shows it. */
 export interface Book {
-  /** Private availability on a fresh recommendation detail only. */
+  /** Availability or a taste match for a freshly checked private detail only. */
   readonly access?: Suits;
   /** A short-lived sealed selection for this patron. Never a raw library id. */
   readonly workId?: string;
@@ -159,14 +175,30 @@ export interface Offer extends Price {
   readonly observedAt?: string;
 }
 
+/** One dimension of a private taste comparison, in thousandths. */
+export interface RadarAxis {
+  /** The library's display label for the dimension, at most 64 UTF-8 bytes. */
+  readonly name: string;
+  /** The patron's share, from 0 to 1,000. */
+  readonly share: number;
+  /** This book's share, from 0 to 1,000. */
+  readonly bookShare: number;
+}
+
 /** How one book goes with a patron. */
 export interface Suits {
+  /** Sealed edition reference for one patron's explicit private wishlist action. */
+  readonly wishlistId?: string;
   /** The configured public page of a visible holding. */
   readonly libraryUrl?: string;
+  /** The patron's Discover page for this exact unheld recording. */
+  readonly discoverUrl?: string;
   /** At most six edition-specific quotes for an unheld work. */
   readonly offers?: readonly Offer[];
   /** How well it goes with their taste, 0 to 100; absent when unknown. */
   readonly percent?: number;
+  /** Up to six dimensions, only when the library knows the match. */
+  readonly radar?: readonly RadarAxis[];
   /** Whether the library has it. */
   readonly held: boolean;
   /** The lowest price known for them. */
@@ -188,9 +220,18 @@ export type Answer =
 
 /** What the bot asks. */
 export type Question =
+  /** Add this reader's previously matched edition to their wishlist. */
+  | { readonly kind: "wish"; readonly wishlistId: string }
   /** Look up a private selection, checking the patron's current access again. */
   | { readonly kind: "detail"; readonly workId: string }
-  | { readonly kind: "search"; readonly query: string }
+  | {
+      /** Look up the patron's strongest library match. */
+      readonly kind: "search";
+      /** Words supplied by the reader. */
+      readonly query: string;
+      /** Include access for the first match only in a private lookup. */
+      readonly withAccess?: true;
+    }
   | { readonly kind: "recommend" }
   /** How these books go with the patron's taste, for a book club. */
   | { readonly kind: "tastes"; readonly books: readonly AskedBook[] }
@@ -353,6 +394,12 @@ function parseQuestion(value: unknown): Question | undefined {
   if (!isObject(value)) return undefined;
   const { kind, query, code, name, guild } = value;
   switch (kind) {
+    case "wish": {
+      const id = value["wishlistId"];
+      return typeof id === "string" && /^[A-Za-z0-9_-]{44,91}$/.test(id)
+        ? { kind, wishlistId: id }
+        : undefined;
+    }
     case "detail": {
       const id = value["workId"];
       return typeof id === "string" && /^[A-Za-z0-9_-]{44,91}$/.test(id)
@@ -360,7 +407,8 @@ function parseQuestion(value: unknown): Question | undefined {
         : undefined;
     }
     case "search":
-      return typeof query === "string" ? { kind, query } : undefined;
+      if (typeof query !== "string") return undefined;
+      return value["withAccess"] === true ? { kind, query, withAccess: true } : { kind, query };
     case "recommend":
       return { kind };
     case "tastes": {

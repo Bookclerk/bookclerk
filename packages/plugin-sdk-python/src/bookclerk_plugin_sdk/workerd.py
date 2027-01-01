@@ -2426,6 +2426,7 @@ class DiscoverBinding:
         books: Sequence[abi.MatchBook],
         *,
         with_offers: bool = False,
+        radar_limit: int | None = None,
     ) -> list[abi.BookMatch]:
         """Say how well books go with a patron's taste (``discover.matches:read``).
 
@@ -2437,11 +2438,15 @@ class DiscoverBinding:
             books: The books, from anywhere, at most ``MAX_MATCH_BOOKS``.
             with_offers: Also ask the stores where the patron can buy or hear
                 each, for at most ``MAX_OFFER_BOOKS`` books.
+            radar_limit: Request 1 to 6 private taste axes for one book.
+                Requires ``library.books:read`` and a known score.
 
         Returns:
             One match for each book, in the order asked.
         """
-        query = {"patronId": patron_id, "books": list(books), "withOffers": with_offers}
+        query = _sent(
+            patronId=patron_id, books=list(books), withOffers=with_offers, radarLimit=radar_limit
+        )
         return (await _settle(self._stub, "matches", query))["books"]
 
 

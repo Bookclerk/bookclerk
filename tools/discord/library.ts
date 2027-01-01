@@ -32,7 +32,8 @@ import {
   TEXT,
   type Message,
 } from "./render.ts";
-import { sharedLibraryBooks } from "./render-books.ts";
+import { pricingMessage } from "./render-offers.ts";
+import { sharedLibraryBooks, localAccess } from "./render-books.ts";
 import { Routing } from "./routing.ts";
 
 /** How long a library has to answer a question, in milliseconds. */
@@ -81,6 +82,8 @@ export interface Asked {
   readonly request?: string;
   /** Only shared book lookups use the public metadata projection. */
   readonly shared?: boolean;
+  /** Reply to a private price button without rendering the work again. */
+  readonly pricing?: true;
   /** For a linked lookup, the agreement selected at routing. */
   readonly agreement?: string;
 }
@@ -90,8 +93,13 @@ export interface Asked {
  * words of a search and a person's name are sent on and never stored.
  */
 type Pending =
-  | { readonly kind: "search" | "recommend" | "detail" | "link" }
+  | { readonly kind: "search" | "recommend" | "detail" | "wish" | "link" }
   | { readonly kind: "pair"; readonly guild: string };
+
+/** Pair and link establish access. All other pending requests depend on a live link. */
+function needsLink(question: Pending): boolean {
+  return question.kind !== "pair" && question.kind !== "link";
+}
 
 /** A question waiting for its answer. */
 interface Waiting extends Omit<Asked, "question"> {
@@ -218,11 +226,7 @@ export class LibrarySocket extends DurableObject<Env> {
    * @returns Whether it was sent.
    */
   async ask(asked: Asked, sendBy: number): Promise<AskResult> {
-    if (
-      asked.question.kind === "search" ||
-      asked.question.kind === "recommend" ||
-      asked.question.kind === "detail"
-    ) {
+    if (needsLink(asked.question)) {
       // A handoff can wait behind another request. Don't forward the
       // question if the original agreement has already been replaced.
       const id = await this.ctx.storage.get<string>(ID);
@@ -436,16 +440,13 @@ export class LibrarySocket extends DurableObject<Env> {
   async #settle(id: string, waiting: Waiting, answer: Answer): Promise<void> {
     // The answer has claimed the token from the alarm. A failed or stalled
     // routing check must still replace the note, without showing any books.
-    const privateRead =
-      waiting.question.kind === "search" ||
-      waiting.question.kind === "recommend" ||
-      waiting.question.kind === "detail";
+    const linked = needsLink(waiting.question);
     const check = this.#answerMessage(id, waiting, answer);
     const remaining = Math.max(1, waiting.until - Date.now());
-    const shown = await (privateRead ? inTime(check, Math.min(remaining, CHECK_MS)) : check).catch(
-      () => (waiting.shared ? message(TEXT.sharedUnavailable) : refusedMessage("failed")),
+    const shown = await (linked ? inTime(check, Math.min(remaining, CHECK_MS)) : check).catch(() =>
+      waiting.shared ? message(TEXT.sharedUnavailable) : refusedMessage("failed"),
     );
-    const late = privateRead && waiting.until <= Date.now();
+    const late = linked && waiting.until <= Date.now();
     await editAnswer(
       waiting.application,
       waiting.token,
@@ -465,22 +466,27 @@ export class LibrarySocket extends DurableObject<Env> {
   async #answerMessage(id: string, waiting: Waiting, answer: Answer): Promise<Message> {
     const routing = this.#routing();
     const { question, user } = waiting;
-    const privateRead =
-      question.kind === "search" || question.kind === "recommend" || question.kind === "detail";
-    const name = privateRead
+    const linked = needsLink(question);
+    const name = linked
       ? await routing.linkedName(user, id, waiting.agreement)
       : await routing.libraryName(id);
     if (name === undefined)
-      return privateRead
+      return linked
         ? message(waiting.shared ? TEXT.sharedUnavailable : TEXT.linkChanged)
         : refusedMessage("failed");
     if (answer.kind === "refused") {
       // The library's list is the authority: it no longer knows this person.
       if (answer.reason === "not_linked")
         await routing.dropLink(user, id, waiting.asked, waiting.agreement);
+      if (question.kind === "wish" && answer.reason === "expired")
+        return message("This selection expired. Check pricing again to get a new button.");
       return waiting.shared ? message(TEXT.sharedUnavailable) : refusedMessage(answer.reason);
     }
     switch (question.kind) {
+      case "wish":
+        return answer.kind === "done"
+          ? message("✓ Saved to your wishlist.")
+          : refusedMessage("failed");
       case "search":
       case "recommend":
       case "detail":
@@ -488,6 +494,20 @@ export class LibrarySocket extends DurableObject<Env> {
           return answer.kind === "books"
             ? sharedLibraryBooks(question.kind, answer, waiting.cards !== false)
             : message(TEXT.sharedUnavailable);
+        if (
+          question.kind === "detail" &&
+          waiting.pricing &&
+          answer.kind === "books" &&
+          answer.books[0]
+        ) {
+          const book = answer.books[0];
+          const suits = localAccess(book);
+          return pricingMessage(
+            book.title,
+            undefined,
+            suits ? { library: name, suits } : { library: name },
+          );
+        }
         return answer.kind === "books"
           ? booksMessage(question.kind, name, answer, waiting.cards !== false)
           : refusedMessage("failed");

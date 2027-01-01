@@ -571,7 +571,7 @@ describe("searching the global catalog", () => {
       return edit.body.content;
     }
     const wire = JSON.stringify(edit.body);
-    assert.match(wire, /Check pricing/);
+    assert.doesNotMatch(wire, /Check pricing/);
     assert.doesNotMatch(wire, /View another book|"type":3,/);
     return wire;
   }
@@ -673,10 +673,12 @@ describe("searching the global catalog", () => {
     await link(routing, ID.user, library.id);
     assert.equal(await search("private"), TEXT.offline);
     await library.connect();
+    const access = library.answer({ kind: "suits", held: false });
     assert.match(await search("Dune", withCatalog(), "global"), /Lamp/);
+    assert.equal((await access).question.kind, "suits");
     await type("book", { private: true, query: "secret" }, MEMBER, withCatalog());
     const ask = await library.answer({ kind: "refused", reason: "not_linked" });
-    assert.deepEqual(ask.question, { kind: "search", query: "secret" });
+    assert.deepEqual(ask.question, { kind: "search", query: "secret", withAccess: true });
     await vi.waitFor(() => assert.equal(discord[0]?.body.content, TEXT.noLink));
     assert.deepEqual(asked, ["search Dune 10", "books 1"]);
   });

@@ -12,6 +12,7 @@ import type {
   PatronsBinding,
   SocketMessageData,
   SocketsBinding,
+  WishlistActivity,
 } from "@bookclerk/plugin-sdk/workerd";
 import { answer } from "./answers.ts";
 import { connected, type Fetch } from "./connection.ts";
@@ -36,6 +37,8 @@ export interface Context {
   readonly library: LibraryBinding | undefined;
   /** The `DISCOVER` binding, when allowed. */
   readonly discover: DiscoverBinding | undefined;
+  /** The optional wishlist write binding for a reader's explicit request. */
+  readonly addWish?: WishlistActivity["add"] | undefined;
   /** The clock, Unix milliseconds. */
   readonly now: () => number;
 }
@@ -216,8 +219,8 @@ export async function onMessage(
   const store = new Store(ctx.db);
   switch (frame.type) {
     case "ask": {
-      const { patrons, library, discover } = ctx;
-      const desk = { patrons, library, discover, store, now: ctx.now() };
+      const { patrons, library, discover, addWish } = ctx;
+      const desk = { patrons, library, discover, addWish, store, now: ctx.now() };
       const { nonce, user, question } = frame;
       const reply = await answer(desk, nonce, user, question);
       try {

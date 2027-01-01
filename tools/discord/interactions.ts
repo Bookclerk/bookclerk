@@ -249,8 +249,15 @@ export type Button =
       readonly topic: "books" | "podcasts" | "account" | "club" | "server";
     }
   | {
+      /** Explicit action on a patron's own private card. */
+      readonly name: "wish";
+      readonly wishlistId: string;
+    }
+  | {
       /** A short-lived handle only the patron's library can open. */
       readonly name: "detail";
+      /** Answer an existing card with its price or ownership only. */
+      readonly pricing?: true;
       readonly workId: string;
     }
   | {
@@ -259,6 +266,12 @@ export type Button =
       readonly show: number;
       readonly episode?: string;
       readonly after?: string;
+    }
+  | {
+      /** A pricing-only request from a complete single book card. */
+      readonly name: "check";
+      /** A public work or the shared credit of a linked library result. */
+      readonly work: string | { readonly key: string };
     }
   | {
       /** Resolve a shared title for the person who pressed the control. */
@@ -583,6 +596,11 @@ function parseChosen(data: Record<string, unknown>): number[] | undefined {
   return new Set(chosen).size === chosen.length ? chosen : undefined;
 }
 
+/** Shape shared by the library's short-lived, purpose-bound selections. */
+export function isSelection(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{44,91}$/.test(value);
+}
+
 /**
  * Reads a button or a menu.
  *
@@ -619,14 +637,27 @@ function parseButton(data: Record<string, unknown>): Button | undefined {
       ? { name: "form", form }
       : undefined;
   }
+  if (id.startsWith("wish:")) {
+    const wishlistId = id.slice(5);
+    return data["component_type"] === 2 && values === undefined && isSelection(wishlistId)
+      ? { name: "wish", wishlistId }
+      : undefined;
+  }
   if (id === "ld" || id.startsWith("ld:")) {
     const workId = id === "ld" ? chosen : id.slice(3);
-    return /^[A-Za-z0-9_-]{44,91}$/.test(workId) ? { name: "detail", workId } : undefined;
+    return isSelection(workId) ? { name: "detail", workId } : undefined;
   }
-  if (id === "price" || id.startsWith("price:")) {
+  if (id.startsWith("check:")) {
+    const value = id.slice(6);
+    if (isWorkId(value)) return { name: "check", work: value };
+    if (isSelection(value)) return { name: "detail", workId: value, pricing: true };
+  }
+  if (id === "price" || id.startsWith("price:") || id.startsWith("check:")) {
     const key = id === "price" ? chosen : id.slice(6);
     return key.length <= 94 && /^[a-zA-Z0-9_-]{16}:[\p{L}\p{M}\p{N} ]{1,77}$/u.test(key)
-      ? { name: "price", key }
+      ? id.startsWith("check:")
+        ? { name: "check", work: { key } }
+        : { name: "price", key }
       : undefined;
   }
   if (id.startsWith("details:")) {

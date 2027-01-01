@@ -282,7 +282,9 @@ export function fakeDiscord(
     calls.push({
       line,
       authorization: new Headers(init.headers).get("Authorization"),
-      body: JSON.parse(String(init.body ?? "{}")) as DiscordCall["body"],
+      body: JSON.parse(
+        String(init.body instanceof FormData ? init.body.get("payload_json") : (init.body ?? "{}")),
+      ) as DiscordCall["body"],
     });
     return answer(line);
   });

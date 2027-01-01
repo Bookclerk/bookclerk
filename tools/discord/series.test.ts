@@ -423,7 +423,7 @@ describe("one public series and private work details", () => {
     const reply = JSON.stringify(edited());
     assert.match(reply, /couldn’t confirm a series/);
     assert.match(reply, /Andy Weir/);
-    assert.match(reply, new RegExp("details:" + standAlone.id));
+    assert.match(reply, new RegExp("check:" + standAlone.id));
     assert.doesNotMatch(reply, /suits|Film adaptations|A Princess of Mars|Someone Else/);
   });
 

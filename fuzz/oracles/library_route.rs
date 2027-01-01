@@ -112,11 +112,17 @@ fn book_ok(fields: &Map<String, Value>) -> bool {
 }
 
 /// The rule for matched books, restated: some, not too many, each with a
-/// title and sound ids, and together no more text than allowed.
+/// title and sound ids, and together no more text than allowed. A radar
+/// request can only name a single book and up to six axes.
 fn matched_ok(fields: &Map<String, Value>) -> bool {
     let Some(Value::Array(books)) = fields.get("books") else {
         return false;
     };
+    match fields.get("radarLimit") {
+        None | Some(Value::Null) => {}
+        Some(n) if books.len() == 1 && matches!(n.as_u64(), Some(1..=6)) => {}
+        _ => return false,
+    }
     let most = match fields.get("withOffers") {
         Some(Value::Bool(true)) => MAX_OFFER_BOOKS,
         _ => MAX_MATCH_BOOKS,

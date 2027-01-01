@@ -358,6 +358,16 @@ describe("interaction", () => {
         (name) => id === "form:" + name,
       );
       if (form) return { button: { name: "form", form } };
+      if (id.startsWith("wish:")) {
+        const wishlistId = id.substring(5);
+        return at(data, "component_type") === 2 &&
+          values === undefined &&
+          wishlistId.length >= 44 &&
+          wishlistId.length <= 91 &&
+          [...wishlistId].every((c) => B64.includes(c))
+          ? { button: { name: "wish", wishlistId } }
+          : undefined;
+      }
       if (id === "ld" || id.startsWith("ld:")) {
         const handle = id === "ld" ? chosen : id.substring(3);
         return handle.length >= 44 &&
@@ -366,14 +376,23 @@ describe("interaction", () => {
           ? { button: { name: "detail", workId: handle } }
           : undefined;
       }
-      if (id === "price" || id.startsWith("price:")) {
+      const check = id.startsWith("check:");
+      if (check) {
+        const work = id.substring(6);
+        if (workId(id.substring(6))) return { button: { name: "check", work } };
+        if (work.length >= 44 && work.length <= 91 && [...work].every((c) => B64.includes(c)))
+          return { button: { name: "detail", workId: work, pricing: true } };
+      }
+      if (check || id === "price" || id.startsWith("price:")) {
         const key = id === "price" ? chosen : id.substring(6);
         return key.length >= 18 &&
           key.length <= 94 &&
           key[16] === ":" &&
           [...key.substring(0, 16)].every((c) => B64.includes(c)) &&
           !/[^\p{L}\p{M}\p{N} ]/u.test(key.substring(17))
-          ? { button: { name: "price", key } }
+          ? check
+            ? { button: { name: "check", work: { key } } }
+            : { button: { name: "price", key } }
           : undefined;
       }
       if (id === "suits" || id.startsWith("details:")) {
@@ -595,7 +614,9 @@ describe("interaction", () => {
       "personal",
       "form:",
       "ld:",
+      "wish:",
       "format:audio:",
+      "check:",
       "details:",
       "volumes:",
       '"custom_id":"volumes:20",',
@@ -690,13 +711,38 @@ describe("frame", () => {
     return id && id.length <= 128 && [...id].every((c) => B64.includes(c)) ? { libraryUrl } : {};
   }
 
+  /** A Discover page names a store and its product on a public library host. */
+  function discoverPage(book: Json | undefined): object {
+    const discoverUrl = at(book, "discoverUrl");
+    if (at(book, "held") !== false || !linkOracle(discoverUrl)) return {};
+    const url = new URL(discoverUrl);
+    const [root, books, ...parts] = url.pathname.split("/");
+    if (root || books !== "books" || parts.length !== 2 || url.hostname.endsWith(".example"))
+      return {};
+    return parts.every(
+      (part) => part && part.length <= 128 && [...part].every((c) => B64.includes(c)),
+    )
+      ? { discoverUrl }
+      : {};
+  }
+
   /** Personal fields never survive in a shared announcement. */
   function privateFields(book: Json): object {
     const workId = at(book, "workId");
     const description = at(book, "description");
     const seriesPosition = at(book, "seriesPosition");
     const held = at(book, "held");
-    const access = held === true ? undefined : suitsOracle(at(book, "access"));
+    const match = suitsOracle(at(book, "access"));
+    const access =
+      held !== true
+        ? match
+        : match && "held" in match && match.held === true && "percent" in match
+          ? {
+              held: true,
+              percent: match.percent,
+              ...("radar" in match ? { radar: match.radar } : {}),
+            }
+          : undefined;
     const raw = at(book, "formats");
     const formats: string[] = [];
     if (Array.isArray(raw) && raw.length <= 3) {
@@ -881,6 +927,27 @@ describe("frame", () => {
     return out;
   }
 
+  /** Read bounded taste spokes by scalar, separately from the Worker parser. */
+  function radarOracle(source: Json | undefined): object {
+    if (!Array.isArray(source) || !source.length || source.length > 6) return {};
+    const radar = [];
+    for (const part of source) {
+      const name = at(part, "name");
+      const share = at(part, "share"),
+        bookShare = at(part, "bookShare");
+      if (
+        typeof name !== "string" ||
+        !name.trim() ||
+        new TextEncoder().encode(name).byteLength > 64 ||
+        Array.from(name).some((c) => /[\p{Cc}\p{Cs}\p{Cf}\p{Zl}\p{Zp}]/u.test(c)) ||
+        [share, bookShare].some((n) => typeof n !== "number" || n % 1 || n < 0 || n > 1000)
+      )
+        return {};
+      radar.push({ name: name.trim(), share, bookShare });
+    }
+    return { radar };
+  }
+
   /**
    * How one book goes with a patron.
    *
@@ -892,14 +959,23 @@ describe("frame", () => {
       at(json, key),
     );
     if (held !== true && held !== false) return undefined;
+    const wishlistId = at(json, "wishlistId");
     const paid = held ? undefined : priceOracle(price);
     const offers = held ? [] : quotesOracle(at(json, "offers"));
     return {
       ...(typeof percent === "number" && percent % 1 === 0 && percent >= 0 && percent <= 100
-        ? { percent }
+        ? { percent, ...radarOracle(at(json, "radar")) }
         : {}),
       held,
       ...libraryPage(json),
+      ...discoverPage(json),
+      ...(!held &&
+      typeof wishlistId === "string" &&
+      wishlistId.length >= 44 &&
+      wishlistId.length <= 91 &&
+      [...wishlistId].every((c) => B64.includes(c))
+        ? { wishlistId }
+        : {}),
       ...(paid ? { price: paid } : {}),
       ...(offers.length ? { offers } : {}),
       ...(linkOracle(sample) ? { sample } : {}),
@@ -982,6 +1058,7 @@ describe("frame", () => {
       '"credits":1,',
       '"formats":["audio","print","print"],',
       '"libraryUrl":"https://node.local/books/1",',
+      '"discoverUrl":"https://books.example.org/books/audible/B000000001",',
       "https://a:b@shop.example/x",
       "https://shop.example",
       "100001",

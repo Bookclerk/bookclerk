@@ -77,13 +77,17 @@ access = ["read"]
 required = true
 reason = "Answers searches on Discord and describes new books."
 
+[bindings.activity.wishlist]
+access = ["write"]
+reason = "Lets a linked reader add a book to their own wishlist from a private Discord reply."
+
 [bindings.discover.shelves]
 access = ["read"]
 reason = "Shows patrons on Discord what is recommended to them."
 
 [bindings.discover.matches]
 access = ["read"]
-reason = "Tells patrons on Discord how a book suits them, with its price. Tells a book club roughly what its linked members like, without names; each can turn that off in Discord."
+reason = "Shows readers their private match, taste radar with axis names, and prices. Clubs get only broad preferences without names. Each reader can opt out of club matching."
 
 [bindings.patrons]
 access = ["write"]

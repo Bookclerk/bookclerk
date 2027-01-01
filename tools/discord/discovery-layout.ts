@@ -1,6 +1,7 @@
 // Discord Components V2 is a message-level choice. Render this last, after
 // checking the attachments. An edit of a deferred reply sets the flag, the
 // initial acknowledgement only carries the privacy flag.
+import type { RadarAxis } from "./frames.ts";
 import type { ActionRow, ButtonComponent, Embed, MenuComponent, Message } from "./render-parts.ts";
 import { message as note, oneLine, plain, SERIES_PAGE } from "./render-parts.ts";
 
@@ -16,8 +17,12 @@ export const PANEL = Symbol("detail fallback");
 /** Work card fields with optional extended reading. Disclosure is local to the client. */
 export const MORE = Symbol("work details");
 
+/** Ephemeral chart input. No axis data belongs in ordinary message JSON. */
+export const RADAR = Symbol("private taste comparison");
+
 /** Presentation hints for the HTTP transport only. */
-type Display = Message & {
+export type Display = Message & {
+  readonly [RADAR]?: readonly RadarAxis[];
   readonly [LIST]?: BookPage;
   readonly [PANEL]?: string;
   readonly [MORE]?: readonly { label: string; body: string }[];
@@ -176,7 +181,7 @@ function facts(card: Embed) {
 }
 
 /** Single work with a byline, distinct access, metadata and synopsis blocks. */
-function panel(reply: Display, card: Embed, compact: string) {
+function panel(reply: Display, card: Embed, compact: string, chart?: ReturnType<typeof gallery>) {
   const image = card.thumbnail?.url;
   const fields = card.fields ?? [];
   const series = fields.find((field) => field.name === "Series");
@@ -210,6 +215,7 @@ function panel(reply: Display, card: Embed, compact: string) {
       : [
           title,
           ...(reply.content ? [divider, text(reply.content)] : []),
+          ...(chart ? [chart] : []),
           ...(facts.length ? [divider, ...facts.map(text)] : []),
           ...(synopsis ? [divider, text(synopsis)] : []),
           ...(items.length ? [{ type: 24 as const, items }] : []),
@@ -224,19 +230,55 @@ function panel(reply: Display, card: Embed, compact: string) {
   };
 }
 
+/** Attach the chart to the private reply, with equivalent text for screen readers. */
+function gallery(axes: readonly RadarAxis[]) {
+  const labels = axes.map(
+    ({ name, share, bookShare }, i) =>
+      String(i + 1) +
+      ". " +
+      name +
+      " (" +
+      String(share / 10) +
+      "%, " +
+      String(bookShare / 10) +
+      "%)",
+  );
+  return {
+    type: 12 as const,
+    items: [
+      {
+        media: { url: "attachment://taste.png" },
+        description:
+          "Your taste and this book, as a percentage of the chart radius. " + labels.join(". "),
+      },
+    ],
+  };
+}
+
 /**
  * Produce a complete replacement payload. No legacy fields can travel with the V2 flag.
  * Five recommendations cost at most 1 heading, 5 × (1 container + 2 × 3
  * section components), 2 rows and their two controls, exactly 40.
  *
  * @param message - Rendered reply after resolving optional attachments.
+ * @param uploaded - Whether the private chart is included in this particular upload.
  * @returns A legacy message or a complete native list.
  */
-export function wireMessage(message: Display) {
+export function wireMessage(message: Display, uploaded = false) {
+  const chart = uploaded && message[RADAR] ? gallery(message[RADAR]) : undefined;
   const cards = message.embeds ?? [];
+  if (!cards.length && chart)
+    return {
+      flags: V2,
+      allowed_mentions: message.allowed_mentions,
+      components: [
+        { type: 17 as const, accent_color: 0x488b83, components: [text(message.content), chart] },
+        ...message.components,
+      ],
+    };
   if (!cards.length) return message;
   if (message[PANEL] || message[MORE])
-    return panel(message, cards[0]!, message[PANEL] ?? readable(message).content);
+    return panel(message, cards[0]!, message[PANEL] ?? readable(message).content, chart);
   const page = message[LIST];
   const parts = page ? books(page) : podcasts(message, cards);
   if (

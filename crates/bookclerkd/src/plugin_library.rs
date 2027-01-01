@@ -37,7 +37,7 @@ use sha2::{Digest as _, Sha256};
 use crate::api::AppState;
 use crate::jobs::{enqueue_acquire, AcquireAsk, AdmitJob};
 use crate::library_works::search_words_from;
-use crate::taste_match::{listing_text, patron_matches, MatchBook as TasteBook};
+use crate::taste_match::{listing_text, patron_matches, MatchBook as TasteBook, PatronRadar};
 
 /// What a call answers the plugin.
 type Answer<T> = Result<T, PluginError>;
@@ -258,16 +258,19 @@ async fn book_origin(state: &AppState) -> Option<String> {
         .then_some(origin)
 }
 
-/// Addresses only a single library book. The work id cannot change the
-/// route, supply a query parameter or include a sign-in token.
+/// One opaque book page identifier without path separators, queries or fragments.
+fn book_part(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// Addresses only a single library book on the verified public origin.
 fn book_url(origin: Option<&str>, work_id: &str) -> Option<String> {
     let origin = origin?;
-    (!work_id.is_empty()
-        && work_id.len() <= 128
-        && work_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
-    .then(|| format!("{origin}/books/{work_id}"))
+    book_part(work_id).then(|| format!("{origin}/books/{work_id}"))
 }
 
 #[async_trait]
@@ -536,13 +539,29 @@ impl LibraryServices for DaemonLibrary {
                 ),
             })
             .collect();
-        let taste = patron_matches(&state, library, patron, scope, books);
+        let radar = query.radar_limit.map(|limit| PatronRadar {
+            limit: length(limit),
+            genres: query.books.first().and_then(|book| book.genres.as_deref()),
+        });
+        let taste = patron_matches(&state, library, patron, scope, books, radar);
         let needs_prices = query.with_offers && held.iter().any(Option::is_none);
-        let (matches, sold) = if needs_prices {
-            tokio::join!(taste, offers(&state, library, patron, &query.books))
-        } else {
-            (taste.await, Vec::new())
+        // Resolve the public address alongside the store calls so its DNS
+        // timeout doesn't consume the rest of the guest's pricing deadline.
+        let origin = async {
+            if needs_prices || held.iter().any(Option::is_some) {
+                book_origin(&state).await
+            } else {
+                None
+            }
         };
+        let stores = async {
+            if needs_prices {
+                offers(&state, library, patron, &query.books).await
+            } else {
+                Vec::new()
+            }
+        };
+        let (matches, sold, origin) = tokio::join!(taste, stores, origin);
         let mut sold = sold.into_iter();
         // A holding may have arrived while a store was looking up a price.
         let held = if needs_prices {
@@ -552,27 +571,18 @@ impl LibraryServices for DaemonLibrary {
         } else {
             held
         };
-        let origin = if held.iter().any(Option::is_some) {
-            book_origin(&state).await
-        } else {
-            None
-        };
         Ok(BookMatches {
             books: matches
                 .into_iter()
                 .zip(held)
-                .map(|(percent, held)| {
-                    let Sold { offers, sample_url } = sold.next().unwrap_or_default();
-                    BookMatch {
-                        known: percent.is_some(),
-                        percent: percent.map_or(0, |percent| percent.get().into()),
-                        held: held.is_some(),
-                        offers: if held.is_some() { Vec::new() } else { offers },
-                        library_url: held
-                            .as_deref()
-                            .and_then(|id| book_url(origin.as_deref(), id)),
-                        sample_url,
-                    }
+                .map(|(taste, held)| {
+                    let mut result = sold.next().unwrap_or_default().for_patron(
+                        taste.percent.map(|p| p.get().into()),
+                        held.as_deref(),
+                        origin.as_deref(),
+                    );
+                    result.radar = taste.radar;
+                    result
                 })
                 .collect(),
         })
@@ -625,6 +635,36 @@ struct Sold {
     offers: Vec<BookOffer>,
     /// A store's audio sample.
     sample_url: Option<String>,
+    /// A verified product page within this library's Discover view.
+    discover_path: Option<String>,
+}
+
+impl Sold {
+    /// Only a holding still visible after the price lookup gets a work link.
+    /// Otherwise the patron can open the store edition through Discover.
+    fn for_patron(
+        self,
+        percent: Option<u32>,
+        held: Option<&str>,
+        origin: Option<&str>,
+    ) -> BookMatch {
+        let mut result = BookMatch {
+            known: percent.is_some(),
+            percent: percent.unwrap_or_default(),
+            held: held.is_some(),
+            sample_url: self.sample_url,
+            ..BookMatch::default()
+        };
+        if let Some(work) = held {
+            result.library_url = book_url(origin, work);
+        } else {
+            result.discover_url = origin
+                .zip(self.discover_path)
+                .map(|(origin, path)| format!("{origin}{path}"));
+            result.offers = self.offers;
+        }
+        result
+    }
 }
 
 /// Store searches may return other editions with the same title. A
@@ -650,15 +690,49 @@ fn edition_matches(book: &MatchBook, hint: &PurchaseHint) -> bool {
     }
 }
 
-/// Returns the linked member price and comparable public price separately.
-/// A member-only primary must never be mistaken for a public price.
-fn quotes(
+/// Discover opens the recording by store and product. Prefer the cheapest
+/// eligible listing, then an unpriced match. If a store timed out, only an
+/// audio ASIN itself names a product without an answered lookup.
+fn discover_path<'a>(
     book: &MatchBook,
-    response: &PurchaseHintsResponse,
+    sources: &SourceRegistry,
+    hints: impl Iterator<Item = &'a PurchaseHint>,
+) -> Option<String> {
+    if book.format.as_deref() != Some("audio") {
+        return None;
+    }
+    let page = |store: &str, product: &str| {
+        if !book_part(store) || !book_part(product) {
+            return None;
+        }
+        let store = store.to_ascii_lowercase();
+        let source = sources.get(&store)?;
+        // Never use an instance id or plugin key as the route's store.
+        (source.id().eq_ignore_ascii_case(&store) && source.answers_catalog_detail_by_product_id())
+            .then(|| format!("/books/{store}/{product}"))
+    };
+    hints
+        .filter(|hint| edition_matches(book, hint))
+        .find_map(|hint| page(&hint.source, &hint.product_id))
+        .or_else(|| {
+            let asin = book
+                .asin
+                .as_deref()
+                .filter(|id| bookclerk_enrich::is_asin_title(id))?;
+            page("audible", &asin.to_ascii_uppercase())
+        })
+}
+
+/// Keep the product beside its quote until Discover picks the exact route.
+/// A member-only primary must never be mistaken for a public price.
+fn priced_products<'a>(
+    book: &MatchBook,
+    response: &'a PurchaseHintsResponse,
     keys: &StoreKeys,
     linked: &[String],
-) -> Vec<BookOffer> {
+) -> Vec<(&'a PurchaseHint, BookOffer)> {
     let mut out = Vec::new();
+    let mut lowest = HashMap::new();
     for hint in &response.hints {
         if !edition_matches(book, hint) {
             continue;
@@ -684,27 +758,39 @@ fn quotes(
             let Some(price_cents) = amount.and_then(|cents| u32::try_from(cents).ok()) else {
                 continue;
             };
-            out.push(BookOffer {
-                plugin_key: key.clone(),
-                price_cents,
-                currency: currency.clone(),
-                url: hint
-                    .url
-                    .clone()
-                    .filter(|url| is_public_url(url) && !url.contains(['?', '#'])),
-                audience: Some(audience.to_owned()),
-                // PurchaseHint only confirms a store accepts credits for
-                // this title. It cannot confirm this account can use one.
-                credits: None,
-                observed_at: hint.priced_at.map(|at| at.to_rfc3339()),
-            });
+            let floor = lowest.entry(currency).or_insert(price_cents);
+            *floor = (*floor).min(price_cents);
+            out.push((
+                hint,
+                BookOffer {
+                    plugin_key: key.clone(),
+                    price_cents,
+                    currency: currency.clone(),
+                    url: hint
+                        .url
+                        .clone()
+                        .filter(|url| is_public_url(url) && !url.contains(['?', '#'])),
+                    audience: Some(audience.to_owned()),
+                    // PurchaseHint only confirms a store accepts credits for
+                    // this title. It cannot confirm this account can use one.
+                    credits: None,
+                    observed_at: hint.priced_at.map(|at| at.to_rfc3339()),
+                },
+            ));
         }
     }
     let selected = book.format.is_some();
-    out.sort_by_key(|offer| {
+    // Keep the cheapest available prices before applying the six-quote
+    // limit. Compare amounts only within a currency, preferring the US
+    // storefront region for the single Discover link.
+    out.sort_by_key(|(hint, offer)| {
         (
-            selected && offer.audience.as_deref() != Some("member"),
+            lowest.get(&offer.currency) != Some(&offer.price_cents),
+            offer.currency != "USD",
+            hint.currency.as_deref(),
             offer.price_cents,
+            offer.url.is_none(),
+            offer.audience.as_deref() != Some("member"),
         )
     });
     out.truncate(if selected { 6 } else { 1 });
@@ -780,18 +866,28 @@ async fn offers(
         let (keys, sources, linked) = (&keys, &sources, &linked);
         async move {
             answer.hints.retain(|hint| edition_matches(book, hint));
+            let prices = if sees_prices {
+                priced_products(book, &answer, keys, linked)
+            } else {
+                Vec::new()
+            };
+            let discover_path = discover_path(
+                book,
+                sources,
+                prices.iter().map(|(hint, _)| *hint).chain(&answer.hints),
+            );
             if book.format.is_some() && answer.hints.is_empty() {
-                return Sold::default();
+                return Sold {
+                    discover_path,
+                    ..Sold::default()
+                };
             }
             let query = sample_query(book, &answer.hints);
             let sample = resolve_title_sample(&query, sources, is_public_url);
             let sample = tokio::time::timeout_at(started + OFFERS_TIMEOUT, sample).await;
             Sold {
-                offers: if sees_prices {
-                    quotes(book, &answer, keys, linked)
-                } else {
-                    Vec::new()
-                },
+                discover_path,
+                offers: prices.into_iter().map(|(_, offer)| offer).collect(),
                 // It was checked without the space around it.
                 sample_url: sample.ok().flatten().map(|url| url.trim().to_owned()),
             }

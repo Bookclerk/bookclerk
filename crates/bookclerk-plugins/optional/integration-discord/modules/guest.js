@@ -174,8 +174,8 @@ export async function onMessage(ctx, socket, data) {
     const store = new Store(ctx.db);
     switch (frame.type) {
         case "ask": {
-            const { patrons, library, discover } = ctx;
-            const desk = { patrons, library, discover, store, now: ctx.now() };
+            const { patrons, library, discover, addWish } = ctx;
+            const desk = { patrons, library, discover, addWish, store, now: ctx.now() };
             const { nonce, user, question } = frame;
             const reply = await answer(desk, nonce, user, question);
             try {

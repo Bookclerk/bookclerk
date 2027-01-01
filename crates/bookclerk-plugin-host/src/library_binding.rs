@@ -522,17 +522,23 @@ impl Discover for HostLibrary {
         Ok(self.without_unapproved_work_ids(page))
     }
 
-    async fn matches(&self, params: MatchQuery) -> Result<BookMatches> {
+    async fn matches(&self, mut params: MatchQuery) -> Result<BookMatches> {
         self.admit_discover(LibraryArea::Matches)?;
         let patron = check_match_query(&params)?;
+        let approved = self.scopes.contains(&LibraryArea::Books.read_scope());
+        if !approved {
+            params.radar_limit = None;
+        }
         let scope = self.store.plugin_view(Some(patron)).await?;
         let mut answer = self
             .running()?
             .matches(&self.store, patron, scope, &params)
             .await?;
-        if !self.scopes.contains(&LibraryArea::Books.read_scope()) {
+        if !approved {
             for book in &mut answer.books {
                 book.library_url = None;
+                book.discover_url = None;
+                book.radar.clear();
             }
         }
         check_book_matches(&answer, &params)?;

@@ -189,7 +189,7 @@ describe("ranked books", () => {
     assert.equal(reply.embeds?.length, 1);
     assert.equal(reply.embeds[0]?.thumbnail?.url, DETAILS.cover);
     const first = reply.components[0]?.components[0];
-    assert.ok(first && "custom_id" in first && first.custom_id === "details:" + books[0]?.work);
+    assert.ok(first && "custom_id" in first && first.custom_id === "check:" + books[0]?.work);
     assert.match(
       JSON.stringify(reply),
       /Pierce Brown.*Red Rising.*Book 1.*Audiobook · Ebook · Print.*Darrow/,
@@ -203,7 +203,7 @@ describe("ranked books", () => {
       valid(payload);
       assert.match(payload.content, /titles only/i);
       assert.match(JSON.stringify(payload), /Red Rising.*Pierce Brown/);
-      assert.match(JSON.stringify(payload), /details:W/);
+      assert.match(JSON.stringify(payload), /check:W/);
       assert.doesNotMatch(JSON.stringify(payload), /Audiobook|Formats|undefined|thumbnail/);
     }
   });
@@ -346,7 +346,7 @@ describe("private editions and prices", () => {
     const sample = "https://store.example.org/clip.mp3";
     const legacy = { library: "Shelf", suits: { held: false, price: MEMBER, sample } };
     const audio = detailMessage(ENTRY, true, legacy);
-    assert.deepEqual(urls(audio), [sample, MEMBER.url, APPLE, GOOGLE, print]);
+    assert.deepEqual(urls(audio), [sample, MEMBER.url, GOOGLE]);
     assert.match(audio.content, /Audio.*Lowest price/);
     const reading = detailMessage(
       {
@@ -362,7 +362,7 @@ describe("private editions and prices", () => {
       legacy,
     );
     assert.doesNotMatch(JSON.stringify(reading), /Lowest price|clip\.mp3|audible\.com|4\.99/);
-    assert.deepEqual(urls(reading), [GOOGLE, print]);
+    assert.deepEqual(urls(reading), [GOOGLE]);
   });
 
   it("puts the reader’s price first, keeps credit costs separate and shows observation time", () => {
@@ -381,13 +381,7 @@ describe("private editions and prices", () => {
     assert.ok(answer.content.indexOf("Member") < answer.content.indexOf("Public"));
     assert.match(answer.content, /USD or 1 credit · <t:[0-9]+:R>/);
     assert.equal(answer.content.match(/credit/g)?.length, 1);
-    assert.deepEqual(urls(answer), [
-      "https://store.example.org/sample.mp3",
-      MEMBER.url,
-      APPLE,
-      GOOGLE,
-      print,
-    ]);
+    assert.deepEqual(urls(answer), ["https://store.example.org/sample.mp3", MEMBER.url, GOOGLE]);
     assert.match(JSON.stringify(answer), /audible\.com · \$4\.99/);
   });
 
@@ -461,8 +455,8 @@ describe("library messages", () => {
     const reply = booksMessage("search", "Home", list);
     valid(reply);
     assert.match(JSON.stringify(reply.embeds), /Saga · Book 2.*5.*Ebook/);
-    assert.match(JSON.stringify(reply), /ld:X{91}/);
-    assert.deepEqual(urls(reply), []);
+    assert.doesNotMatch(JSON.stringify(reply), /X{91}|Check pricing/);
+    assert.deepEqual(urls(reply), [LIBRARY]);
     assert.deepEqual(urls(booksMessage("detail", "Home", list)), [LIBRARY]);
     const shared = addedMessage("Home", list);
     assert.doesNotMatch(JSON.stringify(shared), /X{91}|wrk_1|private blurb/);

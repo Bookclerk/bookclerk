@@ -15,16 +15,11 @@ import { message, type ActionRow, type Message } from "./render-parts.ts";
 export function publicBook({ book, details }: Recommended, cards: boolean): Message {
   if (!isWorkId(book.work)) return message("I couldn't identify that book in the catalog.");
   // Prices with membership information belong in the private response only.
-  const entry = {
-    book,
-    details: details?.offers
-      ? { ...details, offers: details.offers.filter((offer) => !("audience" in offer)) }
-      : details,
-  };
+  const entry = { book, details: details && { ...details, offers: [] } };
   const detail = detailMessage(entry);
   const access: ActionRow = {
     type: 1,
-    components: [{ type: 2, style: 1, label: "Check pricing", custom_id: "details:" + book.work }],
+    components: [{ type: 2, style: 1, label: "Check pricing", custom_id: "check:" + book.work }],
   };
   // Keep only storefront rows. A sparse detail's search shortcut
   // would compete with the primary action and expose an unrelated form.

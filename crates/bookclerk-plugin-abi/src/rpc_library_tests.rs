@@ -202,6 +202,12 @@ fn a_match() -> BookMatch {
         }],
         sample_url: Some("https://shop.example/tide.mp3".into()),
         library_url: None,
+        discover_url: Some("https://books.example.org/books/shop/tide".into()),
+        radar: vec![crate::BookRadarAxis {
+            name: "Fantasy".into(),
+            share: 900,
+            book_share: 600,
+        }],
     }
 }
 
@@ -216,6 +222,7 @@ fn matched() -> MatchQuery {
             ..MatchBook::default()
         }],
         with_offers: true,
+        radar_limit: Some(1),
     }
 }
 

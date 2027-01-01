@@ -35,7 +35,7 @@ import {
   TEXT,
   type Message,
 } from "./render.ts";
-import { editionOf } from "./render-offers.ts";
+import { editionOf, pricingMessage } from "./render-offers.ts";
 import { publicOffersForWork } from "./public-media.ts";
 
 /**
@@ -196,6 +196,7 @@ async function selected(
   origin: Origin,
   work: string | { readonly key: string },
   deadline: number,
+  compact: boolean,
 ): Promise<Message> {
   const { env, clubs, routing } = context;
   const user = origin.user.id;
@@ -206,6 +207,35 @@ async function selected(
     before(deadline, () => routing.destination(user, origin.server?.guild), 4000),
   ]);
   if (!found) return message(CLUB_TEXT.noDetails);
+  return privateBook(context, origin, found, deadline, compact, library ?? null);
+}
+
+/**
+ * Use the same authorized match for the complete private lookup and
+ * a pricing-only click. Resolve the audience again after a store lookup.
+ *
+ * @param context - Worker bindings and link database.
+ * @param origin - The requesting reader and server.
+ * @param found - The strongest catalog match for the initial query or selection.
+ * @param deadline - End of the interaction budget in Unix milliseconds.
+ * @param compact - Show prices only when the reader already saw the work.
+ * @param resolved - An existing routing decision, including no library.
+ * @returns A private book or a short price reply.
+ */
+export async function privateBook(
+  context: Context,
+  origin: Origin,
+  found: Parameters<typeof detailMessage>[0],
+  deadline: number,
+  compact = false,
+  resolved?: Awaited<ReturnType<Context["routing"]["destination"]>> | null,
+): Promise<Message> {
+  const { env, routing } = context;
+  const user = origin.user.id;
+  const library =
+    resolved === undefined
+      ? await before(deadline, () => routing.destination(user, origin.server?.guild), 4000)
+      : resolved;
   const { book, details } = found;
   const selectedFormat =
     details?.audio || details?.formats?.includes("audio") ? "audio" : details?.formats?.[0];
@@ -216,6 +246,7 @@ async function selected(
     offers?: BookDetails["offers"],
   ) => {
     const entry = { book, details: details && offers ? { ...details, offers } : details };
+    if (compact) return pricingMessage(book.title, entry.details, personal);
     const reply = detailMessage(entry, true, personal);
     if (cards || !reply.embeds?.length) return reply;
     const panel = {
@@ -263,7 +294,13 @@ async function selected(
   // Older libraries may shop by title alone or ignore the requested format.
   // A quote or sample is usable only for an identified audiobook. Keep the
   // holding, match and independently verified public offers for other formats.
-  const { offers: _quotes, price: _price, sample: _sample, ...status } = answer;
+  const {
+    offers: _quotes,
+    price: _price,
+    sample: _sample,
+    discoverUrl: _discover,
+    ...status
+  } = answer;
   const suits = asked.format === "audio" && (asked.asin || asked.isbn) ? answer : status;
   return render({ ...personal, suits }, offers);
 }
@@ -274,6 +311,7 @@ export async function onSuits(
   origin: Origin,
   work: string | { readonly key: string },
   source?: Source,
+  compact = false,
 ): Promise<FirstAnswer> {
   const deadline = Date.now() + GLOBAL_MS;
   if (
@@ -286,7 +324,7 @@ export async function onSuits(
   // Each selection has its own private reply. A late catalog read or
   // delivery retry cannot overwrite a different choice on the same menu.
   context.later(
-    before(deadline, () => selected(context, origin, work, deadline))
+    before(deadline, () => selected(context, origin, work, deadline, compact))
       .catch(() => message(CLUB_TEXT.noDetails))
       .then((shown) => {
         const another =

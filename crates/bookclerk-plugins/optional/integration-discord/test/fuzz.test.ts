@@ -36,6 +36,7 @@ const ID = /^[\w-]{1,32}$/;
 const QUESTIONS: Readonly<Record<string, Readonly<Record<string, RegExp>>>> = {
   search: { query: TEXT },
   detail: { workId: /^[\w-]{44,91}$/ },
+  wish: { wishlistId: /^[\w-]{44,91}$/ },
   recommend: {},
   tastes: {},
   suits: {},
@@ -108,6 +109,9 @@ function expectedFrame(text: string): unknown {
   const from = (value as { question?: Record<string, unknown> }).question;
   const question = fields(QUESTIONS, "kind", from);
   if (question === undefined || from === undefined) return undefined;
+  if (question["kind"] === "search" && Object.is(from["withAccess"], true)) {
+    return { ...frame, question: { ...question, withAccess: true } };
+  }
   if (question["kind"] === "suits") {
     const book = expectedBook(from["book"]);
     return book === undefined ? undefined : { ...frame, question: { ...question, book } };
@@ -173,6 +177,8 @@ const VALUES: readonly unknown[] = [
   null,
   0,
   true,
+  false,
+  "true",
   "",
   "a",
   "1",
@@ -199,7 +205,7 @@ const VALUES: readonly unknown[] = [
 
 /** Field names, known and not. */
 const NAMES =
-  "type nonce user guild id reason question kind query code name toString books book title isbn".split(
+  "type nonce user guild id reason question kind query withAccess code name toString books book title isbn wishlistId".split(
     " ",
   );
 
@@ -278,8 +284,8 @@ test("a message or a reply that is too long is not read", () => {
   assert.equal(parseRegistered(long), undefined);
 });
 
-/** The two independent uses of private controls. */
-type Purpose = "book" | "shelf";
+/** The independent uses of private controls. */
+type Purpose = "book" | "shelf" | "wish";
 
 /** A recorded token and its payload, including intentionally invalid bytes. */
 type SelectionSeed = {
@@ -291,7 +297,7 @@ type SelectionSeed = {
   | {
       /** Expiry relative to the fixed clock, in seconds. */
       seconds: number;
-      /** The requested work ID or shelf fingerprint. */
+      /** The requested work ID, shelf fingerprint or wishlist edition. */
       id: string;
     }
   | {
@@ -306,10 +312,11 @@ const REGISTRATION = { library: "L".repeat(22), secret: FIXTURE_SECRET };
 /** Include the final millisecond of the clock's second in expiry checks. */
 const CLOCK = NOW + 999;
 
-/** Keys for the two purposes, independently derived with Node's HKDF. */
+/** Keys for the different purposes, independently derived with Node's HKDF. */
 const selectionKeys = {
   book: fixtureKey("book"),
   shelf: fixtureKey("shelf"),
+  wish: fixtureKey("wish"),
 };
 
 /**
@@ -390,7 +397,11 @@ async function readers(purpose: Purpose) {
   const others = [
     await open("100000000000000002", "7", purpose),
     await open(DISCORD.user, "8", purpose),
-    await open(DISCORD.user, "7", purpose === "book" ? "shelf" : "book"),
+    ...(await Promise.all(
+      (["book", "shelf", "wish"] as const)
+        .filter((other) => other !== purpose)
+        .map((other) => open(DISCORD.user, "7", other)),
+    )),
     await open(DISCORD.user, "7", purpose, { ...REGISTRATION, library: "M".repeat(22) }),
     await open(DISCORD.user, "7", purpose, { ...REGISTRATION, secret: "q".repeat(42) + "g" }),
   ];
@@ -398,7 +409,11 @@ async function readers(purpose: Purpose) {
 }
 
 test("selection: replay authentic, truncated, altered and out-of-scope controls", async () => {
-  const scopes = { book: await readers("book"), shelf: await readers("shelf") };
+  const scopes = {
+    book: await readers("book"),
+    shelf: await readers("shelf"),
+    wish: await readers("wish"),
+  };
   const accepted = new Set<Purpose>();
   for (const seed of selectionSeeds) {
     const { token, purpose } = seed;
@@ -420,11 +435,15 @@ test("selection: replay authentic, truncated, altered and out-of-scope controls"
     assert.equal(await intended(token + "="), undefined);
     assert.equal(await intended(token + "\n"), undefined);
   }
-  assert.deepEqual(accepted, new Set(["book", "shelf"]));
+  assert.deepEqual(accepted, new Set(["book", "shelf", "wish"]));
 });
 
 test("selection: seeded payload and wire mutations obey scope and expiry", async () => {
-  const scopes = { book: await readers("book"), shelf: await readers("shelf") };
+  const scopes = {
+    book: await readers("book"),
+    shelf: await readers("shelf"),
+    wish: await readers("wish"),
+  };
   const rand = rng(SEED);
   const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)] as T;
   let taken = 0;

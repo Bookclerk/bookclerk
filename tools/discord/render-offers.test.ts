@@ -3,7 +3,7 @@ import { describe, it } from "vitest";
 
 import type { BookDetails } from "./catalog.ts";
 import type { Offer } from "./frames.ts";
-import { type Access, editionOf, storeAccess } from "./render-offers.ts";
+import { type Access, editionOf, pricingMessage, storeAccess } from "./render-offers.ts";
 
 /** An older hardcover whose ISBN returned a 404 at the previous storefront. */
 const SPACE_TRAVEL: BookDetails = {
@@ -184,7 +184,35 @@ describe("private work offers", () => {
     ],
   };
 
-  it("prioritizes connected prices and replaces only the matching format's search links", () => {
+  it("gives an unlinked reader just the best verified prices on a button click", () => {
+    const short = pricingMessage("Red Rising", quoted);
+    assert.equal(short.content, "**Red Rising**");
+    assert.deepEqual(
+      short.components
+        .flatMap((row) => row.components)
+        .map((button) => "url" in button && button.url),
+      [
+        "https://books.apple.com/us/audiobook/id1",
+        "https://play.google.com/store/books/details?id=Vol_3",
+      ],
+    );
+    const unpriced = pricingMessage("Space Travel", SPACE_TRAVEL);
+    assert.deepEqual(unpriced.components, []);
+    assert.match(unpriced.content, /No verified store prices/);
+    const linked = pricingMessage("Red Rising", quoted, {
+      library: "Maple Street",
+      suits: {
+        held: false,
+        percent: 95,
+        sample: "https://shop.example.org/sample",
+        offers: [MEMBER, { ...MEMBER, audience: "public" }],
+      },
+    });
+    assert.doesNotMatch(JSON.stringify(linked), /Maple Street|sample|Public|Apple Books/);
+    assert.match(linked.content, /95%.*\n.*Shop.*Member/);
+  });
+
+  it("links the lowest price per format and omits searches for a linked patron", () => {
     const regular = { ...MEMBER, audience: "public" as const, amount: 899 };
     const access = storeAccess(quoted, {
       library: "Mine",
@@ -193,21 +221,47 @@ describe("private work offers", () => {
     assert.match(access.lines[0] ?? "", /Audio.*Member/);
     assert.match(access.lines[1] ?? "", /Audio.*Public/);
     assert.deepEqual(buttons(access), [
-      [
-        ["Audio · shop.example.org · $4.99", MEMBER.url],
-        ["Audio · Apple Books · US$5.99", "https://books.apple.com/us/audiobook/id1"],
-      ],
-      [
-        ["Ebook · Apple Books · US$4.99", "https://books.apple.com/us/book/id2"],
-        ["Ebook · Google Play · US$3.99", "https://play.google.com/store/books/details?id=Vol_3"],
-      ],
-      [
-        [
-          "Print · Search ThriftBooks",
-          "https://www.thriftbooks.com/browse/?b.search=9780345539809",
-        ],
-      ],
+      [["Audio · shop.example.org · $4.99", MEMBER.url]],
+      [["Ebook · Google Play · US$3.99", "https://play.google.com/store/books/details?id=Vol_3"]],
     ]);
+  });
+
+  it("compares usable member and public amounts in each currency, keeping exact ties", () => {
+    const discoverUrl = "https://library.example.org/books/audible/B000000001";
+    const offers = [
+      { ...MEMBER, amount: 899 },
+      { ...MEMBER, amount: 599, url: "https://store.example.org/one" },
+      { ...MEMBER, amount: 990, currency: "JPY", url: "https://store.example.org/two" },
+      { ...MEMBER, amount: 991, currency: "JPY", url: "https://store.example.org/three" },
+    ];
+    const access = storeAccess(quoted, {
+      library: "Mine",
+      suits: { held: false, discoverUrl, offers },
+    });
+    assert.deepEqual(
+      buttons(access)
+        .flat()
+        .map(([, url]) => url),
+      [
+        discoverUrl,
+        offers[1]!.url,
+        offers[2]!.url,
+        "https://books.apple.com/us/audiobook/id1",
+        "https://play.google.com/store/books/details?id=Vol_3",
+      ],
+    );
+    const cheaper = storeAccess(quoted, {
+      library: "Mine",
+      suits: { held: false, offers: [{ ...MEMBER, amount: 600 }] },
+    });
+    assert.match(cheaper.lines.join(" "), /Member/);
+    assert.deepEqual(buttons(cheaper)[0]?.[0]?.[1], "https://books.apple.com/us/audiobook/id1");
+    const unknown = storeAccess(undefined, {
+      library: "Mine",
+      suits: { held: false, discoverUrl },
+    });
+    assert.deepEqual(buttons(unknown), [[["Open in Discover", discoverUrl]]]);
+    assert.match(unknown.lines.join(" "), /No verified store prices/);
   });
 
   it("keeps all six linked prices and one sample with room for the book menu", () => {
@@ -217,15 +271,20 @@ describe("private work offers", () => {
     }));
     const access = storeAccess(quoted, {
       library: "Mine",
-      suits: { held: false, offers, sample: "https://shop.example.org/sample" },
+      suits: {
+        held: false,
+        offers,
+        discoverUrl: "https://library.example.org/books/audible/B000000001",
+        sample: "https://shop.example.org/sample",
+      },
     });
     const rows = buttons(access);
     assert.deepEqual(
       rows.map((row) => row.length),
-      [4, 4, 2, 1],
+      [2, 3, 3, 1],
     );
-    assert.equal(new Set(rows.flat().map((cell) => cell[1])).size, 11);
-    assert.ok(rows[0]?.[0]?.[0]?.startsWith("Hear a sample"));
+    assert.equal(new Set(rows.flat().map((cell) => cell[1])).size, 9);
+    assert.ok(rows[0]?.[1]?.[0]?.startsWith("Hear a sample"));
   });
 
   it("keeps taste, credit and price information even without a clickable offer", () => {
@@ -238,14 +297,16 @@ describe("private work offers", () => {
           { ...MEMBER, amount: 0, credits: 2, url: "https://shop.example.org/b?tag=untrusted" },
           { ...MEMBER, credits: 1, observedAt: "2026-11-01T09:00:00Z" },
         ],
-        sample: "https://shop.example.org/book",
+        sample: "https://shop.example.org/sample",
       },
     });
     assert.match(
       local.lines.join("\n"),
       /82%.*\n.*Free or 2 credits.*\n.*USD or 1 credit · <t:\d+:R>/,
     );
-    assert.deepEqual(buttons(local), [[["Audio · shop.example.org · $4.99", MEMBER.url]]]);
+    assert.deepEqual(buttons(local), [
+      [["Hear a sample · shop.example.org", "https://shop.example.org/sample"]],
+    ]);
     const status = storeAccess(undefined, {
       library: "Mine",
       suits: { held: false, price: { amount: 0, currency: "JPY" } },
@@ -268,7 +329,8 @@ describe("private work offers", () => {
     assert.deepEqual(buttons(storeAccess(undefined, personal)), [
       [["Audio · shop.example.org · $4.99", MEMBER.url]],
     ]);
-    assert.deepEqual(storeAccess(SPACE_TRAVEL, personal), storeAccess(SPACE_TRAVEL));
+    assert.deepEqual(storeAccess(SPACE_TRAVEL, personal).rows, []);
+    assert.match(storeAccess(SPACE_TRAVEL, personal).lines.join(" "), /No verified store prices/);
   });
 
   it("rejects mismatched formats, country, tracking, and prices with no matching public ISBN", () => {

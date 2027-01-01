@@ -3,8 +3,8 @@
 // note that the bot is working, which the library's object later replaces.
 
 import {
-  before,
   GLOBAL_EDIT_ATTEMPT_MS,
+  before,
   GLOBAL_MS,
   inTime,
   replace,
@@ -20,11 +20,10 @@ import { bookDetails, bookPage, searchCatalog } from "./catalog.ts";
 import { SERIES_PAGE } from "./render-parts.ts";
 import { podcastDetail, podcastSearch } from "./podcasts.ts";
 import { seriesSearch } from "./series.ts";
-import { publicOffersForWork } from "./public-media.ts";
 import { onClubButton, onClubCommand } from "./club.ts";
 import { editAnswer } from "./discord.ts";
 import { recommendTheme } from "./recommend.ts";
-import { onSuits } from "./tastes.ts";
+import { onSuits, privateBook } from "./tastes.ts";
 import { allowed, type Env } from "./env.ts";
 import type { CodeKind } from "./frames.ts";
 import { MAX_QUERY, type Button, type Command, type Origin } from "./interactions.ts";
@@ -75,7 +74,7 @@ async function ask(
   origin: Origin,
   library: string,
   question: Asked["question"],
-  link: Pick<Asked, "request" | "agreement" | "shared">,
+  link: Pick<Asked, "request" | "agreement" | "shared" | "pricing">,
 ): Promise<void> {
   const { application, token, user } = origin;
   const result = await inTime(
@@ -109,7 +108,11 @@ async function ask(
 }
 
 /** Route an opaque result handle through its patron's current agreement. */
-async function libraryDetail(context: Context, origin: Origin, workId: string): Promise<void> {
+async function librarySelection(
+  context: Context,
+  origin: Origin,
+  button: Extract<Button, { name: "detail" | "wish" }>,
+): Promise<void> {
   const linked = await inTime(
     context.routing.destination(origin.user.id, origin.server?.guild),
     ROUTE_MS,
@@ -126,8 +129,13 @@ async function libraryDetail(context: Context, origin: Origin, workId: string): 
     context,
     origin,
     linked.id,
-    { kind: "detail", workId },
-    { agreement: linked.agreement },
+    button.name === "wish"
+      ? { kind: "wish", wishlistId: button.wishlistId }
+      : { kind: "detail", workId: button.workId },
+    {
+      agreement: linked.agreement,
+      ...(button.name === "detail" && button.pricing ? { pricing: true } : {}),
+    },
   );
 }
 
@@ -224,7 +232,7 @@ async function routedAnswer(
   const { user, server, application, token } = origin;
   const deadline = Date.now() + GLOBAL_MS;
   if (command.name === "book" && command.scope === "global")
-    return globalAnswer(context, origin, command.query, deadline);
+    return globalAnswer(context, origin, command, deadline);
   const linked = await inTime(context.routing.destination(user.id, server?.guild), ROUTE_MS);
   if (linked === "pending") {
     await editAnswer(
@@ -241,7 +249,11 @@ async function routedAnswer(
       linked.id,
       command.name === "recommend"
         ? { kind: "recommend" }
-        : { kind: "search", query: command.query },
+        : {
+            kind: "search",
+            query: command.query,
+            ...(command.private ? { withAccess: true as const } : {}),
+          },
       { agreement: linked.agreement, shared: !command.private },
     );
   if (command.name === "recommend" || command.scope === "library") {
@@ -252,14 +264,14 @@ async function routedAnswer(
     );
     return;
   }
-  return globalAnswer(context, origin, command.query, deadline);
+  return globalAnswer(context, origin, command, deadline);
 }
 
 /** Charge catalog and link resolution time to the same interaction deadline. */
 async function globalAnswer(
   context: Context,
   origin: Origin,
-  query: string,
+  command: Extract<Command, { name: "book" }>,
   deadline: number,
 ): Promise<void> {
   const { env, clubs } = context;
@@ -268,7 +280,7 @@ async function globalAnswer(
     clubs,
     origin.user.id,
     origin.server?.guild,
-    query,
+    command.query,
     deadline,
   );
   const reply = (data: Message) =>
@@ -279,18 +291,22 @@ async function globalAnswer(
   }
   const book = result.books[0]!;
   const facts = await bookDetails(env, clubs, [book.work], deadline).catch(() => undefined);
-  const details = facts?.get(book.work);
-  const offers =
-    details && env.PUBLIC_STORE_PRICES !== "off"
-      ? await before(
-          deadline,
-          () => publicOffersForWork(details, env.GOOGLE_BOOKS_KEY),
-          2000,
-        ).catch(() => undefined)
-      : undefined;
-  const metadata =
-    details && offers?.length ? new Map([[book.work, { ...details, offers }]]) : facts;
-  await reply(catalogMessage(result, metadata, origin.server?.canPost !== false));
+  if (!command.private) {
+    await reply(catalogMessage(result, facts, origin.server?.canPost !== false));
+    return;
+  }
+  const full = await before(deadline, () =>
+    // Automatic routing already established there was no linked library.
+    privateBook(
+      context,
+      origin,
+      { book, details: facts?.get(book.work) },
+      deadline,
+      false,
+      command.scope === "global" ? undefined : null,
+    ),
+  ).catch(() => message(TEXT.searchUnavailable));
+  await reply(result.titlesOnly ? { ...full, content: "Titles only · " + full.content } : full);
 }
 
 /**
@@ -620,6 +636,8 @@ export async function onButton(
     case "link":
     case "pair":
       return confirm(context, origin, button);
+    case "check":
+      return onSuits(context, origin, button.work, undefined, true);
     case "price":
       return onSuits(context, origin, { key: button.key });
     case "suits":
@@ -650,11 +668,14 @@ export async function onButton(
       if (!canNavigate(origin, source)) return { type: RESPONSE.message, data: page };
       return { type: RESPONSE.update, data: { ...page, flags: page.flags & ~EPHEMERAL } };
     }
+    case "wish":
     case "detail": {
+      if (button.name === "wish" && (!source || !canNavigate(origin, source)))
+        return say(TEXT.unknown);
       const denied = await commandRefusal(context.env, origin.user.id);
       if (denied) return denied;
       context.later(
-        libraryDetail(context, origin, button.workId).catch(() =>
+        librarySelection(context, origin, button).catch(() =>
           editAnswer(origin.application, origin.token, message(TEXT.offline)),
         ),
       );

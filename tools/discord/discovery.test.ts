@@ -23,8 +23,21 @@ import {
 const work = "W" + "0".repeat(26);
 /** A plugin-issued handle in a private library result. */
 const handle = "k".repeat(91);
+/** A separate, write-only selection sealed by the reader's library. */
+const wishlistId = "w".repeat(91);
 /** A library whose administrator enabled public patron links. */
 const libraryUrl = "https://books.example.org/books/one";
+/** An unheld title's recording on the linked instance. */
+const discoverUrl = "https://books.example.org/books/audible/B000000001";
+/** Fictional interests sent only after a private lookup. */
+const radar = [
+  { name: "Dystopian fiction", share: 1000, bookShare: 920 },
+  { name: "Space opera", share: 615, bookShare: 995 },
+  { name: "Political intrigue", share: 840, bookShare: 690 },
+  { name: "Fantasy", share: 900, bookShare: 460 },
+  { name: "Adventure", share: 595, bookShare: 820 },
+  { name: "Mystery", share: 735, bookShare: 310 },
+];
 /** A book with two different editions and an older audio-only identifier. */
 const book = {
   id: work,
@@ -197,7 +210,7 @@ describe("discovery controls", () => {
     assert.match(last(), /North.*Alice.*Audiobook.*polar adventure/);
     assert.doesNotMatch(last(), /Maple Street|Not shown|books\.example|ld:|k{30}|USD/);
     const post = source();
-    const custom_id = last().match(/"custom_id":"(price:[^"]+)"/)?.[1];
+    const custom_id = last().match(/"custom_id":"(check:[^"]+)"/)?.[1];
     assert.ok(custom_id);
     for (const user of [ID.user, ID.other]) {
       const answer = library.answer(
@@ -206,7 +219,15 @@ describe("discovery controls", () => {
           : {
               kind: "suits",
               held: false,
+              discoverUrl,
               offers: [
+                {
+                  store: "Shop",
+                  amount: 1599,
+                  currency: "USD",
+                  audience: "member",
+                  url: "https://shop.example.org/north",
+                },
                 {
                   store: "Audible",
                   amount: 999,
@@ -222,12 +243,22 @@ describe("discovery controls", () => {
       const got = await answer;
       assert.equal(got.user, user);
       assert.equal(got.question.kind, "suits");
+      assert.match(last(), /North/);
+      assert.doesNotMatch(
+        last(),
+        /About the book|mountain journey|polar adventure|Compass|Genres|Edition details|Formats|Alice|15.99|shop\.example/,
+      );
       if (user === ID.user) {
         assert.deepEqual(buttonUrls(calls.at(-1)), [libraryUrl]);
         assert.doesNotMatch(last(), /USD/);
       } else {
         assert.match(last(), /9.*99 USD/);
-        assert.doesNotMatch(last(), /books\.example/);
+        assert.deepEqual(buttonUrls(calls.at(-1)), [
+          discoverUrl,
+          "https://www.audible.com/pd/B000000001",
+        ]);
+        assert.match(last(), /Open in Discover/);
+        assert.doesNotMatch(last(), /Open in my library/);
       }
     }
     const other = catalogWith(["Alice", "Bob", "Carol", "Someone Else"]);
@@ -393,6 +424,147 @@ describe("discovery controls", () => {
     }
   });
 
+  it("keeps full private lookups distinct from the short follow-up to a public card", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await link(routing, ID.user, library.id);
+    const service = testEnv({ CATALOG: env.CATALOG!, PUBLIC_STORE_PRICES: "off" });
+    const prices = {
+      kind: "suits",
+      radar,
+      wishlistId,
+      held: false,
+      percent: 82,
+      discoverUrl,
+      offers: [
+        {
+          store: "Audible",
+          audience: "member",
+          currency: "USD",
+          amount: 999,
+          url: "https://www.audible.com/pd/B000000001",
+        },
+      ],
+    };
+    const query = { query: "North", scope: "global" };
+    assert.deepEqual(await type("book", query, {}, service), { type: 5, data: { flags: 0 } });
+    assert.match(last(), /mountain journey.*Check pricing/);
+    assert.doesNotMatch(last(), /USD|Discover|Maple Street|taste.png|Dystopian fiction|wish:/);
+    const custom_id = last().match(/"custom_id":"(check:[^"]+)"/)?.[1];
+    assert.equal(custom_id, "check:" + work);
+    const requested = library.answer(prices);
+    assert.deepEqual(await interact(3, { custom_id }, {}, service), deferred);
+    await requested;
+    assert.match(
+      last(),
+      /North.*82%.*Member.*9.*99 USD.*taste\.png.*Dystopian fiction.*Open in Discover/,
+    );
+    const wish = "wish:" + wishlistId;
+    assert.ok(last().includes(wish));
+    assert.equal(last().replaceAll("\\", "").match(/9\.99/g)?.length, 1);
+    assert.doesNotMatch(
+      last(),
+      /Compass|journey|Formats|Check pricing|Alice|thumbnail|About the book/,
+    );
+    const full = library.answer(prices);
+    assert.deepEqual(await type("book", { ...query, private: true }, {}, service), deferred);
+    await full;
+    assert.match(
+      last(),
+      /North.*82%.*Member.*9.*99 USD.*taste\.png.*mountain journey.*Open in Discover/,
+    );
+    assert.doesNotMatch(last(), /Check pricing/);
+    assert.ok(last().includes(wish));
+    assert.match(last(), /Add to wishlist/);
+    const from = { permissions: "0", message: source(32768 + 64) };
+    const save = library.answer({ kind: "done" });
+    assert.deepEqual(
+      await interact(3, { component_type: 2, custom_id: wish }, from, service),
+      deferred,
+    );
+    const stored = await save;
+    assert.equal(stored.user, ID.user);
+    assert.deepEqual(stored.question, { kind: "wish", wishlistId });
+    await vi.waitFor(() => assert.match(last(), /Saved to your wishlist/));
+    assert.doesNotMatch(last(), /North|wish:|USD|taste\.png/);
+  });
+
+  it("rejects forged and expired wishlist controls and confirms only the current library's success", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    const push = { component_type: 2, custom_id: "wish:" + wishlistId };
+    const from = {
+      permissions: "0",
+      message: { application_id: ID.application, flags: 64, components: [] },
+    };
+    for (const wrong of [
+      { ...push, component_type: 3 },
+      { ...push, values: [wishlistId] },
+      { ...push, custom_id: "wish:ABC" },
+    ]) {
+      assert.equal((await interact(3, wrong, from)).data?.content, TEXT.unknown);
+    }
+    assert.equal(
+      (await interact(3, push, { permissions: "0", message: { ...from.message, flags: 0 } })).data
+        ?.content,
+      TEXT.unknown,
+    );
+    assert.deepEqual(await interact(3, push, from), deferred);
+    assert.equal(calls.at(-1)?.body.content, TEXT.noLink);
+    await link(routing, ID.user, library.id);
+    for (const [answer, text] of [
+      [{ kind: "refused", reason: "expired" }, /selection expired/],
+      [{ kind: "refused", reason: "not_allowed" }, /may not do this/],
+      [{ kind: "suits", held: false, wishlistId }, /Something went wrong/],
+    ] as const) {
+      const question = library.answer(answer);
+      assert.deepEqual(await interact(3, push, from), deferred);
+      await question;
+      await vi.waitFor(() => assert.match(last(), text));
+      assert.doesNotMatch(last(), /Saved|wish:/);
+    }
+    assert.deepEqual(await interact(3, push, from), deferred);
+    const request = await library.next();
+    await routing.unlink(ID.user, library.id);
+    await link(routing, ID.user, library.id);
+    library.send({ type: "answer", nonce: request["nonce"], answer: { kind: "done" } });
+    await vi.waitFor(() => assert.equal(calls.at(-1)?.body.content, TEXT.linkChanged));
+  });
+
+  it("opens a private library match in full and keeps older libraries' price buttons compact", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await link(routing, ID.user, library.id);
+    const book = {
+      title: "North",
+      authors: ["Alice"],
+      description: "A mountain journey.",
+      workId: handle,
+    };
+    const held = {
+      kind: "books",
+      more: 0,
+      books: [{ ...book, held: true, libraryUrl, access: { held: true, percent: 72, radar } }],
+    };
+    for (const modern of [true, false]) {
+      const count = calls.length;
+      await type("book", { query: "North", private: true }, {}, env);
+      const asked = await library.answer(modern ? held : { kind: "books", more: 0, books: [book] });
+      assert.deepEqual(asked.question, { kind: "search", query: "North", withAccess: true });
+      await vi.waitFor(() => assert.ok(calls.length > count));
+      assert.match(last(), /mountain journey/);
+      if (!modern) {
+        const custom_id = last().match(/"custom_id":"(check:[^"]+)"/)?.[1];
+        assert.equal(custom_id, "check:" + handle);
+        const sent = library.answer(held);
+        assert.deepEqual(await interact(3, { custom_id }), deferred);
+        await sent;
+        await vi.waitFor(() => assert.match(last(), /Open in my library/));
+        assert.doesNotMatch(last(), /mountain journey|Alice/);
+      }
+      assert.deepEqual(buttonUrls(calls.at(-1)), [libraryUrl]);
+      assert.doesNotMatch(last(), /Check pricing/);
+      assert.match(last(), /72%.*taste\.png.*Open in my library/);
+    }
+  });
+
   it("sends only the selected edition to the current patron's library and never shops for a holding", async () => {
     const library = await (await FakeLibrary.register()).connect();
     await link(routing, ID.user, library.id);
@@ -411,6 +583,7 @@ describe("discovery controls", () => {
         kind: "suits",
         held: true,
         libraryUrl,
+        wishlistId,
         price: { currency: "USD", amount: 1299 },
       });
       assert.deepEqual(await interact(3, { custom_id: "details:" + work }, {}, service), deferred);
@@ -421,7 +594,7 @@ describe("discovery controls", () => {
       assert.equal(question.book.asin, format === "audio" ? "B000000001" : undefined);
       assert.equal(question.book.isbn, format === "ebook" ? "9780261102217" : undefined);
       assert.deepEqual(buttonUrls(calls.at(-1)), [libraryUrl]);
-      assert.doesNotMatch(last(), /USD|itunes|Google Books|Audible/);
+      assert.doesNotMatch(last(), /USD|itunes|Google Books|Audible|wish:/);
     }
     assert.equal(
       (await interact(3, { custom_id: "format:print:" + work }, {}, env)).data?.content,
@@ -470,6 +643,8 @@ describe("discovery controls", () => {
           workId: handle,
           access: {
             held: false,
+            wishlistId,
+            discoverUrl,
             offers: [{ audience: "member", amount: 999, currency: "USD", url, store: "Audible" }],
           },
         },
@@ -479,12 +654,12 @@ describe("discovery controls", () => {
     await type("recommend", { private: true });
     await first;
     await vi.waitFor(() => assert.ok(last().includes(handle)));
-    assert.doesNotMatch(last(), /USD|audible\.com/);
+    assert.doesNotMatch(last(), /USD|audible\.com|books\.example|wish:/);
     const second = library.answer(answer);
     assert.deepEqual(await interact(3, { custom_id: "ld:" + handle }), deferred);
     await second;
-    await vi.waitFor(() => assert.deepEqual(buttonUrls(calls.at(-1)), [url]));
-    assert.match(last(), /9.*99 USD/);
+    await vi.waitFor(() => assert.deepEqual(buttonUrls(calls.at(-1)), [discoverUrl, url]));
+    assert.match(last(), /9.*99 USD.*Add to wishlist/);
   });
 
   it("resolves sealed library controls privately with no catalog fallback", async () => {
@@ -564,7 +739,7 @@ describe("mobile discovery", () => {
     }
     assert.equal(lookup.mock.calls.length, 0);
     assert.deepEqual(
-      await interact(3, { custom_id: "details:" + shelf[0]!.id }, { permissions: "0" }, configured),
+      await interact(3, { custom_id: "check:" + shelf[0]!.id }, { permissions: "0" }, configured),
       deferred,
     );
     assert.match(last(), /couldn’t confirm availability or personal prices/);

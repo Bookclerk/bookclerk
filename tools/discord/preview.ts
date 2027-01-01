@@ -497,6 +497,11 @@ class Trace {
   libraries(name: ReplayCase): Env["LIBRARIES"] {
     return {
       getByName: (id: string) => ({
+        exchange: async () => {
+          // Explicit global private requests may only check the synthetic patron.
+          if (name !== "explicit" || id !== "selected") this.blocked = true;
+          return "offline";
+        },
         ask: async ({ application, token, user, question, agreement, shared }: Asked) => {
           this.asked++;
           if (
@@ -506,6 +511,7 @@ class Trace {
             shared === true ||
             agreement !== "fixture-agreement" ||
             question.kind !== "search" ||
+            question.withAccess !== true ||
             question.query !== INPUT[name] ||
             !ASK_LIBRARY.includes(name)
           ) {
@@ -611,13 +617,20 @@ function matchesIdeas(reply: Message, works: readonly string[], kind: ReplayCase
   return complete;
 }
 
-/** One result with a single leading callback. Only storefront links may follow it. */
-function singleBook(reply: Message, title: string, callback: string): boolean {
+/** Single work, with a pricing action only when the initial lookup did not include prices. */
+function singleBook(reply: Message, title: string, callback?: string): boolean {
+  if (reply.embeds?.length !== 1 || reply.embeds[0]!.title !== plain(title, 120)) return false;
+  if (!callback)
+    return reply.components
+      .flatMap((row) => row.components)
+      .every(
+        (button) =>
+          "url" in button ||
+          (button.type === 2 && "custom_id" in button && button.custom_id === "form:book"),
+      );
   const first = reply.components[0]?.components[0];
   const rest = reply.components.flatMap((row) => row.components).slice(1);
   return (
-    reply.embeds?.length === 1 &&
-    reply.embeds[0]!.title === plain(title, 120) &&
     first?.type === 2 &&
     "custom_id" in first &&
     first.custom_id === callback &&
@@ -755,7 +768,7 @@ function matches(
     }
     case "linked":
     case "private-field":
-      return text.includes(PRIVATE) && singleBook(reply, "Private fixture", "ld:" + HANDLE);
+      return text.includes(PRIVATE) && singleBook(reply, "Private fixture", "check:" + HANDLE);
     case "offline":
     case "library-timeout":
       return text === TEXT.offline;
@@ -798,7 +811,7 @@ function matches(
         (name === "book" && !trace.unloaded && trace.calls !== 2) ||
         !trace.title ||
         trace.works.length !== 1 ||
-        !singleBook(reply, trace.title, "details:" + trace.works[0])
+        !singleBook(reply, trace.title, name === "book" ? "check:" + trace.works[0] : undefined)
       )
         return false;
       if (trace.unloaded) return /titles only/i.test(text);

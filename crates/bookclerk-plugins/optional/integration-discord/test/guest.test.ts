@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test";
 import { TEST_DATABASE_PROFILES } from "@bookclerk/plugin-sdk/testkit";
 import type { HostWebSocket } from "@bookclerk/plugin-sdk/workerd";
 import { BOT_HOST, sha256 } from "../src/connection.ts";
-import { COVER_HOSTS, MAX_BOOKS, PING, PONG, write } from "../src/frames.ts";
+import { COVER_HOSTS, isDiscoverUrl, MAX_BOOKS, PING, PONG, write } from "../src/frames.ts";
 import * as guest from "../src/guest.ts";
 import { describe, GIVE_UP_MS, MAX_LOOKUPS, MAX_SENDS } from "../src/posts.ts";
 import { selections } from "../src/selections.ts";
@@ -24,6 +24,12 @@ import {
   type FakeSocket,
   type World,
 } from "./support.ts";
+
+/** Two display axes with distinct values for a reader and the selected book. */
+const RADAR = [
+  { name: "Mystery", share: 0, bookShare: 640 },
+  { name: "Science fiction", share: 1000, bookShare: 360 },
+];
 
 /**
  * Runs a test in a fresh world under every database profile.
@@ -340,6 +346,70 @@ each("searches as the patron, and shows the first matches", async (w) => {
   assert.equal(w.calls.length, count);
 });
 
+each("opens only a private search's first confirmed holding", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const description = "A true story. ".repeat(40).trim();
+  const libraryUrl = "https://library.example.org/books/w1";
+  const first = book(1, { description, libraryUrl });
+  w.books.set("e1", first);
+  w.books.set("e2", book(2, { description, libraryUrl: "https://library.example.org/books/w2" }));
+  w.matches.set("Book 1", { ...UNKNOWN_MATCH, known: true, percent: 74, radar: RADAR });
+  const search = { kind: "search", query: "book" };
+  const personal = { ...search, withAccess: true };
+  for (const withAccess of [undefined, false, "true", 1]) {
+    await ask(w, { ...search, withAccess });
+    const text = socketOf(w).raw.at(-1) ?? "";
+    assert.match(text, /Book 1/);
+    assert.doesNotMatch(text, /"held"|"libraryUrl"|library\.example/);
+    assert.ok(!text.includes(description));
+  }
+  assert.ok(!w.calls.some(([name]) => name === "matches"));
+  const { books } = (await ask(w, personal)) as {
+    books: { held?: boolean; libraryUrl?: string; description: string; access?: unknown }[];
+  };
+  assert.deepEqual(books[0]?.access, { held: true, percent: 74, radar: RADAR });
+  assert.equal(books[1]?.access, undefined);
+  assert.equal(w.calls.filter(([name]) => name === "matches").length, 1);
+  assert.equal(books[0]?.held, true);
+  assert.equal(books[0]?.libraryUrl, libraryUrl);
+  assert.equal(books[0]?.description, description);
+  assert.equal(books[1]?.held, undefined);
+  assert.equal(books[1]?.libraryUrl, undefined);
+  assert.ok(books[1] && books[1].description.length <= 220);
+  assert.ok(!socketOf(w).raw.at(-1)?.includes("/books/w2"));
+  // A visible second holding cannot take the first result's place.
+  w.books.set("e1", { ...first, held: false });
+  await ask(w, personal);
+  assert.doesNotMatch(socketOf(w).raw.at(-1) ?? "", /"held"|"libraryUrl"/);
+  assert.equal(w.calls.filter(([name]) => name === "matches").length, 1);
+});
+
+each("withholds private search access after a mismatch or revocation", async (w, t) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  w.books.set("e1", book(1, { libraryUrl: "https://library.example.org/books/w1" }));
+  const question = { kind: "search", query: "book", withAccess: true };
+  const books = w.ctx.library?.books;
+  assert.ok(books);
+  const get = t.mock.method(books, "get", async () =>
+    book(2, { libraryUrl: "https://library.example.org/books/w2" }),
+  );
+  await ask(w, question);
+  assert.doesNotMatch(socketOf(w).raw.at(-1) ?? "", /"held"|"libraryUrl"|Book 2/);
+  get.mock.mockImplementation(async () => {
+    throw new HostError("forbidden");
+  });
+  assert.deepEqual(await ask(w, question), { kind: "refused", reason: "not_allowed" });
+  get.mock.restore();
+  const patrons = w.ctx.patrons;
+  assert.ok(patrons);
+  let reads = 0;
+  t.mock.method(patrons, "linked", async () => (++reads === 1 ? "7" : undefined));
+  assert.deepEqual(await ask(w, question), { kind: "refused", reason: "not_linked" });
+  assert.doesNotMatch(socketOf(w).raw.at(-1) ?? "", /"held"|"libraryUrl"/);
+});
+
 each("binds fresh private details to this library, patron and Discord user", async (w) => {
   await guest.start(w.state, w.ctx);
   w.links.set(ID.user, "7");
@@ -381,7 +451,15 @@ each("binds fresh private details to this library, patron and Discord user", asy
       },
     ],
   });
-  assert.deepEqual(w.calls.at(-1), ["get", { book: { workId: id }, forPatron: "7" }]);
+  assert.deepEqual(w.calls.at(-2), ["get", { book: { workId: id }, forPatron: "7" }]);
+  assert.deepEqual(w.calls.at(-1), [
+    "matches",
+    {
+      patronId: "7",
+      books: [{ title: "Book 1", authors: "", genres: "", description, series: "Tales" }],
+      radarLimit: 6,
+    },
+  ]);
   const expired = await selections(w.store, NOW + 900_000, ID.user, "7");
   assert.equal(await expired?.open(row.workId), undefined);
   const other = await selections(w.store, NOW, "another", "7");
@@ -395,6 +473,65 @@ each("binds fresh private details to this library, patron and Discord user", asy
   assert.deepEqual(await ask(w, selection), { kind: "refused", reason: "not_allowed" });
 });
 
+each("uses one held edition for a private taste match without asking stores", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const libraryUrl = "https://books.example.org/books/w1";
+  const asin = "B00ABCDE01";
+  w.books.set(
+    "e1",
+    book(1, {
+      libraryUrl,
+      genres: ["Mystery", "Fantasy"],
+      editions: [
+        { editionId: "p1", title: "Book 1", mediaKind: "print", isbn: "9780441172719" },
+        { editionId: "a1", title: "Book 1", mediaKind: "audio", asin },
+      ],
+    }),
+  );
+  w.matches.set("Book 1", {
+    ...UNKNOWN_MATCH,
+    known: true,
+    percent: 0,
+    radar: RADAR,
+    offers: [{ pluginKey: "p", priceCents: 1299, currency: "USD" }],
+    discoverUrl: "https://books.example.org/books/audible/B00ABCDE01",
+  });
+  const { books } = (await ask(w, { kind: "search", query: "Book 1" })) as {
+    books: { workId: string }[];
+  };
+  const detail = { kind: "detail", workId: books[0]?.workId };
+  const opened = (await ask(w, detail)) as { books: { access?: unknown; libraryUrl?: string }[] };
+  assert.equal(opened.books[0]?.libraryUrl, libraryUrl);
+  assert.deepEqual(opened.books[0]?.access, { held: true, percent: 0, radar: RADAR });
+  assert.doesNotMatch(socketOf(w).raw.at(-1) ?? "", /"offers"|"discoverUrl"|B00ABCDE01/);
+  assert.deepEqual(w.calls.at(-1), [
+    "matches",
+    {
+      patronId: "7",
+      radarLimit: 6,
+      books: [{ title: "Book 1", authors: "Ann Author", genres: "Mystery, Fantasy", asin }],
+    },
+  ]);
+  const failing = (code: string) => ({
+    ...w,
+    ctx: w.with({
+      discover: {
+        matches: async () => {
+          throw new HostError(code);
+        },
+      },
+    }),
+  });
+  await ask(failing("rate_limited"), detail);
+  assert.match(socketOf(w).raw.at(-1) ?? "", /"libraryUrl"/);
+  assert.doesNotMatch(socketOf(w).raw.at(-1) ?? "", /"access"|"percent"|"radar"/);
+  assert.deepEqual(await ask(failing("forbidden"), detail), {
+    kind: "refused",
+    reason: "not_allowed",
+  });
+});
+
 each("reopens only the same private shelf entries, including books not yet held", async (w) => {
   await guest.start(w.state, w.ctx);
   w.links.set(ID.user, "7");
@@ -404,8 +541,10 @@ each("reopens only the same private shelf entries, including books not yet held"
   const shelves = w.ctx.discover?.shelves;
   assert.ok(shelves);
   const url = "https://www.audible.com/pd/B00ABCDE01";
+  const discoverUrl = "https://library.example.org/books/audible/B00ABCDE01";
   w.matches.set("Dune", {
     ...UNKNOWN_MATCH,
+    discoverUrl,
     offers: [
       {
         pluginKey: "platform:bookclerk/source-audible",
@@ -441,7 +580,11 @@ each("reopens only the same private shelf entries, including books not yet held"
           books: {
             workId: string;
             libraryUrl?: string;
-            access?: { offers?: { url?: string; amount: number; audience: string }[] };
+            access?: {
+              discoverUrl?: string;
+              wishlistId?: string;
+              offers?: { url?: string; amount: number; audience: string }[];
+            };
           }[];
         };
       }
@@ -450,7 +593,10 @@ each("reopens only the same private shelf entries, including books not yet held"
   const list = await askShelf({ kind: "recommend" });
   assert.equal(list.books.length, 3);
   assert.ok(!JSON.stringify(list).includes(id));
-  assert.doesNotMatch(JSON.stringify(list), /"libraryUrl"|"offers"|"amount"|B00ABCDE01/);
+  assert.doesNotMatch(
+    JSON.stringify(list),
+    /"libraryUrl"|"discoverUrl"|"offers"|"amount"|B00ABCDE01/,
+  );
   assert.match(JSON.stringify(list), /A true story/);
   const open = (i: number) => askShelf({ kind: "detail", workId: list.books[i]?.workId });
   assert.equal((await open(0)).books[0]?.libraryUrl, libraryUrl);
@@ -479,11 +625,26 @@ each("reopens only the same private shelf entries, including books not yet held"
   w.books.set("e1", book(1, { workId: id, held: false }));
   await open(0);
   assert.equal(w.calls.filter(([name]) => name === "matches").length, before + 1);
-  const quote = (await open(1)).books[0]?.access?.offers?.[0];
+  const access = (await open(1)).books[0]?.access;
+  assert.equal(access?.discoverUrl, discoverUrl);
+  const quote = access?.offers?.[0];
   assert.equal(quote?.url, url);
   assert.equal(quote?.audience, "member");
   assert.equal(quote?.amount, 999);
   assert.equal((await open(2)).books[0]?.access, undefined);
+  const enabled = { ...ctx, addWish: async () => "saved" as const };
+  for (const index of [1, 2]) {
+    const detail = await askShelf({ kind: "detail", workId: list.books[index]?.workId }, enabled);
+    assert.ok(detail.books[0]?.access?.wishlistId);
+  }
+  assert.deepEqual(w.calls.at(-1), [
+    "matches",
+    {
+      patronId: "7",
+      radarLimit: 6,
+      books: [{ title: "Another", isbn: "9780441172719" }],
+    },
+  ]);
   asin = "B00ABCDE02";
   assert.deepEqual(await open(1), { kind: "refused", reason: "expired" });
   w.links.set(ID.user, "9");
@@ -810,7 +971,14 @@ each("tells a club roughly what a linked person would like", async (w) => {
     ["Low", 40],
     ["Unlikely", 39],
   ] as const)
-    w.matches.set(title, { ...UNKNOWN_MATCH, known: true, percent, held: true, offers });
+    w.matches.set(title, {
+      ...UNKNOWN_MATCH,
+      known: true,
+      percent,
+      held: true,
+      offers,
+      radar: RADAR,
+    });
   // Words and nothing else: not the match, not what the library has.
   assert.deepEqual(await ask(w, question), {
     kind: "tastes",
@@ -825,15 +993,15 @@ each("tells a person how one book suits them", async (w) => {
   const book_ = { title: "Dune", authors: "Frank Herbert", isbn: "9780441172719" };
   const question = { kind: "suits", book: book_ };
   assert.deepEqual(await ask(w, question), { kind: "suits", held: false });
-  const query = { patronId: "7", books: [book_], withOffers: true };
+  const query = { patronId: "7", books: [book_], withOffers: true, radarLimit: 6 };
   assert.deepEqual(w.calls.at(-1), ["matches", query]);
   const url = "https://shop.example/dune";
   const sampleUrl = "https://cdn.example/dune.mp3";
   const offers = [{ pluginKey: "p", priceCents: 1299, currency: "USD", url }];
-  const match = { known: true, percent: 82, held: false, offers, sampleUrl };
+  const match = { known: true, percent: 82, held: false, offers, sampleUrl, radar: RADAR };
   w.matches.set("Dune", match);
   const price = { amount: 1299, currency: "USD", url };
-  const said = { kind: "suits", percent: 82, held: false, price, sample: sampleUrl };
+  const said = { kind: "suits", percent: 82, held: false, price, sample: sampleUrl, radar: RADAR };
   assert.deepEqual(await ask(w, question), said);
   const { price: _, ...owned } = said;
   w.matches.set("Dune", { ...match, held: true });
@@ -843,12 +1011,74 @@ each("tells a person how one book suits them", async (w) => {
   assert.deepEqual(await ask(w, question), silent);
 });
 
+each("keeps only a known private score with a complete bounded radar", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const question = { kind: "suits", book: { title: "Dune", format: "print" } };
+  const known = { ...UNKNOWN_MATCH, known: true, percent: 100 };
+  const plain = { kind: "suits", held: false };
+  const axis = { name: "é".repeat(32), share: 600, bookShare: 1000 };
+  const six = Array.from({ length: 6 }, (_, n) =>
+    n ? { ...axis, name: "Axis " + String(n) } : axis,
+  );
+  w.matches.set("Dune", { ...known, radar: six });
+  assert.deepEqual(await ask(w, question), { ...plain, percent: 100, radar: six });
+  for (const radar of [
+    [],
+    [...six, axis],
+    [{ ...axis, name: "" }],
+    [{ ...axis, name: "\tMystery" }],
+    [{ ...axis, name: "Mystery\u2067" }],
+    [{ ...axis, name: axis.name + "a" }],
+    [axis, { ...axis, share: -1 }],
+    [{ ...axis, bookShare: 1001 }],
+    [{ ...axis, bookShare: 3.5 }],
+  ]) {
+    w.matches.set("Dune", { ...known, radar });
+    await ask(w, question);
+    assert.doesNotMatch(socketOf(w).raw.at(-1) ?? "", /"radar"/);
+    assert.match(socketOf(w).raw.at(-1) ?? "", /"percent":100/);
+  }
+  for (const incomplete of [
+    { known: false },
+    { percent: -1 },
+    { percent: 101 },
+    { percent: 1.5 },
+  ]) {
+    w.matches.set("Dune", { ...known, radar: RADAR, ...incomplete });
+    assert.deepEqual(await ask(w, question), plain);
+    assert.doesNotMatch(socketOf(w).raw.at(-1) ?? "", /"radar"|"percent"/);
+  }
+});
+
+test("accepts only public Discover book pages for a store and product pair", () => {
+  const origin = "https://books.example.org";
+  const path = "/books/source-audio/Book_01";
+  assert.ok(isDiscoverUrl(origin + path));
+  for (const candidate of [
+    origin + "/books/w1",
+    origin + path + "/extra",
+    origin + path + "?ticket=abc",
+    origin + path + "#session",
+    origin + path + "%2Fextra",
+    origin + path + "x".repeat(128),
+    origin + "/books/" + "a".repeat(129) + "/id",
+    "https://patron:secret@books.example.org" + path,
+    "https://library.example" + path,
+    "https://library.home" + path,
+    "https://127.0.0.1" + path,
+    "http://books.example.org" + path,
+  ])
+    assert.equal(isDiscoverUrl(candidate), false, candidate);
+});
+
 each("keeps prices edition-specific and suppresses stale offers on a holding", async (w) => {
   await guest.start(w.state, w.ctx);
   w.links.set(ID.user, "7");
   const question = { kind: "suits", book: { title: "Dune", format: "audio", asin: "B00ABCDE01" } };
   const url = "https://www.audible.com/pd/B00ABCDE01";
   const libraryUrl = "https://library.example.org/books/w1";
+  const discoverUrl = "https://library.example.org/books/audible/B00ABCDE01";
   const offer = {
     pluginKey: "platform:bookclerk/source-audible",
     currency: "USD",
@@ -859,11 +1089,12 @@ each("keeps prices edition-specific and suppresses stale offers on a holding", a
     { ...offer, audience: "member", credits: 1 },
     { ...offer, audience: "public", priceCents: 1599 },
   ];
-  w.matches.set("Dune", { ...UNKNOWN_MATCH, offers, libraryUrl });
+  w.matches.set("Dune", { ...UNKNOWN_MATCH, offers, libraryUrl, discoverUrl });
   const price = { amount: 999, currency: "USD", url };
   assert.deepEqual(await ask(w, question), {
     kind: "suits",
     held: false,
+    discoverUrl,
     price,
     offers: [
       { ...price, store: "audible", audience: "member", credits: 1 },
@@ -874,8 +1105,14 @@ each("keeps prices edition-specific and suppresses stale offers on a holding", a
     kind: "suits",
     held: false,
   });
-  w.matches.set("Dune", { ...UNKNOWN_MATCH, offers, held: true, libraryUrl });
+  w.matches.set("Dune", { ...UNKNOWN_MATCH, offers, held: true, libraryUrl, discoverUrl });
   assert.deepEqual(await ask(w, question), { kind: "suits", held: true, libraryUrl });
+  assert.doesNotMatch(socketOf(w).raw.at(-1) ?? "", /discoverUrl|offers/);
+  w.matches.set("Dune", { ...UNKNOWN_MATCH, discoverUrl });
+  assert.deepEqual(await ask(w, question), { kind: "suits", held: false, discoverUrl });
+  w.matches.set("Dune", { ...UNKNOWN_MATCH, discoverUrl: libraryUrl });
+  assert.deepEqual(await ask(w, question), { kind: "suits", held: false });
+  assert.doesNotMatch(socketOf(w).raw.at(-1) ?? "", /discoverUrl/);
   w.matches.set("Dune", {
     ...UNKNOWN_MATCH,
     offers,
@@ -883,6 +1120,165 @@ each("keeps prices edition-specific and suppresses stale offers on a holding", a
     libraryUrl: "https://library.home/books/w1?token=abc",
   });
   assert.deepEqual(await ask(w, question), { kind: "suits", held: true });
+});
+
+each("pairs the compact price with its store and keeps other currencies separate", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const question = { kind: "suits", book: { title: "Dune", format: "audio", asin: "B00ABCDE01" } };
+  const url = "https://store.example.org/books/123";
+  const offer = {
+    pluginKey: "platform:bookclerk/source-audible",
+    currency: "USD",
+    audience: "member",
+    priceCents: 999,
+  };
+  w.matches.set("Dune", {
+    ...UNKNOWN_MATCH,
+    offers: [
+      offer,
+      { ...offer, priceCents: 250, currency: "EUR" },
+      {
+        ...offer,
+        priceCents: 750,
+        audience: "public",
+        url,
+        pluginKey: "platform:bookclerk/source-store",
+      },
+    ],
+  });
+  const price = { amount: 750, currency: "USD", url };
+  assert.deepEqual(await ask(w, question), {
+    kind: "suits",
+    held: false,
+    price,
+    offers: [
+      { amount: 999, currency: "USD", store: "audible", audience: "member" },
+      { amount: 250, currency: "EUR", store: "audible", audience: "member" },
+      { ...price, store: "store", audience: "public" },
+    ],
+  });
+});
+
+each("adds only the private matched edition to this reader's wishlist", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const writes: unknown[] = [];
+  const enabled = {
+    ...w,
+    ctx: w.with({
+      addWish: async (edit) => {
+        writes.push(edit);
+        return writes.length % 2 ? "saved" : "unchanged";
+      },
+    }),
+  };
+  const asin = "B00ABCDE01";
+  const isbn = "9780441172719";
+  for (const edition of [
+    { asin, isbn, format: "audio" },
+    { asin, format: "audio" },
+    { isbn, format: "ebook" },
+    { isbn: "080442957X", format: "print" },
+  ]) {
+    const book = { title: "Dune", ...edition };
+    const { wishlistId } = (await ask(enabled, { kind: "suits", book })) as { wishlistId: string };
+    assert.match(wishlistId, /^[A-Za-z0-9_-]{44,91}$/);
+    assert.doesNotMatch(socketOf(w).raw.at(-1) ?? "", /9780441172719|B00ABCDE01|080442957X/);
+    if (edition.format !== "audio")
+      assert.deepEqual(w.calls.at(-1), [
+        "matches",
+        { patronId: "7", books: [book], radarLimit: 6 },
+      ]);
+    const prior = writes.length;
+    for (const click of [1, 2]) {
+      const wish = { kind: "wish", wishlistId, patronId: "8", book: { asin: "B00WRONG01" } };
+      assert.deepEqual(await ask(enabled, wish), { kind: "done" });
+      assert.deepEqual(w.calls.at(-1), [
+        "matches",
+        {
+          patronId: "7",
+          books: [
+            ...(edition.asin ? [{ title: asin, asin }] : []),
+            ...(edition.isbn ? [{ title: edition.isbn, isbn: edition.isbn }] : []),
+          ],
+        },
+      ]);
+      assert.equal(writes.length, prior + click);
+      assert.deepEqual(writes.at(-1), {
+        patronId: "7",
+        book: edition.asin ? { asin } : { isbn: edition.isbn },
+      });
+    }
+  }
+});
+
+each("refuses stale, disallowed or re-linked wishlist changes", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  let writes = 0;
+  const enabled = {
+    ...w,
+    ctx: w.with({
+      addWish: async () => {
+        writes++;
+        return "saved";
+      },
+    }),
+  };
+  const asin = "B00ABCDE01";
+  const isbn = "9780441172719";
+  const quote = { kind: "suits", book: { title: "Dune", format: "audio", asin, isbn } };
+  const denied = { kind: "refused", reason: "not_allowed" };
+  const expired = { kind: "refused", reason: "expired" };
+  // Without a grant, valid identifier, or unheld match no write control leaves the guest.
+  assert.deepEqual(await ask(w, quote), { kind: "suits", held: false });
+  for (const ids of [{}, { asin: "short" }, { isbn: "9780441172710" }, { isbn: "0804429571" }]) {
+    assert.deepEqual(await ask(enabled, { kind: "suits", book: { title: "Dune", ...ids } }), {
+      kind: "suits",
+      held: false,
+    });
+    assert.doesNotMatch(socketOf(w).raw.at(-1) ?? "", /wishlistId/);
+  }
+  w.matches.set("Dune", { ...UNKNOWN_MATCH, held: true });
+  assert.deepEqual(await ask(enabled, quote), { kind: "suits", held: true });
+  assert.doesNotMatch(socketOf(w).raw.at(-1) ?? "", /wishlistId/);
+  w.matches.clear();
+  const { wishlistId } = (await ask(enabled, quote)) as { wishlistId: string };
+  const wish = { kind: "wish", wishlistId };
+  assert.deepEqual(await ask(w, wish), denied);
+  assert.deepEqual(
+    await ask({ ...w, ctx: { ...enabled.ctx, now: () => NOW + 900_000 } }, wish),
+    expired,
+  );
+  for (const purpose of ["book", "shelf", "wish"] as const) {
+    const reader = await selections(w.store, NOW, ID.user, "7", purpose);
+    assert.ok(reader);
+    const invalid = await reader.seal(purpose === "wish" ? "bad_id" : asin + "_" + isbn);
+    assert.deepEqual(await ask(enabled, { kind: "wish", wishlistId: invalid }), expired);
+  }
+  w.links.set(ID.user, "8");
+  assert.deepEqual(await ask(enabled, wish), expired);
+  w.links.set(ID.user, "7");
+  for (const id of [asin, isbn]) {
+    w.matches.set(id, { ...UNKNOWN_MATCH, held: true });
+    assert.deepEqual(await ask(enabled, wish), denied);
+    w.matches.clear();
+  }
+  const unlinked = {
+    ...w,
+    ctx: {
+      ...enabled.ctx,
+      discover: {
+        matches: async () => {
+          w.links.delete(ID.user);
+          return [UNKNOWN_MATCH, UNKNOWN_MATCH];
+        },
+      },
+    },
+  };
+  assert.deepEqual(await ask(unlinked, wish), { kind: "refused", reason: "not_linked" });
+  assert.equal(writes, 0);
 });
 
 each("drops an answer if another patron took the link during a lookup", async (w, t) => {
@@ -906,12 +1302,37 @@ each("drops an answer if another patron took the link during a lookup", async (w
 each("leaves the price out when the stores are slow", async (w, t) => {
   await guest.start(w.state, w.ctx);
   w.links.set(ID.user, "7");
-  w.matches.set("Slow", { ...UNKNOWN_MATCH, known: true, percent: 82 });
+  w.matches.set("Slow", {
+    ...UNKNOWN_MATCH,
+    known: true,
+    percent: 82,
+    radar: RADAR,
+    discoverUrl: "https://books.example.org/books/audible/B00ABCDE01",
+    offers: [
+      {
+        pluginKey: "platform:bookclerk/source-audible",
+        currency: "USD",
+        audience: "member",
+        priceCents: 999,
+      },
+    ],
+  });
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const answer = ask(w, { kind: "suits", book: { title: "Slow" } });
+  const answer = ask(w, {
+    kind: "suits",
+    book: { title: "Slow", format: "audio", asin: "B00ABCDE01" },
+  });
   while (w.calls.at(-1)?.[0] !== "matches") await new Promise(setImmediate);
   t.mock.timers.tick(5000);
-  assert.deepEqual(await answer, { kind: "suits", percent: 82, held: false });
+  assert.deepEqual(await answer, { kind: "suits", percent: 82, held: false, radar: RADAR });
+  assert.deepEqual(w.calls.at(-1), [
+    "matches",
+    {
+      patronId: "7",
+      books: [{ title: "Slow", format: "audio", asin: "B00ABCDE01" }],
+      radarLimit: 6,
+    },
+  ]);
 });
 
 each("says nothing of tastes when that was not approved", async (w) => {

@@ -1192,6 +1192,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 seen.append(await discover.shelves.list("7"))
                 seen.append((await discover.shelves.get("7", "new"))["method"])
                 seen.append(await discover.matches("7", [{"title": "Tide"}]))
+                seen.append(await discover.matches("7", [{"title": "Tide"}], radar_limit=6))
                 return {}
 
         call = ("run", {"model": "tiny", "input": {}})
@@ -1224,6 +1225,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 ["shelves"],
                 "shelf",
                 ["matches"],
+                ["matches"],
                 (False, False),
             ],
         )
@@ -1246,6 +1248,15 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
                 (
                     "matches",
                     {"patronId": "7", "books": [{"title": "Tide"}], "withOffers": False},
+                ),
+                (
+                    "matches",
+                    {
+                        "patronId": "7",
+                        "books": [{"title": "Tide"}],
+                        "withOffers": False,
+                        "radarLimit": 6,
+                    },
                 ),
             ],
         )

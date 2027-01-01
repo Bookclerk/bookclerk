@@ -22,6 +22,7 @@ the [Discord bot ADR](../../docs/adr/discord-bot.md) and
 | `answers.ts` | The first answer to an interaction, shared by the commands |
 | `club.ts`, `clubs.ts` | The commands for book clubs, and their tables |
 | `recommend.ts`, `theme.ts` | Catalog queries, ranking and club preferences for `/recommend` |
+| `taste-radar.ts`, `radar-font.ts` | Draw the private taste comparison in memory. Rebuild the glyphs with `node scripts/radar-font.ts` and Chromium |
 | `tastes.ts` | How recommended books go with a club's members and with the person who asks |
 | `catalog.ts` | Questions to the global catalog, and the limits on them |
 | `commands.ts` | The slash commands as Discord takes them |
@@ -68,7 +69,7 @@ Messages are JSON text of at most 16 KiB. A library's heartbeat is exactly
 
 | From the Worker | What it means |
 | --- | --- |
-| `ask` | A `question` from a Discord `user`: `search`, `recommend`, `tastes`, `suits`, `detail`, `link` or `pair` |
+| `ask` | A `question` from a Discord `user`: `search`, `recommend`, `tastes`, `suits`, `detail`, `wish`, `link` or `pair` |
 | `unlinked`, `unpaired` | Someone ended it in Discord. Kept for a library that is offline |
 | `unreadable` | A message was not understood |
 
@@ -84,7 +85,23 @@ whether the library has it (`held`), and may have the match in `percent`, a
 `price` (`amount` in minor units, `currency`, `url`) and the address of a
 `sample`. Updated libraries may answer with separate `offers` for a
 confirmed edition, labeled by store and member or public price. A holding
-supersedes these offers. Both questions wait in memory only.
+supersedes these offers. An unheld audiobook can carry a private
+`discoverUrl` to the matched store product on the library's public web
+app. Both questions wait in memory only.
+
+On a known match the library can include one to six named `radar`
+axes with the reader and book strengths scaled to 0–1000. The Worker
+draws a private PNG in memory. The attachment description includes the
+labels and values. An image failure leaves the score and controls usable.
+Club ranking uses only the coarse words above.
+
+An unheld edition can also carry a sealed `wishlistId`. Only a private
+**Add to wishlist** click sends `wish` with that selection to the
+current reader's linked library. The plugin checks the reader, expiry,
+ownership and optional `activity.wishlist:write` permission again.
+The library replies `done` if the book is now on the wishlist, including
+when it was already there. No book title, selection or wishlist entry
+is stored in the bot's pending request.
 
 ## Browse on Discord
 
@@ -126,12 +143,18 @@ card can include a cover, series and position, formats and a short
 description. Select a title from the menu or choose **Details** for a
 private reply. The original list stays the same for everyone.
 
-Global catalog cards can show public prices and store links. Shared
+Public catalog cards can link to stores without displaying prices. Shared
 library results include book metadata only. They omit the library name,
 local selection handles, holdings, prices and library links. Sharing a
 title or a set of personal suggestions can still reveal reading interests.
 
-**Check pricing** always opens privately for the reader who presses it.
+**Check pricing** opens a short private reply for the reader who presses
+it. It names the book and shows ownership or the best available prices
+and links. Both private views include your match score and a taste
+chart when your library has enough information. The short reply
+skips the synopsis and recording details.
+Choose `/book private:true` for full details and pricing together. Opening
+**Details** from a list also gives the full private view.
 For a catalog work, the bot looks up its public ID. For a shared library
 result, it searches the public catalog with a normalized prefix of the
 displayed title. It checks the **full** normalized title and author credit
@@ -153,17 +176,26 @@ the bot hasn't seen it yet.
 A linked library can return connected store prices on an exact audiobook
 match. A confirmed holding replaces shopping links with a link to the
 reader's book when the library supplies a public HTTPS page with sign-in.
+For an unheld recording, **Open in Discover** goes to that exact product
+on the library's public site when the library can identify one. The
+reader signs in there. The URL contains no sign-in token. The reply
+lists eligible prices and links the lowest verified cash price for each
+format and currency, including ties. It makes no exchange-rate or credit
+conversion. A quote without a safe store URL is still visible.
 Private library results carry short-lived selections bound to that
-patron. The plugin checks them again on `detail`. Update both Bookclerk
+patron. The plugin checks them again on `detail`. For an unowned book
+with a verified ASIN or ISBN, **Add to wishlist** saves it without
+purchasing it. The library administrator must grant the Discord plugin
+wishlist write access, including after an upgrade. Update both Bookclerk
 and the Discord plugin for these features. Older libraries can still
 return plain results.
 
-Store buttons are grouped and labeled by format. For public catalog
-cards or a private lookup without a confirmed holding, the Worker
+Full details group store buttons by format. For a private catalog lookup
+without a confirmed holding, the Worker
 can check an audiobook ISBN and an ebook ISBN
 in parallel in the US Apple storefront. Set the optional Actions secret
 `GOOGLE_BOOKS_KEY` to also check ebooks with Google Books. Each quote
-requires a match for that format. When a price is unavailable, the bot
+requires a match for that format. On cards without a linked library lookup, the bot
 can use the edition's own ASIN for Audible or Amazon, or offer an ISBN
 search on Downpour for audio, Google Play for ebooks and ThriftBooks
 for print and audio CDs. An ISBN with no format supports a ThriftBooks

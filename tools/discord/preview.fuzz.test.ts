@@ -382,34 +382,36 @@ describe("ephemeral Discord preview", () => {
     const handler = vi.spyOn(worker, "handle");
     try {
       for (const [name, flags, card, ok] of [
-        ["title", 64, reply, true],
-        ["title", 0, reply, false],
+        ["title", 64, { ...reply, components: [] }, true],
+        ["title", 64, reply, false],
+        ["book", 0, reply, true],
+        ["title", 0, { ...reply, components: [] }, false],
         ["book", 64, reply, false],
         [
-          "title",
-          64,
+          "book",
+          0,
           { ...reply, embeds: [{ ...reply.embeds![0]!, title: "The Hobbit (sequel)" }] },
           false,
         ],
-        ["title", 64, { ...reply, embeds: [...reply.embeds!, ...reply.embeds!] }, false],
+        ["book", 0, { ...reply, embeds: [...reply.embeds!, ...reply.embeds!] }, false],
         [
-          "title",
-          64,
+          "book",
+          0,
           { ...reply, components: [{ type: 1, components: [{ ...action, label: "Details" }] }] },
           false,
         ],
         [
-          "title",
-          64,
+          "book",
+          0,
           {
             ...reply,
             components: [
-              { type: 1, components: [{ ...action, custom_id: "details:W" + "2".repeat(26) }] },
+              { type: 1, components: [{ ...action, custom_id: "check:W" + "2".repeat(26) }] },
             ],
           },
           false,
         ],
-        ["title", 64, { ...reply, components: [...reply.components, ...reply.components] }, false],
+        ["book", 0, { ...reply, components: [...reply.components, ...reply.components] }, false],
       ] as const) {
         handler.mockImplementationOnce(async (req, env) => {
           assert.ok(env.CATALOG);

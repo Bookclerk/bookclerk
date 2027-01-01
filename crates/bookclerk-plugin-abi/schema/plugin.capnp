@@ -8477,6 +8477,9 @@ struct MatchQuery {
   # Whether to look up where the patron can buy or hear each book, which asks
   # the stores and takes some seconds.
   withOffers @2 :Bool;
+  # For a single book, request 1 to 6 taste axes for this patron alone.
+  # Omit for the match score alone. Requires library.books:read.
+  radarLimit @3 :UInt32 $optional;
 }
 
 # Where a book is sold.
@@ -8519,6 +8522,14 @@ struct BookMatch {
   # Public HTTPS book page for a visible holding. Requires library.books:read
   # and a public web app. No sign-in token. For the asking patron only.
   libraryUrl @5 :Text $optional;
+  # Public HTTPS Discover page for a matching store edition the patron does
+  # not hold. Requires withOffers, library.books:read and a public web app.
+  # No sign-in token. For the asking patron only.
+  discoverUrl @6 :Text $optional;
+  # Up to radarLimit taste axes comparing this book with the patron.
+  # Empty unless requested for a known score with library.books:read.
+  # Keep private to the asking patron.
+  radar @7 :List(BookRadarAxis);
 }
 
 # Success payload of `Discover.matches`.
@@ -8535,6 +8546,16 @@ struct BookMatchesReply {
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }
+}
+
+# One dimension of a patron's taste compared with the matched book.
+struct BookRadarAxis {
+  # Display label of 1 to 64 UTF-8 bytes without control characters.
+  name @0 :Text;
+  # Patron's strength on this axis, from 0 to 1000.
+  share @1 :UInt32;
+  # Book's strength on this axis, from 0 to 1000.
+  bookShare @2 :UInt32;
 }
 
 # --- rust-generated: end ---

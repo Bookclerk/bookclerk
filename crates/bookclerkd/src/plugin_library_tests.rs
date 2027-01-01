@@ -17,6 +17,8 @@ const PLUGIN: &str = "local:discord";
 /// A store that lists two books for every search.
 #[derive(Default)]
 struct TwoBookStore {
+    /// Optional second storefront for comparing the same recording.
+    name: Option<&'static str>,
     /// How long it takes to say what a book costs.
     slow: Duration,
     /// How often it was asked what a book costs.
@@ -44,7 +46,7 @@ fn listed(product_id: &str, title: &str, author: &str) -> CatalogHit {
 #[async_trait]
 impl ContentSource for TwoBookStore {
     fn id(&self) -> &str {
-        "twobooks"
+        self.name.unwrap_or("twobooks")
     }
 
     fn portal_auth_mode(&self) -> PortalAuthMode {
@@ -668,6 +670,7 @@ fn matched(patron: i64, with_offers: bool) -> MatchQuery {
         patron_id: patron.to_string(),
         books: vec![book("B0ALPHA001", "Alpha"), book("B0WOLF0001", "Wolf Hall")],
         with_offers,
+        radar_limit: None,
     }
 }
 
@@ -796,6 +799,7 @@ async fn a_verified_native_product_supplies_the_selected_audio_price_and_sample(
             book(Some("9781427208231"), "print"),
         ],
         with_offers: true,
+        radar_limit: None,
     };
     let ask = async || {
         let mut answer = services
@@ -846,6 +850,7 @@ async fn a_slow_stores_price_is_left_out_and_kept_for_the_next_ask() {
     let store = TwoBookStore {
         slow: PRICE_TIMEOUT + Duration::from_millis(1_500),
         asked: asked.clone(),
+        ..Default::default()
     };
     fixture
         .state
@@ -869,6 +874,19 @@ async fn a_slow_stores_price_is_left_out_and_kept_for_the_next_ask() {
     assert!(started.elapsed() < OFFERS_TIMEOUT + Duration::from_secs(2));
     assert_eq!(ask().await, 1, "its answer was kept");
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// The plugin gets the quotes without the store's internal listing.
+fn quotes(
+    book: &MatchBook,
+    answer: &PurchaseHintsResponse,
+    keys: &StoreKeys,
+    linked: &[String],
+) -> Vec<BookOffer> {
+    priced_products(book, answer, keys, linked)
+        .into_iter()
+        .map(|(_, offer)| offer)
+        .collect()
 }
 
 #[test]
@@ -967,6 +985,148 @@ fn quotes_require_the_selected_product_and_the_viewers_own_membership() {
     book.format = Some("audio".into());
     book.asin = Some("B00OTHER01".into());
     assert!(quotes(&book, &answer, &keys, &linked).is_empty());
+}
+
+#[test]
+fn discover_opens_the_cheapest_eligible_product_and_yields_to_a_new_holding() {
+    let mut sources = SourceRegistry::new();
+    sources.register(Arc::new(TwoBookStore::default()));
+    sources.register(Arc::new(TwoBookStore {
+        name: Some("audible"),
+        ..Default::default()
+    }));
+    let book = MatchBook {
+        asin: Some("B0WOLF0001".into()),
+        format: Some("audio".into()),
+        ..Default::default()
+    };
+    let audible = PurchaseHint {
+        source: "audible".into(),
+        product_id: "B0WOLF0001".into(),
+        currency: Some("USD".into()),
+        member_price_cents: Some(699),
+        list_price_cents: Some(2299),
+        ..Default::default()
+    };
+    let native = PurchaseHint {
+        source: "twobooks".into(),
+        product_id: "TB-1".into(),
+        matched_recording: true,
+        currency: Some("USD".into()),
+        price_cents: Some(1199),
+        ..Default::default()
+    };
+    // Even six member quotes cannot push a cheaper public price out of the reply.
+    let mut answer = PurchaseHintsResponse::default();
+    for n in 1..=6 {
+        answer.hints.push(PurchaseHint {
+            product_id: format!("Other-{n}"),
+            price_cents: None,
+            member_price_cents: Some(3499),
+            ..native.clone()
+        });
+    }
+    // A different currency gets its own best price. Never pick its smaller
+    // number in preference to a US quote for the US Discover link.
+    answer.hints.push(PurchaseHint {
+        product_id: "Other-currency".into(),
+        price_cents: Some(399),
+        currency: Some("EUR".into()),
+        ..native.clone()
+    });
+    answer.hints.extend([audible, native]);
+    let keys = store_keys(
+        &sources,
+        answer.hints.iter().map(|hint| hint.source.clone()),
+    );
+    let origin = Some("https://books.example.org");
+    let sale = |linked: &[String]| {
+        let prices = priced_products(&book, &answer, &keys, linked);
+        assert_eq!(prices.len(), 6);
+        Sold {
+            discover_path: discover_path(&book, &sources, prices.iter().map(|(hint, _)| *hint)),
+            offers: prices.into_iter().map(|(_, offer)| offer).collect(),
+            ..Sold::default()
+        }
+    };
+    let linked = ["twobooks".into()];
+    let reader = sale(&linked).for_patron(None, None, origin);
+    assert_eq!(reader.offers[0].price_cents, 1199);
+    assert_eq!(reader.offers[1].currency, "EUR");
+    assert_eq!(
+        reader.discover_url.as_deref(),
+        Some("https://books.example.org/books/twobooks/TB-1")
+    );
+    assert_eq!(reader.library_url, None);
+    let member = sale(&["twobooks".into(), "audible".into()]).for_patron(None, None, origin);
+    assert_eq!(member.offers[0].price_cents, 699);
+    assert_eq!(
+        member.discover_url.as_deref(),
+        Some("https://books.example.org/books/audible/B0WOLF0001")
+    );
+    let local = sale(&linked).for_patron(None, None, None);
+    assert_eq!(local.discover_url, None);
+    assert_eq!(local.offers, reader.offers);
+    let acquired = sale(&linked).for_patron(None, Some("wrk_1"), origin);
+    assert_eq!(
+        acquired.library_url.as_deref(),
+        Some("https://books.example.org/books/wrk_1")
+    );
+    assert_eq!(acquired.discover_url, None);
+    assert!(acquired.offers.is_empty());
+}
+
+#[test]
+fn discover_needs_a_safe_exact_product_on_a_deployed_store() {
+    let mut sources = SourceRegistry::new();
+    sources.register(Arc::new(TwoBookStore::default()));
+    let mut book = MatchBook {
+        isbn: Some("9781427208231".into()),
+        format: Some("audio".into()),
+        ..Default::default()
+    };
+    let page = |store: &str, product: &str, matched_recording: bool| {
+        let hint = PurchaseHint {
+            source: store.into(),
+            product_id: product.into(),
+            matched_recording,
+            ..Default::default()
+        };
+        discover_path(&book, &sources, [&hint].into_iter())
+    };
+    assert_eq!(page("twobooks", "TB-1", false), None);
+    assert_eq!(page("missing", "TB-1", true), None);
+    for invalid in [
+        "",
+        "../login",
+        "secret?code=abc",
+        "view#id",
+        "a%2fb",
+        &"a".repeat(129),
+    ] {
+        assert_eq!(page("twobooks", invalid, true), None);
+        assert_eq!(page(invalid, "TB-1", true), None);
+    }
+    assert_eq!(
+        page("TwoBooks", "TB-1", true).as_deref(),
+        Some("/books/twobooks/TB-1")
+    );
+    book.asin = Some("B0WOLF0001".into());
+    assert_eq!(discover_path(&book, &sources, std::iter::empty()), None);
+    sources.register(Arc::new(TwoBookStore {
+        name: Some("audible"),
+        ..Default::default()
+    }));
+    let fallback = |book: &MatchBook| discover_path(book, &sources, std::iter::empty());
+    assert_eq!(
+        fallback(&book).as_deref(),
+        Some("/books/audible/B0WOLF0001")
+    );
+    book.format = Some("print".into());
+    assert_eq!(fallback(&book), None);
+    book.format = Some("audio".into());
+    book.asin = Some("NotAnAsin!".into());
+    assert_eq!(fallback(&book), None);
 }
 
 #[test]

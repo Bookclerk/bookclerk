@@ -1,0 +1,6 @@
+{
+  "type": "ask",
+  "nonce": "n1",
+  "user": "100000000000000001",
+  "question": { "kind": "search", "query": "Dune", "withAccess": true }
+}

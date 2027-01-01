@@ -452,6 +452,8 @@ const METADATA_CHAPTERS_SELECTOR: u16 = 128;
 const COVER_FETCH_PARAMS_SELECTOR: u16 = 144;
 /// See [`SCAN_PAGE_SELECTOR`].
 const COVER_IMAGES_SELECTOR: u16 = 147;
+/// See [`SCAN_PAGE_SELECTOR`].
+const BOOK_MATCHES_SELECTOR: u16 = 360;
 
 /// A scan page with every structured book record and paging field filled.
 fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
@@ -791,6 +793,33 @@ fn structured_book_record_seeds_are_current() {
         )
         .expect("write cover images");
     });
+    let matches = bookclerk_plugin_abi::BookMatches {
+        books: vec![
+            bookclerk_plugin_abi::BookMatch {
+                held: true,
+                library_url: Some("https://books.example.org/books/held".into()),
+                ..Default::default()
+            },
+            bookclerk_plugin_abi::BookMatch {
+                known: true,
+                percent: 78,
+                discover_url: Some("https://books.example.org/books/shop/tide".into()),
+                radar: vec![bookclerk_plugin_abi::BookRadarAxis {
+                    name: "Science fiction".into(),
+                    share: 1000,
+                    book_share: 800,
+                }],
+                ..Default::default()
+            },
+        ],
+    };
+    let book_matches = message_bytes(|m| {
+        bookclerk_plugin_abi::write_book_matches(
+            m.init_root::<plugin_capnp::book_matches::Builder<'_>>(),
+            &matches,
+        )
+        .expect("write book matches");
+    });
     let reader = |bytes: &[u8]| {
         capnp::serialize::read_message(
             &mut std::io::Cursor::new(bytes.to_vec()),
@@ -798,6 +827,15 @@ fn structured_book_record_seeds_are_current() {
         )
         .expect("read message")
     };
+    assert_eq!(
+        bookclerk_plugin_abi::read_book_matches(
+            reader(&book_matches)
+                .get_root::<plugin_capnp::book_matches::Reader<'_>>()
+                .expect("book matches root")
+        )
+        .expect("decode book matches"),
+        matches
+    );
     let scan_message = reader(&scan);
     assert_eq!(
         bookclerk_plugin_abi::read_scan_page(
@@ -860,6 +898,11 @@ fn structured_book_record_seeds_are_current() {
     );
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus");
     for (name, selector, bytes) in [
+        (
+            "structured_book_matches.bin",
+            BOOK_MATCHES_SELECTOR,
+            &book_matches,
+        ),
         ("structured_scan_page.bin", SCAN_PAGE_SELECTOR, &scan),
         ("structured_catalog_hits.bin", CATALOG_HITS_SELECTOR, &hits),
         (

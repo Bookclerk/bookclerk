@@ -2,7 +2,7 @@
 // Only the private detail path accepts holdings, library links or prices.
 
 import { priceKey } from "./price-key.ts";
-import { LIST, MORE, resultItem, type BookPage } from "./discovery-layout.ts";
+import { LIST, MORE, RADAR, resultItem, type BookPage } from "./discovery-layout.ts";
 import type { BookDetails, CatalogBook } from "./catalog.ts";
 import {
   isCover,
@@ -12,7 +12,7 @@ import {
   type Format,
   type Suits,
 } from "./frames.ts";
-import { libraryAccess, storeAccess, validIsbn, type Access } from "./render-offers.ts";
+import { storeAccess, validIsbn, type Access } from "./render-offers.ts";
 import {
   COLOR,
   SERIES_PAGE,
@@ -590,8 +590,8 @@ export function linkedBook(
   const personal = "library" in audience;
   const lines = personal ? ["From **" + plain(audience.library, 80) + "**"] : [];
   const control = personal
-    ? item.handle && "ld:" + item.handle
-    : audience.key && "price:" + audience.key;
+    ? item.handle && "check:" + item.handle
+    : audience.key && "check:" + audience.key;
   const rows: ActionRow[] = control
     ? [{ type: 1, components: [{ type: 2, style: 1, label: "Check pricing", custom_id: control }] }]
     : [];
@@ -635,6 +635,25 @@ export async function sharedLibraryBooks(
   );
 }
 
+/** Ownership on the patron's fresh library record overrides older price information. */
+export function localAccess(book: Book): Suits | undefined {
+  if (!book.held) return book.access;
+  return {
+    held: true,
+    ...(book.access?.held && book.access.percent !== undefined
+      ? { percent: book.access.percent, ...(book.access.radar ? { radar: book.access.radar } : {}) }
+      : {}),
+    ...(book.libraryUrl ? { libraryUrl: book.libraryUrl } : {}),
+  };
+}
+
+/** Pair a known match score with its optional private chart. */
+function withRadar(reply: Message, suits?: Suits): Message {
+  if (suits?.percent === undefined || !suits.radar?.length) return reply;
+  const enriched = { ...reply, [RADAR]: suits.radar };
+  return enriched;
+}
+
 /**
  * Displays a library's freshly authorized lookup to its reader alone.
  *
@@ -645,13 +664,11 @@ export async function sharedLibraryBooks(
  */
 export function libraryDetail(library: string, book: Book, cards: boolean): Message {
   const item = localListing(book);
-  const access =
-    book.held === true
-      ? libraryAccess(library, book.libraryUrl)
-      : book.access
-        ? storeAccess(undefined, { library, suits: book.access })
-        : { lines: [`From **${plain(library, 80)}**`], rows: [] };
-  return expanded(item, cards, access);
+  const suits = localAccess(book);
+  const access = suits
+    ? storeAccess(undefined, { library, suits })
+    : { lines: [`From **${plain(library, 80)}**`], rows: [] };
+  return withRadar(expanded(item, cards, access), suits);
 }
 
 /**
@@ -667,10 +684,8 @@ export function detailMessage(
   cards = true,
   personal?: { readonly library: string; readonly suits?: Suits },
 ): Message {
-  return expanded(
-    catalogListing(entry),
-    cards,
-    storeAccess(entry.details, personal),
-    entry.details,
+  return withRadar(
+    expanded(catalogListing(entry), cards, storeAccess(entry.details, personal), entry.details),
+    personal?.suits,
   );
 }

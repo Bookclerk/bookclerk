@@ -30,13 +30,14 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bookclerk_discover::{
-    embed_text, match_percent, CatalogSearchHit, DiscoverFeed, EmbedFields, RankedQueueEntry,
-    Recommendation,
+    embed_text, match_percent, BookFit, CatalogSearchHit, DiscoverFeed, EmbedFields,
+    RankedQueueEntry, Recommendation,
 };
 use bookclerk_library::{
     ByTaste, LibraryError, LibraryStore, MatchFloor, MatchPercent, MatchesRequest, RadarBook,
     RadarRequest, TitleRequestRecord, WorkScope,
 };
+use bookclerk_plugin_abi::BookRadarAxis;
 use serde::Serialize;
 
 use crate::api::AppState;
@@ -240,6 +241,18 @@ pub async fn book_fits(
     taste: &KeptProfile,
     books: &[MatchBook],
 ) -> Vec<Option<f32>> {
+    read_fits(state, library, taste, books, false).await.0
+}
+
+/// Read the list's percentages or retain one full fit for a requested
+/// radar. The percentage and spokes then share one vector and projection.
+async fn read_fits(
+    state: &AppState,
+    library: &LibraryStore,
+    taste: &KeptProfile,
+    books: &[MatchBook],
+    radar: bool,
+) -> (Vec<Option<f32>>, Option<BookFit>) {
     let space = taste.space();
     let texts: Vec<String> = books
         .iter()
@@ -248,13 +261,33 @@ pub async fn book_fits(
         .into_iter()
         .collect();
     let vectors = text_vectors(state, library, &space, texts).await;
-    books
+    if let (true, [book]) = (radar, books) {
+        let fit = match measured_text(taste, book) {
+            Some(text) => vectors
+                .get(text)
+                .and_then(|vector| taste.profile.fit(&space, vector).ok()),
+            None => book.work_id.as_deref().and_then(|id| {
+                taste
+                    .profile
+                    .fit_known_stamped(
+                        &space,
+                        taste.matrix.vector_of(id)?,
+                        id,
+                        taste.matrix.stamp_of(id)?,
+                    )
+                    .ok()
+            }),
+        };
+        return (vec![fit.as_ref().map(|fit| fit.aggregate)], fit);
+    }
+    let fits = books
         .iter()
         .map(|book| match measured_text(taste, book) {
             Some(text) => taste.fit(&space, vectors.get(text)?),
             None => taste.work_fit(book.work_id.as_deref()?),
         })
-        .collect()
+        .collect();
+    (fits, None)
 }
 
 /// Gives each of `items` its match with `taste`; without a taste every one
@@ -488,6 +521,25 @@ async fn without_hidden_works(
     Ok(books)
 }
 
+/// One requested chart, only for a private single-book match.
+#[doc(hidden)]
+pub struct PatronRadar<'a> {
+    /// Maximum number of spokes, validated by the plugin host.
+    pub limit: usize,
+    /// The store's genres when a library work cannot supply its own.
+    pub genres: Option<&'a str>,
+}
+
+/// A reader's match with one book, optionally including its private chart.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct PatronMatch {
+    /// Same score as on the reader's shelves, absent when unknown.
+    pub percent: Option<MatchPercent>,
+    /// Label and radii only, empty unless explicitly requested.
+    pub radar: Vec<BookRadarAxis>,
+}
+
 /// How well each of `books` goes with one patron's taste, for a call made
 /// about them rather than by them. Books never measured are embedded first,
 /// within a short time.
@@ -499,11 +551,12 @@ async fn without_hidden_works(
 /// * `patron` - Whose taste.
 /// * `scope` - What they may see. A work outside it is measured by its text.
 /// * `books` - The books, in the order answered.
+/// * `radar` - Optional chart for a single-book reply.
 ///
 /// # Returns
 ///
-/// `None` for a book whose match is not known, which is every one while the
-/// patron has no taste.
+/// The score of each book and any requested chart. An unknown match has
+/// neither, which applies to every book while the patron has no taste.
 #[doc(hidden)]
 pub async fn patron_matches(
     state: &Arc<AppState>,
@@ -511,19 +564,42 @@ pub async fn patron_matches(
     patron: i64,
     scope: Option<&WorkScope>,
     books: Vec<MatchBook>,
-) -> Vec<Option<MatchPercent>> {
+    radar: Option<PatronRadar<'_>>,
+) -> Vec<PatronMatch> {
     let taste =
         crate::taste_radar::patron_taste(state, library, patron, scope, "discover.matches").await;
-    let Some(taste) = taste else {
-        return vec![None; books.len()];
+    let Some((taste, choices)) = taste else {
+        return vec![PatronMatch::default(); books.len()];
     };
     let books = books_in_scope(library, scope, books).await;
-    let mut fits = book_fits(state, library, &taste, &books).await;
+    let read = || read_fits(state, library, &taste, &books, radar.is_some());
+    let (mut fits, mut fit) = read().await;
     if fits.iter().any(Option::is_none) {
         embed_unknown(state, &taste, &books, &fits, EMBED_BUDGET).await;
-        fits = book_fits(state, library, &taste, &books).await;
+        (fits, fit) = read().await;
     }
-    fits.into_iter().map(shown).collect()
+    let mut answers: Vec<_> = fits
+        .into_iter()
+        .map(|score| PatronMatch {
+            percent: shown(score),
+            radar: Vec::new(),
+        })
+        .collect();
+    if let (Some(request), Some(fit), [book], [answer]) =
+        (radar, fit, books.as_slice(), answers.as_mut_slice())
+    {
+        answer.radar = crate::taste_radar::patron_radar(
+            library,
+            &taste,
+            &choices,
+            &fit,
+            book.work_id.as_deref(),
+            request.genres,
+            request.limit,
+        )
+        .await;
+    }
+    answers
 }
 
 /// `items` as a list measures them for a caller of `scope`: a work they

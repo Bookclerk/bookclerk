@@ -25,7 +25,7 @@ const details = {
 /** The sole callback carries the public ID and starts a private lookup on click. */
 const access = {
   type: 1,
-  components: [{ type: 2, style: 1, label: "Check pricing", custom_id: "details:" + book.work }],
+  components: [{ type: 2, style: 1, label: "Check pricing", custom_id: "check:" + book.work }],
 };
 
 describe("public book card", () => {
@@ -80,7 +80,7 @@ describe("public book card", () => {
     }
   });
 
-  it("uses verified public prices but never accepts an attached personal offer, sample, or holding", () => {
+  it("keeps public prices, personal offers, samples and ownership private", () => {
     const price = {
       format: "audio" as const,
       store: "Apple Books",
@@ -103,9 +103,8 @@ describe("public book card", () => {
       ],
     };
     const text = JSON.stringify(wireMessage(publicBook({ book, details: mixed }, true)));
-    assert.match(text, /Audio · Apple Books · US\$12\.99/);
-    assert.ok(text.includes(price.url));
-    assert.doesNotMatch(text, /id999|0\.01|secret|private\.example|sample|87%|member|Downpour/);
+    assert.match(text, /Check pricing.*Search Downpour/);
+    assert.doesNotMatch(text, /12\.99|id123|id999|0\.01|secret|private\.example|sample|87%|member/);
   });
 
   it("keeps one prominent callback on sparse results with a native fallback when embeds are unavailable", () => {

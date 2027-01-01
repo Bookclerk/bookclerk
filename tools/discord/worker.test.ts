@@ -474,7 +474,7 @@ describe("asking a library", () => {
     assert.equal(await runDurableObjectAlarm(stub), false);
     await type("book", { private: true, query: "current" });
     const next = await library.answer({ kind: "books", books: [], more: 0 });
-    assert.deepEqual(next.question, { kind: "search", query: "current" });
+    assert.deepEqual(next.question, { kind: "search", query: "current", withAccess: true });
     await sent();
     assert.equal(discord.length, 0);
   });
@@ -534,7 +534,7 @@ describe("asking a library", () => {
     // Only the new request reached the library, without the routing UUID.
     await type("book", { private: true, query: "after relink" }, MEMBER);
     const ask = await library.next();
-    assert.deepEqual(ask["question"], { kind: "search", query: "after relink" });
+    assert.deepEqual(ask["question"], { kind: "search", query: "after relink", withAccess: true });
     assert.ok(!("agreement" in ask));
     library.send({
       type: "answer",
@@ -656,7 +656,7 @@ describe("asking a library", () => {
     assert.deepEqual(first, { type: 5, data: { flags: 64 } });
     const books = [{ title: "Dune @everyone", authors: ["Frank Herbert"] }];
     const ask = await library.answer({ kind: "books", books, more: 3 });
-    assert.deepEqual(ask.question, { kind: "search", query: "dune" });
+    assert.deepEqual(ask.question, { kind: "search", query: "dune", withAccess: true });
     const wire = JSON.stringify((await sent()).body);
     assert.match(wire, /Dune .*everyone/);
     assert.match(wire, /Frank Herbert/);
@@ -671,7 +671,11 @@ describe("asking a library", () => {
     const library = await linked();
     await type("book", { private: true, query: "a private wish" });
     const ask = await library.next();
-    assert.deepEqual(ask["question"], { kind: "search", query: "a private wish" });
+    assert.deepEqual(ask["question"], {
+      kind: "search",
+      query: "a private wish",
+      withAccess: true,
+    });
     await runInDurableObject(bindings.LIBRARIES.getByName(library.id), async (_object, state) => {
       const kept = JSON.stringify([...(await state.storage.list())]);
       assert.match(kept, /"kind":"search"/);

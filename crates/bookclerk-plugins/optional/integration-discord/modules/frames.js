@@ -56,6 +56,20 @@ export function isLibraryUrl(value) {
     const url = new URL(value);
     return !url.hostname.endsWith(".example") && /^\/books\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname);
 }
+/**
+ * Check the store and product path for an unheld recording in Discover.
+ * The daemon verifies the public origin and the recording match.
+ *
+ * @param value - Address supplied with a private match.
+ * @returns Whether the page is safe to include in the personal reply.
+ */
+export function isDiscoverUrl(value) {
+    if (!isOfferUrl(value))
+        return false;
+    const url = new URL(value);
+    return (!url.hostname.endsWith(".example") &&
+        /^\/books\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname));
+}
 /** Most books the bot asks about at once, as many as the host compares. */
 export const MAX_ASKED_BOOKS = 48;
 /** Every {@link RequestRefusal}. */
@@ -157,6 +171,12 @@ function parseQuestion(value) {
         return undefined;
     const { kind, query, code, name, guild } = value;
     switch (kind) {
+        case "wish": {
+            const id = value["wishlistId"];
+            return typeof id === "string" && /^[A-Za-z0-9_-]{44,91}$/.test(id)
+                ? { kind, wishlistId: id }
+                : undefined;
+        }
         case "detail": {
             const id = value["workId"];
             return typeof id === "string" && /^[A-Za-z0-9_-]{44,91}$/.test(id)
@@ -164,7 +184,9 @@ function parseQuestion(value) {
                 : undefined;
         }
         case "search":
-            return typeof query === "string" ? { kind, query } : undefined;
+            if (typeof query !== "string")
+                return undefined;
+            return value["withAccess"] === true ? { kind, query, withAccess: true } : { kind, query };
         case "recommend":
             return { kind };
         case "tastes": {

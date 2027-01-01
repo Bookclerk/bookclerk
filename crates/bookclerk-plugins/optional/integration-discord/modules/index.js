@@ -35,6 +35,10 @@ export function contextOf(env) {
         patrons: env.PATRONS,
         library: env.LIBRARY,
         discover: env.DISCOVER,
+        // The plugin requests only write access. The host enforces it on every add.
+        addWish: env.EVENTS?.granted("activity.wishlist:write") === false
+            ? undefined
+            : env.ACTIVITY?.wishlist?.add,
         now: Date.now,
     };
 }
