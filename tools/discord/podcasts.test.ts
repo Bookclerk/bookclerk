@@ -2,12 +2,17 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import type { CatalogBooks } from "./catalog.ts";
+import { V2, wireMessage } from "./discovery-layout.ts";
+import { podcastThumbnail } from "./podcast-cover.ts";
 import { podcastPage, podcastResults } from "./podcasts.ts";
 import type { Message } from "./render-parts.ts";
 import {
+  call,
   emptyRouting,
   fakeDiscord,
+  ID,
   interact,
+  sign,
   SHUT,
   testEnv,
   type,
@@ -45,6 +50,19 @@ const SHOW = {
   episodes: [ITEM],
   next: ITEM.id,
 };
+/** Public directory record as carried by the pinned listing when its partition has no episodes. */
+const DARKNET = {
+  show: 577105,
+  title: "Darknet Diaries",
+  author: "Jack Rhysider",
+  language: "eng",
+  categories: ["technology"],
+  apple: 1296350485,
+  cover:
+    "https://f.prxu.org/7057/images/18744d5d-8091-4bb8-b41a-1ed06efcd508/darknet-diaries-rss.jpg",
+  description:
+    "Explore true stories of the dark side of the Internet and cyber crime.¿Hablas español? Escucha en español aquí ➔",
+};
 /** A synthetic direct-message origin for rendering tests. */
 const DM = {
   application: "app",
@@ -65,7 +83,13 @@ const CATALOG: CatalogBooks = {
   books: wrong,
   searchPodcasts: async (text, kind, limit) => {
     assert.deepEqual([text, limit], ["stars", 10]);
-    return { ok: true, value: kind === "episode" ? { episodes: [ITEM] } : { podcasts: [SHOW] } };
+    return {
+      ok: true,
+      value:
+        kind === "episode"
+          ? { episodes: [ITEM], previews: [{ ...SHOW, selected: ITEM }] }
+          : { podcasts: [SHOW], previews: [SHOW] },
+    };
   },
   podcast: async (show, id, after) => {
     assert.equal(show, 7);
@@ -104,15 +128,19 @@ describe("private podcast browser", () => {
     return answer;
   }
 
-  it("uses one ephemeral reply through show search, episode paging, selection and back", async () => {
+  it("sends a native search list and supports in-place paging, selection and back", async () => {
     const env = testEnv({ CATALOG });
     const from = { permissions: "0", personal: true };
     const first = await type("podcasts", { query: "stars" }, from, env);
     assert.deepEqual(first, { type: 5, data: { flags: 64 } });
     const listing = edited();
-    assert.equal(listing.flags, 0);
-    assert.match(listing.embeds?.[0]?.description ?? "", /Night skies/);
-    const menu = listing.components[0]?.components[0];
+    assert.equal(listing.flags, V2);
+    assert.equal(listing.embeds, undefined);
+    assert.equal(listing.content, undefined);
+    const panel = JSON.stringify(listing.components[0]);
+    assert.match(panel, /Night skies.*The stars.*Science.*English.*About stars/);
+    assert.match(panel, /"custom_id":"show:7"/);
+    const menu = listing.components[1]?.components[0];
     assert.ok(
       menu?.type === 3 && menu.custom_id === "podcast" && menu.options[0]?.value === "show:7",
     );
@@ -135,7 +163,7 @@ describe("private podcast browser", () => {
       JSON.stringify(show.components),
       /https:\/\/podcasts\.apple\.com\/podcast\/id12345/,
     );
-    assert.match(JSON.stringify(show.components), /https:\/\/podcastindex\.org\/podcast\/7/);
+    assert.doesNotMatch(JSON.stringify(show.components), /podcastindex\.org/);
     assert.ok(JSON.stringify(show.components).includes("episodes:7:" + ITEM.id));
     const older = await choose("episodes:7:" + ITEM.id);
     assert.match(older.embeds?.[0]?.description ?? "", /Older episodes/);
@@ -161,9 +189,52 @@ describe("private podcast browser", () => {
     );
     assert.equal(first.data?.flags, 64);
     const answer = edited();
-    assert.deepEqual(answer.embeds, []);
-    assert.match(answer.content, /Exploring Venus[\s\S]+Night skies/);
+    assert.equal(answer.flags, V2);
+    assert.equal(answer.embeds, undefined);
+    assert.match(
+      JSON.stringify(answer.components[0]),
+      /Exploring Venus.*Night skies.*1 h 1 min.*trip to Venus/,
+    );
     assert.ok(JSON.stringify(answer.components).includes("episode:7:" + ITEM.id));
+  });
+
+  it("opens an episode from a native list in a fresh private reply and leaves the list in place", async () => {
+    const env = testEnv({ CATALOG });
+    await type("podcasts", { query: "stars", kind: "episode" }, { permissions: "0" }, env);
+    const list = edited();
+    const episode = "episode:7:" + ITEM.id;
+    for (const data of [
+      { custom_id: episode, component_type: 2 },
+      { custom_id: "podcast", component_type: 3, values: [episode] },
+    ]) {
+      const user = { id: ID.user, username: "reader" };
+      const body = JSON.stringify({
+        type: 3,
+        application_id: ID.application,
+        token: "interaction-token",
+        data,
+        guild_id: ID.guild,
+        channel_id: ID.channel,
+        member: { user, permissions: "0" },
+        app_permissions: "562949953440768",
+        authorizing_integration_owners: { 0: ID.guild },
+        message: {
+          ...list,
+          flags: V2 | 64,
+          application_id: ID.application,
+          interaction_metadata: { user },
+        },
+      });
+      const response = await call(
+        "/v1/interactions",
+        { method: "POST", body, headers: await sign(body) },
+        env,
+      );
+      assert.deepEqual(await response.json(), { type: 5, data: { flags: 64 } });
+      const detail = edited();
+      assert.equal(detail.embeds?.[0]?.title, ITEM.title);
+      assert.match(detail.embeds?.[0]?.description ?? "", /About this episode/);
+    }
   });
 
   it("charges the global budget first and handles absent, failing or older catalogs privately", async () => {
@@ -231,7 +302,111 @@ describe("private podcast browser", () => {
       ok: true,
       value: { show: 7, title: "Empty" },
     });
-    assert.match(bare.embeds?.[0]?.description ?? "", /No episodes/);
+    assert.match(bare.embeds?.[0]?.description ?? "", /Browse this show on Podcast Index/);
+  });
+
+  it("shows the directory artwork, readable language and listening options even without a local episode page", () => {
+    const page = podcastPage(DM, DARKNET.show, undefined, undefined, { ok: true, value: DARKNET });
+    assert.deepEqual(page.embeds?.[0]?.thumbnail, { url: DARKNET.cover });
+    const lines = page.embeds?.[0]?.description ?? "";
+    assert.match(
+      lines,
+      /Jack Rhysider\nTechnology · English\n\n\*\*About this show\*\*\nExplore true stories/,
+    );
+    assert.match(
+      lines,
+      /cyber crime.*\n\n\*\*Listen to episodes\*\*\nBrowse this show on Apple Podcasts/,
+    );
+    assert.doesNotMatch(lines, /¿|➔|\beng\b/);
+    const controls = JSON.stringify(page.components);
+    assert.match(controls, /podcasts\.apple\.com\/podcast\/id1296350485/);
+    assert.match(controls, /form:podcasts/);
+    assert.doesNotMatch(controls, /episodes:|episode:/);
+  });
+
+  it("attaches metadata by id, renders three visible cards, and retains all ten selections", () => {
+    const more = Array.from({ length: 9 }, (_, i) => ({
+      show: i + 1,
+      title: "Extra show " + String(i),
+    }));
+    const reply = {
+      ok: true,
+      value: {
+        podcasts: [{ show: DARKNET.show, title: DARKNET.title }, ...more],
+        previews: [{ ...SHOW, show: 1 }, DARKNET, { ...DARKNET, show: 999 }],
+      },
+    };
+    const list = podcastResults(DM, "show", reply, "Darknet Diaries");
+    assert.equal(list.embeds?.length, 3);
+    assert.match(list.content, /Darknet Diaries.*\n.*Top 3 of 10/);
+    assert.equal(list.embeds?.[0]?.thumbnail?.url, DARKNET.cover);
+    assert.match(list.embeds?.[0]?.description ?? "", /Jack Rhysider\nTechnology · English/);
+    assert.match(list.embeds?.[1]?.description ?? "", /The stars/);
+    assert.equal(list.embeds?.[2]?.description, undefined);
+    const menu = list.components[0]?.components[0];
+    assert.ok(menu?.type === 3 && menu.options.length === 10);
+    const sent = wireMessage(list);
+    const panel = JSON.stringify(sent.components[0]);
+    assert.equal(sent.flags, V2);
+    assert.ok(panel.includes(DARKNET.cover));
+    assert.match(panel, /"custom_id":"show:577105"/);
+    assert.equal(panel.match(/"label":"Details"/gu)?.length, 3);
+    assert.doesNotMatch(panel, /private\.invalid|➔/);
+  });
+
+  it("uses episode notes only for their exact show and id, with a readable UTC date", () => {
+    const other = {
+      ...ITEM,
+      id: "0123456789abcdef",
+      title: "Another episode",
+      notes: "Different story",
+    };
+    const result = podcastResults(DM, "episode", {
+      ok: true,
+      value: {
+        episodes: [
+          { ...ITEM, notes: undefined },
+          { ...other, notes: undefined },
+          { ...other, show: 8, notes: undefined },
+        ],
+        previews: [
+          { ...SHOW, selected: other },
+          { ...SHOW, selected: ITEM },
+        ],
+      },
+    });
+    const cards = result.embeds;
+    assert.match(cards?.[0]?.description ?? "", /Nov 14.*2023.*1 h 1 min[\s\S]*A trip to Venus/);
+    assert.match(cards?.[1]?.description ?? "", /Different story/);
+    assert.doesNotMatch(cards?.[2]?.description ?? "", /Different story|Venus/);
+  });
+
+  it("admits only the public static image folders of known podcast providers", () => {
+    const id = "18744d5d-8091-4bb8-b41a-1ed06efcd508";
+    for (const folder of [
+      "image.simplecastcdn.com/images/" + id + "/" + id + "/3000x3000",
+      "megaphone-images.spotifycdn.com/podcasts/" + id + "/image",
+      "d3t3ozftmdmh3i.cloudfront.net/staging/podcast_uploaded_nologo/13",
+      "assets.pippa.io/shows/" + "1".repeat(24),
+      "pbcdn1.podbean.com/imglogo/image-logo/22",
+      "artwork.captivate.fm/" + id,
+      "substackcdn.com/feed/podcast/10",
+    ]) {
+      const url = "https://" + folder + "/img.png";
+      assert.deepEqual(podcastThumbnail(url), { thumbnail: { url } });
+    }
+    for (const image of [
+      DARKNET.cover + "?token=x",
+      DARKNET.cover + "#img",
+      DARKNET.cover.replace("images/", "/../"),
+      DARKNET.cover.replace("prxu.org", "prxu.org.example"),
+      DARKNET.cover.replace("https:", "http:"),
+      DARKNET.cover.replace("images/", "rss/"),
+      DARKNET.cover.replace("jpg", "svg"),
+      undefined,
+    ]) {
+      assert.deepEqual(podcastThumbnail(image), {});
+    }
   });
 
   it("bounds untrusted rows, drops malformed identities and offers each value once", () => {

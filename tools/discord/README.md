@@ -16,11 +16,11 @@ the [Discord bot ADR](../../docs/adr/discord-bot.md).
 | `worker.ts` | Routes, registration, sign-in, and the daily clean-up |
 | `library-key.ts` | A library's id, secret and registration. Knows nothing about Discord |
 | `signature.ts` | Checks Discord's Ed25519 signature and its age |
-| `interactions.ts` | Sans-IO parser for commands and buttons |
+| `interactions.ts`, `discovery-source.ts` | Sans-IO parsers for commands, forms, controls and the message they came from |
 | `bot.ts` | What each command and button does |
 | `answers.ts` | The first answer to an interaction, shared by the commands |
 | `club.ts`, `clubs.ts` | The commands for book clubs, and their tables |
-| `recommend.ts` | `/recommend` with a theme |
+| `recommend.ts`, `theme.ts` | Theme interpretation, ranking and club preferences for `/recommend` |
 | `tastes.ts` | How recommended books go with a club's members and with the person who asks |
 | `catalog.ts` | Questions to the global catalog, and the limits on them |
 | `commands.ts` | The slash commands as Discord takes them |
@@ -28,7 +28,8 @@ the [Discord bot ADR](../../docs/adr/discord-bot.md).
 | `library.ts` | The Durable Object that holds one library's sockets and waiting questions |
 | `routing.ts`, `migrations/` | The D1 database: libraries, links, pairings, codes and book clubs |
 | `render*.ts` | Help topics, book cards, detail views, store links and escaping |
-| `podcasts.ts` | Show and episode results and detail controls |
+| `discovery-layout.ts` | Components V2 lists, private detail panels and plain text fallbacks |
+| `podcasts.ts`, `podcast-cover.ts` | Show and episode results, detail controls and approved artwork |
 | `public-media.ts` | Bounded thumbnail attachments and public ISBN price lookups |
 | `discord.ts` | The calls to Discord's API |
 | `scripts/setup.ts` | Checks the application's secrets, and registers the commands and the address with Discord, and adds the website to the application's description |
@@ -82,34 +83,49 @@ supersedes these offers. Both questions wait in memory only.
 
 ## Browse on Discord
 
-Open `/help` and choose a topic or a search form. In a server, a theme
-entered in the recommendation form follows the same sharing rules as
-`/recommend`. Book search results and individual details are private.
+Open `/help` and choose **Books**, **Podcasts** or **Recommend**. The forms
+use the same rules as the commands. Choose where to search for books or
+whether to search for shows or episodes. A theme is shared only in a
+server that installed the bot. Book searches and individual details are
+private. The help menu also covers linking a library and running a club.
 
-The first books have cards and numbered buttons. The menu reaches the rest.
-A card includes the known formats, series and position, and a short description
-when available. Late metadata, a missing cover or a channel without Embed
-Links still leaves a readable result. The global catalog samples editions,
-so a missing format does not mean none exists.
+The bot shows up to three cards at a time. Each can include a cover,
+series and position, formats and a short description. Open **Details**
+beside a book or choose any result from the menu. **Next** and **Previous**
+open private pages of global results, leaving a shared list in place.
+The bot reads those work IDs from the original menu without repeating
+the search. The catalog samples editions, so a missing format can mean
+the bot hasn't seen it yet.
 
-Opening a book asks about the person pressing the control. A linked library
-can return prices for connected stores on an exact audiobook match. For a
-holding the bot shows a link only if the library supplies a public HTTPS
-book page with sign-in. Private library results carry short-lived selections
-bound to that patron. The plugin checks them again on `detail`. Update
+Opening a book or changing format asks about the person pressing the
+control. A linked library can return prices for connected stores on an
+exact audiobook match. For a book the reader owns, the bot shows a link
+only if the library supplies a public HTTPS book page with sign-in.
+Private library results carry short-lived selections bound to that
+patron. The plugin checks them again on `detail`. Update
 both Bookclerk and the Discord plugin for these features. Older libraries
 can still return plain results.
 
 The Worker looks up a public ISBN in the US Apple storefront and optionally
 Google Books for ebooks. Set the optional Actions secret
 `GOOGLE_BOOKS_KEY` to enable the latter. A store link without a price
-means no reliable quote was available. Global cover thumbnails are bounded
-JPEG attachments, fetched by numeric Open Library cover ID.
+means no reliable quote was available. With a valid ISBN, a button can
+search ThriftBooks for print and audio discs or Google Play for ebooks.
+These searches use the selected edition's ISBN. Check the store for
+availability.
+
+The Worker fetches a bounded JPEG by numeric Open Library cover ID.
+If the fetch times out or Discord refuses the upload, Discord can display
+the public cover URL instead. A missing image leaves the controls usable.
+If Discord rejects the Components V2 layout, the bot can retry with
+plain text and controls at the same destination.
 
 Use `/podcasts` to search shows or choose `kind:episode` to search episodes.
 Select a show for its directory links and available episode pages. The
-catalog has episodes for only some shows. Podcast queries are private and
-always go to the public podcast catalog, even with a linked library.
+catalog has episodes for only some shows. Discord can display artwork
+from approved podcast hosts. The Worker never fetches the image.
+Podcast queries are private and always go to the public podcast catalog,
+even with a linked library.
 
 ## Book search
 
@@ -134,6 +150,15 @@ take up to 18.5 seconds. The bot allows 19 seconds in total for routing,
 limits and reads after deferring. If optional details or taste scores are
 late, the bot can still show the recommended titles and authors.
 
+For a few complete themes, including `snarky space travel`, `funny sci-fi`,
+`cozy mystery` and `romantasy`, the bot searches once with a short plot
+description. It keeps the reader's wording on screen. Quoted phrases,
+filters, exclusions and other requests pass through unchanged. The bot
+checks up to eight candidates for these familiar combinations. A match
+for both parts in the title, genres or description counts more than a
+cover or format. An author's name alone cannot establish a match.
+Club preferences still apply.
+
 For themed recommendations the bot puts distinct titles first. To keep
 different notebooks with the same slogan from filling a club's list, it
 holds back groups of three or more distinct titles with the same final six
@@ -150,7 +175,7 @@ library, and the server needs no pairing.
 | --- | --- | --- |
 | `/nominate` | Everyone | Puts a book on the server's list. Suggests books of the global catalog while typing; an ISBN or ASIN works too, and so does a title with its author |
 | `/nominations` | Everyone | Shows the list |
-| `/recommend` with a theme | Everyone | Shows five books about it from the global catalog, each with a button to nominate it. What the server nominated and picked moves books with the same genres up, and so do the tastes of members who linked a library. A menu shows how one of the books suits whoever opens it, only to them. Without a theme it shows picks from the person's own library |
+| `/recommend` with a theme | Everyone | Suggests up to five books from the global catalog, taking the club's past choices and members' tastes into account. Choose **Nominate…**, select a book and submit it to the club. Opening **Details** is private. Without a theme the command shows private picks from your library |
 | `/withdraw` | Everyone | Takes back one's own book. Someone who manages the server can take off any |
 | `/picks` | Everyone | Shows what the server picked before |
 | `/taste` | Everyone, anywhere | Chooses whether one's taste may help clubs choose; on unless turned off |
@@ -192,16 +217,26 @@ transport with local mailboxes. The deployment job is skipped.
 Select **podcast_replay** to include real show and episode reads after
 deploying the catalog methods and paired metadata. This also disables
 deployment. The gate checks selection IDs and rejects an unrelated detail
-lookup even when the search succeeded.
+lookup even when the search succeeded. With podcasts enabled the replay
+has 86 cases, including 13 public cases in each of five rounds, 17
+single-run controls and four podcast checks.
 
 The runner sends only fixed case names to Wrangler on loopback. A random
 run credential expires in 15 minutes. Five rounds cover global title,
 author, series, theme, recommendation, nomination autocomplete, ISBN, ASIN
 and explicit global scope. Run with the public work fields enabled for
 the author filter, quoted series and author exclusion checks. Both theme
-cases require semantic retrieval. Separate cases exercise linked and
-unavailable libraries, private field expressions, pending and failed
-lookups, timeouts and invalid signatures.
+cases require semantic retrieval.
+
+Two more controls run `snarky space travel` and `funny sci-fi` once each.
+They check semantic retrieval, a five-book menu and three visible
+**Details** buttons, with a cover, format and excerpt on at least one
+card. They check for relevant results near the top and reject known
+false matches such as notebooks. Only the replay checks specific titles
+and authors. Separate cases exercise linked and unavailable libraries,
+private field expressions, pending and failed lookups, timeouts and
+invalid signatures.
+
 An empty ISBN or ASIN response is reported under `misses`. The public
 Open Library seed returned *The Hobbit* for ISBN `9780261102217` and
 *The Fourth House* for ASIN `B009GG3Q82`. Both must match. The same

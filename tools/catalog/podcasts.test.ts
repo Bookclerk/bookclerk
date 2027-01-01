@@ -53,7 +53,7 @@ import { showTerm } from "./episode-search.ts";
 import { SEARCH_FILES, searchFilePath } from "./search-files.ts";
 import { searchSet } from "./test-support/search-set.ts";
 import { MANIFEST_KEY } from "./storage.ts";
-import { episodesKey, gzip, publishEpisodes } from "./show-episodes.ts";
+import { decodeShowEpisodes, episodesKey, gzip, publishEpisodes } from "./show-episodes.ts";
 import { seed } from "./test-support/fuzz.ts";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import {
@@ -482,7 +482,14 @@ describe("podcasts through the Worker", () => {
 
   /** Two shows, published over an empty base. */
   const published = (async () => {
-    const shows = [show(1, { title: "The History Hour" }), show(2, { title: "Knitting Now" })];
+    const shows = [
+      show(1, { title: "The History Hour" }),
+      show(2, {
+        title: "Knitting Now",
+        imageUrl: "https://substackcdn.com/feed/podcast/120/cover.png?v=2",
+        description: "<p>Create a scarf.</p><p>Try stripes &amp; checks.</p>",
+      }),
+    ];
     const files = await filesOf(shows);
     const { manifest } = nextManifest(
       {
@@ -585,6 +592,23 @@ describe("podcasts through the Worker", () => {
     const show = await searchPodcastsForWorker("Tudor history", "show", 1, env, deps);
     assert.ok(show.ok && "podcasts" in show.value);
     assert.equal(show.value.podcasts[0]?.show, 1);
+    assert.equal(show.value.previews?.[0]?.author, "Author 1");
+    assert.equal(show.value.previews?.[0]?.description, "Stories from the past.");
+    assert.deepEqual(show.value.previews?.[0]?.categories, ["history", "society"]);
+    assert.equal(show.value.previews?.[0]?.cover, undefined);
+    assert.doesNotMatch(
+      JSON.stringify(show.value),
+      /private|guid|transcripts|feed|tags|img\.example/i,
+    );
+    const failedListing = await searchPodcastsForWorker("Tudor history", "show", 1, env, {
+      ...deps,
+      readBlock: async () => {
+        throw new Error("unreachable");
+      },
+    });
+    assert.ok(failedListing.ok && "podcasts" in failedListing.value);
+    assert.deepEqual(failedListing.value.podcasts, show.value.podcasts);
+    assert.deepEqual(failedListing.value.previews, []);
     const hits = await searchPodcastsForWorker("Tudor history", "episode", 1, env, deps);
     assert.ok(hits.ok && "episodes" in hits.value);
     assert.equal(hits.value.episodes[0]?.id, first);
@@ -636,9 +660,14 @@ describe("podcasts through the Worker", () => {
     const packed = await gzip(
       [JSON.stringify({ show: 1, hour: 0, tags: {} }), ...rows, ""].join("\n"),
     );
+    await assert.rejects(decodeShowEpisodes(packed, 1, 10), /malformed podcast/);
     staged.set(episodesKey(1), packed);
     const base = await podcastForWorker(1, undefined, undefined, env, deps);
     assert.ok(base.ok && base.value.episodes === undefined);
+    const other = await podcastForWorker(2, undefined, undefined, env, deps);
+    assert.ok(other.ok);
+    assert.equal(other.value.cover, "https://substackcdn.com/feed/podcast/120/cover.png");
+    assert.equal(other.value.description, "Create a scarf. Try stripes & checks.");
     assert.deepEqual(await podcastForWorker(1, first, undefined, env, deps), missing);
     staged.set(root + episodesKey(1), packed);
     const fallback = await podcastForWorker(1, first, undefined, env, deps);
@@ -669,6 +698,26 @@ describe("podcasts through the Worker", () => {
       return { base, pin };
     };
     const { base: path, pin } = await publish({ release, shards });
+    const preview = await searchPodcastsForWorker(
+      "Tudor history",
+      "episode",
+      1,
+      { ...env, PODCAST_DETAILS: pin },
+      deps,
+    );
+    assert.ok(preview.ok && "episodes" in preview.value);
+    assert.equal(preview.value.previews?.[0]?.selected?.id, first);
+    assert.equal(preview.value.previews?.[0]?.selected?.notes, "News");
+    assert.equal(preview.value.previews?.[0]?.selected?.seconds, 90);
+    assert.doesNotMatch(JSON.stringify(preview.value), /private|guid|transcripts|feed|tags/i);
+    const failedPage = await searchPodcastsForWorker(
+      "Tudor history",
+      "episode",
+      1,
+      { ...env, PODCAST_DETAILS: "broken" },
+      deps,
+    );
+    assert.deepEqual(failedPage, hits);
     const get = (show = 1, episode?: string, after?: string, details = pin) =>
       podcastForWorker(show, episode, after, { ...env, PODCAST_DETAILS: details }, deps);
     const firstPage = await get();

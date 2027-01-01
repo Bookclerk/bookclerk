@@ -3,6 +3,7 @@
 // the real WebSocket.
 
 import assert from "node:assert/strict";
+import { sections } from "./test-support/sections.ts";
 import { env as bindings } from "cloudflare:test";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 
@@ -105,8 +106,9 @@ async function join(library: FakeLibrary, from: number, count: number): Promise<
  * @returns The titles, without their numbers.
  */
 function titles(): string[] {
-  const embeds = (discord.at(-1)?.body["embeds"] ?? []) as { title: string }[];
-  return embeds.map((card) => card.title.replace(/^[0-9]+\. /, ""));
+  return sections(discord.at(-1)?.body ?? {}).titles.map((title) =>
+    title.replace(/^[0-9]+\. /, ""),
+  );
 }
 
 /** The order without anyone's taste. */

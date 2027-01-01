@@ -132,6 +132,9 @@ describe("help cards", () => {
       assert.equal(rich.flags, EPHEMERAL);
       assert.equal(text.flags, EPHEMERAL | SUPPRESS_EMBEDS);
       assert.equal(rich.embeds?.length, 1);
+      assert.equal(rich.embeds[0]?.color, 0x4c_b6_b0);
+      assert.equal(rich.embeds[0]?.thumbnail?.url, "https://bookclerk.app/favicon-96x96.png");
+      assert.deepEqual(text.embeds, []);
       assert.ok(text.content.includes(rich.embeds[0]?.title ?? ""));
       assert.deepEqual(rich.components, text.components);
       assert.deepEqual(
@@ -144,11 +147,28 @@ describe("help cards", () => {
         menu.options.map((o) => o.value),
         topics,
       );
+      assert.ok(menu.options.every((option) => option.emoji?.name));
+      assert.equal(
+        menu.options.find((option) => option.value === "account")?.label,
+        "Link your library",
+      );
     }
+    assert.deepEqual(
+      helpMessage().embeds?.[0]?.fields?.map(({ name }) => name),
+      [
+        "Find a specific book",
+        "Find a podcast",
+        "Get ideas for the club",
+        "Have a Bookclerk library?",
+      ],
+    );
     const text = helpMessage("books", false).content;
     assert.match(text, /scope:global/);
+    assert.match(text, /Only you see results/);
+    assert.match(text, /\/link.*private suggestions/);
     assert.match(text, /everyone sees the theme/);
     assert.match(text, /\/podcasts/);
+    assert.match(helpMessage("account", false).content, /\/recommend.*without a theme/);
   });
 });
 
@@ -204,7 +224,7 @@ describe("ranked books", () => {
         const answer = themeMessage("funny @everyone", entries, { cards, buttons });
         valid(answer);
         assert.match(answer.content, /funny \\@everyone/);
-        assert.equal(answer.embeds?.length ?? 0, cards ? 5 : 0);
+        assert.equal(answer.embeds?.length ?? 0, cards ? 3 : 0);
         assert.equal(JSON.stringify(answer).includes("nominate:"), buttons);
         assert.equal(urls(answer).length, 0);
         assert.doesNotMatch(JSON.stringify(answer), /11\.99|3\.99|member/i);
@@ -230,7 +250,7 @@ describe("private editions and prices", () => {
     assert.doesNotMatch(JSON.stringify(ebook), /16 h|Narrated by|11\.99/);
     const print = detailMessage(ENTRY, false, undefined, "print");
     valid(print);
-    assert.deepEqual(urls(print), ["https://www.barnesandnoble.com/s/9780441172719"]);
+    assert.deepEqual(urls(print), ["https://www.thriftbooks.com/browse/?b.search=9780441172719"]);
     assert.doesNotMatch(JSON.stringify(print), /B00I2VWW5U|11\.99|3\.99/);
   });
 
@@ -255,7 +275,7 @@ describe("private editions and prices", () => {
       const selected = detailMessage(ENTRY, true, legacy, format);
       assert.doesNotMatch(JSON.stringify(selected), /Lowest price|clip\.mp3|audible\.com|4\.99/);
       assert.deepEqual(urls(selected), [
-        format === "ebook" ? GOOGLE : "https://www.barnesandnoble.com/s/9780441172719",
+        format === "ebook" ? GOOGLE : "https://www.thriftbooks.com/browse/?b.search=9780441172719",
       ]);
     }
   });

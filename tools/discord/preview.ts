@@ -5,6 +5,7 @@
 import { inTime, RESPONSE, type FirstAnswer } from "./answers.ts";
 import { MAX_BOOKS, SUGGESTIONS, readBooks, readFound, type CatalogBooks } from "./catalog.ts";
 import { editAnswer as transport } from "./discord.ts";
+import { V2, wireMessage } from "./discovery-layout.ts";
 import type { Env } from "./env.ts";
 import { isWorkId } from "./interactions.ts";
 import type { Asked } from "./library.ts";
@@ -12,6 +13,7 @@ import { isObject } from "./library-key.ts";
 import { CASES, type Observation, type ReplayCase } from "./preview-cases.ts";
 import { editAnswer, listen } from "./preview-discord.ts";
 import { booksMessage, CLUB_TEXT, EPHEMERAL, TEXT, type Message } from "./render.ts";
+import { describeTheme, shortlist } from "./theme.ts";
 import { handle, INTERACTIONS_PATH } from "./worker.ts";
 
 /** The entire preview environment. */
@@ -73,6 +75,8 @@ const INPUT: Readonly<Record<ReplayCase, string>> = {
   series: "Harry Potter",
   theme: "survival on Mars",
   recommend: "survival on Mars",
+  snarky: "snarky space travel",
+  funny: "funny sci-fi",
   autocomplete: "the hobbit",
   isbn: "9780261102217",
   asin: "B08G9PRS1K",
@@ -99,6 +103,16 @@ const INPUT: Readonly<Record<ReplayCase, string>> = {
   "isbn-control": "9780261102217",
   unsigned: PRIVATE,
 };
+
+/** Only these two synthetic themes may use an expansion and a shortlist. */
+function expanded(name: ReplayCase): boolean {
+  return name === "snarky" || name === "funny";
+}
+
+/** The recommendation command has a different option, result size and failure message. */
+function recommendation(name: ReplayCase): boolean {
+  return name === "recommend" || expanded(name);
+}
 
 /** Only these cases should read from the selected library. */
 const ASK_LIBRARY: readonly ReplayCase[] = [
@@ -139,12 +153,12 @@ async function signed(name: ReplayCase, token: string): Promise<{ request: Reque
           ? "podcasts"
           : suggest
             ? "nominate"
-            : name === "recommend"
+            : recommendation(name)
               ? "recommend"
               : "search",
         options: [
           {
-            name: suggest ? "book" : name === "recommend" ? "theme" : "query",
+            name: suggest ? "book" : recommendation(name) ? "theme" : "query",
             value: INPUT[name],
             type: 3,
             ...(suggest ? { focused: true } : {}),
@@ -259,7 +273,7 @@ class Trace {
         return "find";
       return "search";
     }
-    if (this.calls === 2 && this.unloaded && name !== "recommend") return "suggest";
+    if (this.calls === 2 && this.unloaded && !recommendation(name)) return "suggest";
     if (
       this.calls !== (this.unloaded ? 3 : 2) ||
       name === "autocomplete" ||
@@ -285,7 +299,10 @@ class Trace {
       this.calls++;
       if (
         INPUT[name].includes(PRIVATE) ||
-        query !== INPUT[name] ||
+        query !==
+          (method === "search" && expanded(name)
+            ? describeTheme(INPUT[name])?.query
+            : INPUT[name]) ||
         method !== this.expected(name)
       ) {
         this.blocked = true;
@@ -316,7 +333,7 @@ class Trace {
           ) {
             this.meaning = value["meaning"];
             this.found = books.length;
-            this.works = books.map((b) => b.work);
+            this.works = (expanded(name) ? shortlist(books, []) : books).map((b) => b.work);
             this.fieldsMatch =
               books.length > 0 &&
               books.every((b) => /herbert/i.test(b.authors)) &&
@@ -386,18 +403,19 @@ class Trace {
           async () => real.podcast?.(show, id, after),
         ),
       search: (query, n) =>
-        call("search", n === (name === "recommend" ? MAX_BOOKS : SUGGESTIONS) ? query : "", () =>
+        call("search", n === (recommendation(name) ? MAX_BOOKS : SUGGESTIONS) ? query : "", () =>
           real.search(query, n),
         ),
       suggest: (query, n) =>
         call("suggest", n === SUGGESTIONS ? query : "", () => real.suggest(query, n)),
       find: (query) => call("find", query, () => real.find(query)),
-      books: (ids) => {
+      books: (ids, list) => {
         const permitted =
+          (!expanded(name) || list === true) &&
           ids.length === this.works.length &&
           ids.length <= MAX_BOOKS &&
           this.works.every((work, i) => isWorkId(work) && work === ids[i]);
-        return call("books", permitted ? INPUT[name] : "", () => real.books(this.works));
+        return call("books", permitted ? INPUT[name] : "", () => real.books(this.works, list));
       },
     };
   }
@@ -438,6 +456,66 @@ class Trace {
       }),
     } as unknown as Env["LIBRARIES"];
   }
+}
+
+/**
+ * Inspect the same native layout used for delivery, without fetching the
+ * cover files. These title and byline controls only apply to the two fixed
+ * science fiction replays. They are never part of recommendation ranking.
+ */
+function matchesIdeas(reply: Message, works: readonly string[]): boolean {
+  const wire = wireMessage(reply);
+  const panel = wire.components[0];
+  const last = wire.components.at(-1);
+  const menu = last?.type === 1 ? last.components[0] : undefined;
+  if (
+    wire.flags !== V2 ||
+    "content" in wire ||
+    panel?.type !== 17 ||
+    menu?.type !== 3 ||
+    menu.custom_id !== "suits" ||
+    menu.options.length !== 5 ||
+    menu.options.some((o) => !works.includes(o.value))
+  )
+    return false;
+  const choices = menu.options.map((o) => o.label + " " + (o.description ?? ""));
+  if (
+    !/Hitchhiker|Yrnameer|Galaxy|Adams|Croshaw/i.test(choices.slice(0, 3).join("\n")) ||
+    /\b(?:notebooks?|graph paper|(?:blank|lined|ruled) journals?|snarky (?:cow|crochet)|office bollocks|inappropriate thoughts|snarky cyclist|john w\.? mason|space travell?ing|guilt trip travel)\b/i.test(
+      choices.join("\n"),
+    )
+  )
+    return false;
+  // At least one of the three visible entries must have all of a cover,
+  // a format and a synopsis. Sparse entries must still offer Details.
+  let rows = 0;
+  let actions = 0;
+  let coverAndFormat = false;
+  let complete = false;
+  for (const part of panel.components) {
+    if (part.type === 14) {
+      rows++;
+      coverAndFormat = false;
+    }
+    if (part.type === 10 || part.type === 14) continue;
+    const accessory = part.type === 9 ? part.accessory : part.components[0];
+    const text = part.type === 9 ? (part.components[0]?.content ?? "") : "";
+    if (accessory?.type === 11) {
+      coverAndFormat =
+        accessory.media.url.startsWith("attachment://cover-") &&
+        /-# (?:Audiobook|Ebook|Print)\b/.test(text);
+    } else {
+      if (
+        !accessory ||
+        !("custom_id" in accessory) ||
+        accessory.custom_id !== "details:" + menu.options[actions]?.value
+      )
+        return false;
+      actions++;
+      if (coverAndFormat && text.length >= 30) complete = true;
+    }
+  }
+  return rows === 3 && actions === 3 && complete;
 }
 
 /**
@@ -549,8 +627,10 @@ function matches(
       return (
         trace.calls === 1 &&
         trace.found > 0 &&
-        reply.embeds?.length === 1 &&
-        !!reply.embeds[0]?.description?.includes(show ? "Science Friday" : "Making Radiolab") &&
+        reply.embeds?.length === Math.min(3, trace.found) &&
+        reply.embeds.some((card) =>
+          card.title.includes(show ? "Science Friday" : "Making Radiolab"),
+        ) &&
         menu?.type === 3 &&
         menu.custom_id === "podcast" &&
         menu.options.some((o) => o.value === INPUT[show ? "podcast-show" : "podcast-episode"])
@@ -580,6 +660,11 @@ function matches(
     case "catalog-error":
     case "timeout":
       return trace.calls === 1 && text === TEXT.searchUnavailable;
+    case "snarky":
+    case "funny":
+      return (
+        trace.meaning && trace.calls === 2 && trace.found >= 5 && matchesIdeas(reply, trace.works)
+      );
     case "recommend":
       return (
         trace.meaning && trace.calls === 2 && trace.found > 0 && (reply.embeds?.length ?? 0) > 0
@@ -675,7 +760,7 @@ async function replay(name: ReplayCase, catalog: CatalogBooks): Promise<Response
         const text = messages.length === 1 ? messages[0]?.content : undefined;
         const unloaded = !trace.unloaded
           ? "none"
-          : text === (name === "recommend" ? CLUB_TEXT.noTheme : TEXT.searchUnavailable)
+          : text === (recommendation(name) ? CLUB_TEXT.noTheme : TEXT.searchUnavailable)
             ? "unavailable"
             : trace.found > 0 &&
                 text?.startsWith("Found in **Global catalog") &&

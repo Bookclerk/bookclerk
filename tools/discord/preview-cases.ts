@@ -23,8 +23,10 @@ export const PODCAST_CASES = [
   "podcast-episode",
 ] as const;
 
-/** Synthetic private cases, identifier controls and failures. */
+/** Single-run theme checks, synthetic private cases, identifier controls and failures. */
 export const CONTROLS = [
+  "snarky",
+  "funny",
   "linked",
   "offline",
   "pending",

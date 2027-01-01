@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import { API, editAnswer, withCovers } from "./discord.ts";
 import { boundedBody, coverFile, parseOffer, publicOffers } from "./public-media.ts";
-import { message, type Message } from "./render.ts";
+import { sections } from "./test-support/sections.ts";
+import { message, themeMessage, type Message } from "./render.ts";
 import { seed } from "./test-support/fuzz.ts";
 
 /** A documented public ISBN in the Apple example, also used in the Google fixture. */
@@ -279,6 +280,50 @@ describe("public store lookups", () => {
 });
 
 describe("Discord multipart delivery", () => {
+  /** One selected public result with its catalog cover reference. */
+  const picks = themeMessage(
+    "a story",
+    [
+      {
+        book: { title: "North", work: "W" + "1".repeat(26), authors: "Alice" },
+        details: {
+          cover: "attachment://cover-12.jpg",
+          audio: true,
+          description: "A journey north.",
+          genres: [],
+          series: "Compass #1",
+        },
+      },
+    ],
+    { cards: true, buttons: false },
+  );
+
+  it("sends native sections alongside files and keeps the public thumbnail without upload permission", async () => {
+    replies.push(image(), new Response(null, { status: 403 }), new Response(null, { status: 204 }));
+    assert.equal(await editAnswer("application", "only", picks), "ok");
+    const form = calls[1]?.init.body;
+    assert.ok(form instanceof FormData);
+    const payload = form.get("payload_json");
+    assert.ok(typeof payload === "string");
+    const cards = sections(JSON.parse(payload) as Record<string, unknown>);
+    assert.match(cards.text, /journey north/);
+    assert.match(payload, /attachment:\/\/cover-12.jpg/);
+    const without = calls[2]?.init.body;
+    assert.ok(typeof without === "string");
+    assert.match(without, /https:\/\/covers.openlibrary.org\/b\/id\/12-M.jpg/);
+    assert.doesNotMatch(without, /attachment:|files\[/);
+    assert.deepEqual(sections(JSON.parse(without) as Record<string, unknown>), cards);
+  });
+
+  it("keeps the select but drops unsupported layout fields and missing images", async () => {
+    replies.push(...[404, 400, 204].map((status) => new Response(null, { status })));
+    assert.equal(await editAnswer("application", "only", picks), "ok");
+    const compact = calls[2]?.init.body;
+    assert.ok(typeof compact === "string");
+    assert.match(compact, /journey north/);
+    assert.match(compact, /"suits"/);
+    assert.doesNotMatch(compact, /attachment:|thumb|embeds|covers.openlibrary.org|32768|Details 1/);
+  });
   it("leaves normal JSON and direct trusted cover URLs untouched", async () => {
     const original = {
       ...cards(),

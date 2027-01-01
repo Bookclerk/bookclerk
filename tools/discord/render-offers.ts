@@ -124,23 +124,28 @@ export function editionOf(details: BookDetails | undefined, format: Format | und
 function storeLookups(details: BookDetails, format: Format): LinkComponent[] {
   const identifiers = editionOf(details, format);
   const buttons: LinkComponent[] = [];
-  if (identifiers.asin && /^[A-Z0-9]{10}$/.test(identifiers.asin)) {
+  // Physical audiobooks can carry their numeric ISBN-10 as the Amazon
+  // identifier. It cannot identify a digital recording on Audible.
+  const disc = format === "audio" && !!identifiers.asin && /^\d{9}[\dX]$/.test(identifiers.asin);
+  if (!disc && identifiers.asin && /^[A-Z0-9]{10}$/.test(identifiers.asin)) {
     buttons.push(
       format === "audio"
         ? linkButton(`https://www.audible.com/pd/${identifiers.asin}`, "View on Audible")
         : linkButton(`https://www.amazon.com/dp/${identifiers.asin}`, "View on Amazon"),
     );
   }
-  if (identifiers.isbn) {
+  const { isbn } = identifiers;
+  if (!isbn) return buttons;
+  // A valid ISBN can be out of print. Offer a search without claiming a listing.
+  if (format === "print" || disc)
     buttons.push(
-      format === "audio"
-        ? linkButton(`https://libro.fm/audiobooks/${identifiers.isbn}`, "Find on Libro.fm")
-        : linkButton(
-            `https://www.barnesandnoble.com/s/${identifiers.isbn}`,
-            "Find on Barnes & Noble",
-          ),
+      linkButton(`https://www.thriftbooks.com/browse/?b.search=${isbn}`, "Search ThriftBooks"),
     );
-  }
+  else if (format === "ebook")
+    buttons.push(
+      linkButton(`https://play.google.com/store/search?q=${isbn}&c=books`, "Search Google Play"),
+    );
+  else buttons.push(linkButton(`https://libro.fm/audiobooks/${isbn}`, "Find on Libro.fm"));
   return buttons;
 }
 

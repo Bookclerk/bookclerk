@@ -234,24 +234,59 @@ describe("interaction", () => {
   }
 
   /**
-   * Read only the exact prompt, single label and single text box the bot sent.
-   * The modal names its command, so no field can change the search scope.
+   * Check the modal's input, optional explicit scope and nomination select.
    *
    * @param data - Modal submission.
    * @returns The same command a slash interaction would have produced.
    */
   function modalOracle(data: Json | undefined): object | undefined {
     const rows = at(data, "components");
-    if (!Array.isArray(rows) || rows.length !== 1 || at(rows[0], "type") !== 18) return undefined;
-    const box = at(rows[0], "component");
+    if (
+      !Array.isArray(rows) ||
+      ![1, 2].includes(rows.length) ||
+      rows.some((row) => at(row, "type") !== 18)
+    )
+      return undefined;
+    const input = rows.map((row) => at(row, "component"));
+    const selected = (n: number, id: string) => {
+      const box = input[n];
+      const values = at(box, "values");
+      if (
+        at(box, "type") !== 3 ||
+        at(box, "custom_id") !== id ||
+        !Array.isArray(values) ||
+        values.length !== 1
+      )
+        return undefined;
+      return values[0];
+    };
+    const prompt = at(data, "custom_id");
+    if (prompt === "confirm:nominate" && rows.length === 1) {
+      const book = selected(0, "work");
+      return workId(book) ? { command: { name: "nominate", book, author: undefined } } : undefined;
+    }
+    const box = input[0];
     if (at(box, "custom_id") !== "query" || at(box, "type") !== 4) return undefined;
     const raw = at(box, "value");
-    if (typeof raw !== "string" || raw.length > 100 || raw.trim().length === 0) return undefined;
+    if (typeof raw !== "string" || raw.length > 100 || !raw.trim()) return undefined;
     const query = raw.trim();
-    const prompt = at(data, "custom_id");
-    if (prompt === "prompt:search") return { command: { name: "search", query, scope: undefined } };
-    if (prompt === "prompt:recommend") return { command: { name: "recommend", theme: query } };
-    if (prompt === "prompt:podcasts") return { command: { name: "podcasts", kind: "show", query } };
+    const kind = selected(1, "kind");
+    if (rows.length === 2 && typeof kind !== "string") return undefined;
+    if (
+      prompt === "prompt:search" &&
+      ((!kind && rows.length === 1) ||
+        kind === "default" ||
+        kind === "global" ||
+        kind === "library")
+    )
+      return { command: { name: "search", query, scope: kind === "default" ? undefined : kind } };
+    if (prompt === "prompt:recommend" && rows.length === 1)
+      return { command: { name: "recommend", theme: query } };
+    if (
+      prompt === "prompt:podcasts" &&
+      (rows.length === 1 || kind === "show" || kind === "episode")
+    )
+      return { command: { name: "podcasts", kind: kind ?? "show", query } };
     return undefined;
   }
 
@@ -271,8 +306,7 @@ describe("interaction", () => {
     const show = Number(digits);
     if (show <= 0 || String(show) !== digits) return undefined;
     if (action === "show" && !key) return { button: { name: "podcast", show } };
-    if (menu && action === "episode" && key)
-      return { button: { name: "podcast", show, episode: key } };
+    if (action === "episode" && key) return { button: { name: "podcast", show, episode: key } };
     if (!menu && action === "episodes" && key)
       return { button: { name: "podcast", show, after: key } };
     return undefined;
@@ -296,6 +330,11 @@ describe("interaction", () => {
         Array.isArray(values) && values.length === 1 && typeof values[0] === "string"
           ? values[0]
           : "";
+      if (id === "propose") return { button: { name: "propose" } };
+      for (const offset of [0, 3, 6, 9]) {
+        if (id === "page:" + offset || id === "ideas:" + offset)
+          return { button: { name: "page", offset, theme: id.startsWith("ideas:") } };
+      }
       if (id === "help")
         return ["books", "podcasts", "account", "club", "server"].includes(chosen)
           ? { button: { name: "help", topic: chosen } }
@@ -392,6 +431,80 @@ describe("interaction", () => {
     )
       return undefined;
     return { command: { name, query: query.substring(0, 100), scope } };
+  }
+
+  /** Validate only public IDs and plain menu labels from a message sent by this app. */
+  function sourceOracle(json: Json | undefined) {
+    const source = at(json, "message");
+    const flags = at(source, "flags");
+    const rows = at(source, "components");
+    if (
+      at(source, "application_id") !== at(json, "application_id") ||
+      typeof flags !== "number" ||
+      !Number.isInteger(flags) ||
+      flags < 0 ||
+      flags >= 2 ** 32 ||
+      !Array.isArray(rows) ||
+      rows.length > 40
+    )
+      return undefined;
+    const dm = at(json, "guild_id") == null;
+    const actor = at(at(dm ? json : at(json, "member"), "user"), "id");
+    const owner = at(at(at(source, "interaction_metadata"), "user"), "id");
+    const personal =
+      (Math.floor(flags / 64) % 2 === 1 || (dm && at(json, "context") === 1)) && actor === owner;
+    const children = rows
+      .filter((row) => at(row, "type") === 1)
+      .flatMap((row) => {
+        const items = at(row, "components");
+        return Array.isArray(items) && items.length <= 5 ? [items] : [];
+      });
+    const club = children
+      .flat()
+      .some((item) => at(item, "type") === 2 && at(item, "custom_id") === "propose");
+    const result = { layout: Math.floor(flags / 32768) % 2 === 1, personal, club };
+    const trim = (v: string) => v.replaceAll(/[\p{Cc}\p{Cf}\p{Cs}\p{Z}]+/gu, " ").trim();
+    for (const items of children) {
+      const item = items[0];
+      const raw = at(item, "options");
+      if (
+        items.length !== 1 ||
+        at(item, "custom_id") !== "suits" ||
+        at(item, "type") !== 3 ||
+        !Array.isArray(raw) ||
+        raw.length < 1 ||
+        raw.length > 10
+      )
+        continue;
+      const values = raw.map((x) => at(x, "value"));
+      if (!values.every(workId) || new Set(values).size !== raw.length) continue;
+      const options = raw.flatMap((x, i) => {
+        const label = at(x, "label");
+        if (typeof label !== "string" || label.length > 100 || trim(label) === "") return [];
+        const info = at(x, "description");
+        let description = typeof info === "string" ? trim(info) : "";
+        if (description.length > 100)
+          description =
+            description
+              .slice(0, 99)
+              .replace(/[\uD800-\uDBFF]$/u, "")
+              .trimEnd() + "…";
+        return [{ label: trim(label), value: values[i], ...(description ? { description } : {}) }];
+      });
+      if (options.length === raw.length)
+        return {
+          ...result,
+          menu: {
+            type: 3,
+            custom_id: "suits",
+            options,
+            min_values: 1,
+            max_values: 1,
+            placeholder: "View another book",
+          },
+        };
+    }
+    return result;
   }
 
   /**
@@ -500,7 +613,8 @@ describe("interaction", () => {
         return false;
       }
       const kind = Object.keys(what)[0];
-      assert.deepEqual(parsed, { kind, origin, ...what });
+      const source = kind === "button" && at(json, "type") === 3 ? sourceOracle(json) : undefined;
+      assert.deepEqual(parsed, { kind, origin, ...what, ...(source ? { source } : {}) });
       return true;
     });
   });
@@ -1141,7 +1255,15 @@ describe("the catalog's themes", () => {
             });
           }
         }
-        assert.deepEqual(one.editions ?? [], [...seen.values()]);
+        assert.deepEqual(
+          (one.editions ?? []).map(({ imprint, ...stable }) => {
+            assert.ok(
+              !imprint || (imprint.length <= 160 && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(imprint)),
+            );
+            return stable;
+          }),
+          [...seen.values()],
+        );
         const formats = [...seen.keys()];
         if (one.audio && !seen.has("audio")) formats.unshift("audio");
         assert.deepEqual(one.formats ?? [], formats);

@@ -1,8 +1,9 @@
 // Mutate service data and compare the actual links and selections with an independent allowlist.
 import assert from "node:assert/strict";
 import { it } from "vitest";
+import { podcastThumbnail } from "./podcast-cover.ts";
 import { podcastPage, podcastResults } from "./podcasts.ts";
-import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
+import { choose, mutate, rng, seed as fixture, seeds } from "./test-support/fuzz.ts";
 
 /** Reconstruct the only permitted episode URLs from the parsed host and path segments. */
 function permitted(raw: string) {
@@ -83,5 +84,39 @@ it("preserves exact public episode ids and never forwards arbitrary destinations
       .flatMap((row) => row.components)
       .flatMap((c) => (c.type === 3 ? c.options.map((o) => o.value) : []));
     assert.deepEqual(values, accepted ? ["episode:7:" + id] : []);
+  }
+});
+
+it("never uses a proxy, extra path or tracking parameter as a show thumbnail", () => {
+  const { cover } = JSON.parse(fixture("podcast", "cover.json")) as { cover: string };
+  assert.deepEqual(podcastThumbnail(cover), { thumbnail: { url: cover } });
+  for (let i = 1; i <= 800; i++) {
+    const raw = mutate(rng(i), cover, [
+      "..",
+      "?",
+      "%",
+      ":",
+      "@",
+      "\t",
+      "\n",
+      "#",
+      "a",
+      "//",
+      "\\",
+      "https://elsewhere.invalid/",
+      "1",
+      ".xml",
+      "&",
+    ]);
+    const image = podcastThumbnail(raw).thumbnail;
+    if (!image) continue;
+    const url = new URL(image.url);
+    assert.equal(url.origin, "https://f.prxu.org");
+    assert.equal(url.origin + url.pathname, raw);
+    const folders = url.pathname.slice(1).split("/");
+    assert.equal(folders.length, 4);
+    assert.equal(folders[1], "images");
+    assert.equal(folders[2]?.length, 36);
+    assert.ok(["jpg", "jpeg", "png"].includes(folders[3]?.split(".")[1] ?? ""));
   }
 });

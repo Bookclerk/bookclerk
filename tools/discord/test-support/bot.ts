@@ -152,6 +152,8 @@ export interface From {
   readonly personal?: boolean;
   /** Whether it is sent in a direct message with the bot. */
   readonly direct?: boolean;
+  /** Original application response echoed in a signed button interaction. */
+  readonly message?: unknown;
 }
 
 /** The first answer to an interaction, as the tests read it. */
@@ -200,6 +202,7 @@ export async function interact(
     application_id: ID.application,
     token: "interaction-token",
     data,
+    ...(from.message ? { message: from.message } : {}),
     ...(from.permissions === undefined
       ? // Else a direct message with somebody else.
         { user, context: from.direct === true ? 1 : 2 }

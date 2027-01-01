@@ -1,8 +1,8 @@
 // Independent arithmetic and character checks for the three fields addressing a verified slice.
 import assert from "node:assert/strict";
 import { it } from "vitest";
-import { episodeSpan, validSelection } from "./podcast-reads.ts";
-import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
+import { episodeSpan, podcastCover, validSelection } from "./podcast-reads.ts";
+import { choose, mutate, rng, seed as fixture, seeds } from "./test-support/fuzz.ts";
 
 /** Check exactly the requested number of lowercase hexadecimal digits. */
 function hex(value: unknown, length: number) {
@@ -91,5 +91,42 @@ it("only accepts bounded podcast reads and one complete selection at a time", ()
       keys.length <= 1 &&
       keys.every((k) => hex(k, 16));
     assert.equal(validSelection(show, episode, after), accepted);
+  }
+});
+
+it("strips CDN parameters and rejects attempts to pass a publisher's site as a cover", () => {
+  const base = JSON.parse(fixture("podcast_details", "cover.json")) as string;
+  assert.equal(podcastCover(base), base);
+  assert.equal(podcastCover(base + "?version=2&sig=private#tag"), base);
+  for (const bad of [
+    0,
+    base + "#".repeat(2100),
+    "https://elsewhere.org/cover.jpg",
+    base.replace("7057", ".."),
+    base.replace(".org/", ".org@bad.test/"),
+    base.replace(".jpg", ".js"),
+  ]) {
+    assert.equal(podcastCover(bad), undefined);
+  }
+  for (let seed = 1; seed <= 500; seed++) {
+    const input = mutate(rng(seed), base, [
+      "/",
+      "a",
+      "@",
+      "%",
+      "\\",
+      "//",
+      "..",
+      "?",
+      "#",
+      "\u0000",
+    ]);
+    const result = podcastCover(input);
+    if (result === undefined) continue;
+    const url = new URL(result);
+    assert.equal(url.origin, "https://f.prxu.org");
+    assert.equal(url.origin + url.pathname, result);
+    assert.equal(url.href, result);
+    assert.ok([".jpg", ".png", ".jpeg"].some((suffix) => url.pathname.endsWith(suffix)));
   }
 });

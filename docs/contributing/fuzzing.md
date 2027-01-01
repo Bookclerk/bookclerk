@@ -3849,14 +3849,16 @@ The tests and corpora live in `tools/catalog/` (see the
     no file with a repeated or missing id; an accepted file writes back to
     the same. After random rounds of changes a file holds what a plain map of
     the episodes holds, newest first.
-- **Podcast display pages** (`episodeSpan` and `validSelection` in
+- **Podcast display pages** (`episodeSpan`, `validSelection` and `podcastCover` in
   `podcast-reads.ts`). They validate a shard entry or the range of one
   compressed show, and the show number and optional episode or page cursor
-  from a service binding.
+  from a service binding. The show can carry a static cover URL.
   - Test and corpus: `podcast-reads.fuzz.test.ts`, `corpus/podcast_details/`.
   - Oracle: independent arithmetic checks bound the offset, file size and
     read length. A character scan checks each digest and episode id. At most
-    one complete selection is accepted per show.
+    one complete selection is accepted per show. For mutations of
+    `cover.json`, a URL parser checks the HTTPS origin, bare path and
+    image suffix. Query parameters and fragments never survive.
 - **Announcements of changed feeds** (`parseHead`, `parsePodpings`,
   `parseChangeHead` and `parseSignals` in `podcast-signals.ts`, and
   `parseChangedRequest` in `feed-parts.ts`). They read a Hive node's
@@ -4358,12 +4360,17 @@ The tests and corpora live in `tools/discord/` (see the
   - Oracle: signing the same timestamp and body again. A request is accepted
     exactly when the timestamp is 1 to 12 digits within five minutes of now
     and the signature is the one that signing gives.
-- **Interaction** (`parseInteraction` in `interactions.ts`). It reads a
-  body Discord signed, including the optional library or global search
-  scope. Duplicate or unknown scopes are rejected.
+- **Interaction** (`parseInteraction` in `interactions.ts` and `sourceOf` in
+  `discovery-source.ts`). They read a body Discord signed, including the
+  search scope, show or episode choice, page and episode buttons, and the
+  club nomination form. A component interaction can carry the message
+  that offered those controls.
   - Corpus: `corpus/interaction/`.
   - Oracle: an independent reading that says who did what and where, with
-    the permission bits taken by division. The result matches it exactly.
+    the permission bits taken by division. Check the form fields, selected
+    IDs and page offsets. Reconstruct the source application's public menu
+    and nomination control separately. Check the message's visibility and
+    original reader before permitting a private edit.
 - **Poll votes** (`parseTally` in `discord.ts`). It reads the message of a
   club's poll.
   - Corpus: `corpus/tally/`.
@@ -4386,12 +4393,16 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/frame/`.
   - Oracle: an independent reading of each message kind. Nothing the
     protocol doesn't name is kept.
-- **Public podcasts** (`podcastResults` and `podcastPage` in `podcasts.ts`).
-  They render show and episode cards from the catalog binding.
+- **Public podcasts** (`podcastResults` and `podcastPage` in `podcasts.ts`,
+  `podcastThumbnail` in `podcast-cover.ts`). They render show and episode
+  cards from the catalog binding.
   - Test and corpus: `podcasts.fuzz.test.ts`, `corpus/podcast/`.
   - Oracle: a URL parser reconstructs the exact allowed Apple Podcasts and
     Spotify episode addresses. A character scan checks the ids kept in the
-    menu. No feed, transcript or artwork field reaches the reply.
+    menu. No feed or transcript reaches the reply. For mutations of
+    `cover.json`, check the exact origin, directory segments and image
+    extension of each accepted thumbnail. An extra path, query or
+    fragment cannot reach Discord.
 - **Public covers and offers** (`coverRedirect` and `parseOffer` in
   `public-media.ts`). They handle cover redirects and price replies from
   Apple Books and Google Play.

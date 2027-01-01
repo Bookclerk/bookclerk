@@ -140,6 +140,7 @@ export function catalogMessage(
   result: SearchResult,
   details: ReadonlyMap<string, BookDetails> = new Map(),
   cards = true,
+  query?: string,
 ): Message {
   switch (result) {
     case "limited":
@@ -155,6 +156,7 @@ export function catalogMessage(
         `Found in **${plain(name, 80)}**`,
         result.books.map((book) => ({ book, details: details.get(book.work) })),
         cards,
+        query,
       );
     }
   }

@@ -200,6 +200,37 @@ learn it, and posting it in a server must be the patron's own choice.
     or Google. Google also receives the service key when configured. Search
     text, library results and personal offers stay out of these requests.
     Prices without reliable edition and currency evidence are omitted.
+25. **Page through the results without storing a search.** Use Discord's
+    Components V2 to keep each cover, summary and **Details** button
+    together. Show up to three books at once. The menu holds up to ten
+    distinct public work IDs. For another page, read those IDs from the
+    bot's own message in the signed interaction and fetch only that page.
+    This costs one catalog read and keeps the original order even if the
+    index changes. Never recover a query or a private library selection
+    from the message. Pages open privately, even from a club list. An
+    in-place detail change requires the same reader's private message
+    and a compatible layout. When a club member chooses **Nominate…**, the
+    form offers the original list. Submitting it runs the usual nomination
+    checks. Browsing alone makes no change to the club.
+26. **Keep the controls when presentation fails.** The initial deferred
+    reply sets visibility. Only the final edit chooses Components V2,
+    since Discord makes that choice permanent. If Discord rejects the
+    layout, retry with text and controls on the same reply. A timed-out
+    cover read or refused upload can use the public Open Library URL
+    built from the same numeric ID. For podcasts, the catalog and bot
+    both check the host and static image path before Discord can display
+    the artwork. Neither Worker needs to fetch a publisher's image.
+    An ISBN search at ThriftBooks for print and audio discs or Google
+    Play for ebooks makes no claim about stock or price.
+27. **Read a short theme as a story request.** A query like
+    `snarky space travel` can match a name on a notebook. For familiar
+    combinations only, describe the story in a single catalog search.
+    Use titles, genres and descriptions to check both parts of the
+    request on up to eight candidates before applying club preferences.
+    Keep the original theme visible. Leave longer or qualified requests,
+    ordinary searches and personal recommendations alone. Optional
+    metadata can improve a match without becoming a condition for
+    returning the ranking.
 
 ### How a book goes with a patron
 
@@ -235,10 +266,11 @@ Books come from the global catalog, which names an ASIN and an ISBN of an
 audio edition when it knows one. "In your library" is told by these alone,
 so another edition can be missed.
 
-Built so far: the Worker, linking by code in the plugin ABI, the plugin,
-with linking, pairing, `/search`, `/recommend` and posts of recently added
-books, the club commands (decisions 16 to 18), and how a book goes with a
-patron (19 and 20). Joining from Discord and achievements follow in that order.
+The Worker and plugin support linking by code, pairing, new book posts
+and private searches and picks. The Worker also serves book clubs
+(decisions 16 to 20), global searches, recommendations and podcast
+browsing (21 to 27). Joining from Discord and achievements follow in
+that order.
 
 ## Consequences
 

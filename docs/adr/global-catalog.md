@@ -659,22 +659,32 @@ way a person names them, in four methods:
 - `find(text)`: the books a pasted ISBN, ASIN or catalog id names.
 - `search(text, limit)`: up to 50 works matching a title, author, series or theme
   ([Search](#search)), title and authors each, with a score.
-- `books(ids)`: up to 25 works by id.
+- `books(ids, list)`: up to 25 works by id. The optional `list` flag lets a
+  ranked list skip author reads when it already has the credits.
 
 A book carries its title, authors, description, genres, series, first
 publication date, whether an audio edition is known, and an ASIN and an ISBN
 of one when it is: of the same edition where one has both. An audio edition's
 language is not kept, so they can name a translation. For display, `books`
 checks a sample of confirmed editions for the cover ID, recording length,
-narrators and separate identifiers by format. At most 12 editions per work
-and 30 in one call are checked. The bot uploads thumbnails as attachments.
-A missing work yields an empty list. The caller can also receive
-`not_loaded` or `invalid`.
+narrators, imprint and separate identifiers by format. It takes one
+edition per work per round, up to 12 per work and 30 in one call. A slow
+optional read leaves the facts already collected available to the caller.
+The work's own series and description take precedence. To fill gaps,
+prefer editions matching its title and original language, using the
+languages of matching untranslated editions when the original language
+is unknown. A conflicting translation can establish a format without
+supplying its cover, series number or store identifiers. A missing work
+yields an empty list. The caller can also receive `not_loaded` or `invalid`.
 
 The same binding exposes `searchPodcasts(text, kind, limit)` for one
 collection at a time and `podcast(show, episode, after)` for the public
-show, episode or page of episodes. Optional display metadata is pinned
-to the same paired release. These calls never return a feed credential,
+show, episode or page of episodes. The first three hits can include
+previews. Read each distinct show once, allowing up to 1.5 seconds
+within the search deadline. A missing preview leaves the hit in place.
+Optional display metadata is pinned to the same paired release. A show
+may include an HTTPS image from a known host and static path, with
+query and fragment removed. These calls never return a feed credential,
 transcript or raw enclosure.
 
 It reads each record by its whole id: its callers are our own, so there is
