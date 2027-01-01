@@ -693,10 +693,13 @@ candidate range counts, bytes, response sizes, process CPU time and
 elapsed p50, p95 and p99 for the 56 public queries. File-read
 times separate the manifest, lexical directory, centers and work
 rows. The remainder includes decoding, scoring and scheduling. The
-optional final path receives a new JSON file with those public
-queries and the hybrid top ten ids in edge replay order. These are
-local reader timings with saved query vectors. Repeat the staged API benchmark through a remote
-Cloudflare preview to include inference, cache and B2 latency.
+optional final path receives the routing pin, public queries and top
+ten ids in edge replay order, using lexical results for numeric titles.
+These are local reader timings with saved query vectors. Review the output
+and check it in as `scripts/routed-book-replay.json`. Dispatch `stage-search`
+with the matching `routing` and optional `field_sets` to include inference,
+cache and B2 latency. The replay rejects a reference for a different pin.
+Use `verify-search` after deployment.
 
 The initial build joins public person names and direct edition links,
 then partitions works by stable id before clustering and indexing.

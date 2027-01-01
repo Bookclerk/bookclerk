@@ -9,10 +9,29 @@ import type { Found } from "../search.ts";
 
 const podcasts = process.env["REPLAY"] === "podcasts";
 const search = "/catalog/v1/search";
-const replay = new URL(podcasts ? "./podcast-replay.json" : "./book-replay.json", import.meta.url);
-const fixture = JSON.parse(readFileSync(replay, "utf8")) as (
-  [string, string[]] | [boolean, string, string[]]
-)[];
+type Books = [string, string[]][];
+
+/** A reference belongs to one immutable routing graph and uses the same public query list. */
+function reference(): Books | [boolean, string, string[]][] {
+  const load = (name: string): unknown =>
+    JSON.parse(readFileSync(new URL(name, import.meta.url), "utf8"));
+  if (podcasts) return load("./podcast-replay.json") as [boolean, string, string[]][];
+  const books = load("./book-replay.json") as Books;
+  const pin = process.env["ROUTING"];
+  if (!pin || pin === "off") return books;
+  const { pin: recorded, release } = load("./routed-book-replay.json") as {
+    pin: string;
+    release: Books;
+  };
+  assert.equal(recorded, pin);
+  assert.deepEqual(
+    release.map(([text]) => text),
+    books.map(([text]) => text),
+  );
+  assert.ok(release.every(([, ids]) => ids.length === 10 && new Set(ids).size === 10));
+  return release;
+}
+const fixture = reference();
 const samples = fixture.map((row) =>
   row.length === 2
     ? { kind: "books" as const, text: row[0], expected: row[1], path: search }

@@ -1,6 +1,7 @@
 /** Replay the public book benchmark against a staged local routing selection. */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { bookQuery } from "../book-query.ts";
 import { routedSearch } from "../routed-search.ts";
 import { parseSearchManifest, rowBytes } from "../search-files.ts";
 import { routingKey } from "../search-routing.ts";
@@ -107,7 +108,8 @@ for (const meaning of [false, true]) {
     reads.push(ranges);
     transferred.push(size);
     const ids = found.books.map((book) => book.id);
-    if (meaning) comparison.push([text, ids]);
+    // The live planner resolves numeric titles lexically even when a model is available.
+    if (meaning === Boolean(bookQuery(text).meaning)) comparison[i] = [text, ids];
     const rank = ids.indexOf(expected[0]!) + 1;
     if (rank === 1) same++;
     if (rank > 0) retained++;
@@ -132,9 +134,12 @@ for (const meaning of [false, true]) {
 }
 
 if (destination) {
-  if (!comparison.length || comparison.some(([, ids]) => !ids.length))
-    throw new Error("incomplete hybrid replay");
-  writeFileSync(destination, JSON.stringify(comparison, null, 2) + "\n", {
+  if (
+    !samples.length ||
+    samples.some(([text], i) => comparison[i]?.[0] !== text || !comparison[i]?.[1].length)
+  )
+    throw new Error("incomplete book replay");
+  writeFileSync(destination, JSON.stringify({ pin, release: comparison }, null, 2) + "\n", {
     flag: "wx",
     mode: 0o600,
   });
