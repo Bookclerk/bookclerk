@@ -247,7 +247,19 @@ on the old link. Check `/libraries` before trying again.
 In the global catalog, ISBNs, ASINs and catalog work or edition IDs
 use identifier lookup.
 `/series` accepts a series name or a book such as `Golden Son`. It can
-follow a ranked search with one metered series field query. Asking for
+follow a ranked search with one metered series field query. If the best
+hit exactly matches a book title, the bot can read just its work record
+to identify the parent series. When that record points to one distinct
+series, the bot loads editions for the selected book together with its
+siblings. A complete series posting that fits in a single result list
+needs no extra ranked title lookup because the bot sorts those books by
+position. Broad or incomplete postings still use ranking.
+Ambiguous results use the full detail batch. The probe costs
+one daily lookup and uses at most two seconds of the same deadline.
+If a numbered edition changes the series, the bot can make one
+corrective field lookup under the same quota and deadline.
+
+Asking for
 a specific trilogy or tetralogy limits which volumes qualify. Conflicting
 authors, boxed sets and duplicate positions are filtered out. Up to five
 books appear together with their own covers, format labels, excerpts
@@ -367,7 +379,9 @@ exact public work IDs selected from both responses can reach the catalog.
 The `/book` check expects just the strongest match for `The Hobbit`
 and its **Check pricing** button in the shared result. Other book
 probes request `private:true`. The `/series` check resolves `Golden Son`
-and checks five separate cards for Red Rising in reading order.
+and checks five separate cards for Red Rising in reading order. The
+runner shows the completed call times in order for this fixed fixture.
+Only the strongest work ID can be used for its initial metadata check.
 
 Three more controls run `snarky space travel`, `funny sci-fi` and
 `cult classic sci-fi` once each.

@@ -54,9 +54,8 @@ async function measure(name: ReplayCase, secret: string, send: typeof fetch): Pr
   }
   const [head, tail, ...more] = text.trim().split("\n");
   if (firstMs === undefined || !head || !tail || more.length) throw new Error("incomplete");
-  const { ok, miss, unloaded, blocked, meaning, calls, catalogMs, ackMs, totalMs } = JSON.parse(
-    tail,
-  ) as Observation;
+  const { ok, miss, unloaded, blocked, meaning, calls, steps, catalogMs, ackMs, totalMs } =
+    JSON.parse(tail) as Observation;
   if (
     typeof ok !== "boolean" ||
     typeof miss !== "boolean" ||
@@ -74,6 +73,12 @@ async function measure(name: ReplayCase, secret: string, send: typeof fetch): Pr
     blocked,
     meaning,
     calls,
+    ...(name === "series-book" &&
+    Array.isArray(steps) &&
+    steps.length <= 4 &&
+    steps.every((n) => Number.isSafeInteger(n) && Number(n) >= 0)
+      ? { steps: steps.map(Number) }
+      : {}),
     catalogMs,
     ackMs,
     totalMs,
@@ -144,6 +149,7 @@ export async function replaySearch(
     log(
       JSON.stringify({
         name,
+        ...(name === "series-book" ? { calls: list[0]?.calls, completedMs: list[0]?.steps } : {}),
         attempts,
         failures,
         misses,

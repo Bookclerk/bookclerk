@@ -122,13 +122,20 @@ function related(): CatalogBooks {
   );
   return {
     ...SERVICE,
+    find: async (id) => ({
+      ok: true,
+      value:
+        id === works[1]!.id
+          ? [{ ...works[1], series: [], genres: ["series:Red Rising Saga"] }]
+          : [],
+    }),
     search: async (text) => ({
       ok: true,
       value: {
         meaning: true,
         books:
           text === "Golden Son"
-            ? works.slice(1, 2)
+            ? works.slice(1, 3)
             : text === 'series:"red rising"'
               ? works
               : text === "red rising"
@@ -190,6 +197,24 @@ async function probe(name: ReplayCase, service = SERVICE): Promise<Observation> 
 }
 
 describe("ephemeral Discord preview", () => {
+  it("allows only the strongest public series work ID and its verified list in the signed probe", async () => {
+    const service = related();
+    const find = vi.fn(service.find);
+    const books = vi.fn(service.books);
+    const result = await probe("series-book", { ...service, find, books });
+    assert.deepEqual(
+      [result.ok, result.calls, result.steps?.length, result.blocked],
+      [true, 4, 4, false],
+    );
+    assert.deepEqual(find.mock.calls, [[IDEAS[1]!.id]]);
+    assert.deepEqual(books.mock.calls, [[[1, 0, 2, 3, 4].map((index) => IDEAS[index]!.id), true]]);
+    const failed = await probe("series-book", {
+      ...service,
+      find: async () => ({ ok: true, value: [{ id: IDEAS[0]!.id, genres: ["series:Other"] }] }),
+    });
+    assert.deepEqual([failed.ok, failed.blocked], [false, true]);
+  });
+
   it("summarizes every case through loopback and counts errors without printing raw responses", async () => {
     const logs: string[] = [];
     const log = (line: string) => void logs.push(line);

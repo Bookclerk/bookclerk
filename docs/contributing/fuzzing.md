@@ -4458,6 +4458,8 @@ The tests and corpora live in `tools/discord/` (see the
     restrict follow-up lookups to work ids from the preceding public reply.
     Check a single shared work, a series from a book title and a general
     recommendation query including the exact allowed second searches.
+    The series probe permits only the first ranked work ID for the
+    membership check, then that work and the series hits in one batch.
 - **Shown text** (`plain` in `render-parts.ts`). It makes outside text safe
   in a Discord message.
   - Corpus: `corpus/text/`.

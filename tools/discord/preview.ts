@@ -7,7 +7,6 @@ import {
   MAX_BOOKS,
   SUGGESTIONS,
   readBooks,
-  readDetails,
   readFound,
   type FoundBook,
   type CatalogBooks,
@@ -22,8 +21,6 @@ import { CASES, type Observation, type ReplayCase } from "./preview-cases.ts";
 import { editAnswer, listen } from "./preview-discord.ts";
 import { booksMessage, CLUB_TEXT, EPHEMERAL, TEXT, type Message } from "./render.ts";
 import { plain } from "./render-parts.ts";
-import { additionalBooks } from "./series.ts";
-import type { Recommended } from "./render.ts";
 import { shortlist, titleMatch, relatedBooks } from "./theme.ts";
 import { handle, INTERACTIONS_PATH } from "./worker.ts";
 
@@ -280,8 +277,8 @@ class Trace {
   works: readonly string[] = [];
   /** Title of the strongest hit before optional enrichment. */
   title: string | undefined;
-  /** Memberships established on the first lookup for the fixed series test. */
-  memberships: readonly Recommended[] = [];
+  /** Completed service calls in order for the fixed four-stage series fixture, in ms. */
+  steps: number[] = [];
   /** First public result set for a two-step search. */
   seed: readonly FoundBook[] = [];
   /** The selected library received the question. */
@@ -304,7 +301,8 @@ class Trace {
     }
     if (name === "series-book" && this.works.length) {
       if (this.calls === 3) return "search";
-      if (this.calls === 2 || this.calls === 4) return "books";
+      if (this.calls === 2) return "find";
+      if (this.calls === 4) return "books";
       return undefined;
     }
     if (name === "related" && this.seed.length) {
@@ -375,10 +373,16 @@ class Trace {
             this.meaning = value["meaning"];
             this.found = books.length;
             if (name === "series-book") {
-              if (this.calls === 1) this.seed = books;
-              this.works = (
-                this.calls === 1 ? books : additionalBooks(this.memberships, books, "red rising")
-              ).map((book) => book.work);
+              if (this.calls === 1) {
+                this.seed = books.slice(0, 1);
+                this.works = this.seed.map((book) => book.work);
+              } else {
+                const anchor = this.seed[0]!.work;
+                this.works = [
+                  anchor,
+                  ...books.map((book) => book.work).filter((work) => work !== anchor),
+                ].slice(0, MAX_BOOKS);
+              }
             } else if (name === "related") {
               if (this.calls === 1) this.seed = books;
               else {
@@ -425,10 +429,7 @@ class Trace {
             )
               this.found = 1;
           }
-        } else if (name === "series-book" && method === "books" && this.calls === 2) {
-          const details = readDetails(reply);
-          this.memberships = this.seed.map((book) => ({ book, details: details?.get(book.work) }));
-        } else if (method !== "books") {
+        } else if (method !== "books" && name !== "series-book") {
           const books = readBooks(reply);
           if (
             books &&
@@ -443,7 +444,9 @@ class Trace {
         }
         return reply;
       } finally {
-        this.catalogMs += Date.now() - at;
+        const elapsed = Date.now() - at;
+        this.catalogMs += elapsed;
+        if (name === "series-book") this.steps.push(elapsed);
         this.active = undefined;
       }
     };
@@ -469,14 +472,26 @@ class Trace {
         const field = name === "series-book" && this.calls === 2;
         const allowed =
           n === (recommend || field ? MAX_BOOKS : SUGGESTIONS) &&
-          (recommend ? options?.recommend === true : options === undefined);
+          (recommend
+            ? options && "recommend" in options && options.recommend === true
+            : field
+              ? options && "siblings" in options && options.siblings === true
+              : options === undefined);
         return call("search", allowed ? query : "", () =>
-          recommend ? real.search(query, n, { recommend: true }) : real.search(query, n),
+          recommend
+            ? real.search(query, n, { recommend: true })
+            : field
+              ? real.search(query, n, { siblings: true })
+              : real.search(query, n),
         );
       },
       suggest: (query, n) =>
         call("suggest", n === SUGGESTIONS ? query : "", () => real.suggest(query, n)),
-      find: (query) => call("find", query, () => real.find(query)),
+      find: (query) => {
+        if (name !== "series-book") return call("find", query, () => real.find(query));
+        const permitted = this.calls === 1 && isWorkId(query) && query === this.seed[0]?.work;
+        return call("find", permitted ? INPUT[name] : "", () => real.find(query));
+      },
       books: (ids, list) => {
         const permitted =
           list === true &&
@@ -904,6 +919,7 @@ async function replay(name: ReplayCase, catalog: CatalogBooks): Promise<Response
           blocked: trace.blocked,
           meaning: trace.meaning,
           calls: trace.calls,
+          ...(name === "series-book" ? { steps: trace.steps } : {}),
           catalogMs: trace.catalogMs + (trace.active === undefined ? 0 : Date.now() - trace.active),
           ackMs,
           totalMs: Date.now() - start,

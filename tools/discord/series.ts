@@ -13,6 +13,7 @@ import {
   catalogIdentifier,
   searchCatalog,
   searchTheme,
+  workMetadata,
   type BookDetails,
   type CatalogBook,
 } from "./catalog.ts";
@@ -238,7 +239,7 @@ async function load(
  * @param field - Normalized series name inside the quoted field expression.
  * @returns Unresolved works in catalog order for the second metadata batch.
  */
-export function additionalBooks(
+function additionalBooks(
   entries: readonly Recommended[],
   hits: readonly CatalogBook[],
   field: string,
@@ -255,6 +256,32 @@ export function additionalBooks(
   return hits.filter((book) => !numbered.has(book.work));
 }
 
+/**
+ * An exact member title can name its parent on the work itself. Probe
+ * only that work. If a subseries competes with its parent or the title
+ * names the series too, the full batch must decide which books belong.
+ */
+async function exactMember(
+  { env, clubs }: Context,
+  books: readonly CatalogBook[],
+  query: string,
+  deadline: number,
+): Promise<Recommended | undefined> {
+  const book = books[0];
+  if (
+    !book?.authors ||
+    books.length < 2 ||
+    identifier(query) ||
+    book.title.toLowerCase() !== query.toLowerCase() ||
+    /[:"]|\b(?:AND|OR|NOT)\b/.test(query)
+  )
+    return undefined;
+  const details = await workMetadata(env, clubs, book.work, deadline).catch(() => undefined);
+  const entry = { book, details };
+  const keys = new Set(memberships(entry).map((part) => part.key));
+  return keys.size === 1 && !keys.has(key(query)) ? entry : undefined;
+}
+
 /** One ranked query, optionally followed by one metered, literal field query. */
 async function answer(context: Context, origin: Origin, query: string): Promise<Message> {
   const { env, clubs } = context;
@@ -262,34 +289,70 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
   const deadline = Date.now() + GLOBAL_MS;
   const result = await searchCatalog(env, clubs, user.id, server?.guild, query, deadline);
   if (typeof result === "string") return catalogMessage(result);
-  const entries = await load(context, result.books, deadline);
+  const member = result.titlesOnly
+    ? undefined
+    : await exactMember(context, result.books, query, deadline);
+  let entries = member ? [member] : await load(context, result.books, deadline);
   const choice = resolve(entries, query);
   // A reader explicitly asking for a trilogy should not get its later sequels.
   const requested = words(query);
   const subset = / (?:trilogy|tetralogy)$/.test(requested) ? requested : undefined;
-  const field = subset ?? choice?.part.key ?? key(query);
-  const until = relatedDeadline(Date.now(), deadline);
-  let related: Recommended[] = [];
-  if (
-    until &&
-    field.length >= 2 &&
-    field.length <= 120 &&
-    field.split(" ").length <= 12 &&
-    (choice || !identifier(query))
-  ) {
-    const hits = await searchTheme(
+  let field = subset ?? choice?.part.key ?? key(query);
+  const expand = async (name: string, siblings: boolean) => {
+    const until = relatedDeadline(Date.now(), deadline);
+    if (!until || name.length < 2 || name.length > 120 || name.split(" ").length > 12)
+      return undefined;
+    return searchTheme(
       env,
       clubs,
       user.id,
       server?.guild,
-      'series:"' + field + '"',
+      'series:"' + name + '"',
       until,
-      false,
+      siblings ? "siblings" : "rank",
     ).catch(() => undefined);
-    if (hits?.length)
-      related = await load(context, additionalBooks(entries, hits, field), deadline);
+  };
+  let related: Recommended[] = [];
+  let loadedMembers = false;
+  if (choice || !identifier(query)) {
+    const hits = await expand(field, !!member);
+    if (hits?.length) {
+      if (member) {
+        // Hydrate the anchor and its siblings together. Keep the anchor
+        // even when a long series pushed it off the first field page.
+        const siblings = hits.filter((hit) => hit.work !== member.book.work);
+        const [anchor, ...rest] = await load(
+          context,
+          [member.book, ...siblings].slice(0, MAX_BOOKS),
+          deadline,
+        );
+        if (anchor && memberships(anchor).length) entries = [anchor];
+        related = rest;
+        loadedMembers = true;
+      } else {
+        related = await load(context, additionalBooks(entries, hits, field), deadline);
+      }
+    }
   }
-  const selected = choice ?? resolve(related, query);
+  if (member && !loadedMembers) {
+    // Preserve the original projection when expansion is unavailable.
+    const fallback = await load(context, result.books, deadline);
+    if (resolve(fallback, query)) entries = fallback;
+  }
+  const selected = (member ? resolve(entries, query) : choice) ?? resolve(related, query);
+  if (member && selected && selected.part.key !== choice?.part.key) {
+    // A numbered edition can supersede an unnumbered work-level tag.
+    // Never reuse field-only evidence from the other series. Allow one
+    // metered correction inside the original budget, without recursion.
+    const corrected = subset ?? selected.part.key;
+    if (corrected !== field) {
+      field = corrected;
+      const hits = await expand(field, true);
+      related = hits?.length
+        ? await load(context, additionalBooks(entries, hits, field), deadline)
+        : [];
+    }
+  }
   const cards = server?.canPost !== false;
   if (selected) {
     const books = collect(entries, related, selected, subset);

@@ -97,7 +97,11 @@ export interface CatalogBooks {
    * @param limit - Most books, at most 50.
    * @returns A reply for {@link readFound}.
    */
-  search(text: string, limit: number, options?: { readonly recommend: true }): Promise<unknown>;
+  search(
+    text: string,
+    limit: number,
+    options?: { readonly recommend: true } | { readonly siblings: true },
+  ): Promise<unknown>;
 }
 
 /** A book that a search by words and meaning found. */
@@ -587,7 +591,7 @@ export async function searchCatalog(
  * @param guild - The server that asks, if one does.
  * @param text - What about.
  * @param deadline - Last instant for all reads, Unix milliseconds.
- * @param recommend - Whether to request recommendation interpretation of a plain query.
+ * @param intent - Expand a plain request, rank a field or list known siblings.
  * @returns The books, the best first, or undefined when the catalog could not
  *   be asked.
  */
@@ -598,7 +602,7 @@ export async function searchTheme(
   guild: string | undefined,
   text: string,
   deadline: number,
-  recommend = true,
+  intent: "recommend" | "rank" | "siblings" = "recommend",
 ): Promise<readonly FoundBook[] | undefined> {
   const catalog = env.CATALOG;
   if (catalog === undefined) return undefined;
@@ -615,12 +619,36 @@ export async function searchTheme(
     await before(
       deadline,
       () =>
-        recommend
-          ? catalog.search(text, MAX_BOOKS, { recommend: true })
-          : catalog.search(text, MAX_BOOKS),
+        intent === "rank"
+          ? catalog.search(text, MAX_BOOKS)
+          : catalog.search(
+              text,
+              MAX_BOOKS,
+              intent === "recommend" ? { recommend: true } : { siblings: true },
+            ),
       SEARCH_WAIT_MS,
     ),
   );
+}
+
+/**
+ * Read the work's own metadata without sampling editions. Charge the
+ * same daily unit as a detail batch. A slow probe must leave time to
+ * resolve ambiguous titles through the normal edition lookup.
+ *
+ * @param env - Service bindings.
+ * @param clubs - Shared daily quota.
+ * @param work - The strongest exact title's public catalog ID.
+ * @param deadline - Original series deadline in Unix milliseconds.
+ * @returns Metadata for that exact work only, if available.
+ */
+export async function workMetadata(env: Env, clubs: Clubs, work: string, deadline: number) {
+  const catalog = env.CATALOG;
+  if (!catalog || !isWorkId(work)) return undefined;
+  const until = Math.min(deadline, Date.now() + WAIT_MS);
+  if (!(await before(until, () => clubs.countCall(DAILY_BROWSING)))) return undefined;
+  const reply = await before(until, () => catalog.find(work));
+  return readDetails(reply)?.get(work);
 }
 
 /**

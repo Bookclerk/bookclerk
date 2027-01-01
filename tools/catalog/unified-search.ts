@@ -271,6 +271,7 @@ export async function unifiedSearch(
   const proof = fields ? proofs(fields, allowance) : undefined;
   // Later pages and independent fallback arms reuse immutable posting slices.
   const postings: PostingPages = new Map();
+  let completeSeries = false;
   const lookup = async (terms: string[], take: number, primary = false) => {
     if (!fields || !terms.length) return [];
     // A sparse name plus a common language or format can exhaust a page
@@ -290,6 +291,8 @@ export async function unifiedSearch(
       );
       if (!page) break;
       matches.push(...page.results.map((r) => r.id));
+      if (primary && page.next === null && matches.length > 0 && matches.length <= limit)
+        completeSeries = true;
       if (!page.next || matches.length >= take) break;
       cursor = page.next;
     }
@@ -357,16 +360,35 @@ export async function unifiedSearch(
         return lists.flat();
       }),
     );
+  // Siblings are sorted by volume number by the caller. For a single
+  // literal series with every ID in hand, the hybrid branch can only
+  // break ties. Retain it for incomplete pages and ordinary searches.
+  const siblings =
+    options?.siblings === true &&
+    !options.recommend &&
+    explicitOnly &&
+    only?.required.length === 1 &&
+    only.required[0]?.field === "series" &&
+    !only.excluded.length &&
+    !filters.length &&
+    !exact;
+  const primary = !simple && fields && !semanticOnly ? primaryPages() : undefined;
+  const rankedBooks = async () => {
+    if (!runRanking) return undefined;
+    if (siblings) {
+      await primary;
+      if (completeSeries) return undefined;
+    }
+    return runRanking(
+      lexical,
+      wanted,
+      query.meaning ? sources.vector(query.meaning) : Promise.resolve(undefined),
+      shared,
+    );
+  };
   const [started, hybrid, changes] = await Promise.all([
-    !simple && fields && !semanticOnly ? primaryPages() : undefined,
-    runRanking
-      ? runRanking(
-          lexical,
-          wanted,
-          query.meaning ? sources.vector(query.meaning) : Promise.resolve(undefined),
-          shared,
-        )
-      : undefined,
+    primary,
+    rankedBooks(),
     release ? changedRows("work", release, read) : undefined,
   ]);
   const existing = new Map(
