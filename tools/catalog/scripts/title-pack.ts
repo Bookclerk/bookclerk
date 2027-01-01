@@ -246,7 +246,7 @@ async function existing(bucket: Exclude<Source, string>) {
  */
 export async function* snapshotRecords(
   snapshot: string,
-  kind: RecordAnswer["type"] | "show" | "books",
+  kind: RecordAnswer["type"] | "show" | "books" | "seriesBooks",
 ) {
   if (kind === "show") {
     const shows = await manifest(snapshot, PODCAST_MANIFEST_KEY, parsePodcastManifest);
@@ -259,14 +259,18 @@ export async function* snapshotRecords(
     return;
   }
   const { base, facts, audio } = await titlePlan(snapshot);
+  // Only Wikidata supplies catalog series IDs. Textual series statements in the
+  // other layers cannot join two records. Always honor the current change overlay.
+  const series = kind === "series" || kind === "seriesBooks";
   const claims = await manifest(snapshot, CLAIMS_MANIFEST_KEY, parseClaimManifest);
-  const layers = [base.changes, base, facts, audio, claims].map((layer) =>
-    entries(snapshot, layer?.records ?? [], kind),
+  const selected = kind === "seriesBooks" ? "books" : kind;
+  const layers = (series ? [base.changes, facts] : [base.changes, base, facts, audio, claims]).map(
+    (layer) => entries(snapshot, layer?.records ?? [], selected),
   );
   for await (const answer of merged(layers))
     if (
-      answer.type === kind ||
-      (kind === "books" && (answer.type === "work" || answer.type === "edition"))
+      answer.type === selected ||
+      (selected === "books" && (answer.type === "work" || answer.type === "edition"))
     )
       yield answer;
 }

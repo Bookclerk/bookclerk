@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   FieldBatches,
+  batchFields,
   GROUPS,
   checkpoint,
   groupStamp,
@@ -452,4 +453,27 @@ it("replays compact posting lists against an independent ordinal oracle", () => 
       data.writeUInt32BE(bytes.length + 1, 0);
       assert.throws(() => [...splitRun(data)]);
     }
+});
+
+it("resumes a non-book projection without writing edition evidence", async () => {
+  const path = mkdtempSync(join(tmpdir(), "field-show-"));
+  try {
+    const row = new FieldDocument("show", "7", "The Journal");
+    row.add("title", "The Journal");
+    row.add("host", "Anne");
+    const run = () => batchFields(path, "pod", "show", [row]);
+    const first = await run();
+    assert.equal(first.count, 1);
+    assert.deepEqual(await run(), first);
+    const files = new FieldBatches(path, "pod", 1, "show");
+    assert.equal(existsSync(join(files.root, "evidence-0.bin")), false);
+    const read = async (key: string, offset: number, length: number) =>
+      readFileSync(join(path, key)).subarray(offset, offset + length);
+    const result = await searchFields(query("show", { host: "Anne" }), "pod", read);
+    assert.deepEqual(result?.results, [{ id: "7", title: "The Journal" }]);
+    row.add("guest", "Jill");
+    await assert.rejects(run(), /source mismatch/);
+  } finally {
+    rmSync(path, { recursive: true, force: true });
+  }
 });

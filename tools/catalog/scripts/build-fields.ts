@@ -1,6 +1,7 @@
 /** Build one collection from ordered, deduplicated public JSONL. Never activate the generation. */
 import {
   statSync,
+  statfsSync,
   createReadStream,
   existsSync,
   mkdirSync,
@@ -27,6 +28,7 @@ import {
   workDocument,
   type PublicNames,
 } from "./field-documents.ts";
+import { batchFields } from "./field-batches.ts";
 import { buildFields, updateFields } from "./field-pack.ts";
 import { linesOf } from "./lines.ts";
 import type { RecordAnswer } from "../records.ts";
@@ -185,7 +187,7 @@ async function* fromSnapshot(folder: string, kind: Collection) {
   if (kind === "person" || kind === "series") {
     yield* reverseLinks(
       kind,
-      snapshotRecords(folder, "books"),
+      snapshotRecords(folder, kind === "series" ? "seriesBooks" : "books"),
       snapshotRecords(folder, kind),
       bucket,
     );
@@ -203,7 +205,8 @@ async function* fromSnapshot(folder: string, kind: Collection) {
   const resolve = (ids: readonly string[]) => ids.flatMap((id) => people.get(id) ?? []);
   const series = new Map<string, string[]>();
   if (kind === "edition") {
-    for await (const work of snapshotRecords(folder, "work")) {
+    for await (const work of snapshotRecords(folder, "seriesBooks")) {
+      if (work.type !== "work") continue;
       const names = workSeries(work);
       if (names.length) series.set(work.id, names);
     }
@@ -247,6 +250,23 @@ const bucket =
         }),
       )
     : folder(output);
+/** Use resumable staging for the shared local book join and on explicit request. */
+async function stage(folder: string, generation: string, collection: Collection, input: string) {
+  const docs = statSync(input).isDirectory()
+    ? fromSnapshot(input, collection)
+    : documents(input, collection === "episode");
+  const batch =
+    process.env["FIELD_BATCHED"] === "1" ||
+    (collection === "work" && process.env["FIELD_JOINED"] === "1");
+  if (folder === "--b2" || !batch) return buildFields(bucket, collection, generation, docs);
+  mkdirSync(folder, { recursive: true });
+  const reserve = Number(process.env["FIELD_RESERVE_GIB"] ?? "0");
+  if (!Number.isSafeInteger(reserve) || reserve < 0) throw new Error("invalid scratch floor");
+  return batchFields(folder, generation, collection, docs, () => {
+    const fs = statfsSync(folder);
+    if (fs.bavail * fs.bsize < reserve * 1024 ** 3) throw new Error("insufficient scratch reserve");
+  });
+}
 try {
   console.log(
     JSON.stringify(
@@ -259,14 +279,7 @@ try {
             changes(input, collection === "episode"),
             previous,
           )
-        : await buildFields(
-            bucket,
-            collection,
-            generation,
-            statSync(input).isDirectory()
-              ? fromSnapshot(input, collection)
-              : documents(input, collection === "episode"),
-          ),
+        : await stage(output, generation, collection, input),
     ),
   );
 } catch {
