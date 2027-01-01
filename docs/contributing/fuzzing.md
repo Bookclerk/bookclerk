@@ -3657,7 +3657,10 @@ The tests and corpora live in `tools/catalog/` (see the
 - **Public field queries and ranges** (`field-search.ts`). The seeds in
   `corpus/field_search/` and `field-search.fuzz.test.ts` check the allowlist,
   display shape, row bounds and request limits. A damaged directory cannot
-  cause an oversized read.
+  cause an oversized read. Generated sorted directories place a requested
+  digest at and away from its expected position, including duplicate keys
+  spanning the initial range. An independent row oracle checks that
+  interpolation does not lose results.
   `corpus/field_updates/` exercises cumulative update lengths, duplicate IDs,
   deletions, lookup keys and truncated records in the same test file.
   `corpus/field_bitmap/` covers bitmap word boundaries. The oracle checks
