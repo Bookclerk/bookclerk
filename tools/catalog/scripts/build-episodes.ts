@@ -38,26 +38,31 @@ import { gunzipSync } from "node:zlib";
 
 import { MADE_KEY, parseMade } from "../episode-job.ts";
 import { foundOrder, foundPrefix } from "../episode-embed.ts";
-import { buildEpisodeSet } from "../episode-set-build.ts";
+import { buildEpisodeSet, visibleAbout } from "../episode-set-build.ts";
 import {
   ALIKE_SET,
   EPISODE_SETS_KEY,
   episodeSetsBytes,
+  GoneKeys,
   ofEpisodes,
   parseEpisodeSets,
   rebuildNames,
   SET_PIECE,
+  setFileSize,
+  setPiecePath,
   SHOWS_SET,
   withSets,
   versioned,
   type EpisodeSet,
   type SetFile,
 } from "../episode-sets.ts";
-import { aboutPieces } from "./episode-steps.ts";
+import { summaryPieces } from "./episode-steps.ts";
+import { retried } from "./podcast-steps.ts";
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    origin: { type: "string" },
     publish: { type: "boolean", default: false },
     upgrade: { type: "boolean", default: false },
   },
@@ -147,20 +152,68 @@ const live =
 if (live === undefined) throw new Error(`${manifestPath} is malformed`);
 
 /**
+ * Reads a file already on disk, checking that a truncated removal list
+ * cannot put an obsolete episode back.
+ *
+ * @param set - Its set.
+ * @param file - Which file.
+ * @returns All its bytes.
+ */
+function summary(set: EpisodeSet, file: "about" | "gone"): Buffer {
+  const from = made.includes(set) ? out : liveFolder;
+  const bytes = Buffer.concat(
+    summaryPieces(set, file).map((path) => readFileSync(join(from as string, path))),
+  );
+  if (bytes.length !== setFileSize(set, file))
+    throw new Error(`wrong ${file} size for ${set.name}`);
+  return bytes;
+}
+
+/**
+ * Reads rows only during an offline similarity build. Both the seed and
+ * sets just built are local. The Container asks for older pieces in turn.
+ *
+ * @param set - The older set.
+ * @yields One piece at a time.
+ */
+async function* worksOf(set: EpisodeSet): AsyncGenerator<Uint8Array> {
+  const local = made.includes(set) || options.publish || options.origin === undefined;
+  const from = made.includes(set) ? out : liveFolder;
+  const size = setFileSize(set, "works");
+  for (let at = 0; at < size; at += SET_PIECE) {
+    const path = setPiecePath(set, "works", at / SET_PIECE);
+    const bytes = local
+      ? readFileSync(join(from as string, path))
+      : await retried(5000, async () => {
+          const response = await fetch(`${options.origin}/${path}`, { redirect: "error" });
+          if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
+          return response.bytes();
+        });
+    if (bytes.length !== Math.min(SET_PIECE, size - at)) throw new Error(`wrong size for ${path}`);
+    yield bytes;
+  }
+}
+
+/**
  * What the episodes' sets say of the shows.
  *
  * @param revision - The model's revision; sets another made are left out.
+ * @param alike - Whether the caller needs episode vectors.
  * @yields Each set's file, the oldest set first.
  */
-async function* aboutsOf(revision: string): AsyncGenerator<string> {
-  const mine = new Set(made);
-  for (const set of withSets(live, made).sets.sets) {
+async function* aboutsOf(revision: string, alike: boolean): AsyncGenerator<string> {
+  const sets = withSets(live, made).sets.sets.filter(({ name }) => ofEpisodes(name));
+  // Even a month left empty or built by another model can hide earlier rows.
+  const removals = sets.flatMap((set, index) =>
+    alike && index > 0 && set.gone > 0 ? [{ index, gone: new GoneKeys(summary(set, "gone")) }] : [],
+  );
+  for (const [index, set] of sets.entries()) {
     // A set left with no episode was made by no model.
-    if (!ofEpisodes(set.name) || (set.search.works > 0 && set.search.revision !== revision))
-      continue;
-    const from = mine.has(set) ? out : liveFolder;
-    const pieces = aboutPieces(set).map((path) => readFileSync(join(from as string, path)));
-    yield Buffer.concat(pieces).toString();
+    if (set.search.works > 0 && set.search.revision !== revision) continue;
+    const newer = removals.filter((own) => own.index > index).map(({ gone }) => gone);
+    if (newer.length > 0 && set.search.works > 0)
+      yield* visibleAbout(set.search, worksOf(set), newer);
+    else yield summary(set, "about").toString();
   }
 }
 
@@ -175,7 +228,7 @@ for (const name of ordered) {
       generation,
       () => rowsOf(name),
       (file, bytes) => writer.write(file, bytes),
-      aboutsOf,
+      (revision) => aboutsOf(revision, name === ALIKE_SET),
     );
   } finally {
     writer.close();

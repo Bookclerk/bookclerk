@@ -10,6 +10,7 @@ import { rowNames, showTerm } from "./episode-search.ts";
 import {
   ALIKE_SET,
   emptySearch,
+  GoneKeys,
   isSetName,
   MAX_ABOUT,
   MAX_GONE,
@@ -26,7 +27,14 @@ import {
   type SetInput,
   type WorkTerms,
 } from "./search-build.ts";
-import { MAX_SEARCH_WORKS, ROW_TEXT, ROW_TITLE, type SearchManifest } from "./search-files.ts";
+import {
+  MAX_SEARCH_WORKS,
+  ROW_TEXT,
+  ROW_TITLE,
+  rowBytes,
+  SearchRows,
+  type SearchManifest,
+} from "./search-files.ts";
 import { languageByte } from "./search-languages.ts";
 import { namePairs, podcastTerms, titleTerm, wordPairs } from "./search-terms.ts";
 import {
@@ -287,6 +295,44 @@ async function showsAbout(
 
 /** Where the shows' sets read what the episodes' sets say of them; the oldest set first. */
 export type AboutFiles = (revision: string) => AsyncIterable<string>;
+
+/**
+ * Recounts one set for `alike` when later sets can hide its episodes. A v2
+ * summary has no episode ids, but the original search rows have both the id
+ * and the exact signed bytes that went into that summary.
+ *
+ * @param search - Counts from the set's manifest.
+ * @param pieces - The set's works file, in order.
+ * @param newer - Removal and replacement lists from strictly later sets.
+ * @yields Each show's surviving episode summary. The separate `shows` build
+ *   always takes hosts and recommendations directly from the original file.
+ * @throws Error when the file does not hold exactly the expected rows.
+ */
+export async function* visibleAbout(
+  { dims, works }: Pick<SearchManifest, "dims" | "works">,
+  pieces: AsyncIterable<Uint8Array>,
+  newer: readonly GoneKeys[],
+): AsyncGenerator<string> {
+  const about = new AboutShows();
+  const size = rowBytes(dims);
+  let count = 0;
+  let tail: Uint8Array = new Uint8Array();
+  for await (const piece of pieces) {
+    // A row may span two files. Retain only that incomplete row.
+    const bytes = tail.length === 0 ? piece : Buffer.concat([tail, piece]);
+    const rows = new SearchRows(count, bytes, dims);
+    count += rows.count;
+    if (count > works) throw new Error("more episode rows than expected");
+    for (let at = 0; at < rows.count; at++) {
+      const key = rows.key(at);
+      if (!GoneKeys.any(newer, key))
+        about.count(episodeOf(key).show, rows.storedVector(at) as Int8Array);
+    }
+    tail = Uint8Array.from(bytes.subarray(rows.count * size));
+  }
+  if (count !== works || tail.length > 0) throw new Error("incomplete episode rows");
+  yield* about.lines();
+}
 
 /**
  * Builds a set.

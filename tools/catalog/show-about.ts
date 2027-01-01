@@ -5,8 +5,8 @@
 // The shows' sets are built from the weekly list, which knows neither who
 // hosts a show, nor which shows it recommends, nor what its episodes are
 // about. The build of an episodes' set reads all of that anyway, so it
-// writes it down once, a line a show, and the shows' build reads those few
-// files and not every episode again. Sans-IO.
+// writes it down once, a line a show. For similarity the offline build
+// replaces summaries affected by later removals (visibleAbout). Sans-IO.
 
 import type { ShowTags } from "./podcast-tags.ts";
 import { feedSpelling } from "./podcast-records.ts";
@@ -143,7 +143,7 @@ export interface KnownShow {
 /**
  * Puts the sets' files together.
  *
- * @param files - Each set's file, the oldest set first.
+ * @param files - Each set's visible summaries, the oldest set first.
  * @returns What is known of each show, by number. The newest facts count,
  *   and every episode counts alike.
  */

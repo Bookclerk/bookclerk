@@ -41,7 +41,7 @@ import {
   showVector,
   type FoundEpisodes,
 } from "./episode-search.ts";
-import { buildEpisodeSet } from "./episode-set-build.ts";
+import { buildEpisodeSet, visibleAbout } from "./episode-set-build.ts";
 import {
   ALIKE_SET,
   EPISODE_SETS_KEY,
@@ -799,6 +799,26 @@ describe("building a set", () => {
 });
 
 describe("the files of the sets", () => {
+  it("recounts split rows and rejects incomplete or oversized inputs", async () => {
+    const set = await publish("seed-00", [found([row(1, 1), row(1, 2), row(2, 1)])]);
+    const bytes = objects.get(setPiecePath(set, "works", 0));
+    assert.ok(bytes);
+    const newer = [new GoneKeys(writeGone([episodeKey(1, idOf(1)), episodeKey(2, "")]))];
+    const recount = async (input: Uint8Array): Promise<string[]> => {
+      async function* chunks(): AsyncGenerator<Uint8Array> {
+        for (let i = 0; i < input.length; i += 83) yield input.subarray(i, i + 83);
+      }
+      const lines = [];
+      for await (const line of visibleAbout(set.search, chunks(), newer)) lines.push(line);
+      return lines;
+    };
+    const lines = await recount(bytes);
+    assert.equal(lines.length, 1);
+    assert.match(lines[0] ?? "", /"show":1,"episodes":1/);
+    await assert.rejects(recount(bytes.subarray(1)), /incomplete/);
+    await assert.rejects(recount(Buffer.concat([bytes, bytes])), /more episode rows/);
+  });
+
   it("are read across pieces", async () => {
     const set = await publish("2026-12", [found([row(1, 1)])]);
     const at = (path: string, i: number): number =>
@@ -1097,6 +1117,48 @@ describe("the daily build", () => {
     ]);
     assert.deepEqual(setsDue("2026-12-31", live, [], [...rows, newest]), [SHOWS_SET, ALIKE_SET]);
     assert.deepEqual(setsDue(DAY, undefined, [], rows), [SHOWS_SET, ALIKE_SET]);
+  });
+
+  it("compares only surviving episodes across seed, changed, empty and different-model months", async () => {
+    const episode = (show: number, id: number, dim: number): string =>
+      row(show, id, { near: { [dim]: 1 } });
+    const changed = episodeKey(1, idOf(1));
+    await publish("seed-00", [
+      found([episode(1, 1, 5), episode(1, 2, 4), episode(1, 3, 3), episode(2, 1, 8)]),
+    ]);
+    await publish("2026-09", [found([episode(1, 1, 6)], [changed])]);
+    const empty = await publish("2026-10", [found([], [episodeKey(1, idOf(2))])]);
+    await publish("2026-11", [
+      found([episode(3, 1, 9)], [episodeKey(2, "")], { ...MADE, revision: "a".repeat(32) }),
+    ]);
+    objects.set(
+      "podcasts/found/2026-12/496001-00-0-0.jsonl.gz",
+      gzipSync(found([episode(1, 1, 7)], [changed])),
+    );
+    const shows = [1, 2].map((show) => {
+      const { vector } = quantize([...vectorOf({ [show]: 1 })]);
+      return showRow(
+        { id: "0".repeat(32), show, title: `Show ${show}`, text: "", words: "" },
+        Buffer.from(vector.buffer).toString("base64"),
+      );
+    });
+    objects.set("podcasts/found/shows/1-ff-0-0.jsonl.gz", gzipSync(found(shows)));
+    const due = ["2026-12", SHOWS_SET, ALIKE_SET];
+    assert.equal((await run("recount", due)).phase, "published");
+    const alike = (await publishedSets(bucket))?.sets.find(({ name }) => name === ALIKE_SET);
+    assert.ok(alike);
+    const one = (await showVector(1, alike, memoryRanges(objects)))?.vector;
+    assert.ok(one && (one[1] ?? 0) > 0 && (one[3] ?? 0) > 0);
+    assert.equal(one[7], one[3]);
+    assert.deepEqual([...one.slice(4, 7)], [0, 0, 0]);
+    const two = (await showVector(2, alike, memoryRanges(objects)))?.vector;
+    assert.deepEqual(two, vectorOf({ 2: 1 }));
+
+    // A partial removal list must not replace the live generation.
+    const before = objects.get(EPISODE_SETS_KEY);
+    objects.set(setPiecePath(empty, "gone", 0), new Uint8Array(2));
+    assert.equal((await run("short-gone", [SHOWS_SET, ALIKE_SET])).phase, "failed");
+    assert.deepEqual(objects.get(EPISODE_SETS_KEY), before);
   });
 
   it("completes the month before when the build on the first failed", () => {

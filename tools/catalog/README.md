@@ -327,7 +327,10 @@ node --max-old-space-size=24000 scripts/build-episodes.ts seed-00 <generation> <
 
 Build the shows' two sets last, with `shows,alike` in place of the set: they
 take hosts, recommendations and similar shows from the episodes' sets in
-`<out>`.
+`<out>`. Keep each set's `about`, `gone` and `works` pieces there.
+When a later month removes or replaces episodes, the offline `alike`
+build streams older rows to exclude those episodes. The daily job reads
+these pieces from the bucket on demand. A truncated file aborts the build.
 
 `shows` in place of the parts and of the set does the same with the shows of
 the first list. Give that set the day as its generation (`YYYY-MM-DD`), and

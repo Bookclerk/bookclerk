@@ -273,9 +273,9 @@ function keyOracle(url: string): string | undefined {
       (seeded || isMonth(month, false)) &&
       digits(file, 1, 40, "abcdefghijklmnopqrstuvwxyz0123456789-") &&
       none.length === 0 &&
-      piece.startsWith("about-") &&
+      ["about-", "gone-", "works-"].includes(piece.slice(0, -7)) &&
       piece.endsWith(".bin") &&
-      digits(piece.slice(6, -4), 3);
+      digits(piece.slice(-7, -4), 3);
     return named ? `podcasts/search/${month}/${file}/${piece}` : undefined;
   }
   if (folder !== "podcasts" || found !== "found" || file === undefined || more.length > 0)
@@ -432,6 +432,8 @@ describe("episode sets fuzz", () => {
       "found/",
       "search/",
       "about-",
+      "gone-",
+      "works-",
       "2026-12",
       "-",
       ".gz",
@@ -466,6 +468,7 @@ describe("episode sets fuzz", () => {
       for (let i = 0; i < 40; i++) {
         const asked = key().padEnd(32, "0");
         assert.equal(gone.has(asked), keys.has(asked) || keys.has(asked.slice(0, 16)), `${s}`);
+        assert.equal(GoneKeys.any([gone], asked), gone.has(asked), `${s}`);
       }
       // Damage may hide keys but never keeps a search from ending.
       for (let i = 0; i < 5; i++) bytes[Math.floor(rand() * bytes.length)] = rand() * 256;
