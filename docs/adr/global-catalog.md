@@ -2055,6 +2055,10 @@ show listed since the set was built is answered 503 until the next build.
 The same show is often published several times, as audio, as video and as an
 archive. Titles that differ only by such a word, or by what is in round
 brackets, are answered once, and never beside the show asked about.
+The reader checks up to twice the requested number of other candidates,
+six records at a time. Only listed shows count toward the limit. Their
+current titles determine which feeds are editions of the same show, so a
+removed feed cannot hide an edition that is still available.
 
 What a feed recommends itself is in its tags as `recommends`
 ([Podcasting 2.0 tags](#podcasting-20-tags)). The two are kept apart, since one

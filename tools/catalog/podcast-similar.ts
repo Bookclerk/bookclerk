@@ -161,6 +161,9 @@ export function editionTitle(title: string): string {
 /** Shows read for each one wanted, since editions of one show fold together. */
 const READ_PER_WANTED = 2;
 
+/** At most this many record lookups in flight while skipping removed feeds. */
+const RECORD_BATCH = 6;
+
 /**
  * Finds the shows most like one.
  *
@@ -188,20 +191,24 @@ export async function similarPodcasts(
   const nearest = await nearPodcasts(vector, most, set, readRange, cache);
   if (nearest === undefined) return "not_ready";
   const seen = new Set([editionTitle(own.title)]);
-  const near = nearest
-    .filter(({ show, title }) => {
-      const edition = editionTitle(title);
-      if (show === own.podcast.podcastIndex || seen.has(edition)) return false;
+  const near = nearest.filter(({ show }) => show !== own.podcast.podcastIndex);
+  const found: SimilarPodcast[] = [];
+  for (let at = 0; at < near.length; at += RECORD_BATCH) {
+    const batch = await Promise.all(
+      near.slice(at, at + RECORD_BATCH).map(async ({ show, score }) => {
+        const about = podcastOf(await recordOf(recordKey((await podcastWorkId(show)).bytes)));
+        return about === undefined ? undefined : { ...about, score };
+      }),
+    );
+    // Only a current record can claim a title or take a place in the answer.
+    for (const listed of batch) {
+      if (listed === undefined) continue;
+      const edition = editionTitle(listed.title);
+      if (seen.has(edition)) continue;
       seen.add(edition);
-      return true;
-    })
-    .slice(0, limit);
-  const found = await Promise.all(
-    near.map(async ({ show, score }) => {
-      // One that left the list since the set was built has no record.
-      const about = podcastOf(await recordOf(recordKey((await podcastWorkId(show)).bytes)));
-      return about === undefined ? [] : [{ ...about, score }];
-    }),
-  );
-  return found.flat();
+      found.push(listed);
+      if (found.length === limit) return found;
+    }
+  }
+  return found;
 }
