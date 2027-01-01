@@ -13,6 +13,7 @@ import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
 
 import { CATALOG_ORIGIN, serveFound } from "./catalog-outbound.ts";
 import {
+  embedPiece,
   episodeKey,
   episodeOf,
   foundOrder,
@@ -20,6 +21,7 @@ import {
   showRow,
   type EmbeddedEpisode,
   type ShowText,
+  type TextVectorsService,
 } from "./episode-embed.ts";
 import {
   episodeTick,
@@ -1204,6 +1206,59 @@ describe("the daily build", () => {
     assert.deepEqual(setsDue("2027-01-02", live("2026-12-31"), ["2026-12"], []), ["2026-12"]);
   });
 
+  it("never lets an older retry suppress a later episode at a month boundary", async () => {
+    const hour = Date.UTC(2026, 10, 30, 22) / 3_600_000;
+    const write = (source: number, title: string): string => {
+      const file = `podcasts/changes/${source}/01-0.jsonl`;
+      const episode = { id: idOf(1), guid: "g", title, notes: "", kind: "full", explicit: false };
+      const change = {
+        show: 7,
+        title: "Show",
+        episodes: [episode],
+        removed: [],
+        changed: [episode.id],
+      };
+      objects.set(file, new TextEncoder().encode(JSON.stringify(change)));
+      return file;
+    };
+    const service: TextVectorsService = {
+      embed: async () => ({ ok: true, ...MADE, vectors: [vectorOf({ 1: 1 })] }),
+    };
+    const old = write(hour, "Obsolete torches");
+    const recent = write(hour + 1, "Current lanterns");
+    await embedPiece(bucket, recent, 0, () => (hour + 1) * 3_600_000, service, false);
+    await embedPiece(bucket, old, 0, () => Date.UTC(2026, 11, 1, 5), service, false);
+    const missed = lateMonths(DAY, undefined, [...objects.keys()]);
+    assert.deepEqual(missed.due, ["2026-11"]);
+    assert.equal((await run("prior-source", missed.due)).phase, "published");
+    assert.deepEqual((await find("torches")).episodes, []);
+    assert.equal((await find("lanterns")).episodes[0]?.title, "Current lanterns");
+  });
+
+  it("inserts an older month's first late rows before newer replacement lists", async () => {
+    await publish(
+      "2026-12",
+      [found([row(7, 1, { title: "Current lanterns" })], [episodeKey(7, idOf(1))])],
+      "2026-12-28",
+    );
+    const marker = "podcasts/late-transcripts/2026-11/2026-12-27";
+    objects.set(marker, Uint8Array.of(1));
+    objects.set(
+      "podcasts/found/2026-11/495000-01-0-0.jsonl.gz",
+      gzipSync(found([row(7, 1, { title: "Obsolete torches" })])),
+    );
+    const live = await publishedSets(bucket);
+    const { due } = lateMonths(DAY, live, [marker]);
+    assert.deepEqual(setsDue(DAY, live, [], [], due), ["2026-11"]);
+    assert.equal((await run("first-late", due)).phase, "published");
+    assert.deepEqual(
+      (await publishedSets(bucket))?.sets.map(({ name }) => name),
+      ["2026-11", "2026-12"],
+    );
+    assert.deepEqual((await find("torches")).episodes, []);
+    assert.equal((await find("lanterns")).episodes[0]?.title, "Current lanterns");
+  });
+
   it("catches up a successful closing build and both shows' sets after a transcript retry", async () => {
     const month = "2026-11";
     const rows = found([row(7, 1, { title: "Sky" })]);
@@ -1224,7 +1279,7 @@ describe("the daily build", () => {
     objects.set(marker, Uint8Array.of(1));
     objects.set(`podcasts/found/${month}/495000-01-0-0.jsonl.gz`, gzipSync(rows));
     objects.set(
-      `podcasts/found/${month}/495000-01-0-10000.jsonl.gz`,
+      `podcasts/found/${month}/495000-01-0-10000.${"a".repeat(64)}.jsonl.gz`,
       gzipSync(found([row(7, 1, { title: "Solar eclipse" })])),
     );
     const pending = lateMonths(DAY, live, [marker, later]);

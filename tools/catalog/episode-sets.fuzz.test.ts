@@ -284,7 +284,10 @@ function keyOracle(url: string): string | undefined {
   const key = `podcasts/found/${month}/${file}`;
   if (file === "") return key;
   if (!file.endsWith(".jsonl.gz")) return undefined;
-  const [hour, part, round, piece, ...rest] = file.slice(0, -".jsonl.gz".length).split("-");
+  const [name = "", digest, ...extra] = file.slice(0, -".jsonl.gz".length).split(".");
+  if (extra.length > 0 || (digest !== undefined && !digits(digest, 64, 64, "0123456789abcdef")))
+    return undefined;
+  const [hour, part, round, piece, ...rest] = name.split("-");
   return rest.length === 0 &&
     digits(hour, 1, 9) &&
     digits(part, 2, 2, "0123456789abcdef") &&
@@ -295,24 +298,27 @@ function keyOracle(url: string): string | undefined {
 }
 
 describe("episode sets fuzz", () => {
-  it("accepts only known closed months marked before today's build", () => {
+  it("accepts only closed months marked before today's build", () => {
     const live = {
       sets: [{ name: "2026-11", gone: 0, about: 0, search: emptySearch("2026-12-03") }],
       retired: [],
     };
     const check = (key: string): void => {
-      const prefix = "podcasts/late-transcripts/2026-11/";
-      const day = key.slice(prefix.length);
+      const [folder, kind, month = "", day = "", ...rest] = key.split("/");
       const valid =
-        key.startsWith(prefix) &&
+        folder === "podcasts" &&
+        kind === "late-transcripts" &&
+        !rest.length &&
+        isMonth(month, true) &&
+        month < day.slice(0, 7) &&
         buildable(day).length > 0 &&
-        day >= "2026-12-01" &&
         day < "2027-01-02";
+      const expired = valid && month === "2026-11" && day < "2026-12-03";
       assert.deepEqual(
         lateMonths("2027-01-02", live, [key]),
         {
-          due: valid && day >= "2026-12-03" ? ["2026-11"] : [],
-          expired: valid && day < "2026-12-03" ? [key] : [],
+          due: valid && !expired ? [month] : [],
+          expired: expired ? [key] : [],
         },
         key,
       );
@@ -435,6 +441,7 @@ describe("episode sets fuzz", () => {
       "gone-",
       "works-",
       "2026-12",
+      "." + "a".repeat(64),
       "-",
       ".gz",
       "@",
