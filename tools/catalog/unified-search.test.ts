@@ -349,3 +349,39 @@ it("cannot discard a mandatory predicate when a word is too long", async () => {
     assert.deepEqual((await unifiedSearch(query, 10, [], sources))?.books, []);
   }
 });
+
+it("keeps complete descriptive results without broad metadata expansion unless proof is needed", async () => {
+  const files = new Map<string, Uint8Array>();
+  await buildFields(memoryBucket(files), "work", "base", [doc(1, "A Tale", "A. Writer")]);
+  const sources = source(files);
+  const result = {
+    books: [{ id: id(1), title: "A Tale", authors: ["A. Writer"], score: 0.77 }],
+    meaning: true,
+  };
+  sources.retrieve = async () => result;
+  const read = sources.read;
+  let requests = 0;
+  sources.read = (...args) => {
+    requests++;
+    return read(...args);
+  };
+  const query = "a murder mystery set aboard a spaceship";
+  assert.equal(await unifiedSearch(query, 1, [], sources), result);
+  assert.equal(requests, 0);
+  for (const [text, filters] of [
+    [query, ["media\0audio"]],
+    [query + " -author:writer", []],
+    [query + " author:smith", []],
+  ] as const) {
+    assert.deepEqual((await unifiedSearch(text, 1, filters, sources))?.books, []);
+    assert.ok(requests > 0);
+    requests = 0;
+  }
+  sources.maps = new FieldMaps();
+  sources.retrieve = async () => ({ ...result, meaning: false });
+  await unifiedSearch(query, 1, [], sources);
+  assert.ok(requests > 0);
+  sources.retrieve = async () => result;
+  sources.fields = await updateFields(memoryBucket(files), "work", "base", "removed", [id(1)]);
+  assert.deepEqual((await unifiedSearch(query, 1, [], sources))?.books, []);
+});

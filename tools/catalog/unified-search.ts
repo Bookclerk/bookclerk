@@ -135,12 +135,14 @@ export async function unifiedSearch(
     hybrid?.books.filter((book) => !changes?.has(book.id)).map((book) => [book.id, book]),
   );
   const meaning = hybrid?.meaning ?? false;
-  // Preserve the ranked title index's edition popularity and authoritative ordering.
-  if (
-    simple &&
-    hybrid &&
-    (!fields || (!changes && (hybrid.books[0]?.score === 1 || query.arms[0]!.words.length > 8)))
-  )
+  // Preserve strong title order and complete semantic pages for descriptive searches.
+  // A broad prefix expansion on individual words can both displace the best semantic
+  // hit and cost dozens of requests. Always check updates and explicit conditions.
+  const description =
+    meaning &&
+    hybrid?.books.length === limit &&
+    query.arms[0]!.words.filter((word) => !COMMON.has(word)).length >= 4;
+  if (simple && hybrid && (!fields || (!changes && (hybrid.books[0]?.score === 1 || description))))
     return hybrid;
   const refs = new Map<string, NonNullable<ReturnType<typeof evidenceRef>>>();
   const lookup = async (terms: string[], take: number) => {
