@@ -5064,6 +5064,9 @@ only throw the guest's own `ProviderFailure` or `IntakeFailure`.
   `crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts`).
   Corpus `fuzz/session_answer/`. Oracle: the token and life the answer
   names, a token that fits a header and a life of at most a day.
+- **Explicit global search** (`parseSearch`). Corpus `fuzz/search_answer/`.
+  The oracle checks rank order against raw input, unique work ids, bounded
+  display strings, page length, numeric scores and the semantic flag.
 - **Title expansions** (`parseTitleRecords`). Corpus `fuzz/title_answer/`.
   A separate check verifies unique, correctly typed ids and compares the
   returned fields to the records in the input.

@@ -1,10 +1,13 @@
 api_version = 3
 id = "catalog"
 name = "Bookclerk catalog"
-description = "Looks up book details, plot summaries and author biographies in Bookclerk's shared catalog without telling it which books you look up, and contributes audio fingerprints and store details to it."
+description = "Sends explicit search queries to the shared catalog. Looks up book details, plot summaries and author biographies in Bookclerk's shared catalog without telling it which books you look up, and contributes audio fingerprints and store details to it."
 version = "0.1.0"
 runtime = "workerd"
-entrypoints = ["metadata"]
+entrypoints = [
+    "metadata",
+    "cli",
+]
 
 [workerd]
 compatibility_date = "2026-08-01"
