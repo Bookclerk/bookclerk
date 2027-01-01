@@ -32,9 +32,6 @@ const SHOW_FILES = 10;
 /** Most messages Queues takes in one call. */
 const SEND_BATCH = 100;
 
-/** Milliseconds in an hour. */
-const HOUR_MS = 3_600_000;
-
 /** One piece of a file of changes to embed. */
 export interface EmbedMessage {
   /** The file's object key. */
@@ -154,14 +151,7 @@ export async function consumeChanges(
     try {
       const { more } =
         shows === undefined
-          ? await embedPiece(
-              bucket,
-              file,
-              piece,
-              Math.floor(clock() / HOUR_MS),
-              vectors,
-              transcripts,
-            )
+          ? await embedPiece(bucket, file, piece, clock, vectors, transcripts)
           : await embedShows(bucket, file, piece, vectors);
       if (more) await queue.send({ ...message.body, piece: piece + 1 });
       message.ack();

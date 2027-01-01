@@ -33,7 +33,7 @@ export const EPISODE_SETS_KEY = "podcasts/search/manifest.json";
 /** Daily build time in UTC minutes since midnight, shared with the retry queue. */
 export const EPISODE_MINUTE = 4 * 60 + 40;
 
-/** One marker per source month and daily build that could have missed a retry. */
+/** Shared marker per source month and daily build for late episodes and transcripts. */
 export const LATE_TRANSCRIPTS = "podcasts/late-transcripts/";
 
 /** Bytes of a piece of a set's file; the last one of a file is shorter. */
@@ -359,7 +359,7 @@ export function episodeSetsBytes({ sets, retired }: EpisodeSets): Uint8Array {
  *
  * @param before - The live manifest, if any.
  * @param made - The new sets. Each takes the place of one with its name, or
- *   goes last as the newest.
+ *   is inserted in month order when a late file first creates a closed month.
  * @returns The manifest, and the keys of files nothing reads any more:
  *   those of sets replaced the time before.
  */
@@ -371,7 +371,16 @@ export function withSets(
   const byName = new Map(made.map((set) => [set.name, set]));
   const replaced = sets.filter(({ name }) => byName.has(name));
   const next = sets.map((own) => byName.get(own.name) ?? own);
-  next.push(...made.filter(({ name }) => !sets.some((own) => own.name === name)));
+  for (const set of made) {
+    if (sets.some((own) => own.name === set.name)) continue;
+    // A delayed first row for a previously empty month has lower precedence
+    // than any later month that has already been published.
+    const later = /^\d/.test(set.name)
+      ? next.findIndex(({ name }) => /^\d/.test(name) && name > set.name)
+      : -1;
+    if (later < 0) next.push(set);
+    else next.splice(later, 0, set);
+  }
   // One replaced by itself, as when a run is repeated, keeps its files.
   const kept = new Set([...next, ...replaced].flatMap(setPieces).map(({ path }) => path));
   const expired = retired.flatMap(setPieces).map(({ path }) => path);

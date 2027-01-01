@@ -77,14 +77,14 @@ export function monthsBuilt(day: string): string[] {
 }
 
 /**
- * Checks markers left by transcript retries. A strictly later generation
+ * Checks markers left by episode and transcript retries. A strictly later generation
  * proves the job started after the row was written, even if copying took
  * hours. The oldest missed build gets the first turn.
  *
  * @param day - The scheduled build day.
  * @param live - Current catalog.
  * @param keys - Keys under LATE_TRANSCRIPTS.
- * @returns Published source months due for catch-up, and markers safe to delete.
+ * @returns Source months due for catch-up, and markers safe to delete.
  */
 export function lateMonths(
   day: string,
@@ -106,8 +106,8 @@ export function lateMonths(
     )
       continue;
     const built = live?.sets.find(({ name }) => name === month)?.search.generation;
-    if (built === undefined) continue;
-    if (built > missed) expired.push(key);
+    // The retry can be the first piece ever completed for that month.
+    if (built !== undefined && built > missed) expired.push(key);
     else if (!due.has(month) || missed < (due.get(month) as string)) due.set(month, missed);
   }
   return {
@@ -123,7 +123,7 @@ export function lateMonths(
  * @param live - The live sets.
  * @param months - Those of the day's months (monthsBuilt) that have rows.
  * @param shows - Keys of all rows of shows.
- * @param late - Source months with transcript additions, oldest retry first.
+ * @param late - Source months with late rows, oldest retry first.
  * @returns The month's while it has episodes and today's is not live yet,
  *   one missed closing build or late source month, and the shows' two
  *   when the episodes or the files of show rows change.
