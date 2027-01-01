@@ -13,7 +13,7 @@ import { EPISODE_SETS_KEY, episodeSetsBytes, setPiecePath, writeGone } from "./e
 import { buildMoments } from "./moment-build.ts";
 import { MOMENTS_KEY, momentPath } from "./moment-search.ts";
 import { SEARCH_FILES, SEARCH_MANIFEST_KEY, searchFilePath } from "./search-files.ts";
-import { FIELD_MAP, DISPLAY, ENTRY } from "./field-search.ts";
+import { FIELD_MAP, DISPLAY, ENTRY, fieldTerms } from "./field-search.ts";
 import { REF_BYTES } from "./book-evidence.ts";
 import { MAX_SEARCH } from "./search.ts";
 import { bucketRanges } from "./storage.ts";
@@ -190,17 +190,24 @@ describe("POST /catalog/v1/search", () => {
     const sizes = new Uint8Array(FIELD_MAP);
     const view = new DataView(sizes.buffer);
     view.setUint32(FIELD_MAP - 4, 1);
-    const key = new Uint8Array(
-      await crypto.subtle.digest("SHA-256", encode("identifier\0" + id.toLowerCase())),
-    );
-    const index = new DataView(key.buffer).getUint16(0);
-    view.setUint32(index * 12 + 4, ENTRY);
-    view.setUint32(index * 12 + 8, ENTRY);
+    for (const term of [
+      "identifier\0" + id.toLowerCase(),
+      ...fieldTerms("media", "audio"),
+      ...fieldTerms("media", "print"),
+      ...fieldTerms("language", "eng"),
+    ]) {
+      const key = new Uint8Array(await crypto.subtle.digest("SHA-256", encode(term)));
+      const index = new DataView(key.buffer).getUint16(0);
+      view.setUint32(index * 12 + 4, ENTRY);
+      view.setUint32(index * 12 + 8, ENTRY);
+      const entry = new Uint8Array(ENTRY);
+      entry.set(key.subarray(0, 16));
+      new DataView(entry.buffer).setUint32(32, 4);
+      const file = root + (index >>> 4).toString(16).padStart(3, "0") + ".idx";
+      assert.ok(!objects.has(file));
+      objects.set(file, entry);
+    }
     objects.set(root + "sizes.bin", sizes);
-    const entry = new Uint8Array(ENTRY);
-    entry.set(key.subarray(0, 16));
-    new DataView(entry.buffer).setUint32(32, 4);
-    objects.set(root + (index >>> 4).toString(16).padStart(3, "0") + ".idx", entry);
     const evidence = encode(
       " " +
         JSON.stringify([
@@ -209,6 +216,7 @@ describe("POST /catalog/v1/search", () => {
           [
             { title: ["Tide"], author: ["Ann Ito"] },
             { media: ["audio"], language: ["eng"] },
+            { media: ["print"], language: ["fre"] },
           ],
         ]),
     );
@@ -237,8 +245,22 @@ describe("POST /catalog/v1/search", () => {
     assert.deepEqual(Object.keys(answer.books[0]!).sort(), ["authors", "id", "score", "title"]);
     const print = await request("print");
     assert.deepEqual(titles((await print.json()) as Answer), []);
+    const filter = (media: string) =>
+      post(
+        FIELD_PATH,
+        { collection: "work", fields: { language: "English", media } },
+        bindings,
+        depsOver(objects),
+      );
+    for (const media of ["audio", "print"]) {
+      const result = await filter(media);
+      assert.equal(result.status, 200);
+      const body = (await result.json()) as { results: unknown[] };
+      assert.deepEqual(body.results, media === "audio" ? [{ id, title: "Tide" }] : []);
+    }
     objects.delete(root + "evidence-0.bin");
     assert.equal((await request("audio")).status, 503);
+    assert.equal((await filter("audio")).status, 503);
   });
 
   it("keeps the same response with whole cluster cache fills enabled", async () => {

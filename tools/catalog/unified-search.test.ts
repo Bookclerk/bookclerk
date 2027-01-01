@@ -10,7 +10,7 @@ import { FieldMaps, parseFields } from "./field-search.ts";
 import { buildFields, updateFields } from "./scripts/field-pack.ts";
 import { FieldDocument, workDocument } from "./scripts/field-documents.ts";
 import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
-import { unifiedSearch, type BookSources } from "./unified-search.ts";
+import { unifiedSearch, verifiedFields, type BookSources } from "./unified-search.ts";
 import { REVISION, searchSet, vectorOf } from "./test-support/search-set.ts";
 import { searchBooks, CenterCache } from "./search.ts";
 
@@ -145,6 +145,19 @@ it("enforces predicates before allowing a semantic hit, without crossing edition
       fields: { media: "audio", genre: "science fiction", language: "English" },
     }),
   )!;
+  const page = await verifiedFields(filters, "base", readRange, sources.maps);
+  assert.deepEqual(page?.results, [{ id: id(2), title: "A Match" }]);
+  assert.equal(page?.next, null);
+  const rejected = await verifiedFields({ ...filters, limit: 1 }, "base", readRange, sources.maps);
+  assert.deepEqual(rejected?.results, []);
+  assert.equal(rejected?.next, "base:1");
+  const second = await verifiedFields(
+    { ...filters, limit: 1, cursor: "base:1" },
+    "base",
+    readRange,
+    sources.maps,
+  );
+  assert.deepEqual(second?.results, page?.results);
   const found = await unifiedSearch(
     "political intrigue on another planet",
     10,
@@ -173,6 +186,8 @@ it("enforces predicates before allowing a semantic hit, without crossing edition
   assert.deepEqual(vectors, ["political intrigue on another planet", "mystery"]);
   const update = await updateFields(store, "work", "base", "next", [id(2), make(1, "eng")]);
   sources.fields = update;
+  const newPage = await verifiedFields(filters, update, readRange, sources.maps);
+  assert.deepEqual(newPage?.results, [{ id: id(1), title: "Dune" }]);
   const changed = await unifiedSearch(
     "political intrigue on another planet",
     10,

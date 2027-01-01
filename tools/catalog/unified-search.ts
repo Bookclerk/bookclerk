@@ -3,6 +3,7 @@ import { bookQuery, nameKeys, positional, type Arm } from "./book-query.ts";
 import { evidenceRef, parseEvidence, type Evidence } from "./book-evidence.ts";
 import {
   COMMON,
+  editionCheck,
   named,
   strengths,
   qualify,
@@ -10,7 +11,7 @@ import {
   visible,
   textShare,
 } from "./book-ranking.ts";
-import { fieldRoot, FieldMaps, fieldTerms, searchFields } from "./field-search.ts";
+import { fieldRoot, FieldMaps, fieldTerms, parseFields, searchFields } from "./field-search.ts";
 import { copyKey } from "./search-files.ts";
 import { changedRows, type FieldRelease } from "./field-updates.ts";
 import {
@@ -87,6 +88,57 @@ interface Match {
   retrieved: boolean;
 }
 
+/** Collect only private references while projecting display results. */
+function proofs(fields: string | FieldRelease, read: RangeReader) {
+  const refs = new Map<string, NonNullable<ReturnType<typeof evidenceRef>>>();
+  const root = fieldRoot("work", typeof fields === "string" ? fields : fields.base);
+  const work = async (id: string): Promise<Evidence | undefined> => {
+    const ref = refs.get(id);
+    if (!ref) return undefined;
+    const bytes = await read(
+      root + ref.path,
+      ref.offset,
+      ref.length,
+      ref.offset ? undefined : ref.length,
+    );
+    const checked = parseEvidence(id, bytes);
+    if (!checked || bytes.length !== ref.length) throw new Error("invalid work evidence");
+    return checked;
+  };
+  return {
+    work,
+    capture(id: string, row: Uint8Array) {
+      const ref = evidenceRef(row);
+      if (!ref) throw new Error("missing work evidence");
+      refs.set(id, ref);
+    },
+  };
+}
+
+/** Multi-term work filters must be backed by the same edition as in ranked search. */
+export async function verifiedFields(
+  query: NonNullable<ReturnType<typeof parseFields>>,
+  release: string | FieldRelease,
+  reader: RangeReader,
+  maps: FieldMaps,
+) {
+  if (query.collection !== "work" || query.terms.length < 2)
+    return searchFields(query, release, reader, maps);
+  const read = budget(reader);
+  const proof = proofs(release, read);
+  const page = await searchFields(query, release, read, maps, proof.capture);
+  if (!page) return undefined;
+  const hits = await Promise.all(
+    page.results.map(async ({ id }) => {
+      const evidence = await proof.work(id);
+      if (!evidence) throw new Error("missing work proof");
+      const fits = editionCheck(evidence.parts[0]!, query.terms);
+      return fits() || evidence.parts.slice(1).some(fits);
+    }),
+  );
+  return { ...page, results: page.results.filter((_, i) => hits[i]) };
+}
+
 /** Never retrieve text or evaluate names for a predicate that cannot be proven. */
 export async function unifiedSearch(
   text: string,
@@ -144,7 +196,7 @@ export async function unifiedSearch(
     query.arms[0]!.words.filter((word) => !COMMON.has(word)).length >= 4;
   if (simple && hybrid && (!fields || (!changes && (hybrid.books[0]?.score === 1 || description))))
     return hybrid;
-  const refs = new Map<string, NonNullable<ReturnType<typeof evidenceRef>>>();
+  const proof = fields ? proofs(fields, read) : undefined;
   const lookup = async (terms: string[], take: number) => {
     if (!fields || !terms.length) return [];
     const page = await searchFields(
@@ -152,27 +204,9 @@ export async function unifiedSearch(
       fields,
       read,
       maps,
-      (id, row) => {
-        const ref = evidenceRef(row);
-        if (!ref) throw new Error("missing work evidence");
-        refs.set(id, ref);
-      },
+      proof?.capture,
     );
     return page?.results.map((r) => r.id) ?? [];
-  };
-  const root = fields ? fieldRoot("work", typeof fields === "string" ? fields : fields.base) : "";
-  const work = async (id: string): Promise<Evidence | undefined> => {
-    const ref = refs.get(id);
-    if (!ref) return undefined;
-    const bytes = await read(
-      root + ref.path,
-      ref.offset,
-      ref.length,
-      ref.offset ? undefined : ref.length,
-    );
-    const checked = parseEvidence(id, bytes);
-    if (!checked || bytes.length !== ref.length) throw new Error("invalid work evidence");
-    return checked;
   };
   const perArm = Math.max(
     4,
@@ -214,7 +248,7 @@ export async function unifiedSearch(
   const matches: Match[] = [];
   const known = new Set<string>();
   const ordered = Array.from(ids);
-  const docs = await Promise.all(ordered.map(work));
+  const docs = await Promise.all(ordered.map((id) => proof?.work(id)));
   for (const [i, id] of ordered.entries()) {
     const prior = existing.get(id);
     // A legacy display row is sufficient to prove a positive title or author match only.
