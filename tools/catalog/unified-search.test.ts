@@ -205,6 +205,28 @@ it("leaves review quotes and punctuation in pasted prose while reserving space f
   }
 });
 
+it("skips ranking only when an entire sibling list fits the caller's page", async () => {
+  const files = new Map<string, Uint8Array>();
+  const rows = [1, 2, 3].map((n) => doc(n, "Volume " + n, "Reader"));
+  for (const row of rows) row.add("series", "Outer Worlds");
+  await buildFields(memoryBucket(files), "work", "base", rows);
+  const sources = source(files);
+  let calls = 0;
+  sources.retrieve = async () => {
+    calls++;
+    return { meaning: false, books: [] };
+  };
+  const text = 'series:"Outer Worlds"';
+  const options = { siblings: true };
+  const complete = await unifiedSearch(text, 25, [], sources, options);
+  assert.deepEqual(complete?.books.map((b) => b.id).sort(), [id(1), id(2), id(3)]);
+  assert.equal(calls, 0);
+  await unifiedSearch(text, 25, [], sources);
+  await unifiedSearch(text, 2, [], sources, options);
+  await unifiedSearch('title:"Volume"', 25, [], sources, options);
+  assert.equal(calls, 3);
+});
+
 it("skips unrelated title reads for field-only conditions and bounds extra candidates", async () => {
   const files = new Map<string, Uint8Array>();
   await buildFields(memoryBucket(files), "work", "base", [

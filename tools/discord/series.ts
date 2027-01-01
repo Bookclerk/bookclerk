@@ -315,7 +315,7 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
       server?.guild,
       'series:"' + field + '"',
       until,
-      false,
+      member ? "siblings" : "rank",
     ).catch(() => undefined);
     if (hits?.length) {
       if (member) {

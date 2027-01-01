@@ -341,7 +341,7 @@ describe("one public series and private work details", () => {
     assert.deepEqual(find.mock.calls, [[anchor.id]]);
     assert.deepEqual(search.mock.calls, [
       ["golden son", 10],
-      ['series:"red rising"', 25],
+      ['series:"red rising"', 25, { siblings: true }],
     ]);
     assert.deepEqual(books.mock.calls, [[[anchor.id, third.id, first.id], true]]);
     assert.deepEqual(sections(edited()).titles, [

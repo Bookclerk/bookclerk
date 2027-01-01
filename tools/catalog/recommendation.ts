@@ -2,6 +2,8 @@
 export interface BookSearchOptions {
   /** Allow a whole unqualified genre request to describe fiction to the semantic model. */
   readonly recommend?: boolean;
+  /** Allow a complete, short series posting to supply siblings in any order. */
+  readonly siblings?: boolean;
 }
 
 /**

@@ -472,9 +472,17 @@ class Trace {
         const field = name === "series-book" && this.calls === 2;
         const allowed =
           n === (recommend || field ? MAX_BOOKS : SUGGESTIONS) &&
-          (recommend ? options?.recommend === true : options === undefined);
+          (recommend
+            ? options && "recommend" in options && options.recommend === true
+            : field
+              ? options && "siblings" in options && options.siblings === true
+              : options === undefined);
         return call("search", allowed ? query : "", () =>
-          recommend ? real.search(query, n, { recommend: true }) : real.search(query, n),
+          recommend
+            ? real.search(query, n, { recommend: true })
+            : field
+              ? real.search(query, n, { siblings: true })
+              : real.search(query, n),
         );
       },
       suggest: (query, n) =>

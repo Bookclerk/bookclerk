@@ -251,7 +251,10 @@ follow a ranked search with one metered series field query. If the best
 hit exactly matches a book title, the bot can read just its work record
 to identify the parent series. When that record points to one distinct
 series, the bot loads editions for the selected book together with its
-siblings. Ambiguous results use the full detail batch. The probe costs
+siblings. A complete series posting that fits in a single result list
+needs no extra ranked title lookup because the bot sorts those books by
+position. Broad or incomplete postings still use ranking.
+Ambiguous results use the full detail batch. The probe costs
 one daily lookup and uses at most two seconds of the same deadline.
 
 Asking for
