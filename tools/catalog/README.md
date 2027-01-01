@@ -550,7 +550,9 @@ manifests, records and, for episodes, feed files. Confirmed edition links
 supply alternate titles and series. Tentative work matches are ignored.
 For people and series, the builder reads reverse links from public works
 and editions. It indexes explicit author, translator and narrator credits
-and linked series positions. JSONL exports may supply these as `names.roles`
+and linked series positions. Only the Wikidata records and current change
+overlay can assert a public series ID, so the series projection skips the
+unrelated layers. JSONL exports may supply these as `names.roles`
 or `names.positions` after grouping by stable ID.
 Missing feed files yield no episodes. Check source coverage before release.
 If feed files are in another tree, set `FIELD_FEEDS` to its root containing
@@ -592,7 +594,12 @@ with a random run ID. Only owned scratch keys are
 cleaned up. The writer stages fields/v1/<collection>/<generation>/ and
 writes sizes.bin last. A failed run may leave partial objects. Retry
 with a new generation. A full build processes one collection at a time.
-It has no resume checkpoint yet. Posting buffers can take up to 1 GiB.
+With local output, `FIELD_BATCHED=1` checkpoints an ordered projection of
+any collection. This is automatic for `FIELD_JOINED=1` work projections.
+Restart the same command with the same input to verify its source and
+reuse completed posting runs. The local `FIELD_RESERVE_GIB` setting checks
+a free-space floor before each batch and reduction. The direct B2 writer
+uses a fresh generation per run. Its posting buffers can take up to 1 GiB.
 Snapshot name and series maps require additional memory proportional to
 the source. Use pre-resolved JSONL for a smaller process.
 

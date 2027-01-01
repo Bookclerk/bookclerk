@@ -4,7 +4,7 @@ import { createHash, hash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { EVIDENCE_PART } from "../book-evidence.ts";
-import { DISPLAY, FIELD_MAP, ROWS, fieldRoot } from "../field-search.ts";
+import { DISPLAY, FIELD_MAP, ROWS, fieldRoot, type Collection } from "../field-search.ts";
 import type { FieldDocument } from "./field-documents.ts";
 import { evidence, label, reference, pack } from "./field-pack.ts";
 
@@ -41,7 +41,7 @@ function put(file: string, bytes: Buffer) {
 }
 
 /** Bind a checkpoint to one source file and to all the derived objects it owns. */
-export function checkpoint(bytes: Buffer, slot: number) {
+export function checkpoint(bytes: Buffer, slot: number, work = true) {
   if (
     bytes.length < HEADER + 32 * (2 + GROUPS) ||
     bytes.readUInt32BE(0) !== 1 ||
@@ -55,7 +55,7 @@ export function checkpoint(bytes: Buffer, slot: number) {
     !rows ||
     rows > BATCH_ROWS ||
     terms < rows ||
-    !files ||
+    (work ? !files : files !== 0) ||
     files > FILES ||
     bytes.length !== HEADER + 32 * (2 + GROUPS + files)
   )
@@ -158,13 +158,21 @@ export class FieldBatches {
   readonly scratch: string;
   /** Number of ordered source slots, independent of worker concurrency. */
   readonly count: number;
+  /** The collection determines whether a row holds an evidence reference. */
+  readonly collection: Collection;
 
   /** Assign distinct filenames before launching any producers. */
-  constructor(folder: string, generation: string, count: number) {
+  constructor(folder: string, generation: string, count: number, collection: Collection = "work") {
     if (!Number.isInteger(count) || count < 1 || count > 65535)
       throw new Error("invalid batch count");
-    this.root = join(folder, fieldRoot("work", generation));
-    this.scratch = join(folder, "fields/scratch/batches", generation);
+    this.collection = collection;
+    this.root = join(folder, fieldRoot(collection, generation));
+    this.scratch = join(
+      folder,
+      "fields/scratch/batches",
+      collection === "work" ? "" : collection,
+      generation,
+    );
     this.count = count;
   }
 
@@ -176,7 +184,7 @@ export class FieldBatches {
     if (!existsSync(file)) return undefined;
     if (statSync(file).size > HEADER + 32 * (FILES + GROUPS + 2))
       throw new Error("oversized batch header");
-    const result = checkpoint(readFileSync(file), slot);
+    const result = checkpoint(readFileSync(file), slot, this.collection === "work");
     if (!result) throw new Error("invalid batch header");
     return result;
   }
@@ -208,15 +216,18 @@ export class FieldBatches {
     };
     const lists = new Map<string, number | number[]>();
     for await (const doc of docs) {
-      if (count >= BATCH_ROWS || doc.collection !== "work" || !doc.keys.size)
+      if (count >= BATCH_ROWS || doc.collection !== this.collection || !doc.keys.size)
         throw new Error("invalid field batch");
-      const data = evidence(doc);
-      if (used + data.length > values.length) flush();
-      const ref = reference(1, data);
-      ref.writeUInt32BE(slot * FILES + files.length, 5);
-      ref.writeUInt32BE(used, 9);
-      data.copy(values, used);
-      used += data.length;
+      let ref: Buffer | undefined;
+      if (this.collection === "work") {
+        const data = evidence(doc);
+        if (used + data.length > values.length) flush();
+        ref = reference(1, data);
+        ref.writeUInt32BE(slot * FILES + files.length, 5);
+        ref.writeUInt32BE(used, 9);
+        data.copy(values, used);
+        used += data.length;
+      }
       label(doc, ref).copy(labels, count * DISPLAY);
       for (const key of doc.keys) {
         const rows = lists.get(key);
@@ -228,7 +239,7 @@ export class FieldBatches {
       count++;
     }
     if (!count) throw new Error("empty batch");
-    flush();
+    if (this.collection === "work") flush();
     const rows = labels.subarray(0, count * DISPLAY);
     put(join(path, "rows.bin"), rows);
     const checks: Buffer[] = [];
@@ -402,4 +413,55 @@ export function groupStamp(bytes: Buffer, group: number) {
     counts,
     map: bytes.subarray(72 + 4 * WIDTH, -32),
   };
+}
+
+/** Stage a single ordered export in bounded checkpoints. Replay revalidates the source projection
+ * and skips completed posting runs. CPU-heavy reductions can be resumed independently.
+ */
+export async function batchFields(
+  folder: string,
+  generation: string,
+  collection: Collection,
+  documents: AsyncIterable<FieldDocument> | Iterable<FieldDocument>,
+  available: () => void = () => {},
+) {
+  const prepare = new FieldBatches(folder, generation, 65535, collection);
+  let count = 0,
+    terms = 0,
+    rows = 0;
+  const batch: FieldDocument[] = [];
+  let source = createHash("sha256");
+  const flush = async () => {
+    available();
+    const result = await prepare.prepare(count, source.digest(), batch);
+    rows += result.rows;
+    batch.length = 0;
+    count++;
+    terms = 0;
+    source = createHash("sha256");
+    if (count % 16 === 0) console.error("Prepared public field batches and rows", count, rows);
+  };
+  for await (const doc of documents) {
+    source.update(JSON.stringify([doc.id, doc.title, doc.parts, [...doc.keys]]) + "\n");
+    batch.push(doc);
+    terms += doc.keys.size;
+    if (batch.length >= ROWS || terms >= 1_000_000) await flush();
+  }
+  if (batch.length) await flush();
+  const packer = new FieldBatches(folder, generation, count, collection);
+  /** Check space before each independent group.
+   * @yields Groups in posting order.
+   */
+  function* groups() {
+    for (let group = 0; group < GROUPS; group++) {
+      available();
+      if (group % 8 === 0) console.error("Reducing public field group", group);
+      yield group;
+    }
+  }
+  await packer.reduce(groups());
+  available();
+  const finished = packer.seal();
+  if (finished.rows !== rows) throw new Error("field batch size mismatch");
+  return { collection, generation, count: rows, terms: finished.terms, batches: count };
 }
