@@ -33,6 +33,8 @@ const BOOK = {
   description: "An unexpected journey takes four companions across the mountains.",
   score: 1,
 };
+const TWIT_COVER =
+  "https://elroy.twit.tv/sites/default/files/styles/twit_album_art_2048x2048/public/images/shows/security_now/album_art/audio/sn2022_albumart_standard_2400.jpg";
 /** A catalog that can satisfy the known positive checks. */
 const SERVICE: CatalogBooks = {
   searchPodcasts: async (_text, kind) => ({
@@ -60,8 +62,7 @@ const SERVICE: CatalogBooks = {
         ? {
             show,
             title: "Security Now (Audio)",
-            cover:
-              "https://elroy.twit.tv/sites/default/files/styles/twit_album_art_2048x2048/public/images/shows/security_now/album_art/audio/sn2022_albumart_standard_2400.jpg",
+            cover: TWIT_COVER,
             episodes: [{ id: "6fefe6c6582bdb7d", title: "Latest feed episode" }],
           }
         : id
@@ -669,7 +670,7 @@ describe("ephemeral Discord preview", () => {
   });
   it("requires feed selections to belong to the unindexed show and carry real artwork", async () => {
     for (const value of [
-      { show: 738797, title: "Security Now (Audio)", episodes: [] },
+      { show: 738797, title: "Security Now (Audio)", cover: TWIT_COVER, episodes: [] },
       {
         show: 738797,
         title: "Security Now (Audio)",

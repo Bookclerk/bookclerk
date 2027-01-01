@@ -67,6 +67,10 @@ function number(value: unknown, max = 999_999_999_999_999) {
     : undefined;
 }
 
+/** A dot alone is not an address. Keep dotted names such as Node.js and Vue.js. */
+const ADDRESS =
+  /\/\/|www\.|[@<>]|[\w-]\.(?:[a-z]{2,}[/:?#%]|invalid|(?:com|org|net|edu|gov|io|example|test)\b)/iu;
+
 /** Short text for a select label. Strip addresses even if the directory title contained one. */
 function text(value: unknown, max = 100) {
   return typeof value === "string"
@@ -74,7 +78,7 @@ function text(value: unknown, max = 100) {
         value
           .slice(0, max * 3)
           .split(/[\s\p{Cc}\p{Cf}]+/u)
-          .filter((word) => !/\/\/|www\.|[@<>]/iu.test(word) && !/[\w-]\.[a-z]{2,}/u.test(word))
+          .filter((word) => !ADDRESS.test(word))
           .join(" "),
         max,
       )

@@ -344,6 +344,24 @@ describe("shared podcast search and private browser", () => {
     assert.ok(calls.every(({ line }) => line.startsWith("PATCH /webhooks/")));
   });
 
+  it("preserves dotted names in the menu and private card but excludes addresses", () => {
+    const value = {
+      show: 7,
+      title: "Node.js",
+      author: "Vue.js example.com feeds.invalid/a mentions@example.net https://pod.example",
+    };
+    const results = podcastResults(DM, "show", { ok: true, value: { podcasts: [value] } });
+    const page = podcastPage(DM, 7, undefined, undefined, { ok: true, value });
+    const menu = results.components[0]?.components[0];
+    assert.ok(menu?.type === 3 && menu.options[0]?.label.includes("Node.js"));
+    for (const card of [results, page]) {
+      const body = JSON.stringify(wireMessage(card)).replaceAll("\\", "");
+      assert.match(body, /Node\.js/);
+      assert.match(body, /Vue\.js/);
+      assert.doesNotMatch(body, /example|feeds\.invalid|mentions@/);
+    }
+  });
+
   it("falls back to the correct show's art for missing or unsafe episode art", () => {
     const episode = DARKNET.cover.replace("darknet-diaries-rss", "episode");
     const rejected = [
