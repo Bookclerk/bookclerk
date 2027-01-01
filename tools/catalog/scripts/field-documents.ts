@@ -1,5 +1,9 @@
 /** Project only released catalog records and podcast metadata onto public filters. */
 import { fieldTerms, type Collection, type PublicField } from "../field-search.ts";
+import { nameField, nameKeys, pieces } from "../book-query.ts";
+import type { Values } from "../book-evidence.ts";
+import { parseId } from "../ids.ts";
+import type { JoinedBook } from "./search-source.ts";
 import type { RecordAnswer } from "../records.ts";
 import type { PublishedEpisode } from "../feed-check.ts";
 import type { EpisodeTags, ShowTags } from "../podcast-tags.ts";
@@ -15,6 +19,8 @@ export class FieldDocument {
   readonly title: string;
   /** Unique search terms for this row. */
   readonly keys = new Set<string>();
+  /** Public work-level values first, then separately scoped edition metadata. */
+  readonly parts: Values[] = [{}];
   /** Construct a visible result. */
   constructor(collection: Collection, id: string, title: string) {
     this.collection = collection;
@@ -23,9 +29,35 @@ export class FieldDocument {
   }
   /** Add words or an exact filter from a published value. */
   add(field: PublicField, ...values: readonly (string | number | boolean | undefined)[]) {
-    for (const value of values)
-      if (value !== undefined)
-        for (const key of fieldTerms(field, String(value))) this.keys.add(key);
+    for (const value of values) {
+      if (value === undefined) continue;
+      const text = String(value);
+      if (this.collection === "work" || this.collection === "edition") {
+        const list = (this.parts.at(-1)![field] ??= []);
+        if (list.includes(text)) continue;
+        list.push(text);
+      }
+      for (const key of fieldTerms(field, text)) this.keys.add(key);
+      // Media and language use the existing field postings directly, never name prefixes.
+      if (
+        this.collection === "work" &&
+        nameField(field) &&
+        field !== "media" &&
+        field !== "language" &&
+        !parseId(text)
+      ) {
+        for (const { word, also } of pieces(text))
+          for (const form of [word, ...also]) for (const key of nameKeys(form)) this.keys.add(key);
+      }
+    }
+  }
+  /** Register the generic value alongside its scheme-specific normal form. */
+  identifier(pair: readonly [string, string]) {
+    this.add("scheme", pair[0]);
+    if (pair[0] === "isbn10" || pair[0] === "isbn13") this.add("isbn", pair[1]);
+    for (const scheme of ["isbn", "asin", "olid", "oclc", "librivox", "apple"] as const)
+      if (scheme === pair[0]) this.add(scheme, pair[1]);
+    this.add("identifier", pair[1]);
   }
   /** Keep both the supplied date and any explicit four digit year. */
   date(value?: string) {
@@ -58,6 +90,10 @@ export interface PublicNames {
   readonly series?: readonly string[];
   /** Titles of editions directly linked to a work. */
   readonly editionTitles?: readonly string[];
+  /** Public credits on a person, matched by stable catalog id. */
+  readonly roles?: readonly ("author" | "translator" | "narrator")[];
+  /** Explicitly linked series ordinals. */
+  readonly positions?: readonly string[];
   /** Feed metadata for a published show. */
   readonly tags?: ShowTags;
 }
@@ -76,6 +112,8 @@ export function recordDocument(record: RecordAnswer, names: PublicNames = {}) {
     podcast ? String(podcast.podcastIndex) : record.id,
     title,
   );
+  if (record.type === "person") doc.add("role", ...(names.roles ?? []));
+  if (record.type === "series") doc.add("position", ...(names.positions ?? []));
   doc.add("identifier", record.id, wikidata?.qid);
   doc.add("source", record.source, record.description?.source);
   doc.add("title", title, resolved?.title?.value);
@@ -109,17 +147,11 @@ export function recordDocument(record: RecordAnswer, names: PublicNames = {}) {
   ])
     doc.add("related", id);
   doc.add("related", record.translationOf?.id, record.contributed?.work);
-  const identifier = (pair: readonly [string, string]) => {
-    doc.add("scheme", pair[0]);
-    for (const scheme of ["isbn", "asin", "olid", "oclc", "librivox", "apple"] as const)
-      if (scheme === pair[0]) doc.add(scheme, pair[1]);
-    doc.add("identifier", pair[1]);
-  };
-  for (const pair of record.contributed?.identifiers ?? []) identifier(pair);
-  for (const pair of wikidata?.external ?? []) identifier(pair);
+  for (const pair of record.contributed?.identifiers ?? []) doc.identifier(pair);
+  for (const pair of wikidata?.external ?? []) doc.identifier(pair);
   for (const audio of record.audio ?? []) {
     doc.add("related", audio.id);
-    for (const pair of audio.identifiers) identifier(pair);
+    for (const pair of audio.identifiers) doc.identifier(pair);
   }
   if (data && "authors" in data) {
     doc.add("author", ...data.authors);
@@ -137,7 +169,7 @@ export function recordDocument(record: RecordAnswer, names: PublicNames = {}) {
       doc.add("genre", ...(data.genres ?? []));
       doc.add("translation", ...(data.translatedFrom ?? []));
       doc.add("translator", ...(data.translators ?? []));
-      for (const pair of data.identifiers) identifier(pair);
+      for (const pair of data.identifiers) doc.identifier(pair);
       for (const part of data.inSeries) {
         doc.add("series", part.name);
         doc.add("position", part.position);
@@ -204,6 +236,60 @@ export function recordDocument(record: RecordAnswer, names: PublicNames = {}) {
     doc.add("medium", names.tags?.medium ?? "podcast");
     doc.add("publisher", names.tags?.publisher?.title);
     for (const trailer of names.tags?.trailers ?? []) doc.add("trailer", trailer.title);
+  }
+  return doc;
+}
+
+/** Series names from explicit work statements. */
+export function workSeries(work: RecordAnswer) {
+  const names = work.resolved?.series?.map((item) => item.value.name) ?? [];
+  if (work.wikidata && "series" in work.wikidata)
+    for (const entry of work.wikidata.series) if (entry.label) names.push(entry.label);
+  return [...new Set(names)];
+}
+
+/** Resolve credits identically for base and replacement rows of works and editions. */
+export function credits(record: RecordAnswer, names: ReadonlyMap<string, string>) {
+  const resolve = (ids: readonly string[]) => ids.flatMap((id) => names.get(id) ?? []);
+  return {
+    authors: record.data && "authors" in record.data ? resolve(record.data.authors) : [],
+    translators:
+      record.data && "translators" in record.data ? resolve(record.data.translators ?? []) : [],
+  };
+}
+
+/** Project the same public join as semantic search, without treating tentative links as facts. */
+export function workDocument({ work, editions, names }: JoinedBook) {
+  if (work.type !== "work") throw new Error("expected a work");
+  const { audio, ...record } = work;
+  const doc = recordDocument(record, credits(work, names));
+  const recordings = new Map(audio?.map((a) => [a.id, a.identifiers]));
+  for (const id of recordings.keys()) doc.add("related", id);
+  const recording = (id: string) => {
+    const identifiers = recordings.get(id);
+    if (!identifiers) return;
+    doc.add("media", "audio");
+    doc.add("identifier", id);
+    for (const pair of identifiers) doc.identifier(pair);
+    recordings.delete(id);
+  };
+  for (const edition of editions) {
+    const data = edition.data;
+    if (
+      edition.type !== "edition" ||
+      ((data && "work" in data ? data.work : undefined) ?? edition.contributed?.work) !== work.id
+    )
+      throw new Error("unconfirmed edition link");
+    const added = recordDocument(edition, credits(edition, names));
+    doc.parts.push({});
+    for (const [field, values] of Object.entries(added.parts[0]!))
+      doc.add(field === "title" ? "editionTitle" : (field as PublicField), ...values);
+    recording(edition.id);
+  }
+  // A confirmed audio link can lack a full record. Its identifiers are still edition-specific.
+  for (const id of recordings.keys()) {
+    doc.parts.push({});
+    recording(id);
   }
   return doc;
 }

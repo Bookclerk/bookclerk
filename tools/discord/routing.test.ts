@@ -1,6 +1,7 @@
 // The routing database's rules, over the Workers runtime's own D1.
 
 import assert from "node:assert/strict";
+import { env as bindings } from "cloudflare:test";
 import { beforeEach, describe, it } from "vitest";
 
 import {
@@ -12,6 +13,7 @@ import {
   MAX_SERVERS,
   RESERVE_MS,
   UNUSED_MS,
+  type Destination,
   type Routing,
 } from "./routing.ts";
 import { emptyRouting, ID, link, pair } from "./test-support/bot.ts";
@@ -21,6 +23,13 @@ let now = 0;
 
 /** The store under test. */
 let routing: Routing;
+
+/** Return the confirmed route selected for the test user. */
+async function confirmed(guild?: string): Promise<Destination> {
+  const selected = await routing.destination(ID.user, guild);
+  assert.ok(selected && selected !== "pending" && selected.agreement);
+  return selected;
+}
 
 /**
  * Asks for a pairing the library has room for.
@@ -126,12 +135,39 @@ describe("Routing", () => {
     await pair(routing, ID.guild, "a", ID.channel);
     await link(routing, ID.user, "b");
     await routing.reserveLink(ID.user, "a");
-    const b = { id: "b", name: "Library B" };
+    const b = await confirmed();
+    assert.deepEqual([b.id, b.name], ["b", "Library B"]);
     assert.deepEqual(await routing.destination(ID.user, ID.guild), b);
     await link(routing, ID.user, "a");
     await routing.choose(ID.user, "b");
     assert.deepEqual(await routing.destination(ID.user), b);
-    assert.deepEqual(await routing.destination(ID.user, ID.guild), { id: "a", name: "Library A" });
+    const a = await confirmed(ID.guild);
+    assert.deepEqual([a.id, a.name], ["a", "Library A"]);
+    assert.notEqual(a.agreement, b.agreement);
+  });
+
+  it("versions existing confirmed links once and ignores pre-upgrade questions", async () => {
+    await link(routing, ID.user, "a");
+    await bindings.ROUTING.prepare(
+      "UPDATE links SET request_id = NULL WHERE waits_until = 0",
+    ).run();
+    const { agreement } = await confirmed();
+    assert.equal((await confirmed()).agreement, agreement);
+    assert.equal(await routing.linkedName(ID.user, "a", agreement), "Library A");
+    assert.equal(await routing.linkedName(ID.user, "a", undefined), undefined);
+  });
+
+  it("distinguishes same-millisecond confirmations even when a stale refusal races the new one", async () => {
+    await link(routing, ID.user, "a");
+    const first = await confirmed();
+    await link(routing, ID.user, "a");
+    const second = await confirmed();
+    assert.notEqual(first.agreement, second.agreement);
+    assert.equal(await routing.linkedName(ID.user, "a", first.agreement), undefined);
+    await routing.dropLink(ID.user, "a", now, first.agreement);
+    assert.deepEqual(await confirmed(), second);
+    await routing.dropLink(ID.user, "a", now, second.agreement);
+    assert.equal(await routing.destination(ID.user), undefined);
   });
 
   it("holds a place while the library decides, within the limit", async () => {
@@ -179,9 +215,17 @@ describe("Routing", () => {
   it("keeps a link agreed to after the question, and a pairing moved after the post", async () => {
     await link(routing, ID.user, "a");
     const asked = now;
+    const { agreement } = await confirmed();
+    assert.equal(await routing.linkedName(ID.user, "a", agreement), "Library A");
+    assert.equal(await routing.linkedName(ID.other, "a", agreement), undefined);
     now += 1;
     // Linked again while the question waited.
     await link(routing, ID.user, "a");
+    assert.equal(await routing.linkedName(ID.user, "a", agreement), undefined);
+    assert.equal(
+      await routing.linkedName(ID.user, "a", (await confirmed()).agreement),
+      "Library A",
+    );
     await routing.dropLink(ID.user, "a", asked);
     assert.equal((await routing.librariesOf(ID.user)).length, 1);
     await routing.dropLink(ID.user, "a", now);

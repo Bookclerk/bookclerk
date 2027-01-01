@@ -25,13 +25,15 @@ use crate::index_dir::{
     REPLACE_LOCK,
 };
 use crate::matching::{Fields, Matcher, Strictness};
-use crate::text::{spoken_value, Folder, NameTokenizer, SpokenTokenizer, TextTokenizer};
+use crate::text::{
+    language_key, metadata_key, spoken_value, Folder, NameTokenizer, SpokenTokenizer, TextTokenizer,
+};
 use crate::{blend, Result, SearchError, SearchText, WordMatch, WordRanking};
 
 /// Version of the works document layout; a rebuild marker of another
 /// version does not count. Bump it too when what a work's document says
-/// changes: 7 adds the words said in the recordings.
-const WORKS_SCHEMA_VERSION: u32 = 7;
+/// changes. Version 9 keeps ordinals, language codes and media whole.
+const WORKS_SCHEMA_VERSION: u32 = 9;
 
 /// Tokenizer of the identifiers field: the whole value, lowercased, so a
 /// query's `B0DUNE` matches the stored `b0dune`.
@@ -81,7 +83,7 @@ pub struct WorkHit {
 }
 
 /// The works schema and its fields, in [`WorkSearchIndex`] field order.
-fn works_schema() -> (Schema, [Field; 10]) {
+fn works_schema() -> (Schema, [Field; 16]) {
     let mut builder = Schema::builder();
     let names = || {
         TextOptions::default().set_indexing_options(
@@ -103,6 +105,12 @@ fn works_schema() -> (Schema, [Field; 10]) {
     let authors = builder.add_text_field("authors", names());
     let narrators = builder.add_text_field("narrators", names());
     let series = builder.add_text_field("series", names());
+    let publishers = builder.add_text_field("publishers", names());
+    let genres = builder.add_text_field("genres", names());
+    let subjects = builder.add_text_field("subjects", names());
+    let languages = builder.add_text_field("languages", whole());
+    let media = builder.add_text_field("media", whole());
+    let positions = builder.add_text_field("positions", whole());
     let identifiers = builder.add_text_field("identifiers", whole());
     let whole_titles = builder.add_text_field("whole_titles", whole());
     // Counts but no positions: a text is never searched for a phrase, and
@@ -125,6 +133,12 @@ fn works_schema() -> (Schema, [Field; 10]) {
             authors,
             narrators,
             series,
+            publishers,
+            genres,
+            subjects,
+            languages,
+            media,
+            positions,
             identifiers,
             whole_titles,
             text,
@@ -231,7 +245,7 @@ impl WorkSearchIndex {
             .register(SPOKEN_TOKENIZER, SpokenTokenizer);
         let (
             _,
-            [work_id, title, other_titles, authors, narrators, series, identifiers, whole_titles, text, spoken],
+            [work_id, title, other_titles, authors, narrators, series, publishers, genres, subjects, languages, media, positions, identifiers, whole_titles, text, spoken],
         ) = works_schema();
         Self {
             dir: dir.to_path_buf(),
@@ -243,6 +257,12 @@ impl WorkSearchIndex {
                 authors,
                 narrators,
                 series,
+                publishers,
+                genres,
+                subjects,
+                languages,
+                media,
+                positions,
                 identifiers,
                 whole_titles,
                 text,
@@ -419,7 +439,19 @@ impl WorkSearchIndex {
             fields.authors => work.authors.join("\n"),
             fields.narrators => work.narrators.join("\n"),
             fields.series => work.series.join("\n"),
+            fields.publishers => work.publishers.join("\n"),
+            fields.genres => work.genres.join("\n"),
+            fields.subjects => work.subjects.join("\n"),
         );
+        for language in &work.languages {
+            document.add_text(fields.languages, language_key(language));
+        }
+        for medium in &work.media {
+            document.add_text(fields.media, metadata_key(medium));
+        }
+        for position in &work.positions {
+            document.add_text(fields.positions, metadata_key(position));
+        }
         let mut folder = Folder::new();
         for id in &work.identifiers {
             document.add_text(fields.identifiers, folder.code(id));
@@ -433,7 +465,13 @@ impl WorkSearchIndex {
             .chain(&work.other_titles)
             .chain(&work.authors)
             .chain(&work.narrators)
-            .chain(&work.series);
+            .chain(&work.series)
+            .chain(&work.publishers)
+            .chain(&work.genres)
+            .chain(&work.subjects)
+            .chain(&work.languages)
+            .chain(&work.media)
+            .chain(&work.positions);
         for text in names.chain(&work.description) {
             document.add_text(fields.text, text);
         }
@@ -789,6 +827,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rebuild_finds_every_series_position_on_a_structured_listing() {
+        let (library, _) = library_with(&[]).await;
+        let mut book = NewBook::minimal("B0SERIES", "acct", "us", "Three tales");
+        book.series = Some("First Series".into());
+        book.series_index = Some("1".into());
+        let mut listing = bookclerk_library::listing_from_book(&book).unwrap();
+        // The flat listing and the page row can each show just one series.
+        // Three distinct positions exercise the rest regardless of id order.
+        let series = [
+            ("First Series", "1"),
+            ("Second Series", "2"),
+            ("Third Series", "3"),
+        ];
+        for (name, position) in series.into_iter().skip(1) {
+            let mut other = book.clone();
+            other.series = Some(name.into());
+            other.series_index = Some(position.into());
+            listing
+                .series
+                .extend(bookclerk_library::listing_from_book(&other).unwrap().series);
+        }
+        let mut title = bookclerk_library::ScannedTitle::from(book);
+        title.listing = Some(listing);
+        let saved = library.upsert_scanned_title(&title).await.unwrap();
+        let work = library
+            .work_of_holding(&saved.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let document = library
+            .work_search_document(&work)
+            .await
+            .unwrap()
+            .1
+            .unwrap();
+        assert_eq!(document.positions, ["1", "2", "3"], "{document:?}");
+        assert!(document.series.iter().any(|s| s == "Second"));
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        assert_eq!(index.rebuild(&library).await.unwrap(), 1);
+        for (name, position) in series {
+            let query = format!(r#"series:"{name}" position:{position}"#);
+            assert_eq!(ids(&index, &query), std::slice::from_ref(&work), "{query}");
+        }
+        assert_eq!(
+            ids(&index, r#"title:three -series:"Second Series""#),
+            [work]
+        );
+        assert!(ids(&index, "position:4").is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_enriched_expression_supplies_a_language_the_listing_lacks() {
+        let (library, _) = library_with(&[]).await;
+        let saved = library
+            .upsert_book(&NewBook::minimal("B0DUNE", "acct", "us", "Dune"))
+            .await
+            .unwrap();
+        let work = library
+            .work_of_holding(&saved.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        assert_eq!(index.rebuild(&library).await.unwrap(), 1);
+        assert!(ids(&index, "language:English").is_empty());
+        let fill = bookclerk_library::EditionEnrichment {
+            language: Some("eng".into()),
+            source: "catalog".into(),
+            confidence: 1.0,
+            ..Default::default()
+        };
+        assert!(library
+            .enrich_edition(&saved.edition_id, &fill)
+            .await
+            .unwrap());
+        index
+            .refresh_works(&library, std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        assert_eq!(ids(&index, "language:English"), [work]);
+        assert!(ids(&index, "language:French").is_empty());
+    }
+
+    #[tokio::test]
     async fn a_refresh_adds_a_held_work_and_drops_an_unheld_one() {
         let dir = tempfile::tempdir().unwrap();
         let (library, works) = library_with(&[("B0DUNE", "Dune", "Frank Herbert")]).await;
@@ -948,6 +1072,132 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_identifier_leads_even_when_a_title_is_the_same_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        let mut dune = described("Dune", "Frank Herbert", "");
+        dune.identifiers.push("9780441172719".into());
+        index
+            .replace_with(&[described("9780441172719", "Ann", ""), dune])
+            .unwrap();
+        assert_eq!(
+            index.search("978-0-441-17271-9", 10).unwrap()[0].title,
+            "Dune"
+        );
+    }
+
+    #[test]
+    fn filters_compare_complete_positions_and_language_codes() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        let mut book = described("Voyage", "Ann", "");
+        book.positions = vec![" 1.5 ".into(), "123".into(), "Part A-2".into()];
+        book.languages = vec!["tlh".into(), "English".into()];
+        index.replace_with(&[book]).unwrap();
+
+        for filter in [
+            "position:1",
+            "position:5",
+            "position:12",
+            "position:1-5",
+            "position:part",
+            "language:tl",
+        ] {
+            assert!(ids(&index, filter).is_empty(), "{filter}");
+            assert_eq!(
+                ids(&index, &format!("voyage -{filter}")),
+                ["voyage"],
+                "{filter}"
+            );
+        }
+        for filter in [
+            "position:1.5",
+            "position:123",
+            r#"position:"part a-2""#,
+            "language:tlh",
+            "language:en-US",
+        ] {
+            assert_eq!(ids(&index, filter), ["voyage"], "{filter}");
+            assert!(
+                ids(&index, &format!("voyage -{filter}")).is_empty(),
+                "{filter}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_language_word_keeps_its_spelling_in_titles_and_identifiers() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        let mut spoken = described("Voyage", "Ann", "");
+        spoken.languages.push("en".into());
+        let mut other = described("En Route", "Ann", "");
+        other.identifiers.push("en".into());
+        index
+            .replace_with(&[spoken, other, described("English Garden", "Ann", "")])
+            .unwrap();
+        let mut found = ids(&index, "English");
+        found.sort();
+        assert_eq!(found, ["english garden", "voyage"]);
+        assert_eq!(ids(&index, "title:route -English"), ["en route"]);
+        assert_eq!(ids(&index, "title:English"), ["english garden"]);
+        assert_eq!(ids(&index, "language:English"), ["voyage"]);
+    }
+
+    #[test]
+    fn library_and_catalog_find_the_same_works_by_name_and_public_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        let mut dune = described("Dune", "Frank Herbert", "a desert planet");
+        dune.identifiers.push("9780441172719".into());
+        dune.subjects.push("Ecology".into());
+        dune.genres.push("Science fiction".into());
+        dune.languages.push("eng".into());
+        dune.positions.push("1.5".into());
+        let mut eye = described("The Eye of the World", "Robert Jordan", "");
+        eye.narrators.push("Michael Kramer".into());
+        eye.series.push("The Wheel of Time".into());
+        eye.positions.push("1".into());
+        eye.publishers.push("Orbit".into());
+        eye.media.push("audio".into());
+        let mut hobbit = described("The Hobbit", "J.R.R. Tolkien", "");
+        hobbit.genres.push("Fantasy".into());
+        hobbit.positions.push("123".into());
+        index
+            .replace_with(&[
+                dune,
+                eye,
+                hobbit,
+                described("Small Gods", "Terry Pratchett", ""),
+                described("Small Town Gods", "Ann", ""),
+                described("Fantasy Abridged", "Ann", ""),
+                described("Foundation", "Isaac Asimov", ""),
+                described("Dragons", "Ann", ""),
+                described("Les Misérables", "Victor Hugo", ""),
+                described("東京旅行", "Ann", ""),
+                described("旅程の終わり", "Ann", ""),
+                described("Spider-Man", "Ann", ""),
+                described("L'Étranger", "Camus", ""),
+            ])
+            .unwrap();
+        for line in include_str!("../../../tools/catalog/corpus/book_query/shared.tsv").lines() {
+            let (query, expected) = line.split_once('\t').unwrap();
+            let mut titles: Vec<_> = index
+                .search(query, 10)
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.title)
+                .collect();
+            titles.sort();
+            assert_eq!(
+                titles.join("|"),
+                if expected == "-" { "" } else { expected },
+                "{query}"
+            );
+        }
+    }
+
     /// An index of a few described books.
     fn described_index(dir: &Path) -> WorkSearchIndex {
         let index = WorkSearchIndex::open(dir).unwrap();
@@ -973,6 +1223,28 @@ mod tests {
             ])
             .unwrap();
         index
+    }
+
+    #[test]
+    fn even_a_strong_meaning_must_pass_the_conditions_of_a_long_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = described_index(dir.path());
+        let prose = "A mystery on a far away planet ".repeat(5);
+        let hits = ["the warlock", "the island"].map(|title| crate::MeaningMatch {
+            work_id: title.into(),
+            standing: 8.0,
+        });
+        for (query, expected) in [
+            (format!("author:Scott {prose}"), "the warlock"),
+            (format!("{prose}-author:Scott"), "the island"),
+            (format!("{prose}NOT warlock"), "the island"),
+        ] {
+            let text = SearchText::parse(&query);
+            assert_eq!(text.meaning.as_deref(), Some(prose.trim()));
+            let found = blend(&index.ranking(&text).unwrap(), &hits);
+            assert_eq!(found.len(), 1, "{query}");
+            assert_eq!(found[0].work_id, expected, "{query}");
+        }
     }
 
     #[test]

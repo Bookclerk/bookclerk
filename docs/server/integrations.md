@@ -349,6 +349,10 @@ A library answers only likely, neutral, unlikely or unknown for each book. The
 bot uses it when at least three members have an opinion, and never says whose
 it was. Each member can turn it off for themselves with `/taste`.
 
+The bot gives different titles a turn before repeating a title. It also
+holds back groups of near-identical titles, such as notebooks printed with
+the same slogan, when it has other books to suggest.
+
 `/clearclub` deletes the list and the earlier reads.
 
 ### What the bot sees
@@ -608,6 +612,8 @@ This command sends the text you type to `api.bookclerk.app`. It returns ranked
 JSON with work ids, titles, authors, scores and a `meaning` flag indicating
 whether the service used semantic search. Ask for 1 to 50 works. Automatic
 metadata lookups never use this command or send your library's search text.
+The command uses its own short-lived sign-in so the service never receives
+public queries and background prefixes under the same key.
 
 | Plugin | Answers | Reaches |
 | --- | --- | --- |

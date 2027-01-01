@@ -19,18 +19,24 @@ punctuation it carries. A few forms mean more
 | Form | Meaning |
 | --- | --- |
 | `author:herbert` | Look among the authors only. Also `narrator:`, `series:`, `title:`, `asin:` and `isbn:`. |
+| `genre:"science fiction"` | Look in categories. Also `subject:` for subject headings and `publisher:` for publishers. |
+| `language:English media:audio` | Require a language and format on the work. `en`, `eng` and `en-US` are accepted too. |
+| `series:"Wheel of Time" position:1` | Require a series name and an ordinal. |
 | `"small gods"` | These words side by side. |
 | `author:"JK Rowling"` | Both. |
 | `-abridged`, `NOT abridged` | Leave out books that hold the word. |
 | `tolkien OR herbert` | Books that match either side. |
 
 `OR`, `AND` and `NOT` count only in capitals. A name before a colon that is
-no field is a word (`Dune: Messiah`). A query's names are searched by its
-first 32 words and 8 sides of `OR`; the rest is ignored.
+no field is a word (`Dune: Messiah`). Name matching uses up to 32 words
+and eight sides of `OR`.
 
-**A text of more than 32 words is a pasted description**, and none of these
-forms mean anything in it. Descriptions quote reviews and phrases, and a
-quote read as a condition would hide every book whose names lack it.
+**Pasted descriptions** of more than 32 words can still include fields and
+exclusions. For instance, put `author:"Frank Herbert"` before a description
+or `-abridged` after it. These conditions use the word budget first. The
+remaining prose goes to the search by meaning. A condition that cannot fit
+in full gives no matches. Quoted reviews, `AND`, `OR`, a dash on its own
+and a word between dashes stay in the prose.
 
 ## Words
 
@@ -47,8 +53,32 @@ for meet:
   found by `spiderman`.
 - Each word is also indexed by its English stem, so `dragons` finds
   `dragon`.
+- Chinese, Japanese, Thai, Lao, Khmer and Burmese runs are indexed in
+  overlapping character pairs. For example, `東京旅行` includes `京旅`.
 
-A product id or ISBN is one term, with or without hyphens.
+A product id or ISBN is one term, with or without hyphens. A whole
+identifier takes priority over an incidental title match.
+
+The metadata belongs to the work as a whole. Search reads every series
+position shown for the work and those on counted listings. A position
+filter compares the complete label. For example, `position:1` leaves out
+`1.5`, `position:12` leaves out `123`, and `-position:1` keeps `1.5`.
+Quote a label with spaces, as in `position:"Part A-2"`. A quoted
+`series:` filter also tries the name as the library stores it, dropping a
+generic final “Series” from names such as “Second Series”. Exclusions
+keep the full phrase.
+
+Publisher, genre, language and format come from counted listings,
+trusted editions and enrichment. Language and media filters also require
+complete values after normalization. A bare word such as `English`, `eng`
+or `en` also matches the English language code. The same rule applies
+to exclusions. Searches in titles and other names keep the word as typed.
+A language supplied for a recording or text counts even when the store
+listing has none. An untrusted listing
+cannot add a search alias. The public
+[catalog search](../adr/global-catalog.md#search) accepts the same forms.
+Its structured edition filters also check that the requested facts can
+coexist on one published edition.
 
 ## Names
 
@@ -71,6 +101,7 @@ it. A book earns that share times how it holds the word and where:
 | Series | 0.95 |
 | Narrators | 0.85 |
 | Subtitles, other editions' titles and episode titles | 0.8 |
+| Publishers, genres, subjects, languages, formats and positions | 0.7 |
 
 A title that is the whole query, a leading article aside, earns the last 0.1.
 A title that holds the words side by side earns 0.03, and shorter titles go
@@ -227,7 +258,8 @@ folder, one document per book the library holds. Descriptions are stored in
 it as stems with their counts, without markup and without the text itself, up
 to 25,600 characters a book, and spoken words the same way in a field of
 their own. The daemon's search consumer writes a book's document again when
-the book changes, a description found later or a new transcript included
+the book changes, including new descriptions, subjects, categories,
+languages and transcripts
 ([edition events](../plugins/abi.md#edition-events)).
 
 A transcript is a file on the destination that holds the audio, which another

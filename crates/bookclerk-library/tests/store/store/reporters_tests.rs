@@ -784,6 +784,9 @@ async fn an_edition_only_a_branch_reported_gives_no_title_to_search_by() {
             };
             let mut claim = scanned("patron", "P1", "Hidden Book", "Ann Dark", "9780306406157");
             claim.book.subtitle = Some("Told by a branch".into());
+            let mut listing = crate::listing_from_book(&claim.book).unwrap();
+            listing.language = Some("fr".into());
+            claim.listing = Some(listing);
             let told = store
                 .upsert_reported_title(&claim, Reporter::Outside)
                 .await
@@ -795,11 +798,9 @@ async fn an_edition_only_a_branch_reported_gives_no_title_to_search_by() {
                 "{profile:?}"
             );
             let (_, found) = store.work_search_document(&work.unwrap()).await.unwrap();
-            assert_eq!(
-                found.unwrap().other_titles.is_empty(),
-                confirmed,
-                "{profile:?}"
-            );
+            let found = found.unwrap();
+            assert_eq!(found.other_titles.is_empty(), confirmed, "{profile:?}");
+            assert_eq!(found.languages.is_empty(), confirmed, "{profile:?}");
         }
     }
 }

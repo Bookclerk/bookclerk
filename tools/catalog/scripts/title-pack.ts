@@ -9,6 +9,7 @@ import { PODCAST_MANIFEST_KEY, parsePodcastManifest } from "../podcast-files.ts"
 import { overlayRecords } from "../changes.ts";
 
 import { INDEX_SHARDS } from "../identifiers.ts";
+import { MAX_CHANGES } from "../search-routing.ts";
 import { formatId } from "../ids.ts";
 import { LIBRIVOX_MANIFEST_KEY, parseLibrivoxManifest } from "../librivox-records.ts";
 import type { NameFile } from "../name-files.ts";
@@ -18,6 +19,7 @@ import { NAME_KINDS } from "../names.ts";
 import {
   RECORD_KINDS,
   RECORD_KIND_OF,
+  keyBytes,
   isRecordKind,
   recordAnswers,
   recordKey,
@@ -67,7 +69,7 @@ async function read(snapshot: Source, file: Pick<NameFile, "path" | "size">) {
 async function* entries(
   snapshot: Source,
   files: readonly NameFile[],
-  only?: RecordAnswer["type"],
+  only?: RecordAnswer["type"] | "books",
 ): AsyncGenerator<NameEntry> {
   let last = "";
   for (const file of files) {
@@ -87,7 +89,9 @@ async function* entries(
       // Editions and series have their own ids. A work fact derived from an
       // edition is keyed as a work and does pass this filter, as do removals.
       const type = RECORD_KIND_OF[kind];
-      if (
+      if (only === "books") {
+        if (type !== "work" && type !== "edition" && kind !== RECORD_KINDS.removed) continue;
+      } else if (
         only ? type !== only && kind !== RECORD_KINDS.removed : type !== "work" && type !== "person"
       )
         continue;
@@ -203,6 +207,59 @@ function publish(path: string, bytes: Buffer): void {
   }
 }
 
+/**
+ * Diff only changed record shards from two sealed, public claim manifests.
+ * Identical rows in a rewritten shard require no projection or embedding work.
+ * A missing new manifest is an incomplete snapshot, never a mass deletion.
+ */
+export async function publishedChanges(old: string, next: string) {
+  const before = await manifest(old, CLAIMS_MANIFEST_KEY, parseClaimManifest);
+  const after = await manifest(next, CLAIMS_MANIFEST_KEY, parseClaimManifest);
+  const changed = new Set<string>();
+  if (!before && !after) return changed;
+  if (!after || (before && after.sequence < before.sequence))
+    throw new Error("incomplete contribution snapshot");
+  const shards = (files: readonly NameFile[]) =>
+    new Map(files.map((f) => [f.first.slice(0, 2), f]));
+  const earlier = shards(before?.records ?? []),
+    later = shards(after.records);
+  const rows = async (root: string, file?: NameFile) => {
+    const byId = new Map<string, string[]>();
+    if (file) {
+      for await (const row of entries(root, [file], "books")) {
+        if (
+          !row.key.startsWith(file.first.slice(0, 2)) ||
+          (row.kind !== RECORD_KINDS.contributedEdition &&
+            row.kind !== RECORD_KINDS.contributedEditionOf)
+        )
+          throw new Error("unexpected claim record");
+        const id = formatId({ kind: RECORD_KIND_OF[row.kind], bytes: keyBytes(row.key) });
+        const values = byId.get(id) ?? [];
+        values.push(recordKey(row.cid) + row.name);
+        byId.set(id, values);
+      }
+    }
+    return byId;
+  };
+  for (const key of new Set([...earlier.keys(), ...later.keys()])) {
+    const a = earlier.get(key),
+      b = later.get(key);
+    if (a && a.path === b?.path) {
+      if (a.first !== b.first || a.size !== b.size) throw new Error("mutated claim shard");
+      continue;
+    }
+    if (before && before.sequence === after.sequence) throw new Error("reused claim sequence");
+    const left = await rows(old, a),
+      right = await rows(next, b);
+    for (const id of new Set([...left.keys(), ...right.keys()])) {
+      if (JSON.stringify(left.get(id)?.sort()) !== JSON.stringify(right.get(id)?.sort()))
+        changed.add(id);
+      if (changed.size > MAX_CHANGES) throw new Error("compact changed claims");
+    }
+  }
+  return changed;
+}
+
 /** Read only the source manifests to size a build before fetching Parquet. */
 export async function titlePlan(snapshot: Source) {
   const [base, facts, audio] = await Promise.all([
@@ -242,7 +299,10 @@ async function existing(bucket: Exclude<Source, string>) {
 /** Reuse the catalog overlay for a read-only offline field export.
  * @yields Public records of the requested kind, with only vested contributions.
  */
-export async function* snapshotRecords(snapshot: string, kind: RecordAnswer["type"] | "show") {
+export async function* snapshotRecords(
+  snapshot: string,
+  kind: RecordAnswer["type"] | "show" | "books" | "seriesBooks",
+) {
   if (kind === "show") {
     const shows = await manifest(snapshot, PODCAST_MANIFEST_KEY, parsePodcastManifest);
     if (!shows) throw new Error("missing podcast manifest");
@@ -254,11 +314,20 @@ export async function* snapshotRecords(snapshot: string, kind: RecordAnswer["typ
     return;
   }
   const { base, facts, audio } = await titlePlan(snapshot);
+  // Only Wikidata supplies catalog series IDs. Textual series statements in the
+  // other layers cannot join two records. Always honor the current change overlay.
+  const series = kind === "series" || kind === "seriesBooks";
   const claims = await manifest(snapshot, CLAIMS_MANIFEST_KEY, parseClaimManifest);
-  const layers = [base.changes, base, facts, audio, claims].map((layer) =>
-    entries(snapshot, layer?.records ?? [], kind),
+  const selected = kind === "seriesBooks" ? "books" : kind;
+  const layers = (series ? [base.changes, facts] : [base.changes, base, facts, audio, claims]).map(
+    (layer) => entries(snapshot, layer?.records ?? [], selected),
   );
-  for await (const answer of merged(layers)) if (answer.type === kind) yield answer;
+  for await (const answer of merged(layers))
+    if (
+      answer.type === selected ||
+      (selected === "books" && (answer.type === "work" || answer.type === "edition"))
+    )
+      yield answer;
 }
 
 /** Project sorted records once for either join.

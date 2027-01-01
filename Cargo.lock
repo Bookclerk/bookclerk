@@ -2711,6 +2711,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bookclerk-db-testkit-store",
+ "bookclerk-language",
  "bookclerk-library",
  "serde",
  "tantivy",
@@ -2718,6 +2719,7 @@ dependencies = [
  "thiserror 2.0.27",
  "tokio",
  "tracing",
+ "unicode-normalization",
 ]
 
 [[package]]

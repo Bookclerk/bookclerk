@@ -1,14 +1,43 @@
 /** Failure and retry behavior for immutable prefix reads. */
 import assert from "node:assert/strict";
 import { it } from "vitest";
+import { ReadTimes } from "./storage.ts";
 import {
   DIRECTORY,
   TITLE_MAP_BYTES,
   TitleMapCache,
   readTitles,
+  titleChecks,
+  titleRoot,
   titleObject,
   titleRange,
 } from "./title-index.ts";
+
+it("shares only verified current generation checks within one bucket and time window", async () => {
+  const pending: Promise<void>[] = [];
+  const times = new ReadTimes();
+  const checks = (bucket: string) =>
+    titleChecks(caches.default, bucket, (task) => pending.push(task), 300, times);
+  const root = await titleRoot("base+changes", "facts", "audio");
+  const first = checks("demo");
+  const second = checks("demo");
+  first.remember(root, 301, 299, "base+changes", "facts", "audio");
+  first.remember(root, 301, 302, "base+changes", "facts", "audio");
+  assert.equal(pending.length, 0);
+  first.remember(root, 301, 300, "other", "facts", "audio");
+  await Promise.all(pending);
+  assert.equal(await second.match(root, 302), undefined);
+  first.remember(root, 302, 301, "base+changes", "facts", "audio");
+  await Promise.all(pending);
+  assert.equal(await second.match(root, 599), "base+changes");
+  assert.equal(await checks("other").match(root, 599), undefined);
+  assert.equal(await second.match(root, 600), undefined);
+  const bare = await titleRoot("only");
+  first.remember(bare, 301, 301, "only");
+  await Promise.all(pending);
+  assert.equal(await second.match(bare, 320), "only");
+  assert.equal(times.cache.count, 2);
+});
 
 it("does not cache a short map or read an invalid or unpopulated shard", async () => {
   const maps = new TitleMapCache();

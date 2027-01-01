@@ -40,6 +40,19 @@ pub struct WorkSearchDoc {
     pub narrators: Vec<String>,
     /// Series names, from the model and the listings.
     pub series: Vec<String>,
+    /// Publishers and imprints credited on the work's editions.
+    pub publishers: Vec<String>,
+    /// Subject headings supplied by enrichment.
+    pub subjects: Vec<String>,
+    /// Category labels supplied by enrichment or a counted listing.
+    pub genres: Vec<String>,
+    /// Languages of counted listings and trusted editions' expressions,
+    /// including languages supplied by enrichment.
+    pub languages: Vec<String>,
+    /// The formats of editions trusted for this work.
+    pub media: Vec<String>,
+    /// Positions as written in series statements and counted listings.
+    pub positions: Vec<String>,
     /// Product ids of the listings and identifier values (ISBN, ASIN and
     /// others) of the editions, lowercased.
     pub identifiers: Vec<String>,
@@ -161,7 +174,12 @@ fn search_doc(
     identifiers_of: &HashMap<&str, Vec<&str>>,
     words: &mut HashMap<String, SpokenWords>,
 ) -> Option<WorkSearchDoc> {
-    let WorkModel { inputs, names } = model;
+    let WorkModel {
+        inputs,
+        names,
+        series_positions: mut positions,
+        expression_languages,
+    } = model;
     let work = inputs.work.as_ref()?;
     // Neither a listing nor an edition only outside word made gives a work
     // the library vouches for another title to be found by.
@@ -175,14 +193,28 @@ fn search_doc(
         .filter(|edition| !counted.contains(edition))
         .collect();
     let mut titles = BTreeSet::new();
+    let mut media = BTreeSet::new();
+    let mut languages = BTreeSet::new();
+    let mut genres = BTreeSet::new();
+    let labels = |text: &str| super::library_index::genre_labels(text).map(str::to_string).collect::<Vec<_>>();
+    genres.extend(work.categories.as_deref().into_iter().flat_map(labels));
+    let subjects = work.subjects.as_deref().into_iter().flat_map(labels).collect();
     for edition in &inputs.editions {
         if told.contains(edition.id.as_str()) {
             continue;
+        }
+        languages.extend(expression_languages.get(&edition.expression_id).cloned());
+        media.insert(edition.media_kind.clone());
+        if edition.media_kind == "audiobook" {
+            media.insert("audio".to_owned());
         }
         titles.insert(edition.title.clone());
         titles.extend(edition.subtitle.clone());
     }
     for listing in super::library_index::counted_listings(work, &inputs.listings) {
+        languages.extend(listing.language.clone());
+        positions.extend(listing.series_index.clone());
+        genres.extend(listing.categories.as_deref().into_iter().flat_map(labels));
         titles.insert(listing.title.clone());
         titles.extend(listing.subtitle.clone());
     }
@@ -217,6 +249,12 @@ fn search_doc(
         authors: names.authors.into_iter().collect(),
         narrators: names.narrators.into_iter().collect(),
         series: names.series.into_iter().collect(),
+        publishers: names.publishers.into_iter().collect(),
+        genres: genres.into_iter().collect(),
+        subjects,
+        media: media.into_iter().collect(),
+        languages: languages.into_iter().collect(),
+        positions: positions.into_iter().collect(),
         identifiers: ids.into_iter().collect(),
         description: work
             .description

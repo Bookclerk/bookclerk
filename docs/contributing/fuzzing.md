@@ -3657,11 +3657,19 @@ The tests and corpora live in `tools/catalog/` (see the
 - **Public field queries and ranges** (`field-search.ts`). The seeds in
   `corpus/field_search/` and `field-search.fuzz.test.ts` check the allowlist,
   display shape, row bounds and request limits. A damaged directory cannot
-  cause an oversized read.
+  cause an oversized read. Generated sorted directories place a requested
+  digest at and away from its expected position, including duplicate keys
+  spanning the initial range. An independent row oracle checks that
+  interpolation does not lose results.
   `corpus/field_updates/` exercises cumulative update lengths, duplicate IDs,
   deletions, lookup keys and truncated records in the same test file.
   `corpus/field_bitmap/` covers bitmap word boundaries. The oracle checks
   set membership, ordering, corrupt bit counts, padding and short reads.
+- **Work projection checkpoints** (`scripts/field-batches.ts`). The
+  mutation tests in `field-pack.test.ts` exercise a completed checkpoint
+  and its hash-bound reduction receipts. Compact posting lists from
+  `corpus/field_batch/` are compared with an independent check on order,
+  shard, row bounds and list lengths. A damaged file cannot seal a release.
 - **Title index** (`titleRange` and `parseTitlePage` in `title-index.ts`).
   Test and corpus are `title-index.fuzz.test.ts` and `corpus/title_page/`.
   The independent checks bound offsets and lengths, check the requested
@@ -3714,6 +3722,13 @@ The tests and corpora live in `tools/catalog/` (see the
     most 1,600 characters with a word in it, a whole limit from 1 to 50)
     accepts exactly the same bodies, as a REST body and as a tool's
     arguments, and yields the same search.
+- **Ranked queries and work projections** (`book-query.ts` and
+  `book-evidence.ts`). The book REST route extends the basic search body
+  with optional public fields. `book-query.fuzz.test.ts` replays and
+  mutates `corpus/book_query/` and `corpus/book_evidence/`. It independently
+  bounds query words, alternatives, field names, proof keys, range offsets,
+  byte counts, part counts and collection identity. The library and catalog
+  also replay the same expected hits in `corpus/book_query/shared.tsv`.
 - **Search manifests** (`parseSearchManifest` in `search-files.ts`). It reads
   `search/manifest.json`, which an operator publishes from a build that ran
   outside Cloudflare.
@@ -3721,6 +3736,15 @@ The tests and corpora live in `tools/catalog/` (see the
     `corpus/search_manifest/`.
   - Oracle: an independent validator of the names, the counts' bounds and the
     file sizes that follow from them accepts exactly the same documents.
+- **Sharded search** (`parseRouting`, `splitLists` and `leafLocations`
+  in `search-routing.ts`, `decodeDependencies` in `scripts/routed-deps.ts`).
+  - Test and corpus: `search-routing.fuzz.test.ts`, `routed-pack.test.ts`,
+    `corpus/search_routing/` and `corpus/search_dependencies/`.
+  - Oracle: accepted manifests have bounded allocations, digest-only
+    paths and consistent row, page and center sizes. Independent
+    little-endian readers check group order, list lengths and cluster
+    bounds. A character-by-character check validates the private
+    dependency directory. Mutating a shard checkpoint invalidates it.
 - **Search files** (`readCenters`, `findTerm`, `addPostings` and `SearchRows`
   in `search-files.ts`). They read the bytes of that build's files.
   - Test and corpus: `search-files.fuzz.test.ts`, `corpus/search_files/`
@@ -3956,7 +3980,7 @@ The tests and corpora live in `tools/catalog/` (see the
     and spells the feeds of the others the same; the import's text is taken
     apart line by line and holds the same numbers. Every accepted pair
     survives that text.
-- **Episodes' transcripts** (`readTranscript`, `passagesOf` in
+- **Episodes' transcripts** (`readTranscript`, `passagesOf`, `transcriptPassages` in
   `transcript.ts`). A feed names their address and type, and anyone can write
   both. They are WebVTT, SubRip, JSON, HTML or plain text, told apart by their
   content.
@@ -3964,7 +3988,18 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: known speech, written in each format apart from the reader, comes
     back word for word. For any file, what is read has no control characters
     and keeps its limits, and the passages follow each other and leave
-    nothing out.
+    nothing out. Generated cues predict the exact start of the first line
+    of each passage. Any offsets recovered from mutations stay in range
+    and in order.
+- **Podcast passage releases** (`parseMomentManifest`, `readMoment` in
+  `moment-search.ts`). A release names the episode sets and the files
+  recording approved vectors and optional cue starts.
+  - Test and corpus: `moment-search.fuzz.test.ts`,
+    `corpus/moment_manifest/` and `corpus/moment_row/`.
+  - Oracle: independent character and count checks recognize the same
+    manifest and live generations. Integer arithmetic over single bytes
+    recovers the same key, position and cosine or rejects the same row.
+    Large synthetic groups exercise the byte and request bounds.
 - **The embedding Container's answers** (`embedAnswer` in `embed-answer.ts`).
   They are the vectors of texts from feeds anyone can write.
   - Test and corpus: `embed-answer.fuzz.test.ts`, `corpus/embed_answer/`.
@@ -4304,6 +4339,11 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/credential/`.
   - Oracle: fixed offsets into the text, with base64url checked by counting
     bits.
+- **Discord preview gate** (`replayCase` in `preview.ts`). Only the named
+  synthetic interactions are reachable with a valid, unexpired run key.
+  - Corpus: `corpus/replay_gate/`.
+  - Oracle: compare the method, path and credential directly and check
+    the expiry by its individual digits and the clock.
 - **Discord's signature** (`isFromDiscord` in `signature.ts`). It decides
   from two headers and the raw body whether Discord sent a request.
   - Corpus: `corpus/signature/`. A seed's name says whether it is accepted.

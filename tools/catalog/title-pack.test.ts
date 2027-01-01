@@ -8,7 +8,8 @@ import { remoteJoin, restoreJoin, restorePacked } from "./scripts/title-scratch.
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 import { it } from "vitest";
 import { INDEX_SHARDS, indexShard } from "./identifiers.ts";
-import { formatId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
+import { joinedBooks } from "./scripts/search-source.ts";
+import { formatId, openLibraryEditionId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
 import { NAME_KINDS, nameKeys } from "./names.ts";
 import { writeNameFile } from "./name-files.ts";
 import { writeIndexFile } from "./parquet-index.ts";
@@ -37,7 +38,25 @@ it("joins an author and work, reuses unaffected shards across contributions and 
     write(indexPath(generation, shard), index);
     const indexSizes = Array<number>(INDEX_SHARDS).fill(0);
     indexSizes[shard] = index.length;
+    const edition = await openLibraryEditionId("OL13M");
+    const maybe = await openLibraryEditionId("OL14M");
     const entries = [
+      ...[edition, maybe].map((id) => ({
+        key: recordKey(id.bytes),
+        cid: id.bytes,
+        kind: RECORD_KINDS.edition,
+        name: JSON.stringify({
+          title: "Another name",
+          authors: [],
+          series: [],
+          languages: [],
+          publishers: [],
+          identifiers: [],
+          covers: [],
+          inSeries: [],
+          ...(id === edition ? { work: formatId(work) } : { maybeWorks: [formatId(work)] }),
+        }),
+      })),
       {
         key: recordKey(work.bytes),
         cid: work.bytes,
@@ -74,6 +93,19 @@ it("joins an author and work, reuses unaffected shards across contributions and 
       ["vectors/manifest.json", Buffer.from("untouched")],
     ]);
     const bucket = memoryBucket(objects);
+    const joined: string[] = [];
+    for await (const book of joinedBooks(folder, bucket)) {
+      joined.push(book.work.id);
+      assert.equal(book.names.get(formatId(person)), "A Writer");
+      assert.deepEqual(
+        book.editions.map((x) => x.id),
+        [formatId(edition)],
+      );
+    }
+    assert.deepEqual(joined, visible);
+    for await (const book of joinedBooks(folder, bucket, () => false))
+      assert.fail("unexpected work " + book.work.id);
+    assert.ok(![...objects.keys()].some((key) => key.startsWith("search/")));
     const writes: string[] = [];
     const temporary: string[] = [];
     const otherRun = "titles/scratch/v2/other/keep";

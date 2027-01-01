@@ -2,6 +2,7 @@
 import { NAME_KINDS } from "./names.ts";
 import { recordKey } from "./records.ts";
 import type { RangeReader } from "./search.ts";
+import type { ReadTimes } from "./storage.ts";
 
 /** Maximum JSON bytes served for a single title prefix, before encoding for transport. */
 export const TITLE_LIMIT = 1024 * 1024;
@@ -24,6 +25,60 @@ export async function titleRoot(
   const identity = JSON.stringify([generation, wikidata, librivox]);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
   return "titles/v2/" + recordKey(new Uint8Array(digest));
+}
+
+/** Reuse a verified combination of public input generations between cold isolates.
+ * The fixed time window never extends the lifetime of the oldest source check.
+ * No title, prefix, session or lookup response is part of the entry.
+ */
+export function titleChecks(
+  cache: Cache,
+  bucket: string,
+  defer: (work: Promise<void>) => void,
+  ttl: number,
+  times: ReadTimes,
+) {
+  const window = (now: number) => Math.floor(now / ttl) * ttl;
+  const key = (root: string, now: number) =>
+    "https://catalog-sources.invalid/" +
+    encodeURIComponent(bucket) +
+    "/" +
+    root +
+    "/" +
+    window(now);
+  return {
+    /** Only the configured root may attest to all three input versions. */
+    async match(root: string, now: number) {
+      const start = Date.now();
+      const hit = await cache.match(key(root, now)).catch(() => undefined);
+      times.cache.ms += Date.now() - start;
+      if (!hit) return undefined;
+      const generation = hit.headers.get("x-generation");
+      const facts = hit.headers.get("x-facts") ?? undefined;
+      const audio = hit.headers.get("x-audio") ?? undefined;
+      if (!generation || (await titleRoot(generation, facts, audio)) !== root) return undefined;
+      times.cache.count++;
+      return generation;
+    },
+    /** Never round a previous check forward over an expiration boundary. */
+    remember(
+      root: string,
+      now: number,
+      oldest: number,
+      generation: string,
+      facts?: string,
+      audio?: string,
+    ) {
+      if (oldest < window(now) || oldest > now) return;
+      const headers = new Headers({
+        "cache-control": "public, max-age=" + (window(now) + ttl - now),
+        "x-generation": generation,
+      });
+      if (facts) headers.set("x-facts", facts);
+      if (audio) headers.set("x-audio", audio);
+      defer(cache.put(key(root, now), new Response(null, { headers })).catch(() => undefined));
+    },
+  };
 }
 
 /** Object keys are derived only from fixed-width bytes, never from bucket text. */

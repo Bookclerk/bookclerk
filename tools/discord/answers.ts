@@ -69,6 +69,32 @@ export async function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
   }
 }
 
+/** Deferred global reads share 19 seconds, leaving ten seconds to deliver the edit. */
+export const GLOBAL_MS = 19_000;
+
+/** Four Discord edit attempts plus three seconds of retry delays fit in ten seconds. */
+export const GLOBAL_EDIT_ATTEMPT_MS = 1750;
+
+/**
+ * Start a read only if time remains. Charge earlier routing and quota
+ * checks to the same budget so a late result cannot start another lookup.
+ *
+ * @param deadline - Last instant for all reads, Unix milliseconds.
+ * @param read - One operation, started only within the deadline.
+ * @param cap - Optional shorter limit for this operation, in milliseconds.
+ * @returns The result if it arrives in time.
+ * @throws When the operation fails or the budget is spent.
+ */
+export async function before<T>(
+  deadline: number,
+  read: () => Promise<T>,
+  cap = GLOBAL_MS,
+): Promise<T> {
+  const left = Math.min(cap, deadline - Date.now());
+  if (left <= 0) throw new Error("No answer in time");
+  return inTime(read(), left);
+}
+
 /**
  * A message as the first answer.
  *

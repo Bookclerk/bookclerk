@@ -4,30 +4,35 @@ import assert from "node:assert/strict";
 import { URL } from "node:url";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { sessionBody } from "../../../crates/bookclerk-plugins/optional/metadata-catalog/src/client.ts";
-import {
-  ORIGIN,
-  SESSION_WORK_BITS,
-} from "../../../crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts";
+import { connect, send, staging, timingsOf } from "./edge-connection.ts";
 import type { FoundEpisodes, FoundPodcasts } from "../episode-search.ts";
 import type { Found } from "../search.ts";
 
-const origin = process.env["STAGE_ORIGIN"] ?? ORIGIN;
-const secret = process.env["STAGE_KEY"];
-const staging = origin !== ORIGIN;
-if (staging) {
-  assert.equal(origin, "http://127.0.0.1:8787");
-  assert.ok(secret);
-} else assert.ok(!secret);
-const headers = new Headers({ "content-type": "application/json" });
-if (secret) headers.set("x-stage-key", secret);
 const podcasts = process.env["REPLAY"] === "podcasts";
-const session = "/catalog/v1/session";
 const search = "/catalog/v1/search";
-const replay = new URL(podcasts ? "./podcast-replay.json" : "./book-replay.json", import.meta.url);
-const fixture = JSON.parse(readFileSync(replay, "utf8")) as (
-  [string, string[]] | [boolean, string, string[]]
-)[];
+type Books = [string, string[]][];
+
+/** A reference belongs to one immutable routing graph and uses the same public query list. */
+function reference(): Books | [boolean, string, string[]][] {
+  const load = (name: string): unknown =>
+    JSON.parse(readFileSync(new URL(name, import.meta.url), "utf8"));
+  if (podcasts) return load("./podcast-replay.json") as [boolean, string, string[]][];
+  const books = load("./book-replay.json") as Books;
+  const pin = process.env["ROUTING"];
+  if (!pin || pin === "off") return books;
+  const { pin: recorded, release } = load("./routed-book-replay.json") as {
+    pin: string;
+    release: Books;
+  };
+  assert.equal(recorded, pin);
+  assert.deepEqual(
+    release.map(([text]) => text),
+    books.map(([text]) => text),
+  );
+  assert.ok(release.every(([, ids]) => ids.length === 10 && new Set(ids).size === 10));
+  return release;
+}
+const fixture = reference();
 const samples = fixture.map((row) =>
   row.length === 2
     ? { kind: "books" as const, text: row[0], expected: row[1], path: search }
@@ -39,43 +44,6 @@ const samples = fixture.map((row) =>
       },
 );
 let operation = "startup";
-
-/** Refuse redirects, including those of a transient preview. */
-function send(path: string, body: string, auth = headers) {
-  return fetch(origin + path, {
-    method: "POST",
-    headers: auth,
-    body,
-    redirect: "error",
-    signal: AbortSignal.timeout(20000),
-  });
-}
-
-/** Wait for preview startup without sending a session credential. */
-async function connect() {
-  for (let attempt = 0; attempt < 14; attempt++) {
-    const result = await send(search, "{}").catch(() => undefined);
-    await result?.body?.cancel();
-    if (result?.status === 401) break;
-    if (!staging || attempt === 13) throw new Error("unavailable");
-    await delay(4000);
-  }
-  if (staging) {
-    const blocked = await send(search, "{}", new Headers());
-    await blocked.body?.cancel();
-    assert.equal(blocked.status, 404);
-  }
-  operation = "authenticate";
-  const url = (staging ? "https://stage.invalid" : origin) + session;
-  const response = await send(
-    session,
-    await sessionBody(url, Math.floor(Date.now() / 1000), SESSION_WORK_BITS),
-  );
-  assert.equal(response.status, 200);
-  const { token } = (await response.json()) as { token: string };
-  assert.ok(token);
-  headers.set("authorization", "Bearer " + token);
-}
 
 /** Keep just numeric telemetry and result comparisons. */
 async function measure(i: number) {
@@ -109,22 +77,17 @@ async function measure(i: number) {
         ids.every((id) => pattern.test(id)) &&
         new Set(ids).size === ids.length,
     );
-    const timing = response.headers.get("server-timing") ?? "";
-    const stats: Record<string, number> = {};
-    for (const match of timing.matchAll(/(\w+)(?:;dur=(\d+))?(?:;desc="(\d+)")?/g)) {
-      if (match[2]) stats[match[1] + "Ms"] = Number(match[2]);
-      if (match[3]) stats[match[1] + "Count"] = Number(match[3]);
-    }
     return {
       i,
       ms,
       kind,
       bytes: data.byteLength,
       meaning: answer.meaning,
+      lexicalOnly: kind === "books" && text === "1984",
       first: ids[0] === expected[0],
       common: ids.filter((id) => expected.includes(id)).length,
       expected: expected.length,
-      ...stats,
+      ...timingsOf(response),
     };
   } catch {
     return { i, ms: Math.round(performance.now() - start), error: "timeout or invalid response" };
@@ -157,7 +120,8 @@ function summary(phase: string, rows: Measurement[]) {
     }),
   );
   assert.equal(failed.length, 0);
-  assert.equal(hybrid, rows.length);
+  // A solely numeric title is deliberately looked up lexically by the unified planner.
+  for (const row of rows) if ("meaning" in row) assert.equal(row.meaning, !row.lexicalOnly);
   // Stored local query vectors were made by the float model. The live
   // Worker uses the packed model, so ties and close scores can change.
   assert.ok(first >= Math.floor(rows.length * 0.9) && common >= expected * 0.75);
@@ -165,8 +129,7 @@ function summary(phase: string, rows: Measurement[]) {
 
 try {
   await connect();
-  let windowStart = performance.now(),
-    used = 0;
+  let used = 0;
   if (podcasts) {
     operation = "record prefix lookup";
     await checkRecords(send);
@@ -184,8 +147,9 @@ try {
     const width = phase === "concurrent" ? 3 : 1;
     for (let offset = 0; offset < indices.length; offset += width) {
       if (!staging && used + width > 27) {
-        await delay(Math.max(0, 62000 - (performance.now() - windowStart)));
-        windowStart = performance.now();
+        // Cold reads can spread a burst across two quota windows. Leave a
+        // full minute after its last response before sending the next burst.
+        await delay(62_000);
         used = 0;
       }
       const batch = await Promise.all(indices.slice(offset, offset + width).map(measure));

@@ -7,6 +7,7 @@
 //! search by meaning needs ([`crate::blend`]). See
 //! `docs/internals/library-search.md`, *How words are scored*.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use tantivy::query::{
@@ -17,7 +18,7 @@ use tantivy::schema::{Field, IndexRecordOption};
 use tantivy::{Searcher, Term};
 
 use crate::query::{Alternative, SearchField, SearchTerm, SearchText};
-use crate::text::Folder;
+use crate::text::{language_key, Folder};
 use crate::{Result, SearchError};
 
 /// Words so common in names that a match may lack them.
@@ -93,6 +94,18 @@ pub(crate) struct Fields {
     pub(crate) narrators: Field,
     /// Series names.
     pub(crate) series: Field,
+    /// Publisher and imprint names.
+    pub(crate) publishers: Field,
+    /// Genre and category labels.
+    pub(crate) genres: Field,
+    /// Subject headings.
+    pub(crate) subjects: Field,
+    /// Language codes.
+    pub(crate) languages: Field,
+    /// Edition formats.
+    pub(crate) media: Field,
+    /// Series ordinals.
+    pub(crate) positions: Field,
     /// Identifiers, one term each.
     pub(crate) identifiers: Field,
     /// Each title as one term ([`Folder::name_key`]).
@@ -113,18 +126,49 @@ impl Fields {
                 (self.series, 0.95),
                 (self.narrators, 0.85),
                 (self.other_titles, 0.8),
+                (self.publishers, 0.7),
+                (self.genres, 0.7),
+                (self.subjects, 0.7),
             ],
             Some(SearchField::Title) => vec![(self.title, 1.0), (self.other_titles, 0.8)],
             Some(SearchField::Author) => vec![(self.authors, 1.0)],
             Some(SearchField::Narrator) => vec![(self.narrators, 1.0)],
             Some(SearchField::Series) => vec![(self.series, 1.0)],
-            Some(SearchField::Identifier) => Vec::new(),
+            Some(SearchField::Publisher) => vec![(self.publishers, 1.0)],
+            Some(SearchField::Genre) => vec![(self.genres, 1.0)],
+            Some(SearchField::Subject) => vec![(self.subjects, 1.0)],
+            Some(
+                SearchField::Identifier
+                | SearchField::Language
+                | SearchField::Media
+                | SearchField::Position,
+            ) => Vec::new(),
         }
     }
 
-    /// Whether `field` is looked for among the identifiers.
-    fn reads_identifiers(field: Option<SearchField>) -> bool {
-        matches!(field, None | Some(SearchField::Identifier))
+    /// Fields that match a complete value, with their weights and lookup
+    /// terms. For a bare word, try its language code only in the language
+    /// field. Explicit language filters already carry the normalized code.
+    fn whole<'a>(
+        &self,
+        field: Option<SearchField>,
+        word: &'a str,
+    ) -> impl Iterator<Item = (Field, f32, Cow<'a, str>)> {
+        [
+            (SearchField::Identifier, self.identifiers, 1.0),
+            (SearchField::Language, self.languages, 0.7),
+            (SearchField::Media, self.media, 0.7),
+            (SearchField::Position, self.positions, 0.7),
+        ]
+        .into_iter()
+        .filter_map(move |(kind, place, worth)| match field {
+            None if kind == SearchField::Language => {
+                Some((place, worth, Cow::Owned(language_key(word))))
+            }
+            None => Some((place, worth, Cow::Borrowed(word))),
+            Some(asked) if asked == kind => Some((place, 1.0, Cow::Borrowed(word))),
+            Some(_) => None,
+        })
     }
 }
 
@@ -409,6 +453,10 @@ impl<'a> Matcher<'a> {
         if side.words.is_empty() {
             return extras;
         }
+        // A whole product id wins even when another work happens to use it as a title.
+        if let [word] = side.words.as_slice() {
+            extras.push(scored(exact(self.fields.identifiers, word), 0.2));
+        }
         let key = self.folder.name_key(&side.words.join(" "));
         extras.push(scored(
             exact(self.fields.whole_titles, &key),
@@ -430,12 +478,27 @@ impl<'a> Matcher<'a> {
     /// The query of one fielded term or phrase, worth `score`.
     fn term(&mut self, term: &SearchTerm, score: f32) -> Result<BoxQuery> {
         if term.together {
-            let places = self
+            let mut places: Vec<BoxQuery> = self
                 .fields
                 .names(term.field)
                 .into_iter()
                 .map(|(field, worth)| scored(phrase(field, &term.words), worth * score))
                 .collect();
+            // The resolver stores "Second Series" as "Second". Offer the
+            // same spelling as a literal phrase, only for positive series
+            // filters. "The Series" and other names the resolver keeps
+            // stay whole, and exclusions still require the original phrase.
+            if term.field == Some(SearchField::Series) {
+                if let Some((last, name)) = term.words.split_last() {
+                    if last == "series"
+                        && !name.is_empty()
+                        && bookclerk_library::clean_series_name(&term.words.join(" "))
+                            == name.join(" ")
+                    {
+                        places.push(scored(phrase(self.fields.series, name), score));
+                    }
+                }
+            }
             return Ok(Box::new(DisjunctionMaxQuery::new(places)));
         }
         let mut count = 0.0_f32;
@@ -465,8 +528,10 @@ impl<'a> Matcher<'a> {
                 places.push(phrase(field, &term.words));
             }
         }
-        if let (true, [word]) = (Fields::reads_identifiers(term.field), term.words.as_slice()) {
-            places.push(exact(self.fields.identifiers, word));
+        if let [word] = term.words.as_slice() {
+            for (field, _, key) in self.fields.whole(term.field, word) {
+                places.push(exact(field, &key));
+            }
         }
         Box::new(BooleanQuery::union(places))
     }
@@ -475,8 +540,14 @@ impl<'a> Matcher<'a> {
     /// and less the further what is found is from it.
     fn word(&mut self, word: &str, field: Option<SearchField>, score: f32) -> Result<BoxQuery> {
         let mut ways: Vec<BoxQuery> = Vec::new();
-        if Fields::reads_identifiers(field) {
-            ways.push(scored(exact(self.fields.identifiers, word), score));
+        let mut known = false;
+        for (place, worth, key) in self.fields.whole(field, word) {
+            let value = scored(exact(place, &key), worth * score);
+            if field.is_some() {
+                return Ok(value);
+            }
+            ways.push(value);
+            known = known || self.holds(place, &key)?;
         }
         let names = self.fields.names(field);
         let stem = self.folder.stem(word);
@@ -485,9 +556,7 @@ impl<'a> Matcher<'a> {
         let as_start = chars > 1 || !word.is_ascii();
         // A word a description says is a word too: `morlocks` is no
         // misspelt `warlocks`.
-        let mut known = (Fields::reads_identifiers(field)
-            && self.holds(self.fields.identifiers, word)?)
-            || (field.is_none() && self.holds(self.fields.text, &stem)?);
+        known = known || (field.is_none() && self.holds(self.fields.text, &stem)?);
         for (place, worth) in &names {
             let worth = worth * score;
             ways.push(scored(exact(*place, word), worth));
@@ -529,8 +598,11 @@ impl<'a> Matcher<'a> {
     /// How much finding `word` says: more for a word few works hold, by the
     /// usual inverse document frequency.
     fn rarity(&mut self, word: &str, field: Option<SearchField>) -> Result<f32> {
-        let stem = self.folder.stem(word);
         let mut holding = 0;
+        for (place, _, key) in self.fields.whole(field, word) {
+            holding = holding.max(self.count(place, &key)?);
+        }
+        let stem = self.folder.stem(word);
         for (place, _) in self.fields.names(field) {
             holding = holding
                 .max(self.count(place, word)?)

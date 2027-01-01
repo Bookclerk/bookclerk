@@ -71,6 +71,17 @@ learn it, and posting it in a server must be the patron's own choice.
    answer at once. A question waits in the library's object with the
    interaction's token, for at most 20 seconds, and the answer is edited in.
    A silent or offline library is reported as such.
+   Personal recommendations and searches defer before checking links.
+   Each confirmation writes a fresh UUID to the link's `request_id` slot,
+   which holds the pending request only until confirmation. The first
+   private command on an older confirmed row assigns a UUID only if the
+   slot is still empty. A concurrent change stops the handoff.
+   Routing passes that UUID to the object, which checks it before sending
+   a private question and again before showing books. The UUID stays out of
+   library frames. A link renewed in the same millisecond still invalidates
+   the old answer. Unversioned questions pending at upgrade are declined.
+   A failed check produces a private error. A late check cannot overwrite it.
+   Removing a library closes its pending notes as offline.
 9. **Little is kept, nothing is logged.** The database holds ids, library
    names and code hashes. Searches, a library's books and messages pass
    through and are never stored or logged. `/unlink` ends a link, `/forget` deletes a
@@ -119,6 +130,12 @@ learn it, and posting it in a server must be the patron's own choice.
     Genres they share with what the server nominated and picked move them up.
     That is the club's shared list, not a record of anyone's taste. Linked
     members' tastes count as decision 19 says.
+    A nomination from a command or button normally confirms in the channel.
+    If the lookup or write takes more than 600 ms after the command check,
+    the bot defers privately so a refusal stays private. The club still sees
+    the accepted book in `/nominations`. Each step has a four-second limit.
+    A timed-out lookup cannot add a book. If a write cannot be confirmed,
+    the bot directs the reader to check the list before retrying.
 17. **A club's list and who takes part are the exceptions to decision 9.** The
     database keeps
     a server's current nominations and its last 200 picks. Who nominated a
@@ -134,7 +151,16 @@ learn it, and posting it in a server must be the patron's own choice.
     person, 300 questions a minute per server, and 50,000 a day in all.
     Suggestions, global searches and themes may use 40,000 of them, and a ranked search
     counts as five, so a chosen book can still be nominated. Past a limit nothing is suggested, and
-    nominating by title and author still works.
+    nominating by title and author still works. If the command limit check
+    fails or takes more than a second, the bot replies privately and makes
+    no library or catalog request. Autocomplete has a separate 1.8 second
+    deadline for all reads together.
+    After deferring a global search or theme, the bot allows 19 seconds
+    for all reads including link selection and rate limits. A cold ranked
+    search may use up to 18.5 seconds. An identifier lookup retains its
+    eight-second limit. Late book details or club taste scores cannot
+    discard a successful ranking. This leaves ten seconds for up to four
+    Discord edits of 1.75 seconds each and three seconds of retry delays.
 19. **Linking is the choice to help a club choose.** A linked member's taste
     may move a theme's recommendations in a server where they use the bot.
     Linking is the opt-in for that one use, so the bot says it before a person

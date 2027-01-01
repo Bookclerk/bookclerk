@@ -509,6 +509,7 @@ paths = [
 package = "bookclerk-search"
 paths = [
     "fuzz/corpus/library_search_query/**",
+    "tools/catalog/corpus/book_query/shared.tsv",
     "fuzz/oracles/library_search_query.rs",
 ]
 

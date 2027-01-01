@@ -11,8 +11,8 @@ import { PING } from "./frames.ts";
 import { MAX_INTERACTION, parseInteraction } from "./interactions.ts";
 import { sha256 } from "./library-key.ts";
 import { MAX_NOTICES, MAX_SOCKETS, MAX_WAITING } from "./library.ts";
-import { EPHEMERAL, SUPPRESS_EMBEDS, TEXT } from "./render.ts";
-import { ABANDONED_MS, MAX_LINKS, MAX_SERVERS, type Routing } from "./routing.ts";
+import { EPHEMERAL, refusedMessage, SUPPRESS_EMBEDS, TEXT } from "./render.ts";
+import { ABANDONED_MS, MAX_LINKS, MAX_SERVERS, Routing } from "./routing.ts";
 import {
   call,
   emptyRouting,
@@ -49,6 +49,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -135,6 +136,20 @@ describe("interactions", () => {
     assert.equal(pressed.data?.content, TEXT.tooManyTries);
   });
 
+  it("answers privately before searching when the command limit cannot be checked", async () => {
+    const env = testEnv({
+      LIMIT_COMMANDS: {
+        limit: async () => {
+          throw new Error("unavailable");
+        },
+      },
+    });
+    const answer = await type("search", { query: "private" }, {}, env);
+    assert.equal(answer.type, 4);
+    assert.equal(answer.data?.flags, EPHEMERAL | SUPPRESS_EMBEDS);
+    assert.equal(answer.data?.content, TEXT.commandUnavailable);
+  });
+
   it("defines each command so that Discord's own form of it is understood", () => {
     for (const command of COMMANDS) {
       assert.ok(command.description.length <= 100, command.name);
@@ -219,9 +234,12 @@ describe("registration", () => {
 
   it("deletes a library with its links and closes its socket", async () => {
     const library = await linked();
+    await type("search", { query: "private" });
+    await library.next();
     const headers = { Authorization: library.authorization };
     assert.equal((await call("/v1/libraries", { method: "DELETE", headers })).status, 204);
     await vi.waitFor(() => assert.equal(library.closed?.reason, "library removed"));
+    assert.equal((await sent()).body.content, TEXT.offline);
     await type("search", { query: "dune", scope: "library" });
     assert.equal((await sent()).body.content, TEXT.noLink);
     assert.equal((await call("/v1/libraries", { method: "DELETE", headers })).status, 401);
@@ -422,6 +440,153 @@ describe("linking", () => {
 });
 
 describe("asking a library", () => {
+  it("never sends a private question after the Worker has stopped waiting for the handoff", async () => {
+    const library = await linked();
+    const stub = bindings.LIBRARIES.getByName(library.id);
+    const question = { kind: "search", query: "expired" } as const;
+    assert.equal(
+      await stub.ask({ application: ID.application, token: "gone", user: ID.user, question }, 0),
+      "offline",
+    );
+    assert.equal(await runDurableObjectAlarm(stub), false);
+    await type("search", { query: "current" });
+    const next = await library.answer({ kind: "books", books: [], more: 0 });
+    assert.deepEqual(next.question, { kind: "search", query: "current" });
+    await sent();
+    assert.equal(discord.length, 0);
+  });
+
+  it("clears the pending note if the agreement still matches but the socket is gone", async () => {
+    const library = await linked();
+    const stub = bindings.LIBRARIES.getByName(library.id);
+    library.close();
+    await vi.waitFor(async () => assert.equal(await stub.connected(), false));
+    await type("search", { query: "private" });
+    assert.equal((await sent()).body.content, TEXT.offline);
+    assert.equal(await runDurableObjectAlarm(stub), false);
+    assert.equal(discord.length, 0);
+  });
+
+  it("defers a personal recommendation before looking up the library and fails privately", async () => {
+    vi.spyOn(Routing.prototype, "destination").mockRejectedValueOnce(new Error("private details"));
+    assert.deepEqual(await type("recommend", {}, MEMBER), { type: 5, data: { flags: EPHEMERAL } });
+    assert.equal((await sent()).body.content, TEXT.searchUnavailable);
+    await type("recommend", {}, MEMBER);
+    assert.equal((await sent()).body.content, TEXT.noLink);
+  });
+
+  it("hides books from an answer arriving after /forget", async () => {
+    const library = await linked();
+    await type("search", { query: "private" }, MEMBER);
+    const ask = await library.next();
+    await type("forget");
+    assert.deepEqual(await library.next(), { type: "unlinked", user: ID.user });
+    library.send({
+      type: "answer",
+      nonce: ask["nonce"],
+      answer: { kind: "books", books: [{ title: "Secret", authors: [] }], more: 0 },
+    });
+    assert.equal((await sent()).body.content, TEXT.linkChanged);
+    assert.equal(discord.length, 0);
+  });
+
+  it("rejects a handoff selected before an unlink and relink in the same millisecond", async () => {
+    const instant = Date.now();
+    routing = new Routing(bindings.ROUTING, () => instant);
+    const library = await linked();
+    const original = await routing.destination(ID.user);
+    assert.ok(original && original !== "pending");
+    vi.spyOn(Routing.prototype, "destination").mockImplementationOnce(async () => {
+      await routing.unlink(ID.user, library.id);
+      await link(routing, ID.user, library.id);
+      return original;
+    });
+    const first = await type("search", { query: "before relink" }, MEMBER);
+    assert.deepEqual(first, { type: 5, data: { flags: EPHEMERAL } });
+    assert.equal((await sent()).body.content, TEXT.linkChanged);
+    assert.equal(await runDurableObjectAlarm(bindings.LIBRARIES.getByName(library.id)), false);
+    // Only the new request reached the library, without the routing UUID.
+    await type("search", { query: "after relink" }, MEMBER);
+    const ask = await library.next();
+    assert.deepEqual(ask["question"], { kind: "search", query: "after relink" });
+    assert.ok(!("agreement" in ask));
+    library.send({
+      type: "answer",
+      nonce: ask["nonce"],
+      answer: { kind: "books", books: [], more: 0 },
+    });
+    assert.match((await sent()).body.content, /Nothing in/);
+    assert.equal(discord.length, 0);
+  });
+
+  it("refuses private results on a replaced agreement and unversioned in-flight notes", async () => {
+    const instant = Date.now();
+    routing = new Routing(bindings.ROUTING, () => instant);
+    const library = await linked();
+    const stub = bindings.LIBRARIES.getByName(library.id);
+    for (const action of ["replace", "upgrade"] as const) {
+      await type("recommend", {}, MEMBER);
+      if (action === "replace") {
+        await routing.unlink(ID.user, library.id);
+        await link(routing, ID.user, library.id);
+      } else {
+        await runInDurableObject(stub, async (_object, state) => {
+          const notes = await state.storage.list<{ agreement: string }>({ prefix: "waiting:" });
+          assert.equal(notes.size, 1);
+          for (const [key, { agreement, ...old }] of notes) {
+            assert.ok(agreement);
+            await state.storage.put(key, old);
+          }
+        });
+      }
+      await library.answer({ kind: "books", books: [{ title: "Secret", authors: [] }], more: 0 });
+      assert.equal((await sent()).body.content, TEXT.linkChanged);
+      assert.equal(await runDurableObjectAlarm(stub), false);
+    }
+    assert.equal(discord.length, 0);
+  });
+
+  it("settles claimed private notes if checking or dropping a link fails", async () => {
+    const library = await linked();
+    const failed = refusedMessage("failed").content;
+    const stub = bindings.LIBRARIES.getByName(library.id);
+    await type("search", { query: "private" });
+    vi.spyOn(Routing.prototype, "linkedName").mockRejectedValueOnce(new Error("secret"));
+    await library.answer({ kind: "books", books: [{ title: "Private", authors: [] }], more: 0 });
+    assert.equal((await sent()).body.content, failed);
+    await type("recommend");
+    vi.spyOn(Routing.prototype, "dropLink").mockRejectedValueOnce(new Error("secret"));
+    await library.answer({ kind: "refused", reason: "not_linked" });
+    assert.equal((await sent()).body.content, failed);
+    assert.equal(await runDurableObjectAlarm(stub), false);
+    assert.equal(discord.length, 0);
+  });
+
+  it("discards a late link check without replacing the timeout or losing the next alarm", async () => {
+    const library = await linked();
+    const stub = bindings.LIBRARIES.getByName(library.id);
+    await type("search", { query: "one" });
+    await type("search", { query: "two" });
+    let finish!: (name: string) => void;
+    vi.spyOn(Routing.prototype, "linkedName").mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await library.answer({ kind: "books", books: [{ title: "Private", authors: [] }], more: 0 });
+    await vi.waitFor(() => assert.equal(discord.length, 1), { timeout: 6000 });
+    assert.equal((await sent()).body.content, refusedMessage("failed").content);
+    finish("Secret");
+    await runInDurableObject(stub, async (_object, state) => {
+      const waiting = await state.storage.list<{ until: number }>({ prefix: "waiting:" });
+      assert.equal(waiting.size, 1);
+      for (const [key, one] of waiting) await state.storage.put(key, { ...one, until: 0 });
+    });
+    assert.equal(await runDurableObjectAlarm(stub), true);
+    assert.equal((await sent()).body.content, TEXT.silent);
+    assert.equal(discord.length, 0);
+  });
+
   it("keeps its answers in a direct message with the bot, and nowhere else", async () => {
     await linked();
     const flags = async (from: { direct?: boolean; permissions?: string }) => [

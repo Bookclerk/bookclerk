@@ -8,9 +8,13 @@
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 
-import { readTitles, titleRoot, TitleMapCache } from "./title-index.ts";
+import { readTitles, titleChecks, titleRoot, TitleMapCache } from "./title-index.ts";
 import type { FieldRelease } from "./field-updates.ts";
-import { FieldMaps, parseFields, searchFields, type Collection } from "./field-search.ts";
+import { parseBookRequest } from "./book-query.ts";
+import { unifiedSearch, verifiedFields } from "./unified-search.ts";
+import { routedSearch } from "./routed-search.ts";
+import { FieldMaps, parseFields, type Collection } from "./field-search.ts";
+import { capacityGrant, SearchCapacity } from "./capacity.ts";
 import { importSecret, signToken, verifyToken, type Tier } from "./access.ts";
 import {
   DEFAULT_SUGGESTIONS,
@@ -59,6 +63,7 @@ import {
 } from "./search-request.ts";
 import { pinPodcasts, type PodcastPair } from "./podcast-release.ts";
 import { MalformedSets, publishedSets } from "./episode-job.ts";
+import { MOMENTS_KEY, parseMomentManifest, searchMoments } from "./moment-search.ts";
 import {
   searchEpisodes,
   searchPodcasts,
@@ -204,6 +209,9 @@ export const EPISODES_PATH = `${BASE_PATH}/v1/podcasts/episodes`;
 /** Path of the search over podcast episodes. */
 export const EPISODE_SEARCH_PATH = `${BASE_PATH}/v1/podcasts/episodes/search`;
 
+/** Path of the opt-in search over released podcast passages. */
+export const MOMENT_SEARCH_PATH = `${BASE_PATH}/v1/podcasts/moments/search`;
+
 /** Path of the podcasts most like one. */
 export const SIMILAR_PODCASTS_PATH = `${BASE_PATH}/v1/podcasts/similar`;
 
@@ -326,6 +334,8 @@ export interface Env extends BucketEnv {
   readonly LIMIT_STEWARD: RateLimiter;
   /** Makes a search's vector; without it a search compares words only. */
   readonly SEARCH_WORDS?: SearchWordsService;
+  /** Verified routing manifest pin. Absent keeps the existing single-generation path. */
+  readonly SEARCH_ROUTING?: string;
   /** Opt into bounded whole-cluster cache fills for book search. */
   readonly ALIGN_BOOK_CLUSTERS?: string;
   /** The Wikidata import's object, bound where the import is deployed. */
@@ -387,6 +397,8 @@ export function wikidataGeneration(time: number): string {
 
 /** What a request handler needs besides the bindings; tests replace it. */
 export interface Deps {
+  /** Recent title source validations in the private, per-location cache. */
+  readonly titles?: ReturnType<typeof titleChecks>;
   /** Both podcast manifests verified together for this request. */
   readonly podcastPair?: () => Promise<PodcastPair | undefined>;
   /** Timings for one HTTP response. Never retained across requests. */
@@ -449,6 +461,19 @@ function hex(bytes: Uint8Array): string {
   for (const byte of bytes) out += byte.toString(16).padStart(2, "0");
   return out;
 }
+
+/** Search, discovery and the MCP interface share a per-key burst budget. */
+const SEARCH_ROUTES = new Set([
+  SEARCH_PATH,
+  FIELD_PATH,
+  PODCAST_SEARCH_PATH,
+  EPISODE_SEARCH_PATH,
+  MOMENT_SEARCH_PATH,
+  SIMILAR_PODCASTS_PATH,
+  NAMES_PATH,
+  MCP_PATH,
+]);
+const capacity = new SearchCapacity();
 
 /** The rate limit each tier counts against. */
 const LIMITS: Readonly<Record<Tier, (env: Env) => RateLimiter>> = {
@@ -570,18 +595,11 @@ let searchCache:
  * @param now - Current time in seconds.
  * @returns The manifest, or undefined when there is none or it is malformed.
  */
-async function liveSearchManifest(
-  bucket: CatalogBucket,
-  now: number,
-  digest: string | undefined,
-  times?: ReadTimes,
-) {
+async function liveSearchManifest(bucket: CatalogBucket, now: number, digest: string | undefined) {
   if (digest && !/^[0-9a-f]{64}$/.test(digest)) return undefined;
   const root = digest ? "book-search/v1/" + digest + "/" : "";
   if (searchCache?.root === root && now - searchCache.at < MANIFEST_TTL) return searchCache;
-  const started = Date.now();
   const bytes = await bucket.get(root + SEARCH_MANIFEST_KEY);
-  times?.addBucketRead(Date.now() - started, bytes?.byteLength);
   let manifest: SearchManifest | undefined;
   if (bytes !== undefined && bytes.length <= 16384) {
     if (digest) {
@@ -787,11 +805,31 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
     env.TITLE_INDEX
       ? parsed.request.prefixes[0]
       : undefined;
+  // Never override a fresher local source with another isolate's earlier validation.
+  const cold = [manifestCache, factCache, librivoxCache].every(
+    (entry) => !entry || now - entry.at >= MANIFEST_TTL,
+  );
+  const checked =
+    cold && prefix !== undefined && env.TITLE_INDEX
+      ? await deps.titles?.match(env.TITLE_INDEX, now)
+      : undefined;
+  if (checked && prefix !== undefined && env.TITLE_INDEX) {
+    const page = await readTitles(
+      env.TITLE_INDEX,
+      formatPrefix(prefix),
+      checked,
+      deps.readRange,
+      titleMaps,
+    );
+    if (page !== undefined) return json(page, 200);
+  }
   // An absent source is a valid snapshot input. A failed read (null) must bypass the view.
   const [manifest, wikidata, librivox, claims, shows] = await Promise.all([
     liveManifest(deps.bucket, now),
-    prefix === undefined ? undefined : liveFactManifest(deps.bucket, now).catch(() => null),
-    prefix === undefined ? undefined : liveLibrivoxManifest(deps.bucket, now).catch(() => null),
+    prefix === undefined || checked ? null : liveFactManifest(deps.bucket, now).catch(() => null),
+    prefix === undefined || checked
+      ? null
+      : liveLibrivoxManifest(deps.bucket, now).catch(() => null),
     prefix === undefined ? liveClaimManifest(deps.bucket, now) : undefined,
     prefix === undefined ? livePodcastManifest(deps, now) : undefined,
   ]);
@@ -800,6 +838,23 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
     const generation = manifestVersion(manifest);
     const root = await titleRoot(generation, wikidata?.generation, librivox?.generation);
     if (env.TITLE_INDEX === root) {
+      if (
+        cold &&
+        manifestCache?.manifest === manifest &&
+        factCache &&
+        factCache.manifest === wikidata &&
+        librivoxCache &&
+        librivoxCache.manifest === librivox
+      ) {
+        deps.titles?.remember(
+          root,
+          now,
+          Math.min(manifestCache.at, factCache.at, librivoxCache.at),
+          generation,
+          wikidata?.generation,
+          librivox?.generation,
+        );
+      }
       const page = await readTitles(
         root,
         formatPrefix(prefix),
@@ -996,26 +1051,58 @@ async function searchVector(
 async function searchLive(
   text: string,
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH">,
+  env: Pick<
+    Env,
+    "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH" | "FIELD_GENERATIONS" | "SEARCH_ROUTING"
+  >,
   deps: Deps,
+  filters: readonly string[] = [],
 ): Promise<Found | undefined> {
-  const live = await liveSearchManifest(deps.bucket, deps.now(), env.BOOK_SEARCH, deps.times);
-  if (!live?.manifest) return undefined;
-  const { manifest, root, centers } = live;
-  const set = {
-    manifest,
-    readRange: (path: string, offset: number, length: number, size?: number) =>
-      deps.readRange(root + path, offset, length, size),
-    centers,
-    alignClusters: env.ALIGN_BOOK_CLUSTERS === "on",
-  };
   const started = Date.now();
-  const vector = searchVector(text, env.SEARCH_WORDS).finally(() => {
-    if (deps.times) deps.times.embedding = Date.now() - started;
-  });
-  const found = await searchBooks(text, limit, vector, set);
-  if (deps.times) deps.times.retrieval = Date.now() - started;
-  return found;
+  try {
+    const pin = env.SEARCH_ROUTING;
+    const live = pin
+      ? undefined
+      : await liveSearchManifest(deps.bucket, deps.now(), env.BOOK_SEARCH);
+    const manifest = live?.manifest;
+    return await unifiedSearch(text, limit, filters, {
+      fields: env.FIELD_GENERATIONS?.work,
+      read: deps.readRange,
+      maps: fieldMaps,
+      vector: (words) => {
+        const then = Date.now();
+        return searchVector(words, env.SEARCH_WORDS).finally(() => {
+          if (deps.times) deps.times.embedding = Date.now() - then;
+        });
+      },
+      retrieve: pin
+        ? (words, wanted, vector) =>
+            routedSearch(
+              words,
+              wanted,
+              vector,
+              pin,
+              deps.readRange,
+              undefined,
+              env.ALIGN_BOOK_CLUSTERS === "on",
+            )
+        : manifest && live
+          ? (words, wanted, vector) =>
+              searchBooks(words, wanted, vector, {
+                manifest,
+                readRange: (path, offset, length, size) =>
+                  deps.readRange(live.root + path, offset, length, size),
+                centers: live.centers,
+                alignClusters: env.ALIGN_BOOK_CLUSTERS === "on",
+              })
+          : undefined,
+    });
+  } catch {
+    // Missing or damaged evidence must never silently remove a filter.
+    return undefined;
+  } finally {
+    if (deps.times) deps.times.retrieval = Date.now() - started;
+  }
 }
 
 /**
@@ -1029,9 +1116,15 @@ async function searchLive(
 async function search(request: Request, env: Env, deps: Deps): Promise<Response> {
   const body = await authorizedBody(request, env, deps.now(), MAX_SEARCH_BODY);
   if (body instanceof Response) return body;
-  const parsed = parseSearchRequest(body);
+  const parsed = parseBookRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
-  const found = await searchLive(parsed.request.text, parsed.request.limit, env, deps);
+  const found = await searchLive(
+    parsed.request.text,
+    parsed.request.limit,
+    env,
+    deps,
+    parsed.filters,
+  );
   return found === undefined ? reply("search not loaded\n", 503) : json({ ...found }, 200);
 }
 
@@ -1053,7 +1146,7 @@ async function fields(request: Request, env: Env, deps: Deps): Promise<Response>
       !(await deps.podcastPair())
     )
       return json({ error: "not_loaded" }, 503);
-    const found = await searchFields(query, generation, deps.readRange, fieldMaps);
+    const found = await verifiedFields(query, generation, deps.readRange, fieldMaps);
     return found ? json(found, 200) : json({ error: "invalid_cursor" }, 400);
   } catch {
     return json({ error: "unavailable" }, 503);
@@ -1139,6 +1232,40 @@ const episodeSearch = podcastSearch(({ text, limit }, vector, sets, readRange, p
   return searchEpisodes(text, limit, vector, episodes, readRange, pair?.episodes ?? episodeCache);
 });
 
+/**
+ * Searches only explicitly released passages. Check both manifests afresh
+ * so a withdrawal takes effect without waiting for an isolate's cache.
+ *
+ * @param request - Same authenticated request as for episodes.
+ * @param env - Bindings.
+ * @param deps - Bucket, range reader and clock.
+ * @returns Public episode keys and authorized cue starts, or 503 when unavailable.
+ */
+async function momentSearch(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const body = await authorizedBody(request, env, deps.now(), MAX_SEARCH_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseSearchRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const unavailable = (): Response => reply("search not loaded\n", 503);
+  const bytes = await deps.bucket.get(MOMENTS_KEY);
+  if (bytes === undefined || bytes.length > 16 * 1024) return unavailable();
+  try {
+    const sets = deps.podcastPair
+      ? (await deps.podcastPair())?.search
+      : await publishedSets(deps.bucket);
+    if (sets === undefined) return unavailable();
+    const manifest = parseMomentManifest(JSON.parse(new TextDecoder().decode(bytes)), sets.sets);
+    if (manifest === undefined) return unavailable();
+    const { text, limit } = parsed.request;
+    const vector = await searchVector(text, env.SEARCH_WORDS);
+    const moments = await searchMoments(manifest, vector, limit, deps.readRange);
+    return moments === undefined ? unavailable() : json({ moments, meaning: true }, 200);
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof MalformedSets) return unavailable();
+    throw error;
+  }
+}
+
 /** Answers a search over podcasts. */
 const showSearch = podcastSearch(({ text, limit }, vector, sets, readRange, pair) => {
   const set = sets.find(({ name }) => name === SHOWS_SET);
@@ -1199,6 +1326,8 @@ async function refusal(request: Request, env: Env, now: number): Promise<Respons
     return reply("missing or invalid token\n", 401, { "www-authenticate": "Bearer" });
   const { success } = await LIMITS[token.tier](env).limit({ key: token.key });
   if (!success) return reply("rate limit reached\n", 429, { "retry-after": "60" });
+  if (SEARCH_ROUTES.has(new URL(request.url).pathname) && !capacity.enter(request, token))
+    return reply("too many simultaneous searches\n", 429, { "retry-after": "1" });
   return undefined;
 }
 
@@ -1396,13 +1525,15 @@ async function session(request: Request, env: Env, deps: Deps): Promise<Response
   const { origin, pathname } = new URL(request.url);
   const failure = await sessionFailure(`${origin}${pathname}`, parsed.request, now);
   if (failure !== undefined) return json({ error: failure }, 403);
-  const tier = "basic";
-  const token = await signToken(await signingKey(env), {
-    key: await sessionKeyId(parsed.request.publicKey),
-    tier,
-    expires: now + SESSION_SECONDS,
-  });
-  return json({ token, tier, expires_in: SESSION_SECONDS }, 200);
+  const key = await sessionKeyId(parsed.request.publicKey);
+  const grant =
+    request.headers.get("x-catalog-capacity") === "registered"
+      ? await capacityGrant(env.INTAKE, key, now)
+      : undefined;
+  const tier = grant?.tier ?? "basic";
+  const expires = Math.min(now + SESSION_SECONDS, grant?.expires ?? Infinity);
+  const token = await signToken(await signingKey(env), { key, tier, expires });
+  return json({ token, tier, expires_in: expires - now }, 200);
 }
 
 /**
@@ -1799,6 +1930,7 @@ const POST_ROUTES: ReadonlyMap<
   [EPISODES_PATH, podcastEpisodes],
   [SIMILAR_PODCASTS_PATH, similarShows],
   [EPISODE_SEARCH_PATH, episodeSearch],
+  [MOMENT_SEARCH_PATH, momentSearch],
   [PODCAST_SEARCH_PATH, showSearch],
   [RECORDS_PATH, records],
   [VECTORS_PATH, vectors],
@@ -1878,7 +2010,28 @@ function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, times?
   const { bucket } = deployed;
   return {
     bucket,
-    ...(times ? { times } : {}),
+    ...(times
+      ? {
+          times,
+          titles: titleChecks(
+            caches.default,
+            config.bucket,
+            (work) => ctx.waitUntil(work),
+            MANIFEST_TTL,
+            times,
+          ),
+          // Whole manifests bypass the block and range readers. Meter these separately.
+          bucket: {
+            ...bucket,
+            async get(path: string, range?: { offset: number; length: number }) {
+              const start = Date.now();
+              const bytes = await bucket.get(path, range);
+              times.addBucketRead(Date.now() - start, bytes?.byteLength);
+              return bytes;
+            },
+          },
+        }
+      : {}),
     readBlock: bucketBlocks(bucket, caches.default, (work) => ctx.waitUntil(work), times),
     readRange: bucketRanges(bucket, caches.default, (work) => ctx.waitUntil(work), times),
     now: () => Math.floor(Date.now() / 1000),
@@ -1941,11 +2094,15 @@ export async function handle(
   const post = POST_ROUTES.get(url.pathname);
   if (post !== undefined) {
     if (request.method !== "POST") return reply("method not allowed\n", 405, { allow: "POST" });
-    return post(
-      request,
-      env,
-      pinPodcasts(typeof deps === "function" ? deps() : deps, env.PODCAST_RELEASE),
-    );
+    try {
+      return await post(
+        request,
+        env,
+        pinPodcasts(typeof deps === "function" ? deps() : deps, env.PODCAST_RELEASE),
+      );
+    } finally {
+      capacity.leave(request);
+    }
   }
   if (url.pathname.startsWith(NOTICE_PATH)) return hubNotice(request, url, env);
   if (request.method !== "GET" && request.method !== "HEAD")
@@ -2235,7 +2392,10 @@ export async function withBookFiles<T>(
 export async function searchForWorker(
   text: string,
   limit: number,
-  env: Pick<Env, "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH">,
+  env: Pick<
+    Env,
+    "SEARCH_WORDS" | "ALIGN_BOOK_CLUSTERS" | "BOOK_SEARCH" | "FIELD_GENERATIONS" | "SEARCH_ROUTING"
+  >,
   deps: Deps,
 ): Promise<BookReply<Found>> {
   const wanted = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), MAX_FOUND) : undefined;

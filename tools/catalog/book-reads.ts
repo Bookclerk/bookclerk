@@ -54,10 +54,10 @@ const EDITIONS_AT_ONCE = 25;
 const TITLES_PER_SUGGESTION = 2;
 
 /**
- * Longest suggestions wait for authors, in milliseconds. Discord drops an
- * answer to typing after 3 seconds, and a title alone still helps.
+ * Longest suggestions wait for optional printed titles and authors, in
+ * milliseconds. Leave most of the typing budget for the title index.
  */
-export const AUTHORS_MS = 1200;
+export const AUTHORS_MS = 100;
 
 /** A book as a list shows it. */
 export interface BookLine {
@@ -203,7 +203,7 @@ function bookLine(id: string, data: WorkData, names: ReadonlyMap<string, string>
 /**
  * Titles that start with the typed text, with their authors. Works that
  * read the same (title and authors) are offered once. When the authors
- * take longer than `patience` to read, the titles are answered without.
+ * take longer than `patience` to read or cannot be read, return titles alone.
  *
  * @param text - The text typed so far.
  * @param limit - Most suggestions wanted, held within 1 to MAX_SUGGESTIONS.
@@ -241,7 +241,9 @@ export async function suggestBooks(
   const printed = new Map<string, string>();
   const lines =
     (await inTime(
-      withAuthors(cids, files, (id, title) => printed.set(id, title)),
+      withAuthors(cids, files, Date.now() + patience, (id, title) => printed.set(id, title)).catch(
+        () => undefined,
+      ),
       patience,
     )) ??
     [...titles].map(([id, { title }]): BookLine => {
@@ -276,19 +278,22 @@ export function inTime<T>(work: Promise<T>, patience: number): Promise<T | undef
  *
  * @param ids - The works' ids.
  * @param files - The live files.
+ * @param deadline - Time in milliseconds past which no new author reads may start.
  * @param onTitle - Told each title as its record is read, before the
  *   other records and the authors are.
- * @returns A line for each work with a titled record, in order.
+ * @returns A line for each work with a titled record, or undefined past the deadline.
  */
 async function withAuthors(
   ids: readonly CatalogId[],
   files: BookFiles,
+  deadline: number,
   onTitle: (id: string, title: string) => void,
-): Promise<BookLine[]> {
+): Promise<BookLine[] | undefined> {
   const records = await recordsById(ids, files, (id, record) => {
     const data = workData(record);
     if (data !== undefined) onTitle(id, data.title);
   });
+  if (Date.now() >= deadline) return undefined;
   const works = ids.map(formatId).flatMap((id) => {
     const data = workData(records.get(id));
     return data === undefined ? [] : [{ id, data }];

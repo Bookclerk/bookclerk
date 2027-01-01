@@ -61,6 +61,38 @@ export function chooseTranscript(
 /** The line that gives a caption's times. */
 const TIMING = /\d{1,2}:\d{2}[.,]\d{1,20}(?:\.\d{1,20})?[ \t]*-->[ \t]*\d/;
 
+/** Largest supported playback offset, in milliseconds. */
+export const MAX_START_MS = 86_400_000;
+
+/**
+ * Parses one WebVTT or SubRip clock.
+ *
+ * @param clock - A cue boundary.
+ * @returns Milliseconds, or undefined for a malformed or out-of-range time.
+ */
+function clockMs(clock: string): number | undefined {
+  const match = /^(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)[.,](\d{1,3})$/.exec(clock);
+  if (match === null) return undefined;
+  const value =
+    (Number(match[1] ?? 0) * 3600 + Number(match[2]) * 60 + Number(match[3])) * 1000 +
+    Number(match[4]?.padEnd(3, "0"));
+  return value <= MAX_START_MS ? value : undefined;
+}
+
+/**
+ * Checks both ends of a cue. A damaged cue may still have useful words.
+ *
+ * @param line - The timing line, optionally followed by display settings.
+ * @returns Milliseconds where it begins, when known.
+ */
+function cueStart(line: string): number | undefined {
+  const match = /^(\S{1,16})[ \t]*-->[ \t]*(\S{1,16})(?:[ \t]|$)/.exec(line);
+  if (match === null) return undefined;
+  const start = clockMs(match[1] ?? "");
+  const end = clockMs(match[2] ?? "");
+  return start !== undefined && end !== undefined && end > start ? start : undefined;
+}
+
 /** A time, alone or in brackets. */
 const TIME = /[[(]?(?<![\d:])\d{1,2}(?::\d{2}){1,2}(?:[.,]\d{1,3})?(?![\d:])[\])]?/g;
 
@@ -104,25 +136,35 @@ function decode(bytes: Uint8Array, type: string | null): string | undefined {
  * The lines spoken in a caption file, WebVTT or SubRip.
  *
  * @param text - The file.
+ * @param times - Receives one cue start for each retained line.
  * @returns The lines without times, numbers and styles. One that repeats the
  *   line before it is left out: captions that roll up show each line twice.
  */
-function captionLines(text: string): string[] {
+function captionLines(text: string, times?: (number | undefined)[]): string[] {
   const lines = text.split(/\r\n?|\n/).map((line) => line.trim());
   const out: string[] = [];
   let skipping = false;
+  let start: number | undefined;
   lines.forEach((line, i) => {
     const before = lines[i - 1] ?? "";
     if (line === "") {
       skipping = false;
+      start = undefined;
       return;
     }
     if (before === "" && VTT_BLOCK.test(line)) skipping = true;
-    if (skipping || TIMING.test(line)) return;
+    if (skipping) return;
+    if (TIMING.test(line)) {
+      if (times !== undefined) start = cueStart(line);
+      return;
+    }
     // A caption's number or name stands on the line before its times.
     if (TIMING.test(lines[i + 1] ?? "") && (before === "" || /^\d+$/.test(line))) return;
     const said = unescapeXml(line.replace(/<[^<>]{0,500}>/g, "")).trim();
-    if (said !== "" && said !== out.at(-1)) out.push(said);
+    if (said !== "" && said !== out.at(-1)) {
+      out.push(said);
+      times?.push(start);
+    }
   });
   return out;
 }
@@ -131,9 +173,10 @@ function captionLines(text: string): string[] {
  * The lines of a JSON transcript of the podcast namespace.
  *
  * @param text - The file.
+ * @param times - Receives the segment start for each retained line.
  * @returns The segments' texts; undefined when it is another file.
  */
-function segmentLines(text: string): string[] | undefined {
+function segmentLines(text: string, times?: (number | undefined)[]): string[] | undefined {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -144,8 +187,22 @@ function segmentLines(text: string): string[] | undefined {
   const { segments } = value as { segments?: unknown };
   if (!Array.isArray(segments)) return undefined;
   return segments.flatMap((segment: unknown) => {
-    const { body } = (segment ?? {}) as { body?: unknown };
-    return typeof body === "string" ? [body] : [];
+    const { body, startTime, endTime } = (segment ?? {}) as {
+      body?: unknown;
+      startTime?: unknown;
+      endTime?: unknown;
+    };
+    if (typeof body !== "string") return [];
+    times?.push(
+      typeof startTime === "number" &&
+        startTime >= 0 &&
+        startTime < MAX_START_MS / 1000 &&
+        (endTime === undefined ||
+          (typeof endTime === "number" && endTime > startTime && endTime <= MAX_START_MS / 1000))
+        ? Math.round(startTime * 1000)
+        : undefined,
+    );
+    return [body];
   });
 }
 
@@ -226,30 +283,107 @@ export function readTranscript(
   type: string | null,
   language: string | undefined,
 ): string | undefined {
+  return speech(bytes, type, language)?.text;
+}
+
+/**
+ * Cleans the text before cutting it into passages.
+ *
+ * @param text - One line or a whole transcript.
+ * @returns Words without timestamps or control characters.
+ */
+function normalize(text: string): string {
+  return text.replace(TIME, " ").replace(/[\p{Cc}\p{Cs}\s]+/gu, " ");
+}
+
+/**
+ * Reads speech, keeping the mapping back to cues for passage search.
+ *
+ * @param bytes - Transcript bytes.
+ * @param type - Advertised content type.
+ * @param language - Expected language.
+ * @param times - Receives the cue starts when requested and available.
+ * @returns Cleaned text and its source lines when the transcript is usable.
+ */
+function speech(
+  bytes: Uint8Array,
+  type: string | null,
+  language: string | undefined,
+  times?: (number | undefined)[],
+): { text: string; lines: string[] } | undefined {
+  if (bytes.length > MAX_TRANSCRIPT_BYTES) return undefined;
   const file = decode(bytes, type);
   if (file === undefined) return undefined;
   if (occurrences(file, /[\ufffd\p{Cs}]|(?![\t\n\r])\p{Cc}/gu) > 0.01 * file.length)
     return undefined;
   let lines: string[];
-  if (TIMING.test(file)) lines = captionLines(file);
-  else if (/^\s*[{[]/.test(file) && segmentLines(file) !== undefined)
-    lines = segmentLines(file) ?? [];
+  const captions = TIMING.test(file);
+  const segments = !captions && /^\s*[{[]/.test(file) ? segmentLines(file, times) : undefined;
+  if (segments !== undefined) lines = segments;
+  else if (captions) lines = captionLines(file, times);
   else if (PAGE.test(file)) return undefined;
   else {
     const shown = file.slice(Math.max(file.search(BODY), 0));
     if (/<style[\s>]/i.test(shown)) return undefined;
     lines = textLines(shown.replace(SPEAKER, " "));
     // Captions written as HTML.
-    if (lines.some((line) => TIMING.test(line))) lines = captionLines(lines.join("\n"));
+    if (lines.some((line) => TIMING.test(line))) lines = captionLines(lines.join("\n"), times);
   }
-  const text = lines
-    .join(" ")
-    .replace(TIME, " ")
-    .replace(/[\p{Cc}\p{Cs}\s]+/gu, " ")
+  const text = normalize(lines.join(" "))
     .slice(0, MAX_TEXT)
     .replace(/[\ud800-\udbff]$/, "")
     .trim();
-  return isUnusable(text, language) ? undefined : text;
+  return isUnusable(text, language) ? undefined : { text, lines };
+}
+
+/** An embedding input and the cue containing its first word, if known. */
+export interface TimedPassage {
+  /** Text for local embedding only. */
+  readonly text: string;
+  /** Playback offset in milliseconds supplied by the transcript. */
+  readonly startMs?: number;
+}
+
+/**
+ * Keeps the same passage boundaries as episode embedding. A plain transcript,
+ * malformed cue or backward clock gives no playback offset. Never interpolate.
+ *
+ * @param bytes - Transcript bytes.
+ * @param type - Advertised content type.
+ * @param language - Expected language.
+ * @returns The passages, or undefined when the transcript is refused.
+ */
+export function transcriptPassages(
+  bytes: Uint8Array,
+  type: string | null,
+  language: string | undefined,
+): TimedPassage[] | undefined {
+  const times: (number | undefined)[] = [];
+  const spoken = speech(bytes, type, language, times);
+  if (spoken === undefined) return undefined;
+  const { text, lines } = spoken;
+  const passages = passagesOf(text);
+  const untimed = (): TimedPassage[] => passages.map((text) => ({ text }));
+  if (times.length !== lines.length) return untimed();
+  let previous = 0;
+  for (const time of times) {
+    if (time === undefined) continue;
+    if (time < previous) return untimed();
+    previous = time;
+  }
+  let line = 0;
+  let end = -1;
+  let next = 0;
+  return passages.map((passage) => {
+    const at = text.indexOf(passage, next);
+    next = at + passage.length;
+    while (line < lines.length && end <= at) {
+      const length = normalize(lines[line++] ?? "").trim().length;
+      if (length > 0) end += 1 + length;
+    }
+    const startMs = times[line - 1];
+    return { text: passage, ...(startMs === undefined ? {} : { startMs }) };
+  });
 }
 
 /**

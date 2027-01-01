@@ -1,6 +1,7 @@
 /** Build one collection from ordered, deduplicated public JSONL. Never activate the generation. */
 import {
   statSync,
+  statfsSync,
   createReadStream,
   existsSync,
   mkdirSync,
@@ -9,16 +10,27 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { dirname, join } from "node:path";
 import { b2Bucket, bucketConfig, type CatalogBucket } from "../bucket.ts";
 import { gunzipSync } from "node:zlib";
 import { snapshotRecords } from "./title-pack.ts";
 import { episodesKey, parseShowEpisodes, MAX_SHOW_TEXT } from "../show-episodes.ts";
-import { parseId } from "../ids.ts";
-import { Scratch, Partitions } from "./title-scratch.ts";
+import { formatId } from "../ids.ts";
+import { reverseLinks } from "./field-links.ts";
+import { joinedPart } from "./field-input.ts";
+import { joinedBooks } from "./search-source.ts";
 import { personName } from "../work-texts.ts";
 import { COLLECTIONS, type Collection } from "../field-search.ts";
-import { recordDocument, episodeDocument, type PublicNames } from "./field-documents.ts";
+import {
+  credits,
+  recordDocument,
+  episodeDocument,
+  workDocument,
+  workSeries,
+  type PublicNames,
+} from "./field-documents.ts";
+import { batchFields } from "./field-batches.ts";
 import { buildFields, updateFields } from "./field-pack.ts";
 import { linesOf } from "./lines.ts";
 import type { RecordAnswer } from "../records.ts";
@@ -40,11 +52,16 @@ function folder(path: string): CatalogBucket {
     },
     async list(prefix) {
       const dir = join(path, prefix);
-      return { keys: existsSync(dir) ? readdirSync(dir) : [] };
+      return {
+        keys: !existsSync(dir) ? [] : statSync(dir).isDirectory() ? readdirSync(dir) : [prefix],
+      };
     },
     async delete(keys) {
       for (const key of keys)
-        if (key.startsWith("fields/scratch/") && existsSync(join(path, key)))
+        if (
+          (key.startsWith("fields/scratch/") || key.startsWith("search/scratch/editions/")) &&
+          existsSync(join(path, key))
+        )
           unlinkSync(join(path, key));
     },
   };
@@ -71,9 +88,17 @@ async function* changes(file: string, episodes: boolean) {
       showTitle?: string;
       record: RecordAnswer;
       names?: PublicNames;
+      editions?: RecordAnswer[];
+      people?: Record<string, string>;
     };
     if (typeof input.remove === "string") yield input.remove;
     else if (episodes) yield episodeDocument(input.show, input.episode, input.showTitle);
+    else if (input.editions)
+      yield workDocument({
+        work: input.record,
+        editions: input.editions,
+        names: new Map(Object.entries(input.people ?? {})),
+      });
     else yield recordDocument(input.record, input.names);
   }
 }
@@ -88,28 +113,90 @@ function feed(folder: string, show: number) {
   return result;
 }
 
+/** Consume an existing published join in 1,024 sorted gzip partitions, without rescanning Parquet.
+ * @yields Only the requested works, after validating each file's ordering.
+ */
+async function* joinedExport(folder: string, keep: (id: string) => boolean) {
+  for (let i = 0; i < 1024; i++) {
+    const file = join(folder, i.toString(16).padStart(3, "0") + ".jsonl.gz");
+    // Producers rename complete files atomically. A stalled producer cannot wait indefinitely.
+    if (process.env["FIELD_WAIT"] === "1")
+      for (let retry = 0; retry < 360 && !existsSync(file); retry++) await delay(5_000);
+    yield* joinedPart(file, i, keep);
+    if ((i + 1) % 8 === 0) console.error("Completed field input partitions", i + 1);
+  }
+}
+
 /** Resolve names once, using a local snapshot. JSONL input avoids this extra scan.
  * @yields A document for each selected public record.
  */
 async function* fromSnapshot(folder: string, kind: Collection) {
   if (kind === "show" || kind === "episode") {
+    const feeds = process.env["FIELD_FEEDS"] ?? folder;
+    let shows = 0,
+      episodes = 0;
     for await (const record of snapshotRecords(folder, "show")) {
       if (!record.data || !("podcast" in record.data) || !record.data.podcast) continue;
       const show = record.data.podcast.podcastIndex;
-      const current = feed(folder, show);
-      if (kind === "show") yield recordDocument(record, current ? { tags: current.tags } : {});
-      else if (current)
-        for (const line of current.lines)
-          yield episodeDocument(
+      const current = feed(feeds, show);
+      shows++;
+      episodes += current?.lines.length ?? 0;
+      if (kind === "show") {
+        const doc = recordDocument(record, current ? { tags: current.tags } : {});
+        doc.add("title", current?.title);
+        yield doc;
+      } else if (current) {
+        for (const line of current.lines) {
+          const doc = episodeDocument(
             show,
             JSON.parse(line) as PublishedEpisode,
             current.title ?? record.data.title,
           );
+          doc.add("language", record.data.podcast.language);
+          yield doc;
+        }
+      }
+      if (shows % 10000 === 0) console.error("Read public shows and episodes", shows, episodes);
     }
     return;
   }
+  if (kind === "work") {
+    const file = process.env["FIELD_WORKS"];
+    const selected = new Set<string>();
+    if (file) {
+      for await (const line of linesOf(createReadStream(file))) {
+        const { id } = JSON.parse(line) as { id: unknown };
+        if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id))
+          throw new Error("invalid selection");
+        const key = formatId({ kind: "work", bytes: Buffer.from(id, "hex") });
+        // Flatten the base32 string before retaining millions of keys.
+        selected.add(Buffer.from(key).toString("ascii"));
+      }
+      if (!selected.size) throw new Error("empty selection");
+    }
+    const keep = (id: string) => !file || selected.has(id);
+    const books =
+      process.env["FIELD_JOINED"] === "1"
+        ? joinedExport(folder, keep)
+        : joinedBooks(folder, bucket, keep);
+    for await (const book of books) {
+      yield workDocument(book);
+      selected.delete(book.work.id);
+    }
+    if (selected.size) throw new Error("incomplete selection");
+    return;
+  }
+  if (kind === "person" || kind === "series") {
+    yield* reverseLinks(
+      kind,
+      snapshotRecords(folder, kind === "series" ? "seriesBooks" : "books"),
+      snapshotRecords(folder, kind),
+      bucket,
+    );
+    return;
+  }
   const people = new Map<string, string>();
-  if (kind === "work" || kind === "edition") {
+  if (kind === "edition") {
     for await (const { id, data } of snapshotRecords(folder, "person")) {
       if (data && "alternateNames" in data) {
         const name = personName(data);
@@ -117,63 +204,21 @@ async function* fromSnapshot(folder: string, kind: Collection) {
       }
     }
   }
-  const resolve = (ids: readonly string[]) => ids.flatMap((id) => people.get(id) ?? []);
   const series = new Map<string, string[]>();
   if (kind === "edition") {
-    for await (const work of snapshotRecords(folder, "work")) {
+    for await (const work of snapshotRecords(folder, "seriesBooks")) {
+      if (work.type !== "work") continue;
       const names = workSeries(work);
       if (names.length) series.set(work.id, names);
     }
   }
-  const scratch = new Scratch(bucket, "fields/scratch/v1/");
-  const titles = new Partitions<[string, string]>(scratch);
-  try {
-    if (kind === "work") {
-      for await (const { data } of snapshotRecords(folder, "edition"))
-        if (data && "work" in data && data.work && data.title)
-          await titles.add(partition(data.work), [data.work, data.title]);
-      await titles.finish();
-    }
-    let current = -1;
-    const aliases = new Map<string, string[]>();
-    for await (const record of snapshotRecords(folder, kind)) {
-      const data = record.data;
-      if (kind === "work") {
-        const part = partition(record.id);
-        if (part !== current) {
-          if (part < current) throw new Error("unsorted work input");
-          current = part;
-          aliases.clear();
-          for await (const [id, title] of titles.rows(part)) {
-            const names = aliases.get(id) ?? [];
-            names.push(title);
-            aliases.set(id, names);
-          }
-        }
-      }
-      yield recordDocument(record, {
-        editionTitles: aliases.get(record.id) ?? [],
-        series: data && "work" in data && data.work ? (series.get(data.work) ?? []) : [],
-        authors: data && "authors" in data ? resolve(data.authors) : [],
-        translators: data && "translators" in data ? resolve(data.translators ?? []) : [],
-      });
-    }
-  } finally {
-    if (scratch.keys.length) await bucket.delete(scratch.keys);
+  for await (const record of snapshotRecords(folder, kind)) {
+    const data = record.data;
+    yield recordDocument(record, {
+      series: data && "work" in data && data.work ? (series.get(data.work) ?? []) : [],
+      ...credits(record, people),
+    });
   }
-}
-/** Partition on the same byte that orders the snapshot. */
-function partition(id: string) {
-  const high = parseId(id)?.bytes[0];
-  if (high === undefined) throw new Error("invalid work link");
-  return high;
-}
-/** Series names from explicit work statements. */
-function workSeries(work: RecordAnswer) {
-  const names = work.resolved?.series?.map((item) => item.value.name) ?? [];
-  if (work.wikidata && "series" in work.wikidata)
-    for (const entry of work.wikidata.series) if (entry.label) names.push(entry.label);
-  return names;
 }
 const [kind, generation, input, output, update, previous, ...extra] = process.argv.slice(2);
 const collection = COLLECTIONS.find((c) => c === kind);
@@ -198,6 +243,31 @@ const bucket =
         }),
       )
     : folder(output);
+/** Use resumable staging for the shared local book join and on explicit request. */
+async function stage(folder: string, generation: string, collection: Collection, input: string) {
+  const docs = statSync(input).isDirectory()
+    ? fromSnapshot(input, collection)
+    : documents(input, collection === "episode");
+  const batch =
+    process.env["FIELD_BATCHED"] === "1" ||
+    (collection === "work" && process.env["FIELD_JOINED"] === "1");
+  if (folder === "--b2" || !batch) return buildFields(bucket, collection, generation, docs);
+  mkdirSync(folder, { recursive: true });
+  const reserve = Number(process.env["FIELD_RESERVE_GIB"] ?? "0");
+  if (!Number.isSafeInteger(reserve) || reserve < 0) throw new Error("invalid scratch floor");
+  return batchFields(
+    folder,
+    generation,
+    collection,
+    docs,
+    () => {
+      const fs = statfsSync(folder);
+      if (fs.bavail * fs.bsize < reserve * 1024 ** 3)
+        throw new Error("insufficient scratch reserve");
+    },
+    process.env["FIELD_PRUNE_RUNS"] === "1",
+  );
+}
 try {
   console.log(
     JSON.stringify(
@@ -210,14 +280,7 @@ try {
             changes(input, collection === "episode"),
             previous,
           )
-        : await buildFields(
-            bucket,
-            collection,
-            generation,
-            statSync(input).isDirectory()
-              ? fromSnapshot(input, collection)
-              : documents(input, collection === "episode"),
-          ),
+        : await stage(output, generation, collection, input),
     ),
   );
 } catch {

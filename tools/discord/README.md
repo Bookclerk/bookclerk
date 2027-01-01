@@ -88,11 +88,23 @@ With a linked library the default is that library, using the paired one
 if linked or the person's default otherwise. Choose `scope:global` to search
 the catalog once or `scope:library` to require a library. The bot never
 forwards a failed library search to the catalog. A link still waiting for
-confirmation blocks automatic catalog selection.
+confirmation blocks automatic catalog selection. Unlinking or confirming
+a new link invalidates pending searches and personal recommendations on
+the old link. Check `/libraries` before trying again.
 
 The bot defers the reply before reading links. Only the person asking sees
 it. Global searches share the limits of `/recommend` with a theme and send
-only the text and result limit to `CatalogBooks`.
+only the text and result limit to `CatalogBooks`. A cold ranked search may
+take up to 18.5 seconds. The bot allows 19 seconds in total for routing,
+limits and reads after deferring. If optional details or taste scores are
+late, the bot can still show the recommended titles and authors.
+
+For themed recommendations the bot puts distinct titles first. To keep
+different notebooks with the same slogan from filling a club's list, it
+holds back groups of three or more distinct titles with the same final six
+words. A known series, audiobook or description exempts a book from that
+check. The bot draws on the remaining candidates in score order if needed.
+This changes neither catalog search nor private library recommendations.
 
 ## Book clubs
 
@@ -132,6 +144,41 @@ npm run coverage    # the same, with V8 coverage under coverage/
 
 The tests run a stand-in for Discord and a stand-in for a library over a
 real WebSocket. They reach no other host.
+
+## Replay catalog search
+
+Run the `discord-deploy` workflow manually with the **replay** input to
+test a reviewed revision through a temporary Wrangler remote session.
+The only service binding is `bookclerk-catalog#CatalogBooks`. No Discord
+credentials, real users, routing data or WebSockets are involved. The
+preview signs fixed synthetic interactions and replaces the entire Discord
+transport with local mailboxes. The deployment job is skipped.
+
+The runner sends only fixed case names to Wrangler on loopback. A random
+run credential expires in 15 minutes. Five rounds cover global title,
+author, series, theme, recommendation, nomination autocomplete, ISBN, ASIN
+and explicit global scope. Run with the public work fields enabled for
+the author filter, quoted series and author exclusion checks. Both theme
+cases require semantic retrieval. Separate cases exercise linked and
+unavailable libraries, private field expressions, pending and failed
+lookups, timeouts and invalid signatures.
+An empty ISBN or ASIN response is reported under `misses`. The public
+Open Library seed returned *The Hobbit* for ISBN `9780261102217` and
+*The Fourth House* for ASIN `B009GG3Q82`. Both must match. The same
+seed lacked `B08G9PRS1K`, so an informative miss is expected there.
+Separate synthetic identifier controls check the rendering path.
+When ranked search reports `not_loaded`, `notLoaded` counts those replies,
+`titlesOnly` counts labeled fallbacks and `unavailable` counts rendered
+error messages. These still fail the ranked search check. `blocked` counts
+attempts to send an unexpected request across the service boundary.
+`semantic` counts ranked replies that used the query vector. `late`
+counts acknowledgements taking at least two seconds, including timeouts.
+
+The log reports aggregate counts and first, p50, p95 and p99 timings in
+milliseconds. `ackMs` and `totalMs` measure elapsed time in the Worker,
+`catalogMs` covers service calls, and `firstLineMs` and `wallMs` include
+the development proxy. The proxy can buffer the first line. These figures
+exclude Discord delivery, production D1, rate limits and library round trips.
 
 ## Deploy
 

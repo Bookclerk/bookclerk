@@ -1137,6 +1137,12 @@ and run the normal deploy from main. Restore its previous value or set
 `off` and redeploy to roll back. See the
 [verification steps](../../tools/catalog/README.md#book-search-verification).
 
+The manual [Discord search replay](../../tools/discord/README.md#replay-catalog-search)
+uses `discord-deploy.yml` with `replay` selected. It uses only the Cloudflare
+secrets, starts an ephemeral preview with a read-only catalog binding and
+skips deployment and Discord registration. Preview-only edits also skip
+automatic deployment.
+
 The Discord bot needs `DOMAIN` and the secrets `DISCORD_BOT_ID`,
 `DISCORD_BOT_KEY` and `DISCORD_BOT_TOKEN`, and does the same without them.
 Its deploy also registers the bot's commands and address with Discord and
@@ -1158,6 +1164,32 @@ After each deploy, a step reads the startup time Cloudflare measured from
 wrangler's output and writes it to the run summary, with a warning past
 500 ms (Cloudflare's limit is 1000 ms). See
 [Worker startup time](ci.md#worker-startup-time).
+
+### Validating global discovery
+
+Run `catalog-deploy` on a review branch with `title_build=stage-discovery`.
+The optional `field_sets` is a comma-separated list such as
+`show=public-pod-1,series=public-ol-s-1`. Use `collection=base~update~bytes`
+for an immutable cumulative update. The optional `routing` is the digest
+and byte count from the verified shard builder separated by a dot.
+The ephemeral Worker accepts only authenticated read benchmarks with
+a short-lived extra credential. The workflow checks each selected
+collection and measures autocomplete and ranked search when available.
+
+Only after verifying the inventory, scores, filters, failure counts and
+latency should the matching settings be copied to `CATALOG_FIELD_SETS`
+and `CATALOG_ROUTING` for one main deployment. Both default to `off`.
+Use `verify-discovery` on main to repeat the public fixtures. To roll back,
+restore both previous values and redeploy. Keep any matching podcast and
+book pins together with these values in the release record. A failed
+deployment does not authorize deleting the previous files.
+
+Use `usage` to request aggregate metrics for the last 15 minutes from
+[Cloudflare Analytics](https://developers.cloudflare.com/analytics/graphql-api/tutorials/querying-workers-metrics/).
+It prints numerical counters for the two Worker scripts, including unrelated
+requests during that window. A token without analytics permission reports
+unavailable. An empty window cannot establish CPU cost. No query logs,
+session headers or client identifiers are requested.
 
 ### The demo deploy
 

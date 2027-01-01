@@ -135,17 +135,22 @@ pub const PUBLISH_SQL: &str = "UPDATE works SET description = ?, subjects = ?, c
 /// versions: its SQL and its binds.
 const DROP_ROOM: usize = 512;
 
-/// Room in the publication batch for the event a new description
+/// Room in the publication batch for the event a changed search text
 /// publishes: its SQL and its binds.
 const EVENT_ROOM: usize = 2_048;
 
-/// The `fields` entry of the event a new description publishes.
-const DESCRIPTION_FIELD: &str = "description";
-
-/// Whether writing `texts` over `row` can change the description. A stored
-/// description in pieces is not at hand here and counts as another one.
-fn describes_anew(row: &works::Model, texts: &WorkTexts) -> bool {
-    row.text_version.is_some() || row.description != texts.description
+/// The first changed search field. One event refreshes the whole work,
+/// with the description taking precedence for existing subscribers.
+fn changed_text(row: &works::Model, texts: &WorkTexts) -> Option<TextField> {
+    if row.description != texts.description {
+        Some(TextField::Description)
+    } else if row.subjects != texts.subjects {
+        Some(TextField::Subjects)
+    } else if row.categories != texts.categories {
+        Some(TextField::Categories)
+    } else {
+        None
+    }
 }
 
 /// Bytes `value` takes in a cell, unescaped.
@@ -321,6 +326,14 @@ impl LibraryStore {
             let Some(texts) = merge(&completed) else {
                 return Ok(true);
             };
+            // Compare complete values, even for a text stored in pieces.
+            // Keep the original version and timestamp for the guarded swap.
+            let row = works::Model {
+                description: completed.description,
+                subjects: completed.subjects,
+                categories: completed.categories,
+                ..row
+            };
             if self.swap_work_texts(&row, &texts).await? {
                 return Ok(true);
             }
@@ -384,12 +397,12 @@ impl LibraryStore {
             }
             placeable.push((row, texts, placed));
         }
-        let described: Vec<String> = placeable
+        let changed: Vec<String> = placeable
             .iter()
-            .filter(|(row, texts, _)| describes_anew(row, texts))
+            .filter(|(row, texts, _)| changed_text(row, texts).is_some())
             .map(|(row, _, _)| row.id.clone())
             .collect();
-        let announced = self.announced_editions_of_works(&described).await?;
+        let announced = self.announced_editions_of_works(&changed).await?;
         let mut writing: Vec<String> = Vec::new();
         for (row, texts, placed) in placeable {
             let edition_id = announced.get(&row.id).map(String::as_str);
@@ -532,7 +545,7 @@ impl LibraryStore {
 
     /// Writes `texts` over `row`, as stored when read, if it is unchanged.
     ///
-    /// A new description of a held work is announced in the same batch with
+    /// A changed text of a held work is announced in the same batch with
     /// an `edition_updated` event, so the search index of every node reads
     /// it.
     ///
@@ -546,7 +559,7 @@ impl LibraryStore {
     /// Returns the database error.
     #[doc(hidden)]
     pub async fn swap_work_texts(&self, row: &works::Model, texts: &WorkTexts) -> Result<bool> {
-        let announced = if describes_anew(row, texts) {
+        let announced = if changed_text(row, texts).is_some() {
             self.held_edition_of_work(&row.id).await?
         } else {
             None
@@ -650,7 +663,7 @@ impl LibraryStore {
         } else {
             0
         };
-        let event_room = if describes_anew(row, texts) {
+        let event_room = if changed_text(row, texts).is_some() {
             EVENT_ROOM
         } else {
             0
@@ -727,8 +740,8 @@ impl LibraryStore {
 /// # Arguments
 ///
 /// * `pieces` - How many piece rows were staged under the placed version.
-/// * `announced` - The edition whose `edition_updated` event tells of a new
-///   description; `None` when there is nothing to tell.
+/// * `announced` - The edition whose `edition_updated` event tells of a
+///   changed text; `None` when there is nothing to tell.
 fn publish_statements(
     row: &works::Model,
     texts: &WorkTexts,
@@ -787,11 +800,11 @@ fn publish_statements(
             ),
         ));
     }
-    if let Some(edition_id) = announced {
+    if let (Some(edition_id), Some(field)) = (announced, changed_text(row, texts)) {
         statements.push(edition_field_event(
             edition_id,
-            DESCRIPTION_FIELD,
-            DESCRIPTION_FIELD,
+            field.as_str(),
+            field.as_str(),
             &stamp,
             "EXISTS (SELECT 1 FROM works WHERE id = ? AND updated_at = ?)",
             &[batch::text(&row.id), batch::text(&stamp)],

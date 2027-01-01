@@ -15,6 +15,8 @@ This command sends the text you type to `api.bookclerk.app`. It returns ranked
 JSON with work ids, titles, authors, scores and a `meaning` flag indicating
 whether the service used semantic search. Ask for 1 to 50 works. Automatic
 metadata lookups never use this command or send your library's search text.
+The command uses its own short-lived sign-in so the service never receives
+public queries and background prefixes under the same key.
 
 ## What it answers
 
@@ -27,7 +29,8 @@ metadata lookups never use this command or send your library's search text.
   A translated work names its own catalog id and the original's.
 - `editions`: the work each of up to 50 identifiers belongs to, by its
   catalog id, with that work's audio editions. All of them share each
-  step's requests. The host asks this about the entries of public lists.
+  step's requests. A batch counts distinct prefixes. A prefix with many
+  neighboring records is requested only once during a step. The host asks this about the entries of public lists.
 - `search`: works by title and author. The title's hash is looked up in the
   same index, the author is compared here, and the records name no
   identifier and no person id: a likeness fills gaps and never joins two
@@ -50,10 +53,10 @@ metadata lookups never use this command or send your library's search text.
   work to authors does not single a book out. Up to three records of each
   identifier are read, and the first that still exists answers.
 - Each sign-in uses a new Ed25519 key pair that is never stored. It hashes
-  about 260,000 short texts, about a second, once an hour while the plugin
+  about 260,000 short texts, about a second, once per active session each hour while the plugin
   is awake and again after the host has put it to sleep. A failed sign-in is
   not tried again for a minute.
-- Requests go six at once at most, then one every 2.5 seconds, which stays
+- Each session sends six requests at once at most, then one every 2.5 seconds, which stays
   under the 30 a minute the service allows.
 
 ## What it contributes
