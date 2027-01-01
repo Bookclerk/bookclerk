@@ -404,6 +404,19 @@ export async function unifiedSearch(
     const other = query.arms.flatMap((arm, index) => {
       const page = pages[index]!;
       if (page.length >= limit) return [];
+      // Once the name intersection has run, a full semantic page for three
+      // distinct content words doesn't need broad single-word expansions.
+      // Keep those for short pages, changed rows, conditions and mixed
+      // language or format searches, where they can supply missing names.
+      if (
+        simple &&
+        !release &&
+        meaning &&
+        existing.size >= limit &&
+        new Set(arm.words.filter((word) => !COMMON.has(word))).size >= 3 &&
+        anchors(arm, [], true).every((key) => key.startsWith("~"))
+      )
+        return [];
       if (page.length && !arm.words.length) {
         // An exact posting can hide a longer matching name in any field.
         // Keep the other predicates for the complete evidence check below.

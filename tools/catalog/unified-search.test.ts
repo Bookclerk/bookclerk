@@ -631,6 +631,42 @@ it("keeps complete descriptive results without broad metadata expansion unless p
   assert.deepEqual((await unifiedSearch(query, 1, [], sources))?.books, []);
 });
 
+it("checks complete three-word names before skipping broad probes on a full semantic page", async () => {
+  const files = new Map<string, Uint8Array>();
+  const words = "lighthouse keeper grief";
+  const book = doc(1, "The Lighthouse Keeper", "Alex West");
+  await buildFields(memoryBucket(files), "work", "base", [book]);
+  const sources = source(files);
+  const read = sources.read;
+  let displays = 0;
+  sources.read = (...args) => {
+    if (args[0].includes("/rows-")) displays++;
+    return read(...args);
+  };
+  const hit = { id: id(2), title: "The Long Night", authors: ["Iris Lane"], score: 0.7 };
+  let meaning = true;
+  sources.retrieve = async () => ({ books: [hit], meaning });
+  const complete = await unifiedSearch(words, 1, [], sources);
+  assert.equal(complete?.books[0]?.id, hit.id);
+  assert.equal(displays, 0);
+  // A short semantic list, a two-term name or missing inference must
+  // still consider the partial lexical match.
+  for (const [text, limit, semantic] of [
+    [words, 2, true],
+    ["lighthouse grief", 1, true],
+    ["lighthouse keeper english", 1, true],
+    [words, 1, false],
+  ] as const) {
+    displays = 0;
+    meaning = semantic;
+    await unifiedSearch(text, limit, [], sources);
+    assert.ok(displays > 0, text);
+  }
+  meaning = true;
+  const exact = await unifiedSearch("lighthouse keeper west", 1, [], sources);
+  assert.equal(exact?.books[0]?.id, id(1));
+});
+
 it("suppresses changed and deleted semantic-only hits before limiting and fails closed on unreadable updates", async () => {
   const files = new Map<string, Uint8Array>();
   const store = memoryBucket(files);

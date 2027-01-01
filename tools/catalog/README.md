@@ -681,6 +681,11 @@ When the hybrid index returns a full page with semantic matches for
 at least four non-common words, free-text search keeps that ordering
 without expanding prefixes in the metadata index. This shortcut is
 disabled for explicit conditions, alternatives and pending changes.
+With three distinct non-common words and a full semantic page the
+reader still checks the complete name intersection. It skips broader
+one-word fallbacks unless a word also names a language or format.
+This can omit partial matches from metadata when a name is misspelled.
+Short pages and lexical-only results keep the extra probes.
 A word longer than the dictionary limit can still be searched by
 meaning. Every candidate is checked for replacement or deletion first.
 A required phrase or field cannot silently lose an oversized word.
