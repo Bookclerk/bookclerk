@@ -161,14 +161,29 @@ export function bookQuery(text: string) {
   const arms: Arm[] = [];
   let arm: Arm = { words: [], required: [], excluded: [] };
   let remaining = 32;
+  let incomplete = false,
+    rejected = false;
   let free: string[] = [];
   const end = () => {
+    // Preserve a code within either side of an OR as one scheme-specific condition.
+    const code = identifierOf(free.join(" "));
+    if (code && remaining) {
+      arm.required.push({
+        field: code.field,
+        words: conditionWords(code.field, code.value),
+        together: false,
+      });
+      remaining--;
+      free = [];
+    }
     const words = pieces(free.join(" "))
       .slice(0, remaining)
       .map((p) => p.word);
     remaining -= words.length;
     arm.words = words;
-    if (arms.length < 8 && (arm.words.length || arm.required.length)) arms.push(arm);
+    if (!incomplete && arms.length < 8 && (arm.words.length || arm.required.length)) arms.push(arm);
+    rejected ||= incomplete;
+    incomplete = false;
     free = [];
     arm = { words: [], required: [], excluded: [] };
   };
@@ -209,6 +224,18 @@ export function bookQuery(text: string) {
       }
       const excluded = minus || not;
       not = false;
+      if (excluded && !field && remaining) {
+        const code = identifierOf(value);
+        if (code) {
+          arm.excluded.push({
+            field: code.field,
+            words: conditionWords(code.field, code.value),
+            together: false,
+          });
+          remaining--;
+          continue;
+        }
+      }
       if (!excluded && !field) says.push(value);
       if (!excluded && !field && !quoted) {
         free.push(
@@ -218,7 +245,12 @@ export function bookQuery(text: string) {
         );
         continue;
       }
-      const words = conditionWords(field, value).slice(0, remaining);
+      const words = conditionWords(field, value);
+      // An overlong or truncated predicate must never disappear while the free text survives.
+      if (words.length > remaining || (!words.length && /[\p{L}\p{N}]/u.test(value))) {
+        incomplete = true;
+        continue;
+      }
       remaining -= words.length;
       if (words.length)
         (excluded ? arm.excluded : arm.required).push({
@@ -231,7 +263,11 @@ export function bookQuery(text: string) {
   end();
   const lexical = or ? arms.flatMap((a) => a.words).join(" ") : says.join(" ");
   const code = identifierOf(trim);
-  const meaning = !or && !code && /\p{L}/u.test(lexical) ? lexical : undefined;
+  const namesOnly =
+    arms.length > 0 &&
+    arms.every((arm) => !arm.words.length && arm.required.every((term) => term.field));
+  const meaning =
+    !rejected && !namesOnly && !or && !code && /\p{L}/u.test(lexical) ? lexical : undefined;
   return { arms, lexical, meaning, code, or };
 }
 

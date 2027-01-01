@@ -297,3 +297,55 @@ it("does not pair audio identifiers with a different print edition's metadata", 
   assert.equal((await filtered("audio"))?.[0]?.id, id(1));
   assert.deepEqual(await filtered("print"), []);
 });
+
+it("prefers exact identifiers across alternatives, even for a work known only through an edition", async () => {
+  const person = formatId({ kind: "person", bytes: new Uint8Array(16) });
+  const work = workDocument({
+    work: { type: "work", id: id(5) },
+    editions: [
+      {
+        type: "edition",
+        id: id(6, "edition"),
+        data: {
+          work: id(5),
+          title: "The Last Planet",
+          authors: [person],
+          languages: ["eng"],
+          publishers: [],
+          series: [],
+          inSeries: [],
+          covers: [],
+          identifiers: [["isbn13", "9780441172719"]],
+        },
+      },
+    ],
+    names: new Map([[person, "Ada"]]),
+  });
+  const files = new Map<string, Uint8Array>();
+  await buildFields(memoryBucket(files), "work", "base", [doc(1, "Dune", "Frank Herbert"), work]);
+  for (const text of ["Dune OR 978-0-441-17271-9", "Dune OR isbn:9780441172719"]) {
+    const result = await unifiedSearch(text, 10, [], source(files));
+    assert.deepEqual(
+      result?.books.map((b) => b.title),
+      ["The Last Planet", "Dune"],
+    );
+    assert.deepEqual(result?.books[0]?.authors, ["Ada"]);
+  }
+  assert.deepEqual(
+    (await unifiedSearch("planet -9780441172719", 10, [], source(files)))?.books,
+    [],
+  );
+});
+
+it("cannot discard a mandatory predicate when a word is too long", async () => {
+  const files = new Map<string, Uint8Array>();
+  await buildFields(memoryBucket(files), "work", "base", [doc(1, "Dune", "Frank Herbert")]);
+  const sources = source(files);
+  sources.retrieve = async () => {
+    throw new Error("unexpected unqualified search");
+  };
+  for (const condition of ["author:", "-author:", '"']) {
+    const query = "Dune " + condition + "x".repeat(41);
+    assert.deepEqual((await unifiedSearch(query, 10, [], sources))?.books, []);
+  }
+});

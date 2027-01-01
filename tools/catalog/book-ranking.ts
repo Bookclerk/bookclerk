@@ -174,19 +174,32 @@ export function qualify(evidence: Evidence, arm: Arm, filters: readonly string[]
 /** The display form is intentionally smaller than the private evidence used for verification. */
 export function visible(id: string, evidence: Evidence) {
   const display = evidence.parts[0]!;
-  const authors = Array.from(
-    new Set((display.author ?? []).filter((value) => !parseId(value) && !/^Q\d+$/.test(value))),
-  );
+  const names = (part: Values) =>
+    Array.from(
+      new Set((part.author ?? []).filter((value) => !parseId(value) && !/^Q\d+$/.test(value))),
+    );
+  let authors = names(display);
+  let title = display.title?.find((name) => !parseId(name));
+  // Records known only from their editions may lack a work title or resolved author.
+  for (const part of evidence.parts) {
+    title ??= part.editionTitle?.find((name) => !parseId(name));
+    if (!authors.length) authors = names(part);
+    if (authors.length && title) break;
+  }
   return {
     id,
-    title: display.title?.[0]?.slice(0, 512) ?? "",
+    title: title?.slice(0, 512) ?? "",
     authors: authors.slice(0, 6).map((value) => value.slice(0, 128)),
   };
 }
 
 /** Keep numeric word scores, never all tokenized editions across all candidates and OR arms. */
 export function strengths(places: Place[], arm: Arm, known: Set<string>) {
-  const words = arm.words;
+  const only = !arm.words.length && arm.required.length === 1 ? arm.required[0] : undefined;
+  const identifier =
+    !!only?.field &&
+    ["asin", "isbn", "identifier", "olid", "oclc", "librivox"].includes(only.field);
+  const words = only && (!only.field || only.field === "title") ? only.words : arm.words;
   const key = titleKey(words);
   let exact = false,
     together = false;
@@ -211,7 +224,7 @@ export function strengths(places: Place[], arm: Arm, known: Set<string>) {
     if (found) known.add(word);
     return { word, found, guess };
   });
-  return { scores, exact, together };
+  return { scores, exact, together, identifier };
 }
 
 /** Only guess a spelling if neither a name nor a description supplied the word. */
