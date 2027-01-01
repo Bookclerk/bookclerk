@@ -55,3 +55,16 @@ export async function connect() {
   assert.ok(token);
   headers.set("authorization", "Bearer " + token);
 }
+
+/** Read only the catalog's numeric latency and count fields. Omit unrecognized headers. */
+export function timingsOf(response: Response): Record<string, number> {
+  const values: Record<string, number> = {};
+  const timing = response.headers.get("server-timing") ?? "";
+  for (const match of timing.matchAll(
+    /(?:^|, *)((?:total|cache|bucket|b2bytes|slowest|embedding|retrieval))(?:;dur=(\d+))?(?:;desc="(\d+)")?/g,
+  )) {
+    if (match[2]) values[match[1] + "Ms"] = Number(match[2]);
+    if (match[3]) values[match[1] + "Count"] = Number(match[3]);
+  }
+  return values;
+}

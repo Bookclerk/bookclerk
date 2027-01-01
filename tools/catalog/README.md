@@ -448,6 +448,13 @@ pseudonyms locally. Without `titles`, use the original lookup rows and
 follow the complete cover run. Never request a single selected work.
 Older clients, other views and batches continue to use the original API.
 
+Cold isolates at the same location can share a successful check of the
+three public source versions. Only generation names are stored under
+the bucket, title root and five-minute window. The reader recomputes the
+root before using the entry and defers to any fresher local manifests.
+No request or response is stored in this check. Server-Timing includes
+whole manifest reads as well as block and range reads.
+
 ### GitHub Actions build
 
 Run the manual `catalog-deploy` workflow with `title_build` set to

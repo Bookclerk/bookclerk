@@ -9,7 +9,7 @@ import {
   titleKey,
   PATHS,
 } from "../../../crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts";
-import { connect, send, staging } from "./edge-connection.ts";
+import { connect, send, staging, timingsOf } from "./edge-connection.ts";
 
 const reference = JSON.parse(
   readFileSync(new URL("./book-replay.json", import.meta.url), "utf8"),
@@ -53,14 +53,7 @@ for (const name of phases) {
     if (name === "title") assert.ok(Array.isArray(result.titles));
     if (name === "records") assert.ok(result.records && typeof result.records === "object");
     timings.push(ms);
-    const metrics: Record<string, number> = {};
-    for (const m of (response.headers.get("server-timing") ?? "").matchAll(
-      /(\w+)(?:;dur=(\d+))?(?:;desc="(\d+)")?/g,
-    )) {
-      if (m[2]) metrics[m[1] + "Ms"] = Number(m[2]);
-      if (m[3]) metrics[m[1] + "Count"] = Number(m[3]);
-    }
-    console.log(JSON.stringify({ name, i, ms, bytes: bytes.byteLength, ...metrics }));
+    console.log(JSON.stringify({ name, i, ms, bytes: bytes.byteLength, ...timingsOf(response) }));
   }
   const range = {
     name,

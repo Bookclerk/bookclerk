@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { URL } from "node:url";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { connect, send, staging } from "./edge-connection.ts";
+import { connect, send, staging, timingsOf } from "./edge-connection.ts";
 import type { FoundEpisodes, FoundPodcasts } from "../episode-search.ts";
 import type { Found } from "../search.ts";
 
@@ -57,12 +57,6 @@ async function measure(i: number) {
         ids.every((id) => pattern.test(id)) &&
         new Set(ids).size === ids.length,
     );
-    const timing = response.headers.get("server-timing") ?? "";
-    const stats: Record<string, number> = {};
-    for (const match of timing.matchAll(/(\w+)(?:;dur=(\d+))?(?:;desc="(\d+)")?/g)) {
-      if (match[2]) stats[match[1] + "Ms"] = Number(match[2]);
-      if (match[3]) stats[match[1] + "Count"] = Number(match[3]);
-    }
     return {
       i,
       ms,
@@ -73,7 +67,7 @@ async function measure(i: number) {
       first: ids[0] === expected[0],
       common: ids.filter((id) => expected.includes(id)).length,
       expected: expected.length,
-      ...stats,
+      ...timingsOf(response),
     };
   } catch {
     return { i, ms: Math.round(performance.now() - start), error: "timeout or invalid response" };

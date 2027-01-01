@@ -1,7 +1,7 @@
 /** Exercise selected public sources at the edge. Only fixed public examples and numeric telemetry. */
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { connect, send, staging } from "./edge-connection.ts";
+import { connect, send, staging, timingsOf } from "./edge-connection.ts";
 import { selectedFields } from "./select-index.ts";
 import type { Collection } from "../field-format.ts";
 
@@ -114,13 +114,6 @@ try {
       const held = times.get(key) ?? [];
       held.push(ms);
       times.set(key, held);
-      const stats: Record<string, number> = {};
-      for (const match of (response.headers.get("server-timing") ?? "").matchAll(
-        /(\w+)(?:;dur=(\d+))?(?:;desc="(\d+)")?/g,
-      )) {
-        if (match[2]) stats[match[1] + "Ms"] = Number(match[2]);
-        if (match[3]) stats[match[1] + "Count"] = Number(match[3]);
-      }
       console.log(
         JSON.stringify({
           i,
@@ -130,7 +123,7 @@ try {
           ms,
           bytes: data.byteLength,
           count: body.results?.length ?? body.books?.length ?? body.entries?.length,
-          ...stats,
+          ...timingsOf(response),
         }),
       );
       if (!ok) failed++;

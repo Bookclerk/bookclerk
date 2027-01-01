@@ -8,7 +8,7 @@
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 
-import { readTitles, titleRoot, TitleMapCache } from "./title-index.ts";
+import { readTitles, titleChecks, titleRoot, TitleMapCache } from "./title-index.ts";
 import type { FieldRelease } from "./field-updates.ts";
 import { parseBookRequest } from "./book-query.ts";
 import { unifiedSearch, verifiedFields } from "./unified-search.ts";
@@ -397,6 +397,8 @@ export function wikidataGeneration(time: number): string {
 
 /** What a request handler needs besides the bindings; tests replace it. */
 export interface Deps {
+  /** Recent title source validations in the private, per-location cache. */
+  readonly titles?: ReturnType<typeof titleChecks>;
   /** Both podcast manifests verified together for this request. */
   readonly podcastPair?: () => Promise<PodcastPair | undefined>;
   /** Timings for one HTTP response. Never retained across requests. */
@@ -593,18 +595,11 @@ let searchCache:
  * @param now - Current time in seconds.
  * @returns The manifest, or undefined when there is none or it is malformed.
  */
-async function liveSearchManifest(
-  bucket: CatalogBucket,
-  now: number,
-  digest: string | undefined,
-  times?: ReadTimes,
-) {
+async function liveSearchManifest(bucket: CatalogBucket, now: number, digest: string | undefined) {
   if (digest && !/^[0-9a-f]{64}$/.test(digest)) return undefined;
   const root = digest ? "book-search/v1/" + digest + "/" : "";
   if (searchCache?.root === root && now - searchCache.at < MANIFEST_TTL) return searchCache;
-  const started = Date.now();
   const bytes = await bucket.get(root + SEARCH_MANIFEST_KEY);
-  times?.addBucketRead(Date.now() - started, bytes?.byteLength);
   let manifest: SearchManifest | undefined;
   if (bytes !== undefined && bytes.length <= 16384) {
     if (digest) {
@@ -810,11 +805,31 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
     env.TITLE_INDEX
       ? parsed.request.prefixes[0]
       : undefined;
+  // Never override a fresher local source with another isolate's earlier validation.
+  const cold = [manifestCache, factCache, librivoxCache].every(
+    (entry) => !entry || now - entry.at >= MANIFEST_TTL,
+  );
+  const checked =
+    cold && prefix !== undefined && env.TITLE_INDEX
+      ? await deps.titles?.match(env.TITLE_INDEX, now)
+      : undefined;
+  if (checked && prefix !== undefined && env.TITLE_INDEX) {
+    const page = await readTitles(
+      env.TITLE_INDEX,
+      formatPrefix(prefix),
+      checked,
+      deps.readRange,
+      titleMaps,
+    );
+    if (page !== undefined) return json(page, 200);
+  }
   // An absent source is a valid snapshot input. A failed read (null) must bypass the view.
   const [manifest, wikidata, librivox, claims, shows] = await Promise.all([
     liveManifest(deps.bucket, now),
-    prefix === undefined ? undefined : liveFactManifest(deps.bucket, now).catch(() => null),
-    prefix === undefined ? undefined : liveLibrivoxManifest(deps.bucket, now).catch(() => null),
+    prefix === undefined || checked ? null : liveFactManifest(deps.bucket, now).catch(() => null),
+    prefix === undefined || checked
+      ? null
+      : liveLibrivoxManifest(deps.bucket, now).catch(() => null),
     prefix === undefined ? liveClaimManifest(deps.bucket, now) : undefined,
     prefix === undefined ? livePodcastManifest(deps, now) : undefined,
   ]);
@@ -823,6 +838,23 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
     const generation = manifestVersion(manifest);
     const root = await titleRoot(generation, wikidata?.generation, librivox?.generation);
     if (env.TITLE_INDEX === root) {
+      if (
+        cold &&
+        manifestCache?.manifest === manifest &&
+        factCache &&
+        factCache.manifest === wikidata &&
+        librivoxCache &&
+        librivoxCache.manifest === librivox
+      ) {
+        deps.titles?.remember(
+          root,
+          now,
+          Math.min(manifestCache.at, factCache.at, librivoxCache.at),
+          generation,
+          wikidata?.generation,
+          librivox?.generation,
+        );
+      }
       const page = await readTitles(
         root,
         formatPrefix(prefix),
@@ -1031,7 +1063,7 @@ async function searchLive(
     const pin = env.SEARCH_ROUTING;
     const live = pin
       ? undefined
-      : await liveSearchManifest(deps.bucket, deps.now(), env.BOOK_SEARCH, deps.times);
+      : await liveSearchManifest(deps.bucket, deps.now(), env.BOOK_SEARCH);
     const manifest = live?.manifest;
     return await unifiedSearch(text, limit, filters, {
       fields: env.FIELD_GENERATIONS?.work,
@@ -1978,7 +2010,28 @@ function deployedDeps(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, times?
   const { bucket } = deployed;
   return {
     bucket,
-    ...(times ? { times } : {}),
+    ...(times
+      ? {
+          times,
+          titles: titleChecks(
+            caches.default,
+            config.bucket,
+            (work) => ctx.waitUntil(work),
+            MANIFEST_TTL,
+            times,
+          ),
+          // Whole manifests bypass the block and range readers. Meter these separately.
+          bucket: {
+            ...bucket,
+            async get(path: string, range?: { offset: number; length: number }) {
+              const start = Date.now();
+              const bytes = await bucket.get(path, range);
+              times.addBucketRead(Date.now() - start, bytes?.byteLength);
+              return bytes;
+            },
+          },
+        }
+      : {}),
     readBlock: bucketBlocks(bucket, caches.default, (work) => ctx.waitUntil(work), times),
     readRange: bucketRanges(bucket, caches.default, (work) => ctx.waitUntil(work), times),
     now: () => Math.floor(Date.now() / 1000),

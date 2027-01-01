@@ -45,18 +45,12 @@ export function pinPodcasts(deps: Deps, pin?: string): Deps {
   const root = "podcast-release/v2/" + (valid ? pin : "invalid") + "/";
   const pathOf = (path: string) =>
     path.startsWith("podcasts/") && !path.startsWith("podcasts/moments/") ? root + path : path;
-  const get = async (key: string) => {
-    const start = Date.now();
-    const bytes = await deps.bucket.get(root + key);
-    deps.times?.addBucketRead(Date.now() - start, bytes?.byteLength);
-    return bytes;
-  };
   const load = async (): Promise<PodcastPair | undefined> => {
     if (!valid) return undefined;
     if (latest?.pin === pin) return latest.pair;
     const [catalogBytes, searchBytes] = await Promise.all([
-      get(PODCAST_MANIFEST_KEY),
-      get(EPISODE_SETS_KEY),
+      deps.bucket.get(root + PODCAST_MANIFEST_KEY),
+      deps.bucket.get(root + EPISODE_SETS_KEY),
     ]);
     if (!catalogBytes || !searchBytes) return undefined;
     const pairHash = await sha(
