@@ -722,6 +722,14 @@ startup. This overlaps term lookup. A late or unavailable vector falls
 back to words with `meaning: false`. Single-set book and podcast requests
 retain the 1.5 second allowance. These are model deadlines only.
 
+On the immutable base, a short book search can skip low-scoring word
+hits after reading the first 18 separate rows, including reserved titles.
+The remaining word weights are in descending order. Even with a perfect
+semantic match, or with no vector, a later hit must be able to tie the
+last distinct result to affect the page. Compare rounded scores and keep
+all possible ties. If the page is short, titles need replacements or
+the model is unavailable, finish reading the ordinary shortlist.
+
 Run these offline from `tools/catalog`. The input is a read-only, private
 snapshot of the published bucket, including its record layers and
 `vectors/manifest.json`. For the first base, use the original record
