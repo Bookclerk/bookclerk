@@ -28,12 +28,15 @@ punctuation it carries. A few forms mean more
 | `tolkien OR herbert` | Books that match either side. |
 
 `OR`, `AND` and `NOT` count only in capitals. A name before a colon that is
-no field is a word (`Dune: Messiah`). A query's names are searched by its
-first 32 words and 8 sides of `OR`; the rest is ignored.
+no field is a word (`Dune: Messiah`). Name matching uses up to 32 words
+and eight sides of `OR`.
 
-**A text of more than 32 words is a pasted description**, and none of these
-forms mean anything in it. Descriptions quote reviews and phrases, and a
-quote read as a condition would hide every book whose names lack it.
+**Pasted descriptions** of more than 32 words can still include fields and
+exclusions. For instance, put `author:"Frank Herbert"` before a description
+or `-abridged` after it. These conditions use the word budget first. The
+remaining prose goes to the search by meaning. A condition that cannot fit
+in full gives no matches. Quoted reviews, `AND`, `OR`, a dash on its own
+and a word between dashes stay in the prose.
 
 ## Words
 

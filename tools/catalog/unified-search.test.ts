@@ -13,6 +13,7 @@ import { memoryBucket, memoryRanges } from "./test-support/memory-bucket.ts";
 import { unifiedSearch, verifiedFields, type BookSources } from "./unified-search.ts";
 import { REVISION, searchSet, vectorOf } from "./test-support/search-set.ts";
 import { searchBooks, CenterCache } from "./search.ts";
+import { bookQuery } from "./book-query.ts";
 
 /** Stable ids identical to the binary fixture's row keys. */
 function id(n: number, kind: "edition" | "work" = "work") {
@@ -84,6 +85,37 @@ it("answers the same public fixtures as the local library even without a model",
     const answer = await unifiedSearch(query!, 10, [], sources);
     const titles = answer?.books.map((b) => b.title).sort();
     assert.deepEqual(titles, expected === "-" ? [] : expected!.split("|"), query);
+  }
+});
+
+it("leaves review quotes and punctuation in pasted prose while reserving space for conditions", () => {
+  const prose =
+    '"A triumph" - The Times. title: DARE you, OR will you NOT, enter -the- maze? ' +
+    "A boy wakes in a lift. ".repeat(8).trim();
+  const plain = bookQuery(prose);
+  assert.equal(plain.meaning, prose);
+  assert.equal(plain.or, false);
+  assert.equal(plain.arms[0]?.words.length, 32);
+  assert.deepEqual(plain.arms[0]?.excluded, []);
+  assert.deepEqual(plain.arms[0]?.required, []);
+  const mixed = bookQuery(`A journey -author:Herbert ${prose}`);
+  assert.equal(mixed.meaning, `A journey ${prose}`);
+  assert.deepEqual(mixed.arms[0]?.excluded, [
+    { field: "author", words: ["herbert"], together: false },
+  ]);
+  for (const query of [
+    `author:"Frank Herbert" ${prose} -abridged`,
+    `NOT abridged ${prose} author:"Frank Herbert"`,
+  ]) {
+    const parsed = bookQuery(query);
+    assert.equal(parsed.meaning, prose);
+    assert.equal(parsed.arms[0]?.words.length, 29);
+    assert.deepEqual(parsed.arms[0]?.required, [
+      { field: "author", words: ["frank", "herbert"], together: true },
+    ]);
+    assert.deepEqual(parsed.arms[0]?.excluded, [
+      { field: undefined, words: ["abridged"], together: false },
+    ]);
   }
 });
 
@@ -184,6 +216,22 @@ it("enforces predicates before allowing a semantic hit, without crossing edition
     ["Dune"],
   );
   assert.deepEqual(vectors, ["political intrigue on another planet", "mystery"]);
+  const prose = "a mystery on a far away planet ".repeat(5).trim();
+  for (const [query, expected] of [
+    [`author:herbert ${prose}`, "Dune"],
+    [`${prose} -author:herbert`, "A Match"],
+    [`${prose} NOT author:herbert`, "A Match"],
+    [`${prose} -herbert`, "A Match"],
+  ] as const) {
+    const result = await unifiedSearch(query, 10, [], sources);
+    assert.deepEqual(
+      result?.books.map((b) => b.title),
+      [expected],
+      query,
+    );
+    assert.equal(result?.meaning, true);
+    assert.equal(vectors.at(-1), prose);
+  }
   const update = await updateFields(store, "work", "base", "next", [id(2), make(1, "eng")]);
   sources.fields = update;
   const newPage = await verifiedFields(filters, update, readRange, sources.maps);
@@ -359,6 +407,12 @@ it("cannot discard a mandatory predicate when a word is too long", async () => {
   sources.retrieve = async () => {
     throw new Error("unexpected unqualified search");
   };
+  for (const query of [
+    "planet " + "space ".repeat(33) + '-author:"Herbert ' + "x".repeat(41) + '"',
+    "planet " + "author:herbert ".repeat(32) + "-ann",
+    'planet -title:"' + "planet ".repeat(33) + '"',
+  ])
+    assert.deepEqual((await unifiedSearch(query, 10, [], sources))?.books, []);
   for (const condition of ["author:", "-author:", '"']) {
     const query = "Dune " + condition + "x".repeat(41);
     assert.deepEqual((await unifiedSearch(query, 10, [], sources))?.books, []);

@@ -1074,6 +1074,28 @@ mod tests {
     }
 
     #[test]
+    fn even_a_strong_meaning_must_pass_the_conditions_of_a_long_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = described_index(dir.path());
+        let prose = "A mystery on a far away planet ".repeat(5);
+        let hits = ["the warlock", "the island"].map(|title| crate::MeaningMatch {
+            work_id: title.into(),
+            standing: 8.0,
+        });
+        for (query, expected) in [
+            (format!("author:Scott {prose}"), "the warlock"),
+            (format!("{prose}-author:Scott"), "the island"),
+            (format!("{prose}NOT warlock"), "the island"),
+        ] {
+            let text = SearchText::parse(&query);
+            assert_eq!(text.meaning.as_deref(), Some(prose.trim()));
+            let found = blend(&index.ranking(&text).unwrap(), &hits);
+            assert_eq!(found.len(), 1, "{query}");
+            assert_eq!(found[0].work_id, expected, "{query}");
+        }
+    }
+
+    #[test]
     fn a_book_is_found_by_what_its_description_says() {
         let dir = tempfile::tempdir().unwrap();
         let index = described_index(dir.path());
