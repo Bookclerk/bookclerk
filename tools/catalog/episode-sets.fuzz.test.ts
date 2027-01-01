@@ -284,7 +284,10 @@ function keyOracle(url: string): string | undefined {
   const key = `podcasts/found/${month}/${file}`;
   if (file === "") return key;
   if (!file.endsWith(".jsonl.gz")) return undefined;
-  const [hour, part, round, piece, ...rest] = file.slice(0, -".jsonl.gz".length).split("-");
+  const [name = "", digest, ...extra] = file.slice(0, -".jsonl.gz".length).split(".");
+  if (extra.length > 0 || (digest !== undefined && !digits(digest, 64, 64, "0123456789abcdef")))
+    return undefined;
+  const [hour, part, round, piece, ...rest] = name.split("-");
   return rest.length === 0 &&
     digits(hour, 1, 9) &&
     digits(part, 2, 2, "0123456789abcdef") &&
@@ -438,6 +441,7 @@ describe("episode sets fuzz", () => {
       "gone-",
       "works-",
       "2026-12",
+      "." + "a".repeat(64),
       "-",
       ".gz",
       "@",

@@ -341,6 +341,10 @@ For subsequent feed changes the source hour determines the month of the
 episode and any transcript enrichment. A retry after the closing build
 leaves a marker under `podcasts/late-transcripts/`. Keep that prefix
 until the scheduler confirms a later build covered the missed rows.
+Transcripts first become due the hour after embedding. Keep all files
+under the source month, including `<piece>.<sha256>.jsonl.gz` batches.
+Retries can succeed on different episodes, and the build combines those
+results with any older files named `<piece>.jsonl.gz`.
 
 Copy `<out>/podcasts/search/` to the bucket, its `manifest.json` last: it puts
 the sets live. The order for a first run is `podcasts/search/`, then

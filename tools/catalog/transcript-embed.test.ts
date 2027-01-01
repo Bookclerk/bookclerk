@@ -126,6 +126,24 @@ async function rows(bytes: Uint8Array | undefined): Promise<Record<string, unkno
  */
 const good = (): Response => new Response(seed("transcript", "captions.vtt"));
 
+/** The site is unavailable, so its transcript will need another attempt. */
+const missing = (): Response => new Response(null, { status: 503 });
+
+/**
+ * Reads the last vector for each episode, in the daily build's order.
+ *
+ * @param objects - All files in the catalog bucket.
+ * @returns Titles whose vector includes the second dimension, which only transcripts supply.
+ */
+async function enriched(objects: Map<string, Uint8Array>): Promise<string[]> {
+  const last = new Map<string, number>();
+  for (const key of foundOrder([...objects.keys()])) {
+    for (const row of await rows(objects.get(key)))
+      last.set(String(row["title"]), atob(String(row["vector"])).charCodeAt(1));
+  }
+  return [...last].flatMap(([title, value]) => (value === 127 ? [title] : []));
+}
+
 describe("transcripts of new episodes", () => {
   it("records a missed closing build before deleting the waiting file", async () => {
     const closed = Date.UTC(2027, 0, 1, 4, 40);
@@ -144,10 +162,61 @@ describe("transcripts of new episodes", () => {
     };
     await assert.rejects(embedTranscripts(WAITING, { ...run, bucket }), /marker unavailable/);
     assert.ok(objects.has(WAITING));
-    assert.equal(await embedTranscripts(WAITING, run), 1);
+    // Even when the transcript is no longer available the saved row still needs a rebuild.
+    assert.equal(await embedTranscripts(WAITING, { ...run, fetcher: async () => missing() }), 0);
     assert.ok(objects.has(marker));
     assert.ok(!objects.has(WAITING));
-    assert.ok(objects.has(`${FOUND}10000.jsonl.gz`));
+    assert.deepEqual(await enriched(objects), ["Episode 0"]);
+    // A competing consumer may already have deleted the waiting file.
+    objects.delete(marker);
+    assert.equal(await embedTranscripts(WAITING, run), 0);
+    assert.ok(objects.has(marker));
+    objects.clear();
+    assert.equal(await embedTranscripts(WAITING, run), 0);
+    assert.equal(objects.size, 0);
+  });
+
+  it("retains both deliveries' successes across retry-file and deletion failures", async () => {
+    for (const fault of ["retry", "delete"]) {
+      const objects = await embedded(["https://a.example.com/1", "https://b.example.com/2"]);
+      const first = tools(objects, (url) => (url.endsWith("1") ? good() : missing()));
+      const bucket = {
+        ...first.bucket,
+        put: async (key: string, bytes: Uint8Array) => {
+          if (fault === "retry" && parseWaitingKey(key)) throw new Error("retry failed");
+          await first.bucket.put(key, bytes);
+        },
+        delete: async () => {
+          throw new Error("delete failed");
+        },
+      };
+      await assert.rejects(embedTranscripts(WAITING, { ...first, bucket }), new RegExp(fault));
+      assert.ok(objects.has(WAITING));
+      assert.deepEqual(await enriched(objects), ["Episode 0"]);
+      const second = tools(objects, (url) => (url.endsWith("2") ? good() : missing()));
+      assert.equal(await embedTranscripts(WAITING, second), 1);
+      assert.ok(!objects.has(WAITING));
+      assert.deepEqual(await enriched(objects), ["Episode 0", "Episode 1"]);
+    }
+  });
+
+  it("merges overlapping concurrent deliveries with identical results stored once", async () => {
+    const objects = await embedded([
+      "https://a.example.com/1",
+      "https://b.example.com/2",
+      "https://c.example.com/3",
+    ]);
+    const deliver = (skip: string) =>
+      embedTranscripts(
+        WAITING,
+        tools(objects, (url) => (url.endsWith(skip) ? missing() : good())),
+      );
+    assert.deepEqual(await Promise.all([deliver("1"), deliver("3"), deliver("1")]), [2, 2, 2]);
+    assert.deepEqual(await enriched(objects), ["Episode 0", "Episode 1", "Episode 2"]);
+    const keys = foundOrder([...objects.keys()]);
+    assert.equal(keys.length, 3);
+    assert.deepEqual(foundOrder([...keys].reverse()), keys);
+    assert.ok(!objects.has(WAITING));
   });
 
   it("wait after their episodes were embedded, and are added to their rows", async () => {
@@ -156,7 +225,10 @@ describe("transcripts of new episodes", () => {
     const run = tools(objects, good);
     assert.equal(await embedTranscripts(WAITING, run), 1);
     assert.deepEqual(run.asked, ["https://a.example.com/1.vtt"]);
-    const later = `${FOUND}10000.jsonl.gz`;
+    const [, later] = foundOrder([...objects.keys()]);
+    assert.ok(
+      later !== undefined && later.startsWith(`${FOUND}10000.`) && later.endsWith(".jsonl.gz"),
+    );
     assert.deepEqual([...objects.keys()].sort(), [`${FOUND}0.jsonl.gz`, later]);
     const [, before] = await rows(objects.get(`${FOUND}0.jsonl.gz`));
     const [after] = await rows(objects.get(later));

@@ -330,15 +330,18 @@ export async function waitingChanges(bucket: CatalogBucket): Promise<string[]> {
  * @param bucket - The catalog bucket.
  * @param month - The rows' source month.
  * @param now - Current time in milliseconds since the Unix epoch.
+ * @param prior - When a redelivery wrote no rows, check this prefix for an earlier success.
  */
 export async function markLateRows(
   bucket: CatalogBucket,
   month: string,
   now: number,
+  prior?: string,
 ): Promise<void> {
   const day = new Date(now - EPISODE_MINUTE * 60_000).toISOString().slice(0, 10);
-  if (month < day.slice(0, 7))
-    await bucket.put(`${LATE_TRANSCRIPTS}${month}/${day}`, Uint8Array.of(1));
+  if (month >= day.slice(0, 7)) return;
+  if (prior !== undefined && (await bucket.list(prior)).keys.length === 0) return;
+  await bucket.put(`${LATE_TRANSCRIPTS}${month}/${day}`, Uint8Array.of(1));
 }
 
 /**
@@ -543,9 +546,9 @@ export async function embedShows(
   return { embedded: own.length, more };
 }
 
-/** A file of rows (embedPiece), as its key is written. */
+/** Rows of an embedded piece or a batch of transcript results with its content digest. */
 const FOUND_FILE =
-  /^podcasts\/found\/(\d{4}-\d{2}|seed-\d{2}|shows)\/(\d{1,9})-([0-9a-f]{2})-(\d{1,3})-(\d{1,6})\.jsonl\.gz$/;
+  /^podcasts\/found\/(\d{4}-\d{2}|seed-\d{2}|shows)\/(\d{1,9})-([0-9a-f]{2})-(\d{1,3})-(\d{1,6})(?:\.([0-9a-f]{64}))?\.jsonl\.gz$/;
 
 /**
  * The folder of a set's rows.
@@ -561,7 +564,7 @@ export function foundPrefix(set: string): string {
  * Whether a key is that of a file of rows.
  *
  * @param key - Any key.
- * @returns True for one embedPiece writes.
+ * @returns True for a file of episode, show or transcript rows.
  */
 export function isFoundFile(key: string): boolean {
   return FOUND_FILE.test(key);
@@ -571,15 +574,20 @@ export function isFoundFile(key: string): boolean {
  * Puts files of rows in the order they were written.
  *
  * @param keys - Their keys; others are left out.
- * @returns The keys by hour, part, round and piece.
+ * @returns The keys by hour, part, round and piece, then by digest for competing deliveries.
  */
 export function foundOrder(keys: readonly string[]): string[] {
-  return keys
-    .flatMap((key) => {
-      const [, , hour, part, round, piece] = FOUND_FILE.exec(key) ?? [];
-      if (part === undefined) return [];
-      return [{ key, order: [Number(hour), parseInt(part, 16), Number(round), Number(piece)] }];
-    })
-    .sort(byOrder)
-    .map(({ key }) => key);
+  return (
+    keys
+      .flatMap((key) => {
+        const [, , hour, part, round, piece, digest = ""] = FOUND_FILE.exec(key) ?? [];
+        if (part === undefined) return [];
+        return [
+          { key, digest, order: [Number(hour), parseInt(part, 16), Number(round), Number(piece)] },
+        ];
+      })
+      // The digest makes overlapping deliveries deterministic, even for unordered listings.
+      .sort((a, b) => byOrder(a, b) || a.digest.localeCompare(b.digest))
+      .map(({ key }) => key)
+  );
 }

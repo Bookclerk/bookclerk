@@ -22,6 +22,7 @@ import {
 } from "./episode-embed.ts";
 import { fetchFeed } from "./feed-check.ts";
 import { getText, listKeys } from "./feed-parts.ts";
+import { recordKey } from "./records.ts";
 import { gzip } from "./show-episodes.ts";
 import {
   chooseTranscript,
@@ -257,7 +258,8 @@ function vectorOf(text: string): Int8Array {
 
 /**
  * Reads the transcripts of one file, writes their episodes' rows again and
- * deletes the file. Doing it again writes the same rows.
+ * deletes the file. Each distinct batch of successful rows has its own
+ * key, so a redelivery can never overwrite a different subset.
  *
  * @param key - The file; one that is no longer there is done.
  * @param tools - The bucket, the model and requests.
@@ -268,8 +270,15 @@ export async function embedTranscripts(key: string, tools: TranscriptTools): Pro
   const { bucket, vectors: service, clock } = tools;
   const file = parseWaitingKey(key);
   if (file === undefined) throw new Error(`${key} is no file of transcripts`);
+  // After every piece of the changes file (embedPiece), and before any later file.
+  const piece = 10_000 * (file.attempt + 1) + file.number;
+  const prefix = `${foundPrefix(file.set)}${file.from}-${piece}.`;
   const [head, ...lines] = ((await getText(bucket, key)) ?? "").split("\n");
-  if (head === undefined || head === "") return 0;
+  if (head === undefined || head === "") {
+    // Another delivery may have deleted the input while our marker write failed.
+    await markLateRows(bucket, file.set, clock(), prefix);
+    return 0;
+  }
   const made = JSON.parse(head) as Made;
   const waiting = lines
     .filter((line) => line !== "")
@@ -293,14 +302,12 @@ export async function embedTranscripts(key: string, tools: TranscriptTools): Pro
     }
   }
   if (rows.length > 0) {
-    // After every piece of the changes file (embedPiece), and before any later file.
-    const piece = 10_000 * (file.attempt + 1) + file.number;
-    await bucket.put(
-      `${foundPrefix(file.set)}${file.from}-${piece}.jsonl.gz`,
-      await gzip([JSON.stringify({ ...made, gone: [] }), ...rows, ""].join("\n")),
-    );
-    await markLateRows(bucket, file.set, clock());
+    const text = [JSON.stringify({ ...made, gone: [] }), ...rows, ""].join("\n");
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    await bucket.put(`${prefix}${recordKey(new Uint8Array(digest))}.jsonl.gz`, await gzip(text));
   }
+  // Recover a prior failed marker even if all its sites are now unavailable.
+  await markLateRows(bucket, file.set, clock(), rows.length === 0 ? prefix : undefined);
   const wait = AGAIN_AFTER[file.attempt];
   if (silent.length > 0 && wait !== undefined) {
     const due = Math.floor(clock() / 3_600_000) + wait;

@@ -1803,6 +1803,14 @@ notes within the hour, and what is said in it is added to its vector later
    later. The other transcripts of a site that asks for fewer requests wait
    with it.
 
+Deliveries may overlap or fail after saving the new vectors. The key
+includes the SHA-256 of the rows before compression, so a different
+subset of successes has its own file and a repeat of the same rows uses
+the same key. The daily build reads every batch in source order, breaking
+ties by digest and keeping the last row for each episode. A retry with no
+successful reads still checks for earlier output when the month is closed,
+so it can finish writing a missed build marker.
+
 **The vector** is half the episode's own and half the middle of its passages'.
 The passages are 700 to 1,000 characters long. In a trial of 64 searches,
 things said in an episode were found among the first ten for 48% of searches

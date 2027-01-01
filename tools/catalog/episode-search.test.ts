@@ -1255,7 +1255,7 @@ describe("the daily build", () => {
     objects.set(marker, Uint8Array.of(1));
     objects.set(`podcasts/found/${month}/495000-01-0-0.jsonl.gz`, gzipSync(rows));
     objects.set(
-      `podcasts/found/${month}/495000-01-0-10000.jsonl.gz`,
+      `podcasts/found/${month}/495000-01-0-10000.${"a".repeat(64)}.jsonl.gz`,
       gzipSync(found([row(7, 1, { title: "Solar eclipse" })])),
     );
     const pending = lateMonths(DAY, live, [marker, later]);
