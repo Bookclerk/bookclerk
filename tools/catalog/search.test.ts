@@ -604,3 +604,140 @@ it("charges every ranked title posting against the shared list allowance", async
   assert.deepEqual(await requested(both[0]!), [both[0]]);
   assert.deepEqual(await requested(0), []);
 });
+
+it("removes one article from edition-only series names, both with and without a suffix", async () => {
+  for (const name of ["The A-List", "The A-List series"]) {
+    const set = live([
+      { n: 1, title: "A Hidden Volume", names: { editions: 10, titles: [], series: [[name, 10]] } },
+      ...FILLER,
+    ]);
+    assert.equal((await find("The A-List series", undefined, set)).books[0]?.id, idOf(1));
+    assert.ok(!(await find("List", undefined, set)).books.some((book) => book.id === idOf(1)));
+  }
+});
+
+it("does not add up title levels across overlapping aliases", async () => {
+  for (const alias of [false, true]) {
+    const set = live([
+      {
+        n: 1,
+        title: "Harbor series",
+        authors: ["A"],
+        names: { editions: 10, titles: alias ? [["Harbor", 10]] : [], series: [] },
+      },
+      {
+        n: 2,
+        title: "Harbor series",
+        authors: ["B"],
+        names: { editions: 50, titles: [], series: [] },
+      },
+      ...FILLER,
+    ]);
+    const result = await find("Harbor series", undefined, set);
+    assert.deepEqual(
+      result.books.slice(0, 2).map((b) => b.id),
+      [idOf(2), idOf(1)],
+    );
+  }
+});
+
+it("orders author credits before maximum-weight incidental postings even at the score ceiling", async () => {
+  // Whole terms produce the same 255 posting weights as a saturated description.
+  const set = live([
+    {
+      n: 1,
+      title: "Other",
+      authors: ["Someone Else"],
+      description: "Paola Renzi ".repeat(255),
+      whole: ["paola", "renzi"],
+    },
+    { n: 2, title: "Sea Voyage", authors: ["Paola Renzi"] },
+    ...FILLER,
+  ]);
+  const { books } = await find("Paola Renzi", undefined, set);
+  assert.deepEqual(
+    books.slice(0, 2).map(({ id, score }) => [id, score]),
+    [
+      [idOf(2), 1],
+      [idOf(1), 1],
+    ],
+  );
+});
+
+it("keeps lexical alternatives when many highly ranked titles are copies", async () => {
+  const set = live([
+    ...Array.from({ length: 60 }, (_, i) => ({
+      n: i + 1,
+      title: "Harbor",
+      authors: ["A. Moss"],
+      names: { editions: 40, titles: [], series: [] },
+      description: "A voyage across the ocean. ".repeat(30),
+    })),
+    { n: 99, title: "Other harbor", authors: ["B. Bush"] },
+    ...FILLER,
+  ]);
+  const result = await find("Harbor", undefined, set);
+  assert.deepEqual(
+    result.books.map((book) => book.title),
+    ["Harbor", "Other harbor"],
+  );
+});
+
+it("replaces removed ranked titles even when ordinary lexical hits fill a page", async () => {
+  const { files, manifest } = searchSet([
+    ...Array.from({ length: 9 }, (_, i) => ({
+      n: i + 1,
+      title: "Harbor",
+      authors: ["Writer " + i],
+      names: { editions: i === 8 ? 5 : 80, titles: [], series: [] },
+    })),
+    ...Array.from({ length: 80 }, (_, i) => ({ n: 100 + i, title: "Other harbor " + i })),
+    ...FILLER,
+  ]);
+  const removed = new Set(Array.from({ length: 8 }, (_, i) => keyOf(i + 1)));
+  let count = 0;
+  const result = await weighSets(
+    "Harbor",
+    1,
+    Promise.resolve(undefined),
+    [
+      {
+        manifest,
+        titles: "ranked",
+        centers: async () => undefined,
+        gone: async () => (key) => removed.has(key),
+        read: async (file, start, length) => {
+          if (file === "works") count += length / rowBytes(manifest.dims);
+          return files.get(searchFilePath(manifest.generation, file))!.slice(start, start + length);
+        },
+      },
+    ],
+    BOOK_READS,
+  );
+  const winner = result.candidates[0]!;
+  assert.equal(winner.rows.key(winner.at), keyOf(9));
+  assert.ok(count <= 4 + 8 + 512);
+});
+
+it("refills a full page of duplicate aliases before ordinary word hits", async () => {
+  const set = live([
+    ...Array.from({ length: 10 }, (_, i) => ({
+      n: i + 1,
+      title: i === 9 ? "Distant coast" : "Ocean voyage",
+      authors: ["Ann Ito"],
+      names: {
+        editions: i === 9 ? 10 : 50,
+        titles: [["Overseas", i === 9 ? 10 : 50] as [string, number]],
+        series: [],
+      },
+    })),
+    ...Array.from({ length: 40 }, (_, i) => ({ n: 100 + i, title: "Other overseas " + i })),
+    ...FILLER,
+  ]);
+  const result = await find("Overseas", undefined, set);
+  assert.deepEqual(
+    result.books.slice(0, 2).map((book) => book.title),
+    ["Ocean voyage", "Distant coast"],
+  );
+  assert.equal(result.books.length, 10);
+});

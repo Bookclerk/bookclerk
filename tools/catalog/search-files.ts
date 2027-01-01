@@ -707,16 +707,21 @@ function readPostings(list: Uint8Array, each: (row: number, weight: number) => b
  * @param totals - One total per work, added to here. A list that runs past
  *   its end or past the works stops there.
  * @param least - The least weight that counts.
+ * @param strongest - Title variants precede ordinary words and contribute once per work.
  */
 export function addPostings(
   list: Uint8Array,
   worth: number,
   totals: Float32Array,
   least = 0,
+  strongest = false,
 ): void {
   readPostings(list, (row, weight) => {
     if (row >= totals.length) return false;
-    if (weight >= least) totals[row]! += (worth * weight) / 255;
+    if (weight >= least) {
+      const value = (worth * weight) / 255;
+      totals[row] = strongest ? Math.max(totals[row]!, value) : totals[row]! + value;
+    }
     return true;
   });
 }

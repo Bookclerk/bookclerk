@@ -482,6 +482,8 @@ function meaningScale(
 
 /** A work under consideration. */
 export interface Candidate {
+  /** A credited author matches the complete query during lexical fallback. */
+  readonly credited?: boolean;
   /** The number of the set it is in. */
   readonly set: number;
   /** The rows it was read with. */
@@ -500,27 +502,32 @@ export interface Candidate {
  * The best of some numbered values.
  *
  * @param values - The values.
- * @param most - How many to keep.
+ * @param most - How many to keep separately for titles and ordinary words.
  * @returns Numbers of the highest values above 0, best first; of equals,
  *   the lower number.
  */
 function best(values: Float32Array, most: number): number[] {
   // A heap would do; a rising floor does too, and stays short.
-  let kept: number[] = [];
-  let floor = 0;
-  const settle = (): void => {
-    kept = kept
+  // Titles must not raise the floor for ordinary words. Their extra points
+  // are only for the reserved slots, even when every title is a copy.
+  const words = { kept: [] as number[], floor: 0 };
+  const titles = { kept: [] as number[], floor: 0 };
+  const settle = (group: typeof words): number[] => {
+    group.kept = group.kept
       .sort((a, b) => (values[b] as number) - (values[a] as number) || a - b)
       .slice(0, most);
-    if (kept.length === most) floor = values[kept[most - 1] as number] as number;
+    if (group.kept.length === most) group.floor = values[group.kept[most - 1] as number] as number;
+    return group.kept;
   };
   for (let i = 0; i < values.length; i++) {
-    if ((values[i] as number) <= floor) continue;
-    kept.push(i);
-    if (kept.length >= 4 * most) settle();
+    const value = values[i] as number;
+    if (value <= 0) continue;
+    const group = value >= TITLE_SHARE - 0.5 ? titles : words;
+    if (value <= group.floor) continue;
+    group.kept.push(i);
+    if (group.kept.length >= 4 * most) settle(group);
   }
-  settle();
-  return kept;
+  return [...settle(titles), ...settle(words)];
 }
 
 /**
@@ -633,8 +640,21 @@ export async function weighSets(
     : sets.some(({ titles }) => titles === "ranked")
       ? FEW_TITLED
       : 0;
-  const listed = most + (gone.some((own) => own !== undefined) ? MAX_REPLACED : 0) + titledRead;
-  const byWords: { set: number; row: number; share: number }[] = [];
+  // Refill copies from the existing replacement allowance. With no
+  // removals, bound additional title reads by the indexed title limit.
+  const extra = gone.some((own) => own !== undefined)
+    ? MAX_REPLACED
+    : titledRead === FEW_TITLED
+      ? TITLED_READ - FEW_TITLED
+      : 0;
+  const listed = most + titledRead + extra;
+  type Hit = { set: number; row: number; share: number };
+  const byWords: Hit[] = [];
+  const byTitle: Hit[] = [];
+  const trim = (hits: Hit[]): void => {
+    hits.sort((a, b) => b.share - a.share);
+    if (hits.length > listed) hits.length = listed;
+  };
   let totals = new Float32Array(0);
   sets.forEach(({ manifest: { works } }, set) => {
     const own = lists?.[set] ?? [];
@@ -645,24 +665,55 @@ export async function weighSets(
     }
     if (totals.length < works) totals = new Float32Array(works);
     const shares = totals.subarray(0, works).fill(0);
-    for (const { list, share, least } of own) addPostings(list, share, shares, least);
+    for (const { list, share, least } of own)
+      addPostings(list, share, shares, least, share >= TITLE_SHARE);
     for (const { rows } of near) {
       weigh(set, rows, (row) => shares[row] ?? 0);
       // Weighed, so not to be read again for their words.
       shares.fill(0, rows.first, rows.first + rows.count);
     }
-    for (const row of best(shares, listed))
-      byWords.push({ set, row, share: shares[row] as number });
+    for (const row of best(shares, listed)) {
+      const share = shares[row] as number;
+      const group = partShare(share).level > 0 ? byTitle : byWords;
+      group.push({ set, row, share });
+      if (group.length > 4 * listed) trim(group);
+    }
   });
-  const alone = byWords.sort((a, b) => b.share - a.share).slice(0, listed);
-  // All of one title are read, and as many others as without them: which of
-  // the title lead is decided by how each is spelled, and few do.
-  const needed =
-    most + Math.min(alone.filter(({ share }) => partShare(share).level > 0).length, titledRead);
-  // Each round after the first doubles what was read, so there are few.
-  for (let at = 0, live = 0; at < alone.length && live < needed;) {
-    const batch = alone.slice(at, at + Math.max(at, needed));
-    at += batch.length;
+  trim(byTitle);
+  trim(byWords);
+  // Keep a full ordinary shortlist alongside the reserved title slots.
+  // Extra titles can fill vacancies without expanding the read budget.
+  const reserved = Math.min(titledRead, byTitle.length);
+  const needed = most + reserved;
+  // Refill a deleted or duplicate title from its list even with many
+  // ordinary hits. Double the batch on each retry, sharing one global cap.
+  const titleCopies = new Set<bigint>();
+  let nonDeletedTitles = 0;
+  let titlesRead = 0,
+    wordsRead = 0,
+    liveTitles = 0,
+    liveWords = 0;
+  for (let width = needed; titlesRead + wordsRead < listed; width *= 2) {
+    const room = Math.min(width, listed - titlesRead - wordsRead);
+    const titlesLeft = byTitle.length - titlesRead;
+    const wordsLeft = byWords.length - wordsRead;
+    const short = needed - liveTitles - liveWords;
+    // Only take a slot from the other list if it cannot supply enough rows.
+    const needTitles = Math.min(titlesLeft, Math.max(0, reserved - liveTitles, short - wordsLeft));
+    const needWords = Math.min(wordsLeft, Math.max(0, most - liveWords, short - titlesLeft));
+    if (!needTitles && !needWords) break;
+    const titleCount = Math.min(
+      titlesLeft,
+      Math.ceil((room * needTitles) / (needTitles + needWords)),
+    );
+    const words = needWords ? Math.min(wordsLeft, room - titleCount) : 0;
+    const titles = needTitles ? Math.min(titlesLeft, room - words) : 0;
+    const batch = [
+      ...byTitle.slice(titlesRead, titlesRead + titles),
+      ...byWords.slice(wordsRead, wordsRead + words),
+    ];
+    titlesRead += titles;
+    wordsRead += words;
     // Adjacent word hits need just one range. Keep the scoring order
     // unchanged even when file order differs, including ties and removals.
     const ranges: { set: number; first: number; count: number }[] = [];
@@ -682,7 +733,14 @@ export async function weighSets(
       if (!place) throw new Error("missing search row");
       const own = (rows[place.index] as SearchRows).single(place.at);
       if (!own || gone[set]?.(own.key(0)) === true) continue;
-      live++;
+      if (partShare(share).level > 0) {
+        nonDeletedTitles++;
+        if (sets[set]?.titles === "ranked" && titleCopies.size < MAX_TITLED) {
+          const book = own.work(0);
+          if (book?.title) titleCopies.add(book.copyKey);
+          liveTitles = titleCopies.size < MAX_TITLED ? titleCopies.size : nonDeletedTitles;
+        } else liveTitles = nonDeletedTitles;
+      } else liveWords++;
       weigh(set, own, () => share);
     }
   }
@@ -706,7 +764,8 @@ export async function weighSets(
     titled = titled.map((own) => (own.score > 0 ? ahead(own) : own));
   }
   // The scale ends at 1, so the very near ones are told apart by their closeness.
-  const byFit = (a: Candidate, b: Candidate): number => b.score - a.score || b.cosine - a.cosine;
+  const byFit = (a: Candidate, b: Candidate): number =>
+    b.score - a.score || Number(!!b.credited) - Number(!!a.credited) || b.cosine - a.cosine;
   // The best of those titled as the search fit in full, whatever their texts
   // say; a leading article counts between them. The rest are works like any other.
   const spelled = foldedWords(text).join(" ");
@@ -721,7 +780,7 @@ export async function weighSets(
       if (sets[candidate.set]?.titles !== "ranked") continue;
       const work = candidate.rows.work(candidate.at);
       if (work?.authors.some((author) => foldedWords(author).join(" ") === spelled))
-        candidates[i] = { ...candidate, score: 1 };
+        candidates[i] = { ...candidate, score: 1, credited: true };
     }
     candidates.sort(byFit);
   }
