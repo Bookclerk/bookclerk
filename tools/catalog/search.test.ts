@@ -604,3 +604,62 @@ it("charges every ranked title posting against the shared list allowance", async
   assert.deepEqual(await requested(both[0]!), [both[0]]);
   assert.deepEqual(await requested(0), []);
 });
+
+it("removes one article from edition-only series names, both with and without a suffix", async () => {
+  for (const name of ["The A-List", "The A-List series"]) {
+    const set = live([
+      { n: 1, title: "A Hidden Volume", names: { editions: 10, titles: [], series: [[name, 10]] } },
+      ...FILLER,
+    ]);
+    assert.equal((await find("The A-List series", undefined, set)).books[0]?.id, idOf(1));
+    assert.ok(!(await find("List", undefined, set)).books.some((book) => book.id === idOf(1)));
+  }
+});
+
+it("does not add up title levels across overlapping aliases", async () => {
+  for (const alias of [false, true]) {
+    const set = live([
+      {
+        n: 1,
+        title: "Harbor series",
+        authors: ["A"],
+        names: { editions: 10, titles: alias ? [["Harbor", 10]] : [], series: [] },
+      },
+      {
+        n: 2,
+        title: "Harbor series",
+        authors: ["B"],
+        names: { editions: 50, titles: [], series: [] },
+      },
+      ...FILLER,
+    ]);
+    const result = await find("Harbor series", undefined, set);
+    assert.deepEqual(
+      result.books.slice(0, 2).map((b) => b.id),
+      [idOf(2), idOf(1)],
+    );
+  }
+});
+
+it("orders author credits before maximum-weight incidental postings even at the score ceiling", async () => {
+  // Whole terms produce the same 255 posting weights as a saturated description.
+  const set = live([
+    {
+      n: 1,
+      title: "Other",
+      authors: ["Someone Else"],
+      description: "Paola Renzi ".repeat(255),
+      whole: ["paola", "renzi"],
+    },
+    { n: 2, title: "Sea Voyage", authors: ["Paola Renzi"] },
+    ...FILLER,
+  ]);
+  const { books } = await find("Paola Renzi", undefined, set);
+  assert.deepEqual(
+    books.slice(0, 2).map(({ id, score }) => [id, score]),
+    [
+      [idOf(2), 1],
+      [idOf(1), 1],
+    ],
+  );
+});
