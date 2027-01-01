@@ -613,7 +613,10 @@ Verify results and completeness before selecting a generation with the
 FIELD_GENERATIONS Worker variable. Roll back by restoring the old selection.
 Each collection uses a 768 KiB plus four byte directory map cached in the
 isolate. A query reads term directories, up to four rounds of blocks and
-grouped display rows. Contiguous postings need no extra block read.
+grouped display rows. On large directories it first reads 20 KiB near the
+estimated hash position. The boundary keys must prove that this covers every posting
+for the term. Otherwise it fetches the whole directory. Contiguous
+postings need no extra block read.
 
 ### Checkpoint a large work projection
 

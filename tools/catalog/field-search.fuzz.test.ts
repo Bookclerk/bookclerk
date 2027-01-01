@@ -167,3 +167,63 @@ it("checks bitmap bounds, padding, counts and membership against individual ordi
     assert.throws(() => bitmapPosting(bytes, first, first + last, ids.length));
   }
 });
+
+it("reads narrow slices only when the entire posting key is covered", async () => {
+  const query = parseFields('{"collection":"show","fields":{"host":"Anne"},"limit":3}')!;
+  const key = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(query.terms[0])),
+  );
+  const index = key[0]! * 256 + key[1]!;
+  const sizes = new Uint8Array(FIELD_MAP);
+  const map = new DataView(sizes.buffer);
+  const total = 4096;
+  const dir = new Uint8Array(ENTRY * total);
+  const view = new DataView(dir.buffer);
+  const extra = 2 * ENTRY;
+  map.setUint32(FIELD_MAP - 4, total);
+  map.setUint32(index * 12, extra);
+  map.setUint32(index * 12 + 4, dir.length);
+  map.setUint32(index * 12 + 8, dir.length + extra);
+  for (let trial = 0; trial < 100; trial++) {
+    const random = rng(trial);
+    const predicted = Math.floor((key[2]! * 256 + key[3]!) / 16);
+    const first = trial === 0 ? predicted : Math.floor(random() * total);
+    const count =
+      trial === 0 ? 1 : trial % 4 === 0 ? 0 : Math.min(total - first, Math.floor(random() * 1200));
+    for (let i = 0; i < total; i++) {
+      const pos = i * ENTRY;
+      dir.fill(i < first ? 0 : 255, pos, pos + 16);
+      dir.set(key.subarray(0, 2), pos);
+      if (first <= i && i < first + count) dir.set(key.subarray(0, 16), pos);
+      view.setUint32(pos + 16, i);
+      view.setUint32(pos + 20, i);
+      view.setUint16(pos + 34, 4);
+    }
+    const reads: number[] = [];
+    const result = await searchFields(query, "test", async (path, offset, length) => {
+      if (path.endsWith("sizes.bin")) return sizes;
+      if (path.endsWith(".idx")) {
+        assert.ok(offset >= extra && offset + length <= dir.length + extra);
+        assert.equal((offset - extra) % ENTRY, 0);
+        assert.equal(length % ENTRY, 0);
+        reads.push(length);
+        return dir.subarray(offset - extra, offset - extra + length);
+      }
+      assert.ok(path.endsWith("rows-0.bin"));
+      const rows = new Uint8Array(length);
+      for (let i = 0; i < length; i += DISPLAY) {
+        const id = String(1 + (offset + i) / DISPLAY);
+        rows.set(new TextEncoder().encode(JSON.stringify([id, "Show"])), i);
+      }
+      return rows;
+    });
+    const expected = Array.from({ length: Math.min(count, 3) }, (_, i) => String(first + i + 1));
+    assert.deepEqual(
+      result?.results.map((item) => item.id),
+      expected,
+    );
+    assert.ok(reads.length <= 2);
+    if (!trial) assert.deepEqual(reads, [20 * 1024]);
+    if (count > 512) assert.equal(reads.at(-1), dir.length);
+  }
+});
