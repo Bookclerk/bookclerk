@@ -186,10 +186,8 @@ export async function searchMoments(
   const norm = Math.hypot(...vector.vector);
   if (!Number.isFinite(norm) || norm === 0) return undefined;
   const query = vector.vector.map((v) => v / norm);
-  const held = readCenters(
-    await read(momentPath(manifest, "centers"), 0, centersBytes(manifest)),
-    manifest,
-  );
+  const bytes = centersBytes(manifest);
+  const held = readCenters(await read(momentPath(manifest, "centers"), 0, bytes, bytes), manifest);
   if (held === undefined) return undefined;
   const { starts, centers, centerUnits } = held;
   const near = closenessTo(query, centers, centerUnits);
@@ -211,7 +209,9 @@ export async function searchMoments(
   for (let at = 0; at < ranges.length; at += PARALLEL) {
     const batch = ranges.slice(at, at + PARALLEL);
     const pages = await Promise.all(
-      batch.map(({ offset, length }) => read(momentPath(manifest, "rows"), offset, length)),
+      batch.map(({ offset, length }) =>
+        read(momentPath(manifest, "rows"), offset, length, manifest.works * size),
+      ),
     );
     for (const [i, page] of pages.entries()) {
       if (page.length !== batch[i]?.length) return undefined;

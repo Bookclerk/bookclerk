@@ -6,6 +6,8 @@ import { describe, it } from "vitest";
 import { emptySearch, type EpisodeSet } from "./episode-sets.ts";
 import { parseMomentManifest, readMoment, searchMoments } from "./moment-search.ts";
 import { writeCenters } from "./search-files.ts";
+import { bucketRanges } from "./storage.ts";
+import { memoryBucket } from "./test-support/memory-bucket.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
 /** The release has to name both these episodes' sets in order. */
@@ -119,6 +121,54 @@ describe("the passage snapshot", () => {
         checkRow(bytes, name + " " + n);
         checkRow(bytes.subarray(0, Math.floor(random() * bytes.length)), name + " short " + n);
       }
+    }
+  });
+
+  it("uses whole downloads for centers and single-group rows, and ranges for individual groups", async () => {
+    for (const clusters of [1, 2]) {
+      const manifest = parseMomentManifest(
+        {
+          ...JSON.parse(seeds("moment_manifest")[0]?.[1] ?? ""),
+          generation: "small-" + String(clusters),
+          works: 2,
+          clusters,
+        },
+        SETS,
+      );
+      assert.ok(manifest);
+      const centers = writeCenters({
+        starts: new Uint32Array(clusters === 1 ? [0, 2] : [0, 1, 2]),
+        centers: new Int8Array(clusters * 16).fill(1),
+        centerUnits: new Float32Array(clusters).fill(0.25),
+        sample: new Int8Array(),
+        sampleUnits: new Float32Array(),
+      });
+      const root = "podcasts/moments/" + manifest.generation;
+      const inner = memoryBucket(
+        new Map([
+          [root + "/centers.bin", centers],
+          [root + "/rows.bin", new Uint8Array(72)],
+        ]),
+      );
+      const calls: unknown[] = [];
+      const read = bucketRanges(
+        {
+          ...inner,
+          get(path, range) {
+            calls.push(range);
+            return inner.get(path, range);
+          },
+        },
+        caches.default,
+      );
+      const vector = { revision: manifest.revision, vector: new Float32Array(16).fill(1) };
+      assert.deepEqual(await searchMoments(manifest, vector, 1, read), []);
+      assert.deepEqual(
+        calls,
+        clusters === 1
+          ? [undefined, undefined]
+          : [undefined, { offset: 0, length: 36 }, { offset: 36, length: 36 }],
+      );
     }
   });
 
