@@ -12,7 +12,9 @@ import {
   EPISODE_SETS_KEY,
   ofEpisodes,
   parseEpisodeSets,
-  setPieces,
+  setFileSize,
+  SET_PIECE,
+  setPiecePath,
   SHOWS_SET,
   type EpisodeSet,
 } from "../episode-sets.ts";
@@ -26,15 +28,16 @@ export type FailedEpisodeStep = "episodes" | "build";
 const AT_ONCE = 16;
 
 /**
- * The pieces of what a set says of the shows.
+ * The pieces of what a set says of the shows or takes from earlier sets.
  *
  * @param set - The set.
+ * @param file - Which file to read.
  * @returns Their keys, in order.
  */
-export function aboutPieces(set: EpisodeSet): string[] {
-  return setPieces(set)
-    .map(({ path }) => path)
-    .filter((path) => /\/about-\d{3}\.bin$/.test(path));
+export function summaryPieces(set: EpisodeSet, file: "about" | "gone"): string[] {
+  return Array.from({ length: Math.ceil(setFileSize(set, file) / SET_PIECE) }, (_, i) =>
+    setPiecePath(set, file, i),
+  );
 }
 
 /**
@@ -82,8 +85,14 @@ export async function episodeSteps(
         const live = parseEpisodeSets(JSON.parse(new TextDecoder().decode(manifest)));
         if (live === undefined) throw new Error("the manifest of the episodes' sets is malformed");
         const abouts = live.sets.filter(({ name }) => ofEpisodes(name) && !sets.includes(name));
-        keys.push(EPISODE_SETS_KEY);
-        for (const set of abouts) keys.push(...aboutPieces(set));
+        // Use the same manifest for choosing pieces and for the build.
+        const path = join(rows, EPISODE_SETS_KEY);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, manifest);
+        for (const set of abouts) {
+          keys.push(...summaryPieces(set, "about"));
+          if (sets.includes(ALIKE_SET)) keys.push(...summaryPieces(set, "gone"));
+        }
       }
     }
     const queue = keys.values();
@@ -97,7 +106,16 @@ export async function episodeSteps(
       }),
     );
     step = "build";
-    await run("build-episodes.ts", [sets.join(","), generation, rows, join(work, "out")]);
+    // The build can learn which old rows need recounting only after making
+    // the new sets. Stream those pieces on demand so the disk need not fit them.
+    await run("build-episodes.ts", [
+      sets.join(","),
+      generation,
+      rows,
+      join(work, "out"),
+      "--origin",
+      origin,
+    ]);
     return undefined;
   } catch (error) {
     console.error(error);

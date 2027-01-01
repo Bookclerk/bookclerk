@@ -438,8 +438,8 @@ export interface ShowText {
   readonly feed?: string;
   /** What it is embedded from. */
   readonly text: string;
-  /** What it says of itself besides its names: its categories and its description. */
-  readonly words: string;
+  /** Categories and description, absent in files queued before version 2. */
+  readonly words?: string;
 }
 
 /**
@@ -450,7 +450,7 @@ export interface ShowText {
  * @returns A line of JSON (EmbeddedShow); its show's title is empty.
  */
 export function showRow(
-  { id: _id, show, title, text: _text, words, ...rest }: ShowText,
+  { id: _id, show, title, text, words, ...rest }: ShowText,
   vector: string,
 ): string {
   const row: EmbeddedShow = {
@@ -458,7 +458,8 @@ export function showRow(
     title,
     show: "",
     ...rest,
-    notes: words,
+    // Earlier exports kept those words only in the embedding text.
+    notes: words ?? text.replace(/\p{Cc}+/gu, "\n").trim(),
     vector,
   };
   return JSON.stringify(row);

@@ -10,9 +10,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { foundKey } from "./catalog-outbound.ts";
-import { isEpisodeOutput, parseEpisodeStart, parseMade } from "./episode-job.ts";
+import { isEpisodeOutput, lateMonths, parseEpisodeStart, parseMade } from "./episode-job.ts";
 import {
   episodeSetsBytes,
+  emptySearch,
   GoneKeys,
   parseEpisodeSets,
   rebuildNames,
@@ -178,7 +179,7 @@ function buildable(day: unknown): unknown[] {
   const [by, bm] = month === 1 ? [year - 1, 12] : [year, month - 1];
   const before = `${String(by).padStart(4, "0")}-${String(bm).padStart(2, "0")}`;
   if (date === 1) return [before, "shows", "alike"];
-  return [...(date < 4 ? [before] : []), `${y}-${m}`, "shows", "alike"];
+  return [`${y}-${m}`, "shows", "alike"];
 }
 
 /**
@@ -190,9 +191,22 @@ function buildable(day: unknown): unknown[] {
  */
 function areOf(names: readonly unknown[], day: unknown): boolean {
   const left = buildable(day);
+  const current = left[0];
+  let extra = false;
   for (const name of names) {
     const at = left.indexOf(name);
-    if (at < 0) return false;
+    if (at < 0) {
+      if (
+        extra ||
+        typeof current !== "string" ||
+        typeof name !== "string" ||
+        !isMonth(name, true) ||
+        name >= current
+      )
+        return false;
+      extra = true;
+      continue;
+    }
     left.splice(at, 1);
   }
   return names.length > 0;
@@ -259,9 +273,9 @@ function keyOracle(url: string): string | undefined {
       (seeded || isMonth(month, false)) &&
       digits(file, 1, 40, "abcdefghijklmnopqrstuvwxyz0123456789-") &&
       none.length === 0 &&
-      piece.startsWith("about-") &&
+      ["about-", "gone-", "works-"].includes(piece.slice(0, -7)) &&
       piece.endsWith(".bin") &&
-      digits(piece.slice(6, -4), 3);
+      digits(piece.slice(-7, -4), 3);
     return named ? `podcasts/search/${month}/${file}/${piece}` : undefined;
   }
   if (folder !== "podcasts" || found !== "found" || file === undefined || more.length > 0)
@@ -281,6 +295,47 @@ function keyOracle(url: string): string | undefined {
 }
 
 describe("episode sets fuzz", () => {
+  it("accepts only known closed months marked before today's build", () => {
+    const live = {
+      sets: [{ name: "2026-11", gone: 0, about: 0, search: emptySearch("2026-12-03") }],
+      retired: [],
+    };
+    const check = (key: string): void => {
+      const prefix = "podcasts/late-transcripts/2026-11/";
+      const day = key.slice(prefix.length);
+      const valid =
+        key.startsWith(prefix) &&
+        buildable(day).length > 0 &&
+        day >= "2026-12-01" &&
+        day < "2027-01-02";
+      assert.deepEqual(
+        lateMonths("2027-01-02", live, [key]),
+        {
+          due: valid && day >= "2026-12-03" ? ["2026-11"] : [],
+          expired: valid && day < "2026-12-03" ? [key] : [],
+        },
+        key,
+      );
+    };
+    const corpus = seeds("late_transcripts");
+    for (const [, text] of corpus) check(text.trim());
+    for (let n = 1; n <= 5000; n++) {
+      const rand = rng(n);
+      check(
+        mutate(rand, choose(rand, corpus)[1].trim(), [
+          "..",
+          "/",
+          "2026-12",
+          "02",
+          "12",
+          "31",
+          "-",
+          "9",
+          "99",
+        ]),
+      );
+    }
+  });
   it("accepts exactly the manifests a field by field check accepts", () => {
     const corpus = seeds("episode_sets");
     for (const [name, text] of corpus) {
@@ -377,6 +432,8 @@ describe("episode sets fuzz", () => {
       "found/",
       "search/",
       "about-",
+      "gone-",
+      "works-",
       "2026-12",
       "-",
       ".gz",
@@ -411,6 +468,7 @@ describe("episode sets fuzz", () => {
       for (let i = 0; i < 40; i++) {
         const asked = key().padEnd(32, "0");
         assert.equal(gone.has(asked), keys.has(asked) || keys.has(asked.slice(0, 16)), `${s}`);
+        assert.equal(GoneKeys.any([gone], asked), gone.has(asked), `${s}`);
       }
       // Damage may hide keys but never keeps a search from ending.
       for (let i = 0; i < 5; i++) bytes[Math.floor(rand() * bytes.length)] = rand() * 256;

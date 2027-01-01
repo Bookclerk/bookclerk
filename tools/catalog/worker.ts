@@ -67,6 +67,7 @@ import {
 } from "./episode-search.ts";
 import {
   ALIKE_SET,
+  EPISODE_MINUTE,
   ofEpisodes,
   SHOWS_SET,
   type EpisodeSet,
@@ -266,7 +267,7 @@ export const MERGE_CRON = "2-52/10 * * * *";
 export const PODCAST_CRON = "20 3 * * *";
 
 /** The daily cron that builds the month's episode search (episode-import.ts), as wrangler.toml writes it. */
-export const EPISODE_CRON = "40 4 * * *";
+export const EPISODE_CRON = `${EPISODE_MINUTE % 60} ${Math.floor(EPISODE_MINUTE / 60)} * * *`;
 
 /** The cron that starts an hour's podcast feed checks (feed-runs.ts), as wrangler.toml writes it. */
 export const FEED_CRON = "5 * * * *";

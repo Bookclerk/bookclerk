@@ -3978,17 +3978,20 @@ The tests and corpora live in `tools/catalog/` (see the
   sets, the start the daily build's Container is posted and the sets it
   reports, the keys a set takes
   from older ones, and what that Container asks the Worker for: rows, the
-  sets' manifest and what a set says of its shows (`about`). The search
+  sets' manifest, what a set says of its shows (`about`), its removals
+  (`gone`) and its episode rows (`works`) for offline similarity. The search
   files themselves are read by the code fuzzed above.
   - Test and corpus: `episode-sets.fuzz.test.ts`, `corpus/episode_sets/`,
     `corpus/episode_sets_v1/`, `corpus/episode_start/`, `corpus/episode_made/`,
-    `corpus/episode_catalog_file/`.
+    `corpus/episode_catalog_file/`, `corpus/late_transcripts/`.
   - Oracle: a check field by field accepts exactly the same manifests, whose
     files add up to the sizes they state, the same names to rebuild from a
     version 1 inventory, and the same starts and results of
     the sets a day may build; a reading of the URL by its parts
     gives exactly the same key; and a list of gone keys holds exactly what a
-    plain set of them holds.
+    plain set of them holds. A separate calendar check confirms that only
+    markers for a live closed month and a missed build day can trigger a
+    catch-up or be retired.
 - **Catalog file requests** (`catalogFileKey` in `catalog-outbound.ts`).
   The same job asks the Worker for the catalog's files over a host only its
   Container can reach. What it asks for decides which bucket object it

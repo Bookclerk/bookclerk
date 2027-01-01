@@ -30,6 +30,12 @@ import { GENERATION_PATTERN } from "./vector-files.ts";
 /** Bucket key of the manifest of the episodes' sets. */
 export const EPISODE_SETS_KEY = "podcasts/search/manifest.json";
 
+/** Daily build time in UTC minutes since midnight, shared with the retry queue. */
+export const EPISODE_MINUTE = 4 * 60 + 40;
+
+/** One marker per source month and daily build that could have missed a retry. */
+export const LATE_TRANSCRIPTS = "podcasts/late-transcripts/";
+
 /** Bytes of a piece of a set's file; the last one of a file is shorter. */
 export const SET_PIECE = 16 * 1024 * 1024;
 
@@ -425,6 +431,19 @@ export class GoneKeys {
    */
   has(key: string): boolean {
     return this.holds(goneHash(key)) || this.holds(goneHash(key.slice(0, 16)));
+  }
+
+  /**
+   * Checks a row once against all later sets when rebuilding show vectors.
+   *
+   * @param lists - The newer sets' files.
+   * @param key - The episode's key.
+   * @returns Whether any set names this episode or its entire show.
+   */
+  static any(lists: readonly GoneKeys[], key: string): boolean {
+    const episode = goneHash(key);
+    const show = goneHash(key.slice(0, 16));
+    return lists.some((list) => list.holds(episode) || list.holds(show));
   }
 
   /**
