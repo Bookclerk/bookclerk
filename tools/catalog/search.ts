@@ -343,7 +343,16 @@ async function wordLists(
       return lookUp(set, [...terms, ...extra]);
     }),
   );
-  const titled = found.map((entries) => entries.slice(terms.length));
+  // Reserve exact matches first. Never fetch a partial posting or spend a
+  // separate allowance for each of the queried title and series variants.
+  let bytes = 0;
+  const titled = found.map((entries) =>
+    entries.slice(terms.length).filter((entry) => {
+      if (entry.length > most - bytes) return false;
+      bytes += entry.length;
+      return true;
+    }),
+  );
   const works = sets.reduce((sum, { manifest }) => sum + manifest.works, 0);
   const counted = terms
     .map((_, i) => {
@@ -357,7 +366,6 @@ async function wordLists(
     })
     .filter((term) => term.works === 0 || term.length > 0)
     .sort((a, b) => a.works - b.works);
-  let bytes = 0;
   const rarest = counted.filter(({ pair }) => !pair).slice(0, MAX_TERMS);
   const kept = counted
     .filter((term) => term.pair || rarest.includes(term))
@@ -705,6 +713,18 @@ export async function weighSets(
   const title = titleTerm(text);
   const titleOf = ({ rows, at }: Candidate): string => rows.wholeTitle(at, text) ?? "";
   candidates.sort(byFit);
+  // Existing book generations predate BM25F name weights. On a lexical
+  // fallback prefer the author's own books to repeated mentions. Limit
+  // decoding to the same short list inspected for title matches.
+  if (!meaning && spelled) {
+    for (const [i, candidate] of candidates.slice(0, TITLES_READ).entries()) {
+      if (sets[candidate.set]?.titles !== "ranked") continue;
+      const work = candidate.rows.work(candidate.at);
+      if (work?.authors.some((author) => foldedWords(author).join(" ") === spelled))
+        candidates[i] = { ...candidate, score: 1 };
+    }
+    candidates.sort(byFit);
+  }
   const others = candidates.filter((own, i) => {
     const same =
       i < TITLES_READ &&
@@ -720,8 +740,21 @@ export async function weighSets(
   titled.sort(
     (a, b) => b.level - a.level || Number(whole.has(b)) - Number(whole.has(a)) || byFit(a, b),
   );
-  const lead = titled.slice(0, MAX_TITLED).map((own) => ({ ...own, score: 1 }));
-  const rest = [...others, ...titled.slice(MAX_TITLED).filter(({ score }) => score > 0)];
+  // Copies of a book consume only one of the leading slots. Shows and
+  // episodes have distinct identities and retain their own deduplication.
+  const promoted = new Set<bigint>();
+  const lead: Candidate[] = [];
+  const rest = [...others];
+  for (const own of titled) {
+    if (lead.length < MAX_TITLED) {
+      if (sets[own.set]?.titles === "ranked") {
+        const work = own.rows.work(own.at);
+        if (!work?.title || promoted.has(work.copyKey)) continue;
+        promoted.add(work.copyKey);
+      }
+      lead.push({ ...own, score: 1 });
+    } else if (own.score > 0) rest.push(own);
+  }
   const after = rest.sort(byFit).map((own) => ({ ...own, score: Math.min(own.score, 1) }));
   return { candidates: [...lead, ...after], meaning: meaning !== undefined };
 }

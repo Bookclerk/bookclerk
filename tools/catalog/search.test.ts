@@ -526,3 +526,81 @@ it("ranks edition names, author forms and series above incidental mentions", asy
   }
   assert.deepEqual((await find("Unrelated", undefined, set)).books, []);
 });
+
+it("reserves alternate-title promotions for distinct works before copy grouping", async () => {
+  const set = live([
+    ...[1, 2, 3, 4].map((n) => ({
+      n,
+      title: n === 4 ? "Distant coast" : "Ocean voyage",
+      authors: ["Ann Ito"],
+      names: {
+        editions: n === 4 ? 3 : 10,
+        titles: [["Overseas", n === 4 ? 3 : 10] as [string, number]],
+        series: [],
+      },
+    })),
+    ...FILLER,
+  ]);
+  const result = await find("Overseas", undefined, set);
+  assert.deepEqual(
+    result.books.map((b) => b.title),
+    ["Ocean voyage", "Distant coast"],
+  );
+});
+
+it("prefers the credited author to repeated description mentions even in saved sets", async () => {
+  for (const names of [undefined, { editions: 1, titles: [], series: [] }]) {
+    const set = live([
+      {
+        n: 1,
+        title: "A voyage",
+        authors: ["Jeanne Kelly"],
+        description: "Paola Renzi Paola Renzi",
+        ...(names ? { names } : {}),
+      },
+      {
+        n: 2,
+        title: "The coast",
+        authors: ["Paola Renzi"],
+        description: "A dangerous ocean crossing",
+        ...(names ? { names } : {}),
+      },
+      ...FILLER,
+    ]);
+    assert.equal((await find("Paola Renzi", undefined, set)).books[0]?.id, idOf(2));
+  }
+});
+
+it("charges every ranked title posting against the shared list allowance", async () => {
+  const { manifest, files } = searchSet([
+    { n: 1, title: "Thistle", names: { editions: 2, titles: [], series: [] } },
+    ...FILLER,
+  ]);
+  const requested = async (postingBytes: number) => {
+    const sizes: number[] = [];
+    await weighSets(
+      "Thistle",
+      10,
+      Promise.resolve(undefined),
+      [
+        {
+          manifest,
+          titles: "ranked",
+          centers: async () => undefined,
+          read: async (file, start, length) => {
+            if (file === "postings") sizes.push(length);
+            return files
+              .get(searchFilePath(manifest.generation, file))!
+              .slice(start, start + length);
+          },
+        },
+      ],
+      { ...BOOK_READS, postingBytes },
+    );
+    return sizes;
+  };
+  const both = await requested(BOOK_READS.postingBytes);
+  assert.equal(both.length, 2);
+  assert.deepEqual(await requested(both[0]!), [both[0]]);
+  assert.deepEqual(await requested(0), []);
+});
