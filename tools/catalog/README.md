@@ -664,7 +664,10 @@ matches. A work with no title or author of its own can display those of
 a confirmed edition.
 
 For book details, `CatalogBooks` samples up to 12 confirmed editions per
-work and 30 per reply. When the sample has more than one eligible print
+work and 30 per reply. For the cover, prefer a matching edition with
+links to multiple bibliographic catalogs, then a paginated edition
+with an ISBN. An image ID can still refer to a placeholder.
+When the sample has more than one eligible print
 ISBN, `printIsbns` lists up to six distinct ISBN-13s with the representative
 first. New Open Library imports retain an explicit print binding.
 Among comparable matches, an unambiguous paperback comes first and a

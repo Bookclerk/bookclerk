@@ -730,6 +730,7 @@ function presentation(
     return true;
   };
   let coverId: number | undefined;
+  let coverRank = 0;
   let series: Book["series"] = [];
   const positions = new Map<string, string>();
   let blurb: string | undefined;
@@ -777,7 +778,25 @@ function presentation(
       if (isbn && /^97[89][0-9]{10}$/.test(isbn))
         unspecified = { isbn, imprint: imprintOf(entry, ed, language, false) };
     }
-    coverId ??= ed.covers?.find((id) => Number.isSafeInteger(id) && id > 0);
+    // The first audio listing can be a box photo or a placeholder.
+    // Prefer a well-catalogued edition of the same title and language.
+    // Multiple identifiers from one source count only once. These
+    // references select artwork only, never a different recording.
+    const art = ed.covers?.find((id) => Number.isSafeInteger(id) && id > 0);
+    if (art) {
+      const sources = new Set((ed.identifiers ?? []).map(([key]) => key));
+      const corroboration = ["oclc", "lccn", "goodreads", "librarything"].filter((key) =>
+        sources.has(key),
+      ).length;
+      // A paginated ISBN edition is more likely to show the jacket
+      // than the retail packaging of a CD set.
+      const jacket = (ed.pages ?? 0) > 1 && (sources.has("isbn") || sources.has("isbn13"));
+      const rank = priority * 10 + corroboration * 2 + Number(jacket);
+      if (rank > coverRank) {
+        coverRank = rank;
+        coverId = art;
+      }
+    }
     if (!format) continue;
     const imprint = imprintOf(entry, ed, language, format === "audio");
     if (format === "print") {

@@ -834,6 +834,48 @@ describe("getBooks", () => {
     ]);
   });
 
+  it("prefers corroborated cover art without changing the recording or using a translation", async () => {
+    const title = "Distant Stars";
+    const book = await oneBook(title, [
+      edition(21, {
+        title,
+        languages: ["eng"],
+        media: "audio",
+        covers: [1],
+        identifiers: [
+          ["isbn", "9781664411425"],
+          ["oclc", "1"],
+          ["oclc", "2"],
+          ["oclc", "3"],
+        ],
+      }),
+      edition(22, {
+        title,
+        languages: ["eng"],
+        media: "print",
+        covers: [2],
+        identifiers: [
+          ["goodreads", "1"],
+          ["librarything", "2"],
+        ],
+      }),
+      edition(23, {
+        title: "Otras estrellas",
+        translatedFrom: ["eng"],
+        languages: ["spa"],
+        media: "print",
+        covers: [3],
+        identifiers: [
+          ["goodreads", "1"],
+          ["librarything", "2"],
+          ["oclc", "3"],
+        ],
+      }),
+    ]);
+    assert.equal(book.coverId, 2);
+    assert.equal(book.editions?.find((e) => e.format === "audio")?.isbn, "9781664411425");
+  });
+
   it("keeps the work’s own facts and uses its stated language even for identical titles", async () => {
     const book = await oneBook("Luna", [
       record(1, RECORD_KINDS.workDescription, { text: "Una novela.", source: "openlibrary" }),

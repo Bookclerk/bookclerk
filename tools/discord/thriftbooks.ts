@@ -21,12 +21,12 @@ type Offer = NonNullable<BookDetails["offers"]>[number];
 
 /** Recognize only condition-specific, untracked product links at render time. */
 export function isThriftItem(url: string): boolean {
-  return url.startsWith(STORE) && ITEM.test(url.slice(STORE.length));
+  return url.startsWith(STORE + "/") && ITEM.test(url.slice(STORE.length));
 }
 
 /** Reduce the store's ISBN redirect to one canonical work page. */
 export function thriftWork(location: string): string | undefined {
-  const path = location.startsWith(STORE) ? location.slice(STORE.length) : location;
+  const path = location.startsWith(STORE + "/") ? location.slice(STORE.length) : location;
   const work = TARGET.exec(path)?.[1];
   return work ? STORE + work : undefined;
 }

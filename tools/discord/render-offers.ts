@@ -160,10 +160,7 @@ function destinations(
       linkButton(page.url, LABELS[format] + " · " + page.label),
     );
   return choices.flatMap(({ button, amount, currency }) => {
-    if (
-      !button ||
-      (personal && choices.some((other) => other.currency === currency && other.amount < amount))
-    )
+    if (!button || choices.some((other) => other.currency === currency && other.amount < amount))
       return [];
     return [button];
   });
@@ -260,7 +257,9 @@ export function storeAccess(
   const groups =
     compact && audio.length === 1 && actions.length < 2
       ? [[...actions, ...audio], ebooks, print]
-      : [actions, audio, ebooks, print];
+      : actions.length && audio.length > 3 && ebooks.length && print.length
+        ? [actions, audio, [...ebooks, ...print]]
+        : [actions, audio, ebooks, print];
   const rows: ActionRow[] = [];
   const seen = new Set<string>();
   for (const links of groups) {
@@ -271,8 +270,8 @@ export function storeAccess(
       seen.add(url);
       return true;
     });
-    // Up to seven tied audio links. Linked results have no print
-    // provider, leaving one row for wishlist, Discover and the audio sample.
+    // Up to seven audio links take two rows. A pair of tied ebooks and
+    // a new print item fit in one, leaving room for actions and a menu.
     const size = distinct.length > 3 ? Math.ceil(distinct.length / 2) : 3;
     for (let i = 0; i < distinct.length; i += size)
       rows.push({ type: 1, components: distinct.slice(i, i + size) });

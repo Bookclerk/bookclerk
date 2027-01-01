@@ -276,12 +276,15 @@ late, the bot can still show the recommended titles and authors.
 accepts titles, authors, identifiers, field filters
 and descriptions. The bot sends the original text to unified search
 with a separate recommendation option. Only the catalog expands a few
-complete phrases such as `snarky space travel`, `funny sci-fi` and
-`cult classic sci-fi` for semantic retrieval. Qualified requests and
-unfamiliar wording keep their meaning. For recognized requests the bot
-checks up to eight candidates against titles, genres and descriptions.
-Evidence of a cult following outranks a broad genre match. Film guides
-rank below relevant novels. Club preferences still apply.
+complete phrases such as `snarky space travel`, `funny sci-fi`,
+`cult classic sci-fi` and `martian space opera` for semantic retrieval.
+Qualified requests and unfamiliar wording keep their meaning. For
+recognized genres and settings the bot checks up to eight candidates
+against titles, genres and descriptions. Evidence of a cult following
+outranks a broad genre match. Film guides rank below relevant novels.
+Catalog recognition and series position can break close ties. For
+other plain multiword queries, the bot rewards summaries covering
+the requested topics. Club preferences still apply.
 
 For a strong match to a title like `Red Rising`, the bot can make one
 additional search for books by the same author. An exact top score and

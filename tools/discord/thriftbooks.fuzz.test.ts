@@ -214,6 +214,7 @@ it("does not follow arbitrary redirects, accept a second hop or read an unbounde
   const header = (location: string) => new Response(null, { status: 302, headers: { location } });
   for (const stage of [
     [header("https://example.org/w/other/123/item/#edition=12")],
+    [header("https://www.thriftbooks.com.example.org/w/other/123/item/#edition=12")],
     [header(corpus.get("lookup.txt")!), header("https://example.org")],
     [header(corpus.get("lookup.txt")!), new Response("x".repeat(1048577))],
     [new Response(null, { status: 503 })],
