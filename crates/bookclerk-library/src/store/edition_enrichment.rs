@@ -15,6 +15,7 @@ use sea_orm::{
 };
 use sea_orm::{QueryOrder, QuerySelect};
 
+use super::chapters::edition_field_event;
 use super::taste_inputs::{taste_input_bump_when, TasteInputKey};
 use super::work_texts::WorkTexts;
 use super::{now_str, parse_dt, LibraryStore};
@@ -568,8 +569,8 @@ impl LibraryStore {
             return Ok(false);
         }
         if let Some(expression) = &expression {
-            // Only a new description publishes an event, so the work's taste row is
-            // refreshed after the writes below. The mark, written first,
+            // Not every fill publishes an event, so the work's taste row
+            // is refreshed after the writes below. The mark, written first,
             // has the heartbeat refresh it when that refresh fails: a fill
             // that closed every gap is not tried again. The writes below
             // commit one by one, so the last of them marks the work again
@@ -600,21 +601,14 @@ impl LibraryStore {
                 return Ok(false);
             }
             if let Some(language) = lacking(expression.language.as_deref(), fill.language.as_ref())
+                .filter(|language| !language.trim().is_empty())
             {
                 // Every write below checks the vouching in its own statement:
                 // the library may confirm the work between any two of them.
-                let filled = expressions::Entity::update_many()
-                    .col_expr(expressions::Column::Language, Expr::value(language))
-                    .col_expr(expressions::Column::UpdatedAt, Expr::value(now_str()))
-                    .filter(expressions::Column::Id.eq(expression.id.as_str()))
-                    .filter(
-                        expressions::Column::WorkId
-                            .in_subquery(work_while_vouched(&expression.work_id, vouched)),
-                    )
-                    .exec(self.db())
-                    .await
-                    .map_err(LibraryError::Orm)?;
-                if filled.rows_affected == 0 {
+                if !self
+                    .fill_expression_language(edition_id, expression, language, vouched)
+                    .await?
+                {
                     return self.unfilled(edition_id).await;
                 }
             }
@@ -714,8 +708,8 @@ impl LibraryStore {
         if batch::rows_affected(&reply, 0) == 0 {
             return self.unfilled(edition_id).await;
         }
-        // Only a new description publishes an event, so the work's stored taste
-        // title is refreshed here; it moves the held counter only when
+        // Not every fill publishes an event, so refresh the work's stored
+        // taste title here. It moves the held counter only when
         // the fill changed something a taste reads.
         if let Some(expression) = &expression {
             self.refresh_taste_work_rows(std::slice::from_ref(&expression.work_id))
@@ -739,6 +733,58 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)?
             .map(|_| false)
             .ok_or_else(|| LibraryError::not_found(crate::EntityKind::Edition, edition_id))
+    }
+
+    /// Fills the expression's missing language and tells the index of a
+    /// held work in the same transaction. The listing stays as the store
+    /// reported it. A concurrent fill or confirmation wins without an event
+    /// from this attempt.
+    ///
+    /// # Returns
+    ///
+    /// Whether the expression took the language.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error when the batch fails.
+    async fn fill_expression_language(
+        &self,
+        edition_id: &str,
+        expression: &expressions::Model,
+        language: String,
+        vouched: bool,
+    ) -> Result<bool> {
+        let now = now_str();
+        let unchanged = match &expression.language {
+            Some(value) => expressions::Column::Language.eq(value.as_str()),
+            None => expressions::Column::Language.is_null(),
+        };
+        let update = expressions::Entity::update_many()
+            .col_expr(expressions::Column::Language, Expr::value(language))
+            .col_expr(expressions::Column::UpdatedAt, Expr::value(now.clone()))
+            .filter(expressions::Column::Id.eq(expression.id.as_str()))
+            .filter(unchanged)
+            .filter(expressions::Column::WorkId.in_subquery(work_while_vouched(
+                &expression.work_id, vouched,
+            )));
+        let event = edition_field_event(
+            edition_id,
+            "language",
+            "language",
+            &now,
+            "EXISTS (SELECT 1 FROM expressions changed \
+             JOIN expressions x ON x.work_id = changed.work_id \
+             JOIN editions e ON e.expression_id = x.id \
+             JOIN store_listings l ON l.edition_id = e.id \
+             JOIN holdings h ON h.listing_id = l.id \
+             WHERE changed.id = ? AND changed.updated_at = ?)",
+            &[batch::text(&expression.id), batch::text(&now)],
+        );
+        let reply = self.execute_host_batch(batch::request(
+            &format!("enrich-language-{}", uuid::Uuid::new_v4()),
+            vec![sea_exec(&update)?, event],
+        )).await?;
+        Ok(batch::rows_affected(&reply, 0) != 0)
     }
 
     /// Whether the library's vouching for `candidate`'s work changed since

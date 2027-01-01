@@ -1489,9 +1489,13 @@ Recording a store listing publishes these in the same batch as its rows:
   listing of any edition of that edition's work is held (a catalog answer
   that fills credits on a held work announces them too, even through an
   edition nobody holds);
-- `edition_updated` (`editionId`, `fields: ["description"]`) when a work
-  gets a new description, from a catalog or a metadata provider, while some
-  listing of it is held; it names one held edition of the work;
+- `edition_updated` when a held work's description, subjects or categories
+  change. The event names one held `editionId`. Its `fields` array names
+  the first changed field in that order, for example `["description"]`.
+  One event refreshes the whole work.
+- `edition_updated` (`editionId`, `fields: ["language"]`) when enrichment
+  supplies a missing language for an edition's recording or text and the
+  library holds a listing of the work.
 - `edition_updated` (`editionId`, `fields: ["chapters"]`) when the
   chapters an edition plays change: a new chapter claim from an acquire,
   or an Administrator's edit or pin (see

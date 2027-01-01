@@ -59,9 +59,16 @@ for meet:
 A product id or ISBN is one term, with or without hyphens. A whole
 identifier takes priority over an incidental title match.
 
-The metadata belongs to the work as a whole. Publisher, genre, language
-and format come from counted listings, trusted editions and enrichment.
-An untrusted listing cannot add a search alias. The public
+The metadata belongs to the work as a whole. Search reads every series
+position shown for the work and those on counted listings. A quoted
+`series:` filter also tries the name as the library stores it, dropping a
+generic final “Series” from names such as “Second Series”. Exclusions
+keep the full phrase.
+
+Publisher, genre, language and format come from counted listings,
+trusted editions and enrichment. A language supplied for a recording or
+text counts even when the store listing has none. An untrusted listing
+cannot add a search alias. The public
 [catalog search](../adr/global-catalog.md#search) accepts the same forms.
 Its structured edition filters also check that the requested facts can
 coexist on one published edition.
@@ -244,7 +251,8 @@ folder, one document per book the library holds. Descriptions are stored in
 it as stems with their counts, without markup and without the text itself, up
 to 25,600 characters a book, and spoken words the same way in a field of
 their own. The daemon's search consumer writes a book's document again when
-the book changes, a description found later or a new transcript included
+the book changes, including new descriptions, subjects, categories,
+languages and transcripts
 ([edition events](../plugins/abi.md#edition-events)).
 
 A transcript is a file on the destination that holds the audio, which another

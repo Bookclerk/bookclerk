@@ -458,12 +458,27 @@ impl<'a> Matcher<'a> {
     /// The query of one fielded term or phrase, worth `score`.
     fn term(&mut self, term: &SearchTerm, score: f32) -> Result<BoxQuery> {
         if term.together {
-            let places = self
+            let mut places: Vec<BoxQuery> = self
                 .fields
                 .names(term.field)
                 .into_iter()
                 .map(|(field, worth)| scored(phrase(field, &term.words), worth * score))
                 .collect();
+            // The resolver stores "Second Series" as "Second". Offer the
+            // same spelling as a literal phrase, only for positive series
+            // filters. "The Series" and other names the resolver keeps
+            // stay whole, and exclusions still require the original phrase.
+            if term.field == Some(SearchField::Series) {
+                if let Some((last, name)) = term.words.split_last() {
+                    if last == "series"
+                        && !name.is_empty()
+                        && bookclerk_library::clean_series_name(&term.words.join(" "))
+                            == name.join(" ")
+                    {
+                        places.push(scored(phrase(self.fields.series, name), score));
+                    }
+                }
+            }
             return Ok(Box::new(DisjunctionMaxQuery::new(places)));
         }
         let mut count = 0.0_f32;

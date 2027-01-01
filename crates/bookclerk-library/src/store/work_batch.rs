@@ -38,6 +38,12 @@ pub struct WorkModel {
     /// Every author, series and publisher name of the work, and the
     /// narrators of the recordings held.
     pub names: WorkNames,
+    /// Positions in every series shown for the work, including those
+    /// beyond the first series displayed in its page row.
+    pub series_positions: BTreeSet<String>,
+    /// Languages supplied for the editions' expressions, by expression id.
+    /// Search counts one only through an edition it trusts.
+    pub expression_languages: HashMap<String, String>,
 }
 
 /// The credits read for a batch, by `(target kind, target id, role)`, each
@@ -68,9 +74,8 @@ fn author_role(work: &works::Model) -> &'static str {
 struct Assembler<'a> {
     /// Editions by the top-level work they belong to, each list in id order.
     editions_of: HashMap<&'a str, Vec<&'a editions::Model>>,
-    /// The kind of each expression, by its id; one this binary does not
-    /// know is left out.
-    expression_kinds: HashMap<&'a str, ExpressionKind>,
+    /// The expressions of this batch's editions, by expression id.
+    expressions: HashMap<&'a str, &'a expressions::Model>,
     /// Listings by edition id, each list in id order.
     listings_of: HashMap<&'a str, Vec<&'a store_listings::Model>>,
     /// Holdings by listing id, each list in id order.
@@ -245,9 +250,11 @@ impl Assembler<'_> {
             "publisher",
             &mut names.publishers,
         );
+        let mut series_positions = BTreeSet::new();
         for entry in entries {
             if let Some(name) = self.series_names.get(entry.series_id.as_str()) {
                 names.series.insert((*name).to_string());
+                series_positions.extend(entry.position.clone());
             }
         }
         for listing in counted_listings(work, &listings) {
@@ -269,13 +276,19 @@ impl Assembler<'_> {
         }
 
         let collections = self.collections_of(&editions);
-        let expression_kinds = editions
-            .iter()
-            .filter_map(|e| {
-                let kind = self.expression_kinds.get(e.expression_id.as_str())?;
-                Some((e.expression_id.clone(), *kind))
-            })
-            .collect();
+        let mut expression_kinds = HashMap::new();
+        let mut expression_languages = HashMap::new();
+        for edition in &editions {
+            let Some(expression) = self.expressions.get(edition.expression_id.as_str()) else {
+                continue;
+            };
+            if let Some(kind) = ExpressionKind::parse(&expression.kind) {
+                expression_kinds.insert(expression.id.clone(), kind);
+            }
+            if let Some(language) = &expression.language {
+                expression_languages.insert(expression.id.clone(), language.clone());
+            }
+        }
         WorkModel {
             inputs: WorkRowInputs {
                 work: Some(work.clone()),
@@ -296,6 +309,8 @@ impl Assembler<'_> {
                 collections,
             },
             names,
+            series_positions,
+            expression_languages,
         }
     }
 }
@@ -361,9 +376,9 @@ impl LibraryStore {
             },
         )
         .await?;
-        let work_of_expression: HashMap<&str, &str> = expressions
+        let expressions_by_id: HashMap<&str, &expressions::Model> = expressions
             .iter()
-            .map(|x| (x.id.as_str(), x.work_id.as_str()))
+            .map(|x| (x.id.as_str(), x))
             .collect();
         let expression_ids: Vec<String> = expressions.iter().map(|x| x.id.clone()).collect();
         let editions = find_chunked_paged::<editions::Entity, _>(
@@ -491,10 +506,7 @@ impl LibraryStore {
 
         let mut assembler = Assembler {
             editions_of: HashMap::new(),
-            expression_kinds: expressions
-                .iter()
-                .filter_map(|x| Some((x.id.as_str(), ExpressionKind::parse(&x.kind)?)))
-                .collect(),
+            expressions: expressions_by_id,
             listings_of: HashMap::new(),
             holdings_of: HashMap::new(),
             acquisitions_of: HashMap::new(),
@@ -517,9 +529,9 @@ impl LibraryStore {
                 .push(file.storage_key.as_str());
         }
         for edition in &editions {
-            let top = work_of_expression
+            let top = assembler.expressions
                 .get(edition.expression_id.as_str())
-                .and_then(|work| top_of.get(*work));
+                .and_then(|expression| top_of.get(&expression.work_id));
             if let Some(top) = top {
                 assembler
                     .editions_of

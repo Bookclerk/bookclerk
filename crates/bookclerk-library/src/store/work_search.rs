@@ -46,7 +46,8 @@ pub struct WorkSearchDoc {
     pub subjects: Vec<String>,
     /// Category labels supplied by enrichment or a counted listing.
     pub genres: Vec<String>,
-    /// The languages of counted listings.
+    /// Languages of counted listings and trusted editions' expressions,
+    /// including languages supplied by enrichment.
     pub languages: Vec<String>,
     /// The formats of editions trusted for this work.
     pub media: Vec<String>,
@@ -173,7 +174,12 @@ fn search_doc(
     identifiers_of: &HashMap<&str, Vec<&str>>,
     words: &mut HashMap<String, SpokenWords>,
 ) -> Option<WorkSearchDoc> {
-    let WorkModel { inputs, names } = model;
+    let WorkModel {
+        inputs,
+        names,
+        series_positions: mut positions,
+        expression_languages,
+    } = model;
     let work = inputs.work.as_ref()?;
     // Neither a listing nor an edition only outside word made gives a work
     // the library vouches for another title to be found by.
@@ -189,10 +195,6 @@ fn search_doc(
     let mut titles = BTreeSet::new();
     let mut media = BTreeSet::new();
     let mut languages = BTreeSet::new();
-    let mut positions = BTreeSet::new();
-    if let Some((_, Some(position))) = &inputs.series {
-        positions.insert(position.clone());
-    }
     let mut genres = BTreeSet::new();
     let labels = |text: &str| super::library_index::genre_labels(text).map(str::to_string).collect::<Vec<_>>();
     genres.extend(work.categories.as_deref().into_iter().flat_map(labels));
@@ -201,6 +203,7 @@ fn search_doc(
         if told.contains(edition.id.as_str()) {
             continue;
         }
+        languages.extend(expression_languages.get(&edition.expression_id).cloned());
         media.insert(edition.media_kind.clone());
         if edition.media_kind == "audiobook" {
             media.insert("audio".to_owned());

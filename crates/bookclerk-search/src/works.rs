@@ -821,6 +821,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rebuild_finds_every_series_position_on_a_structured_listing() {
+        let (library, _) = library_with(&[]).await;
+        let mut book = NewBook::minimal("B0SERIES", "acct", "us", "Three tales");
+        book.series = Some("First Series".into());
+        book.series_index = Some("1".into());
+        let mut listing = bookclerk_library::listing_from_book(&book).unwrap();
+        // The flat listing and the page row can each show just one series.
+        // Three distinct positions exercise the rest regardless of id order.
+        let series = [
+            ("First Series", "1"),
+            ("Second Series", "2"),
+            ("Third Series", "3"),
+        ];
+        for (name, position) in series.into_iter().skip(1) {
+            let mut other = book.clone();
+            other.series = Some(name.into());
+            other.series_index = Some(position.into());
+            listing
+                .series
+                .extend(bookclerk_library::listing_from_book(&other).unwrap().series);
+        }
+        let mut title = bookclerk_library::ScannedTitle::from(book);
+        title.listing = Some(listing);
+        let saved = library.upsert_scanned_title(&title).await.unwrap();
+        let work = library
+            .work_of_holding(&saved.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let document = library
+            .work_search_document(&work)
+            .await
+            .unwrap()
+            .1
+            .unwrap();
+        assert_eq!(document.positions, ["1", "2", "3"], "{document:?}");
+        assert!(document.series.iter().any(|s| s == "Second"));
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        assert_eq!(index.rebuild(&library).await.unwrap(), 1);
+        for (name, position) in series {
+            let query = format!(r#"series:"{name}" position:{position}"#);
+            assert_eq!(ids(&index, &query), std::slice::from_ref(&work), "{query}");
+        }
+        assert_eq!(
+            ids(&index, r#"title:three -series:"Second Series""#),
+            [work]
+        );
+        assert!(ids(&index, "position:4").is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_enriched_expression_supplies_a_language_the_listing_lacks() {
+        let (library, _) = library_with(&[]).await;
+        let saved = library
+            .upsert_book(&NewBook::minimal("B0DUNE", "acct", "us", "Dune"))
+            .await
+            .unwrap();
+        let work = library
+            .work_of_holding(&saved.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkSearchIndex::open(dir.path()).unwrap();
+        assert_eq!(index.rebuild(&library).await.unwrap(), 1);
+        assert!(ids(&index, "language:English").is_empty());
+        let fill = bookclerk_library::EditionEnrichment {
+            language: Some("eng".into()),
+            source: "catalog".into(),
+            confidence: 1.0,
+            ..Default::default()
+        };
+        assert!(library
+            .enrich_edition(&saved.edition_id, &fill)
+            .await
+            .unwrap());
+        index
+            .refresh_works(&library, std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        assert_eq!(ids(&index, "language:English"), [work]);
+        assert!(ids(&index, "language:French").is_empty());
+    }
+
+    #[tokio::test]
     async fn a_refresh_adds_a_held_work_and_drops_an_unheld_one() {
         let dir = tempfile::tempdir().unwrap();
         let (library, works) = library_with(&[("B0DUNE", "Dune", "Frank Herbert")]).await;

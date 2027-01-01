@@ -3,6 +3,7 @@
 use crate::store::holdings::HoldingSelection;
 use crate::store::{LibraryStore, NewBook};
 use crate::test_support::Profile;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 /// A store under `profile` with one account.
 async fn store(profile: Profile) -> LibraryStore {
@@ -54,6 +55,55 @@ async fn a_held_work_reads_its_titles_people_series_and_ids() {
             "{doc:?}"
         );
         assert!(doc.identifiers.contains(&"b0dune".to_string()), "{doc:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_language_fill_announces_the_held_edition_only_once() {
+    use crate::entities::domain_events;
+    for profile in Profile::ALL {
+        let store = store(profile).await;
+        let saved = store
+            .upsert_book(&NewBook::minimal("B0DUNE", "acct", "us", "Dune"))
+            .await
+            .unwrap();
+        let work = store
+            .work_of_holding(&saved.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        for language in ["en", "en", "fr"] {
+            let fill = crate::EditionEnrichment {
+                language: Some(language.into()),
+                source: "catalog".into(),
+                confidence: 1.0,
+                ..Default::default()
+            };
+            assert!(store
+                .enrich_edition(&saved.edition_id, &fill)
+                .await
+                .unwrap());
+        }
+        let doc = store.work_search_document(&work).await.unwrap().1.unwrap();
+        assert_eq!(doc.languages, ["en"], "{profile:?}");
+        let events = crate::test_support::uncapped(
+            domain_events::Entity::find()
+                .filter(domain_events::Column::EventType.eq("edition_updated"))
+                .all(store.db()),
+        )
+        .await
+        .unwrap();
+        let expected = serde_json::json!({"editionId": saved.edition_id, "fields": ["language"]});
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| {
+                    serde_json::from_str::<serde_json::Value>(&event.payload).unwrap() == expected
+                })
+                .count(),
+            1,
+            "{profile:?}"
+        );
     }
 }
 
