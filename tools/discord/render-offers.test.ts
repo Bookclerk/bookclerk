@@ -184,6 +184,57 @@ describe("private work offers", () => {
     ],
   };
 
+  it("compares unlinked full-page prices too, preserving ties", () => {
+    const links = buttons(storeAccess(quoted)).flat();
+    assert.ok(links.some(([, url]) => url?.includes("Vol_3")));
+    assert.ok(links.every(([, url]) => !url?.includes("/id2")));
+    const offers = quoted.offers!.map((offer) =>
+      offer.format === "ebook" ? { ...offer, price: "US$3.99" } : offer,
+    );
+    assert.equal(
+      buttons(storeAccess({ ...quoted, offers }))
+        .flat()
+        .filter(([label]) => label?.startsWith("Ebook")).length,
+      2,
+    );
+  });
+
+  it("keeps a menu row with six tied recordings, two ebooks, a new print item and a wishlist", () => {
+    const offers = Array.from({ length: 6 }, (_, index) => ({
+      ...MEMBER,
+      url: "https://shop.example.org/" + String(index),
+    }));
+    const print = {
+      format: "print" as const,
+      store: "ThriftBooks",
+      url: "https://www.thriftbooks.com/w/book/123/item/456/",
+      price: "US$10.00",
+    };
+    const facts = {
+      ...quoted,
+      offers: [
+        ...quoted.offers!.map((row) =>
+          row.format === "ebook" ? { ...row, price: "US$4.99" } : row,
+        ),
+        print,
+      ],
+    };
+    const access = storeAccess(facts, {
+      library: "Mine",
+      suits: {
+        held: false,
+        offers,
+        wishlistId: "w".repeat(80),
+        sample: "https://shop.example.org/sample",
+        discoverUrl: "https://library.example.org/books/audible/B000000001",
+      },
+    });
+    assert.deepEqual(
+      access.rows.map((row) => row.components.length),
+      [3, 3, 3, 3],
+    );
+  });
+
   it("gives an unlinked reader just the best verified prices on a button click", () => {
     const short = pricingMessage("Red Rising", quoted);
     assert.equal(short.content, "**Red Rising**");

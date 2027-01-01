@@ -87,6 +87,8 @@ const INPUT: Readonly<Record<ReplayCase, string>> = {
   related: "red rising",
   book: "the hobbit",
   cult: "cult classic sci-fi",
+  opera: "space opera",
+  martian: "martian space opera",
   snarky: "snarky space travel",
   funny: "funny sci-fi",
   autocomplete: "the hobbit",
@@ -118,7 +120,13 @@ const INPUT: Readonly<Record<ReplayCase, string>> = {
 
 /** Only these synthetic requests may use an expansion and a shortlist. */
 function expanded(name: ReplayCase): boolean {
-  return name === "snarky" || name === "funny" || name === "cult";
+  return (
+    name === "snarky" ||
+    name === "funny" ||
+    name === "cult" ||
+    name === "opera" ||
+    name === "martian"
+  );
 }
 
 /** The recommendation command has a different result size and failure message. */
@@ -587,6 +595,12 @@ function matchesIdeas(reply: Message, works: readonly string[], kind: ReplayCase
       /filmbook|sci[- ]?fi movies|movie guide/i.test(labels)
     )
       return false;
+  } else if (kind === "opera" || kind === "martian") {
+    if (
+      menu.options.some((choice) => !choice.description?.trim()) ||
+      new Set(menu.options.map((choice) => choice.value)).size !== 5
+    )
+      return false;
   } else if (kind === "related") {
     if (
       ["Red Rising", "Golden Son", "Morning Star", "Iron Gold", "Dark Age"].some(
@@ -603,14 +617,17 @@ function matchesIdeas(reply: Message, works: readonly string[], kind: ReplayCase
     return false;
   // Check all five visible books in order and require at least one full
   // cover, format and synopsis. A missing cover cannot remove an action.
-  let complete = false;
+  let complete = 0;
+  let relevant = 0;
   for (const [i, panel] of panels.entries()) {
     let coverAndFormat = false;
+    let evidence = "";
     let action = false;
     for (const part of panel.components) {
       if (part.type !== 9 && part.type !== 1) continue;
       const accessory = part.type === 9 ? part.accessory : part.components[0];
       const text = part.type === 9 ? (part.components[0]?.content ?? "") : "";
+      evidence += " " + text;
       if (accessory?.type === 11) {
         coverAndFormat =
           accessory.media.url.startsWith("attachment://cover-") &&
@@ -624,12 +641,18 @@ function matchesIdeas(reply: Message, works: readonly string[], kind: ReplayCase
         )
           return false;
         action = true;
-        if (coverAndFormat && text.length >= 30) complete = true;
+        if (coverAndFormat && text.length >= 30) complete++;
       }
     }
     if (!action) return false;
+    const setting =
+      kind === "martian"
+        ? /\b(?:mars|martians?|red planet)\b/i
+        : /\b(?:science fiction|space opera|space|galax\w+|starship\w*|interstellar|galactic|planets?|aliens?|empire)\b/i;
+    if (setting.test(evidence)) relevant++;
   }
-  return complete;
+  if (kind === "opera" || kind === "martian") return complete === 5 && relevant >= 3;
+  return complete > 0;
 }
 
 /** Single work, with a pricing action only when the initial lookup did not include prices. */
@@ -804,6 +827,8 @@ function matches(
       );
     case "related":
       return trace.calls === 3 && matchesIdeas(reply, trace.works, name);
+    case "opera":
+    case "martian":
     case "cult":
     case "snarky":
     case "funny":

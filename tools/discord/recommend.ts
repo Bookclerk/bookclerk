@@ -188,7 +188,7 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
     asked.map((works) => bookDetails(env, clubs, works, deadline).catch(() => undefined)),
   );
   const details = new Map([...(theirs ?? []), ...(ours ?? [])]);
-  const scored = themeScores(idea, candidates, details, match);
+  const scored = themeScores(idea, candidates, details, match, theme);
   const ranked = rank(scored, details, club);
   const tastes =
     guild === undefined

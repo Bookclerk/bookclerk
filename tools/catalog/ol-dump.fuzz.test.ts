@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { normalize } from "./identifiers.ts";
+import { editionData } from "./records.ts";
 import {
   changedSince,
   MAX_DESCRIPTION,
@@ -38,6 +39,9 @@ const FRAGMENTS = [
   '"works": [{"key": "/works/OL1W"}]',
   '"authors": [{"key": "/authors/OL2A"}, {"author": {"key": "/authors/OL3A"}}]',
   '"physical_format": "Audio CD"',
+  '"physical_format": "Mass Market Paperback"',
+  '"physical_format": "Library Binding"',
+  '"physical_format": "Paperback / Hardcover"',
   '"series": ["Discworld ;", "12"]',
   '"alternate_names": ["Mark Twain", 7]',
   '"number_of_pages": -1',
@@ -51,6 +55,31 @@ const FRAGMENTS = [
   "\ud800",
   "x".repeat(3000),
 ];
+
+/** Complete binding labels accepted after case, whitespace and hyphen folding. */
+const BINDINGS = new Map([
+  ...[
+    "paperback",
+    "mass market paperback",
+    "trade paperback",
+    "perfect paperback",
+    "soft cover",
+    "softcover",
+    "soft back",
+    "softback",
+  ].map((s) => [s, "paperback"] as const),
+  ...["hard cover", "hardcover", "hard back", "hardback"].map((s) => [s, "hardcover"] as const),
+  ...[
+    "library bound",
+    "library binding",
+    "school & library bound",
+    "school & library binding",
+    "school and library bound",
+    "school and library binding",
+    "prebound",
+    "pre bound",
+  ].map((s) => [s, "library"] as const),
+]);
 
 /**
  * Checks one parse against the independent reading.
@@ -71,7 +100,16 @@ function check(line: string, label: string): void {
   const texts: string[] = [];
   const lists: (readonly unknown[])[] = [];
   switch (record.type) {
-    case "edition":
+    case "edition": {
+      const binding = BINDINGS.get(
+        record.physicalFormat
+          ?.toLowerCase()
+          .split(/[-\s]+/)
+          .join(" ") ?? "",
+      );
+      const data = editionData(record, undefined, []);
+      assert.equal(data.binding, binding, label);
+      if (binding) assert.equal(data.media, "print", label);
       texts.push(
         record.title,
         ...record.publishers,
@@ -106,6 +144,7 @@ function check(line: string, label: string): void {
       if (record.pages !== undefined)
         assert.ok(Number.isInteger(record.pages) && record.pages > 0, label);
       break;
+    }
     case "work":
       texts.push(record.title, ...record.subjects);
       lists.push(record.authors, record.subjects);

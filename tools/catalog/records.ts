@@ -30,7 +30,14 @@
 import type { BookDisplay } from "./book-display.ts";
 import { formatId, type CatalogId, type CatalogKind } from "./ids.ts";
 import { kindName, seriesPart, type SeriesPart } from "./names.ts";
-import type { AuthorRecord, EditionRecord, MediaKind, WorkRecord } from "./ol-dump.ts";
+import {
+  printBinding,
+  type AuthorRecord,
+  type EditionRecord,
+  type MediaKind,
+  type PrintBinding,
+  type WorkRecord,
+} from "./ol-dump.ts";
 import type { EditionFacts } from "./edition-claim.ts";
 import { languageOfTag } from "./languages.ts";
 import type { BookFacts, PersonFacts } from "./wikidata-facts.ts";
@@ -232,6 +239,8 @@ export interface EditionData {
   readonly published?: string;
   /** Print, ebook or audio, when known. */
   readonly media?: MediaKind;
+  /** Explicit binding on a print edition. Earlier imports omit it. */
+  readonly binding?: PrintBinding;
   /** Page count. */
   readonly pages?: number;
   /** The work's catalog id. */
@@ -487,12 +496,14 @@ export function editionData(
   work: CatalogId | undefined,
   authors: readonly CatalogId[],
 ): EditionData {
+  const binding = record.media === "print" ? printBinding(record.physicalFormat) : undefined;
   return {
     title: capText(record.title),
     ...(record.subtitle === undefined ? {} : { subtitle: capText(record.subtitle) }),
     publishers: capList(record.publishers),
     ...(record.publishDate === undefined ? {} : { published: capText(record.publishDate) }),
     ...(record.media === undefined ? {} : { media: record.media }),
+    ...(binding === undefined ? {} : { binding }),
     ...(record.pages === undefined ? {} : { pages: record.pages }),
     ...(work === undefined ? {} : { work: formatId(work) }),
     authors: authors.slice(0, RECORD_ITEMS).map(formatId),

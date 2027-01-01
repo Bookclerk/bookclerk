@@ -4450,6 +4450,14 @@ The tests and corpora live in `tools/discord/` (see the
   - Oracle: a URL parser reconstructs each Internet Archive hop for the
     requested cover. Independent field maps and whole-cent arithmetic
     check the edition, format, store link and US price for a single match.
+- **Bookstore products** (`downpour.ts` and `thriftbooks.ts`). Only
+  public edition identifiers may lead to direct store pages.
+  - Tests and corpora include `downpour.fuzz.test.ts`, `corpus/downpour/`,
+    `thriftbooks.fuzz.test.ts` and `corpus/thriftbooks/`.
+  - Independent URL checks and offer selection verify the product and
+    variant, ISBN match, availability and condition. ThriftBooks prices
+    must be in whole US cents. The existing details corpus also covers
+    bounded, deduplicated ISBN lists and their check digits.
 - **Signed preview** (`replayCase` in `preview.ts`). It authorizes fixed
   synthetic scenarios on the temporary preview Worker.
   - Test and corpus: `preview.fuzz.test.ts`, `corpus/replay_gate/`.

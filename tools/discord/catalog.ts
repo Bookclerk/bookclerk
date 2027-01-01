@@ -6,6 +6,7 @@ import { before, inTime, type Context } from "./answers.ts";
 import { allowed, type Env } from "./env.ts";
 import { type ClubBook, type Clubs } from "./clubs.ts";
 import { isWorkId, type Origin } from "./interactions.ts";
+import { validIsbn } from "./storefronts.ts";
 import { isObject } from "./library-key.ts";
 import { SERIES_PAGE, oneLine } from "./render-parts.ts";
 
@@ -128,6 +129,12 @@ export interface BookDetails {
     asin?: string;
     isbn?: string;
   }[];
+  /** Public ISBNs from matching editions, in the catalog's preference order. */
+  readonly printIsbns?: readonly string[];
+  /** Audio alternatives for public store links only, never used to identify an owned copy. */
+  readonly audioIsbns?: readonly string[];
+  /** Store destinations resolved from this work's public identifiers. */
+  readonly stores?: { readonly downpour?: string; readonly thriftBooks?: string };
   /** Search-only reference for a public edition whose format is unknown. */
   readonly unspecified?: { readonly isbn: string; readonly imprint: string };
   /** The selected recording's duration. */
@@ -338,6 +345,19 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
           ...identifier(part, "isbn", /^[0-9]{13}$/),
         });
       }
+    const identifiers = (field: "printIsbns" | "audioIsbns", cap: number) => {
+      const list = entry[field];
+      if (!Array.isArray(list)) return [];
+      return [
+        ...new Set(
+          (list as unknown[])
+            .slice(0, cap)
+            .filter((v): v is string => typeof v === "string" && validIsbn(v)),
+        ),
+      ];
+    };
+    const printIsbns = identifiers("printIsbns", 6);
+    const audioIsbns = identifiers("audioIsbns", 3);
     const formats = editions.map((e) => e.format);
     if (entry["audio"] === true && !formats.includes("audio")) formats.unshift("audio");
     const extra = entry["unspecified"];
@@ -359,6 +379,8 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
     const published = textOf(entry["published"], 64);
     const narrators = textsOf(entry["narrators"]).slice(0, 4);
     details.set(entry["id"], {
+      ...(formats.includes("print") && printIsbns.length ? { printIsbns } : {}),
+      ...(formats.includes("audio") && audioIsbns.length ? { audioIsbns } : {}),
       ...(formats.length ? { formats } : {}),
       ...(unspecified ? { unspecified } : {}),
       ...(editions.length ? { editions } : {}),

@@ -196,12 +196,22 @@ without a confirmed holding, the Worker
 can check an audiobook ISBN and an ebook ISBN
 in parallel in the US Apple storefront. Set the optional Actions secret
 `GOOGLE_BOOKS_KEY` to also check ebooks with Google Books. Each quote
-requires a match for that format. On cards without a linked library lookup, the bot
-can use the edition's own ASIN for Audible or Amazon, or offer an ISBN
-search on Downpour for audio, Google Play for ebooks and ThriftBooks
-for print and audio CDs. An ISBN with no format supports a ThriftBooks
-search only. Check the store for availability. The links contain no
-affiliate tags or reader identifiers.
+requires a match for that format. The bot can use an edition's own ASIN
+for Audible or Amazon and offer an ISBN search on Google Play for ebooks.
+An ISBN with no format supports a ThriftBooks search only.
+
+For public and private cards, Downpour lookups use up to three public
+audio ISBNs with one shared timeout. Prefer the lowest priced download
+to a disc. The product page can confirm a barcode. If that request
+is throttled, use a unique audio result with a matching title and
+author. The bot does not quote promotional prices from that search.
+For print, follow one validated ThriftBooks work redirect and compare
+its in-stock new offers against up to six catalog ISBNs. Prefer a
+paperback on a price tie when the catalog identifies it. Link to the
+exact item, including condition. These prices exclude shipping and tax
+and can change. The bot checks a sample of editions and stores.
+Links contain no affiliate tags or reader identifiers. The replay
+disables all external product lookups.
 
 The Worker fetches a bounded JPEG by numeric Open Library cover ID.
 If the fetch times out or Discord refuses the upload, Discord can display
@@ -278,12 +288,15 @@ late, the bot can still show the recommended titles and authors.
 accepts titles, authors, identifiers, field filters
 and descriptions. The bot sends the original text to unified search
 with a separate recommendation option. Only the catalog expands a few
-complete phrases such as `snarky space travel`, `funny sci-fi` and
-`cult classic sci-fi` for semantic retrieval. Qualified requests and
-unfamiliar wording keep their meaning. For recognized requests the bot
-checks up to eight candidates against titles, genres and descriptions.
-Evidence of a cult following outranks a broad genre match. Film guides
-rank below relevant novels. Club preferences still apply.
+complete phrases such as `snarky space travel`, `funny sci-fi`,
+`cult classic sci-fi` and `martian space opera` for semantic retrieval.
+Qualified requests and unfamiliar wording keep their meaning. For
+recognized genres and settings the bot checks up to eight candidates
+against titles, genres and descriptions. Evidence of a cult following
+outranks a broad genre match. Film guides rank below relevant novels.
+Catalog recognition and series position can break close ties. For
+other plain multiword queries, the bot rewards summaries covering
+the requested topics. Club preferences still apply.
 
 For a strong match to a title like `Red Rising`, the bot can make one
 additional search for books by the same author. An exact top score and
@@ -362,7 +375,7 @@ Select **podcast_replay** to include real show and episode reads after
 deploying the catalog methods and paired metadata. This also disables
 deployment. The gate checks selection IDs and rejects an unrelated detail
 lookup even when the search succeeded. With podcasts enabled the replay
-has 90 cases, including 13 public catalog probes in each of five rounds, 21
+has 92 cases, including 13 public catalog probes in each of five rounds, 23
 single-run controls and four podcast checks.
 
 The runner sends only fixed case names to Wrangler on loopback. A random
@@ -383,8 +396,10 @@ and checks five separate cards for Red Rising in reading order. The
 runner shows the completed call times in order for this fixed fixture.
 Only the strongest work ID can be used for its initial metadata check.
 
-Three more controls run `snarky space travel`, `funny sci-fi` and
-`cult classic sci-fi` once each.
+Five more controls run `snarky space travel`, `funny sci-fi`,
+`cult classic sci-fi`, `space opera` and `martian space opera` once each.
+Both space opera probes require five complete, distinct cards with
+covers, credits, formats and excerpts, plus evidence of the setting.
 They check semantic retrieval, a five-book menu and five visible
 **Details** buttons, with a cover, format and excerpt on at least one
 card. They check for relevant results near the top and reject known

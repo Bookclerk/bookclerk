@@ -663,6 +663,24 @@ multiword author credit follows whole titles and precedes scattered name
 matches. A work with no title or author of its own can display those of
 a confirmed edition.
 
+For book details, `CatalogBooks` samples up to 12 confirmed editions per
+work and 30 per reply. For the cover, prefer a matching edition with
+links to multiple bibliographic catalogs, then a paginated edition
+with an ISBN. An image ID can still refer to a placeholder.
+When the sample has more than one eligible print
+ISBN, `printIsbns` lists up to six distinct ISBN-13s with the representative
+first. New Open Library imports retain an explicit print binding.
+Among comparable matches, an unambiguous paperback comes first and a
+library binding comes last. For older imports, a specialist library
+imprint can lower an edition's rank.
+
+When the selected recording has an ISBN, `audioIsbns` can list up to
+three distinct audiobook ISBNs, including that one first. Alternatives
+must match the full title and have no language conflict. They may
+identify different recordings. Keep each recording's identifiers,
+credits and prices together. The catalog has no prices or condition
+data. Callers must verify those with each store.
+
 Bare terms such as `audio` and `English` can match the format or language
 as well as names. Use `media:audio` or `language:English` to require those
 fields. Series positions match whole values, so `position:1` excludes

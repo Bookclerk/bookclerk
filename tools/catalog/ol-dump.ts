@@ -26,6 +26,9 @@ export const MAX_DESCRIPTION = 8_000;
 /** How an edition is published. */
 export type MediaKind = "print" | "ebook" | "audio";
 
+/** A binding explicitly named by the source on a print edition. */
+export type PrintBinding = "paperback" | "hardcover" | "library";
+
 /** An Open Library edition. */
 export interface EditionRecord {
   /** Record type. */
@@ -233,6 +236,27 @@ function ref(value: unknown, prefix: string, suffix: "M" | "W" | "A"): string | 
 }
 
 /**
+ * Recognize one binding at a time. A mixed label such as "Hardcover /
+ * paperback" does not establish a binding for any of the edition's ISBNs.
+ *
+ * @param format - Open Library's physical format.
+ * @returns The single binding the label names, when clear.
+ */
+export function printBinding(format: string | undefined): PrintBinding | undefined {
+  if (!format) return undefined;
+  const label = format
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, " ");
+  if (/^(?:(?:mass market|trade|perfect) )?paperback$|^soft ?(?:cover|back)$/.test(label))
+    return "paperback";
+  if (/^hard ?(?:cover|back)$/.test(label)) return "hardcover";
+  if (/^(?:school (?:&|and) )?library (?:binding|bound)$|^pre ?bound$/.test(label))
+    return "library";
+  return undefined;
+}
+
+/**
  * Media kind from Open Library's free-text physical format.
  *
  * @param format - The physical format.
@@ -245,6 +269,7 @@ export function mediaKind(format: string | undefined): MediaKind | undefined {
   if (/audio|\bcd\b|cassette|mp3|audible|sound ?recording/i.test(format)) return "audio";
   if (/e-?book|electronic|kindle|epub|pdf|online|digital/i.test(format)) return "ebook";
   if (
+    printBinding(format) ||
     /paperback|hardcover|hardback|book|mass market|board|library binding|spiral|leather|print|pamphlet/i.test(
       format,
     )

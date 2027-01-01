@@ -58,6 +58,128 @@ const SATIRE = /^(?:snarky|sarcastic|satire|satirical|wry|sardonic)$/;
 const HUMOR =
   /\b(?:humou?r(?:ous)?|satir(?:e|ical)|comed(?:y|ic)|sarcastic|snarky|hilarious|funny|comic (?:novel|science fiction)|witty)\b/i;
 
+/** Settings and conflicts typical of space opera, including more specific catalog subjects. */
+const SPACE =
+  /\b(?:space[- ]opera|galactic|galaxy|empires?|interstellar (?:war|conflict)|interplanetary|starships?|space (?:warfare|colonies|travel)|alien civilizations?)\b/i;
+
+/** Political conflict can appear in the synopsis even without a matching subject. */
+const POLITICS = /\b(?:politic\w*|intrigue|empire|diploma\w*|throne|kingdom|ambassadors?)\b/i;
+
+/** Magic and mythical creatures are common in descriptions without subject headings. */
+const FANTASY = /\b(?:fantasy|magic\w*|sorcer\w*|dragons?|wizards?|witch\w*)\b/i;
+
+/**
+ * Match a complete genre, retaining its setting or subgenre in both retrieval and scoring.
+ * A two-word category can otherwise be a perfect *title* hit. Never interpolate user
+ * terms here. Unknown modifiers, explicit titles and search expressions stay literal.
+ */
+function genreRequest(genre: string): Theme | undefined {
+  const name = genre
+    .replace(/ (?:books?|novels?)$/, "")
+    .replace(/\bspace[- ]operas?\b/g, "space opera");
+  if (
+    /^(?:(?:martian|mars) (?:space opera|scifi)|(?:space opera|scifi) (?:set )?on mars)$/.test(name)
+  )
+    return {
+      query:
+        "an epic science fiction novel about Martian colonists and revolution against a brutal society on Mars",
+      concepts: [
+        /\b(?:science[- ]fiction|sci[- ]?fi|space opera|futuristic|dystopi(?:a|an)|terraforming|interplanetary)\b/i,
+        /\b(?:mars|martians?|red planet)\b/i,
+      ],
+    };
+  if (/^(?:military|naval) (?:space opera|scifi)$/.test(name))
+    return {
+      query:
+        "a military space opera novel about interstellar war, soldiers and the future of humanity",
+      concepts: [SPACE, /\b(?:military|war(?:fare)?|soldiers?|navy|fleet|marines?)\b/i],
+    };
+  if (/^political (?:space opera|scifi)$/.test(name))
+    return {
+      query:
+        "a space opera novel about political intrigue and diplomacy among interstellar empires",
+      concepts: [SPACE, POLITICS],
+    };
+  if (/^(?:(?:epic|galactic|classic|scifi) )?space opera$/.test(name))
+    return {
+      query: "a Hugo award winning space opera novel of interstellar war and galactic politics",
+      concepts: [SCIENCE_FICTION, SPACE],
+    };
+  if (/^first[- ]contact(?: scifi| space opera)?$/.test(name))
+    return {
+      query: "a science fiction novel about humans making first contact with an alien species",
+      concepts: [
+        SCIENCE_FICTION,
+        /\b(?:first contact|aliens?|extraterrestrials?|alien contact)\b/i,
+      ],
+    };
+  if (/^alien invasion(?: scifi| thriller)?$/.test(name))
+    return {
+      query:
+        "a science fiction novel about an alien invasion of Earth and humanity fighting for survival",
+      concepts: [SCIENCE_FICTION, /\b(?:inva(?:sion|de\w*)|attack\w*|conquest|occup\w*)\b/i],
+    };
+  if (name === "cyberpunk" || name === "cyberpunk scifi")
+    return {
+      query:
+        "a classic cyberpunk science fiction novel about hackers, corporations and virtual reality",
+      concepts: [SCIENCE_FICTION, /\b(?:cyberpunk|hackers?|cyberspace|virtual reality)\b/i],
+    };
+  if (name === "scifi")
+    return {
+      query: "a Hugo Award winning science fiction novel about the future, technology and humanity",
+      concepts: [
+        SCIENCE_FICTION,
+        /\b(?:future|technology|aliens?|artificial intelligence|space)\b/i,
+      ],
+    };
+  if (/^(?:epic|high) fantasy$/.test(name))
+    return {
+      query:
+        "the first book of an epic fantasy series about magic, dragons, and a struggle for the throne",
+      concepts: [FANTASY, /\b(?:epic|quest|throne|kingdoms?|dragons?)\b/i],
+    };
+  if (name === "political fantasy")
+    return {
+      query:
+        "a fantasy novel about intrigue, betrayal and a struggle for the throne in a magical kingdom",
+      concepts: [FANTASY, POLITICS],
+    };
+  if (name === "urban fantasy")
+    return {
+      query: "an urban fantasy novel about supernatural creatures and magic in a modern city",
+      concepts: [FANTASY, /\b(?:urban|cities|city|modern|contemporary)\b/i],
+    };
+  if (/^sword (?:and|&) sorcery(?: fantasy)?$/.test(name))
+    return {
+      query: "a classic fantasy adventure novel of sword and sorcery about heroes and dark magic",
+      concepts: [FANTASY, /\b(?:swords?|warriors?|heroes|heroic|adventure)\b/i],
+    };
+  if (name === "gothic horror")
+    return {
+      query: "a gothic horror novel of haunting secrets in an old mansion",
+      concepts: [/\b(?:horror|ghosts?|haunt\w*)\b/i, /\b(?:gothic|mansions?|estate|castle)\b/i],
+    };
+  if (name === "historical romance")
+    return {
+      query: "a historical romance novel about falling in love and forbidden courtship",
+      concepts: [
+        /\b(?:historical|regency|victorian)\b/i,
+        /\b(?:romance|romantic|love|courtship)\b/i,
+      ],
+      reference: /\bhistory and criticism\b/i,
+    };
+  if (name === "murder mystery" || name === "murder mysteries")
+    return {
+      query: "a mystery novel about a detective solving a murder and uncovering secrets",
+      concepts: [
+        /\b(?:myster(?:y|ies)|detective\w*|sleuth\w*)\b/i,
+        /\b(?:murder\w*|killer|homicide)\b/i,
+      ],
+    };
+  return undefined;
+}
+
 /**
  * Expand only complete, familiar combinations. Short themes can otherwise
  * match a word in an author's name or a product title before the semantic
@@ -87,6 +209,8 @@ export function describeTheme(theme: string): Theme | undefined {
       query: "a fantasy romance novel involving magic, falling in love and forbidden love",
       concepts: [/\b(?:fantasy|magic|magical)\b/i, /\b(?:romance|romantic|love)\b/i],
     };
+  const fiction = genreRequest(genre);
+  if (fiction) return fiction;
   if (words.length !== 2) return undefined;
   if (
     words.some((word) => /^co[sz]y$/.test(word)) &&

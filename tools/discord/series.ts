@@ -1,5 +1,6 @@
 // One public series at a time. Work ids go to the existing private details
 // handler. The series query never asks a reader's library for information.
+import { withStores } from "./store-selection.ts";
 import {
   GLOBAL_EDIT_ATTEMPT_MS,
   GLOBAL_MS,
@@ -363,7 +364,11 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
     }
   }
   if (!entries[0]) return message("I couldn’t find a matching series or book.");
-  const fallback = publicBook(entries[0], cards);
+  const { book, details } = entries[0];
+  const fallback = publicBook(
+    { book, details: await withStores(env, book, details, deadline, "public") },
+    cards,
+  );
   return { ...fallback, content: "I couldn’t confirm a series. Here’s the closest book." };
 }
 

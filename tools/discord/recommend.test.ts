@@ -21,6 +21,94 @@ function facts(...genres: string[]): BookDetails {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("short reader themes", () => {
+  it("uses both genre and setting before awards, publication order and presentation", () => {
+    const idea = describeTheme("martian space opera");
+    const hits = ["Further Adventures", "Home", "Suns", "Catalogue", "Colony", "Landing"].map(
+      (title, i) => book(i, title, "Writer " + String(i)),
+    );
+    const plot =
+      "The first settlers on Mars face a mutiny that could strand them far from the safety of Earth.";
+    const info = {
+      ...facts("Science fiction"),
+      description: plot,
+      cover: "attachment://cover-5.jpg",
+    };
+    const details = new Map<string, BookDetails>([
+      [hits[0]!.work, { ...info, seriesParts: [{ name: "Colony", place: "4" }] }],
+      [hits[1]!.work, { ...info, seriesParts: [{ name: "Colony", place: "1" }] }],
+      [
+        hits[2]!.work,
+        {
+          ...info,
+          genres: ["Science fiction", "Hugo Award Winner"],
+          description: plot.replace("Mars", "Venus"),
+        },
+      ],
+      [
+        hits[3]!.work,
+        { ...info, genres: ["Mars", "Science fiction"], description: "286 pages : 23 cm" },
+      ],
+      [hits[4]!.work, { ...info, genres: ["Science fiction", "award:nebula_award=novel"] }],
+      [hits[5]!.work, info],
+    ]);
+    const scores = themeScores(idea, hits, details);
+    const ordered = rank(scores, details, []);
+    assert.deepEqual(
+      ordered.map((b) => b.title),
+      ["Colony", "Home", "Landing", "Further Adventures", "Catalogue", "Suns"],
+    );
+    const award = hits[4]!.work;
+    details.set(award, {
+      ...info,
+      genres: [
+        "Science fiction",
+        "Hugo Award Winner",
+        "award:hugo_award=1996",
+        "nyt:hardcover-fiction=2020-01-12",
+      ],
+    });
+    assert.equal(
+      themeScores(idea, hits, details).find((b) => b.work === award)?.score,
+      ordered[0]?.score,
+    );
+    assert.ok(scores.every(({ score }) => score >= 0 && score <= 1));
+  });
+
+  it("keeps a genre that is also an exact title open to other writers", async () => {
+    await emptyRouting();
+    const calls = fakeDiscord();
+    const found = Array.from({ length: 25 }, (_, i) => ({
+      id: book(i, "").work,
+      title: i === 0 ? "Space Opera" : "Adventure " + String(i),
+      authors: ["Writer " + String(i)],
+      score: i === 0 ? 1 : 0.78,
+    }));
+    const search = vi.fn(async () => ({ ok: true, value: { books: found, meaning: true } }));
+    const books = vi.fn(async (ids: readonly string[], _list?: boolean) => ({
+      ok: true,
+      value: ids.map((id, i) => ({
+        id,
+        genres: ["Science fiction", "Space opera"],
+        description:
+          i === 0
+            ? ""
+            : "A starship crew witnesses the collapse of their empire on the return voyage from another galaxy.",
+        coverId: i + 1,
+        editions: [{ format: "audio" }],
+      })),
+    }));
+    const env = testEnv({
+      CATALOG: { search, books, find: async () => undefined, suggest: async () => undefined },
+    });
+    await type("recommend", { query: "space opera" }, {}, env);
+    assert.deepEqual(search.mock.calls, [["space opera", 25, { recommend: true }]]);
+    assert.deepEqual(books.mock.calls, [[found.slice(0, 8).map((b) => b.id), true]]);
+    const visible = JSON.stringify(calls.at(-1)?.body);
+    assert.match(visible, /space opera/);
+    assert.doesNotMatch(visible, /Writer 0|Hugo award winning/);
+    for (let i = 1; i <= 5; i++) assert.ok(visible.includes("Writer " + String(i)));
+  });
+
   it("favors novels with a following over a cult in the plot or a film guide", () => {
     const idea = describeTheme("cult classic sci-fi");
     const hits = [
@@ -111,6 +199,54 @@ describe("short reader themes", () => {
       search.mock.calls,
       queries.map((query) => [query, 25, { recommend: true }]),
     );
+  });
+
+  it("recognizes distinct topics across a story and its subjects without counting credits", () => {
+    const hits = [
+      { ...book(0, "Glaciers", "Frost Books"), score: 0.94 },
+      { ...book(1, "Footprints", "Hidden Secrets"), score: 0.76 },
+      { ...book(2, "The Expedition"), score: 0.74 },
+    ];
+    const story = {
+      ...facts("Glaciers"),
+      description:
+        "A team returns to the ice after a decade to look for signs of a missing scientific expedition.",
+      cover: "attachment://cover-4.jpg",
+      formats: ["print"] as const,
+    };
+    const details = new Map<string, BookDetails>([
+      [hits[0]!.work, { ...facts("Glaciers"), description: "114 pages : 12 cm" }],
+      [hits[1]!.work, story],
+      [
+        hits[2]!.work,
+        { ...story, description: story.description + " The glacier has a hidden secret." },
+      ],
+    ]);
+    const query = "glaciers and hidden secrets";
+    const score = (request?: string) => themeScores(undefined, hits, details, undefined, request);
+    const ordered = rank(score(query), details, []);
+    assert.equal(ordered[0]?.title, "The Expedition");
+    assert.deepEqual(score("glaciers glaciers and hidden secrets"), score(query));
+    for (const literal of [
+      '"glaciers and hidden secrets"',
+      "glaciers OR secrets",
+      "glaciers -hidden secrets",
+      "subject:glaciers hidden secrets",
+      "978 0 441 17271 9",
+      "Hidden Secrets",
+      "The Expedition",
+    ])
+      assert.deepEqual(score(literal), score(), literal);
+    assert.deepEqual(
+      themeScores(undefined, hits, new Map(), undefined, query),
+      themeScores(undefined, hits, new Map()),
+    );
+    const journal = book(5, "Glacier Log Book", "Gifts and Things");
+    details.set(journal.work, {
+      ...facts(),
+      description: "Journal to keep record of hidden secrets and favorite glaciers.",
+    });
+    assert.deepEqual(themeScores(undefined, [journal], details, undefined, query), []);
   });
 
   it("keeps a new story ahead of eight spelling and punctuation variants", () => {
