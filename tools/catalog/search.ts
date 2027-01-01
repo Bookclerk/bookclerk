@@ -719,11 +719,8 @@ export async function weighRows(
   const replacements = sets[0]?.routed ? 256 : MAX_REPLACED;
   // Refill copies from the existing replacement allowance. With no
   // removals, bound additional title reads by the indexed title limit.
-  const extra = gone.some((own) => own !== undefined)
-    ? replacements
-    : titledRead === FEW_TITLED
-      ? TITLED_READ - FEW_TITLED
-      : 0;
+  const removals = gone.some((own) => own !== undefined);
+  const extra = removals ? replacements : titledRead === FEW_TITLED ? TITLED_READ - FEW_TITLED : 0;
   const listed = most + titledRead + extra;
   type Hit = { set: number; row: number; share: number };
   const byWords: Hit[] = [];
@@ -773,8 +770,8 @@ export async function weighRows(
     wordsRead = 0,
     liveTitles = 0,
     liveWords = 0;
-  for (let width = needed; titlesRead + wordsRead < listed; width *= 2) {
-    const room = Math.min(width, listed - titlesRead - wordsRead);
+  let width = 0;
+  while (titlesRead + wordsRead < listed) {
     const titlesLeft = byTitle.length - titlesRead;
     const wordsLeft = byWords.length - wordsRead;
     const short = needed - liveTitles - liveWords;
@@ -782,6 +779,11 @@ export async function weighRows(
     const needTitles = Math.min(titlesLeft, Math.max(0, reserved - liveTitles, short - wordsLeft));
     const needWords = Math.min(wordsLeft, Math.max(0, most - liveWords, short - titlesLeft));
     if (!needTitles && !needWords) break;
+    // One duplicate can leave just one vacancy. Start its replacement
+    // at the actual shortfall, doubling only if that refill also fails.
+    // With tombstones an entire run of hits may have been removed.
+    const room = Math.min(listed - titlesRead - wordsRead, Math.max(width, needTitles + needWords));
+    if (removals || titlesRead + wordsRead > 0) width = room * 2;
     const titleCount = Math.min(
       titlesLeft,
       Math.ceil((room * needTitles) / (needTitles + needWords)),
