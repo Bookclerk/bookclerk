@@ -160,6 +160,32 @@ it("spills sparse postings across chunks and serves dense spans from the directo
     ["26214", "26216"],
   );
 });
+it("matches explicitly disclosed generation flags without assuming undisclosed values", async () => {
+  const files = new Map<string, Uint8Array>();
+  const shows = [true, false, undefined].map((generated, i) => {
+    const doc = new FieldDocument("show", String(i + 1), "Show " + i);
+    doc.add("title", doc.title);
+    if (generated !== undefined) doc.tags({ generated });
+    return doc;
+  });
+  await buildFields(memoryBucket(files), "show", "disclosed", shows);
+  for (const generated of [true, false]) {
+    const parsed = parseFields(JSON.stringify({ collection: "show", fields: { generated } }));
+    assert.ok(parsed);
+    assert.deepEqual(parsed, query("show", { generated: String(generated) }));
+    const hits = await searchFields(parsed, "disclosed", memoryRanges(files));
+    assert.deepEqual(
+      hits?.results.map((row) => row.id),
+      [generated ? "1" : "2"],
+    );
+  }
+  for (const generated of ["yes", 1, null])
+    assert.equal(
+      parseFields(JSON.stringify({ collection: "show", fields: { generated } })),
+      undefined,
+    );
+});
+
 it("keeps transcript filters boolean and normalizes equivalent ISBNs", () => {
   assert.equal(
     parseFields(JSON.stringify({ collection: "episode", fields: { transcript: "a phrase" } })),
