@@ -109,3 +109,22 @@ domains = ["api.bookclerk.app"]
 [capabilities.media_hosts]
 hosts = ["covers.openlibrary.org"]
 reason = "The catalog names each book's Open Library cover, which is on this host."
+
+[[cli.commands]]
+name = "search"
+about = "Send a query to Bookclerk’s global catalog and print ranked books as JSON"
+
+[[cli.commands.args]]
+name = "query"
+long = "query"
+kind = "string"
+required = true
+positional = false
+
+[[cli.commands.args]]
+name = "limit"
+long = "limit"
+kind = "string"
+required = false
+default = "10"
+positional = false

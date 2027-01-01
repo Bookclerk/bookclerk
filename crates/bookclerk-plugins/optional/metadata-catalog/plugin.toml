@@ -56,6 +56,22 @@ name = "intake.js"
 path = "intake.js"
 type = "js"
 
+[[cli.commands]]
+name = "search"
+about = "Send a query to Bookclerk’s global catalog and print ranked books as JSON"
+
+[[cli.commands.args]]
+name = "query"
+long = "query"
+kind = "string"
+required = true
+
+[[cli.commands.args]]
+name = "limit"
+long = "limit"
+kind = "string"
+default = "10"
+
 [vars]
 
 [secrets]
