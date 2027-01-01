@@ -52,7 +52,7 @@ from .storefront import RESERVED_SOURCE_LABELS, SOURCE_LABEL
 PYTHON_WORKERD_FLAGS = ("python_workers", "disable_python_external_sdk")
 """Compatibility flags required for Python Workers under bookclerk-workerd."""
 
-WORKERD_PIN_COMPAT_DATE = "2026-12-17"
+WORKERD_PIN_COMPAT_DATE = "2026-12-23"
 """Newest ``compatibility_date`` the pinned workerd binary honors."""
 
 _LOAD_SUFFIXES = (".js", ".mjs", ".py", ".wasm", ".json")

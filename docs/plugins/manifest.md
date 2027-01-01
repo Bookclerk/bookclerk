@@ -688,7 +688,7 @@ turns that date into runtime behavior:
 
 Wrangler doesn't pass a newer date through: it warns, and starts at the
 newest date the installed runtime supports. Bookclerk does the same with
-this release's pin (`2026-12-17`): `check` and load warn, then the isolate
+this release's pin (`2026-12-23`): `check` and load warn, then the isolate
 runs at the pin. An equal or older date is passed through unchanged.
 
 `compatibility_flags` takes only the pair a Python plugin needs,
