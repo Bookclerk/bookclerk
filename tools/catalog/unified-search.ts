@@ -12,6 +12,7 @@ import {
   textShare,
 } from "./book-ranking.ts";
 import { fieldRoot, FieldMaps, fieldTerms, parseFields, searchFields } from "./field-search.ts";
+import { fieldLanguage, languageOfTag } from "./languages.ts";
 import { copyKey } from "./search-files.ts";
 import { changedRows, type FieldRelease } from "./field-updates.ts";
 import {
@@ -69,13 +70,24 @@ function budget(reader: RangeReader): RangeReader {
 }
 
 /** Narrow an intersection with the most informative terms available on one side. */
-function anchors(arm: Arm, filters: readonly string[]) {
+function anchors(arm: Arm, filters: readonly string[], metadata = false) {
   const free = arm.words.filter((w) => !COMMON.has(w));
   const names = free.length ? free : arm.words;
+  const anchor = (word: string) => {
+    if (metadata) {
+      if (word === "audio" || word === "ebook" || word === "print") return "media\0" + word;
+      const code =
+        fieldLanguage(word) ?? (/^[a-z]{2,3}$/.test(word) ? languageOfTag(word) : undefined);
+      if (code) return "language\0" + code;
+    }
+    return nameKeys(word)[0]!;
+  };
   const terms = arm.required.flatMap(({ field, words }) =>
-    words.map((word) => (!field || field === "title" ? nameKeys(word)[0]! : field + "\0" + word)),
+    words.map((word) =>
+      !field ? anchor(word) : field === "title" ? nameKeys(word)[0]! : field + "\0" + word,
+    ),
   );
-  return [...new Set([...terms, ...names.map((w) => nameKeys(w)[0]!), ...filters])].slice(0, 12);
+  return [...new Set([...terms, ...names.map(anchor), ...filters])].slice(0, 12);
 }
 
 /** A ranked candidate can originate in either index or in both. */
@@ -260,7 +272,16 @@ export async function unifiedSearch(
   // still has to prove all filters together before contributing a score.
   const pages = await Promise.all(
     query.arms.map(async (arm) => {
-      if (prose.length < 4) return lookup(exact ?? anchors(arm, filters), perArm, true);
+      if (prose.length < 4) {
+        const keys = exact ?? anchors(arm, filters);
+        const first = lookup(keys, perArm, true);
+        // Older work projections already carry complete media and language
+        // postings. Probe those alongside ordinary names, preserving the
+        // other terms so "Dune audio" does not scan every audiobook.
+        const alternate = exact ?? anchors(arm, filters, true);
+        if (alternate.every((key, i) => key === keys[i])) return first;
+        return (await Promise.all([first, lookup(alternate, perArm)])).flat();
+      }
       const end = prose.at(-1)!;
       const [first, second] = prose.slice(0, -1).sort((a, b) => b.length - a.length);
       const lists = await Promise.all([
@@ -292,14 +313,21 @@ export async function unifiedSearch(
         .filter((id) => !ids.has(id))
         .map((id) => lookup(fieldTerms("identifier", id), 1)),
     );
-  if (
-    fields &&
-    !exact &&
-    prose.length < 4 &&
-    (only ? !ids.size : pages.some((rows) => !rows.length))
-  ) {
+  if (fields && !exact && prose.length < 4) {
     const other = query.arms.flatMap((arm, index) => {
-      if (pages[index]?.length) return [];
+      if (pages[index]?.length) {
+        // An exact author posting can hide a longer matching name. The
+        // same evidence check below must still prove every author word.
+        if (
+          pages[index].length >= limit ||
+          arm.words.length ||
+          arm.required.some((term) => term.field !== "author" || term.together)
+        )
+          return [];
+        return arm.required.flatMap((term) =>
+          term.words.flatMap((word) => nameKeys(word).slice(0, 2)),
+        );
+      }
       const words = [
         ...arm.words,
         ...arm.required.flatMap((t) => (positional(t.field) ? t.words : [])),

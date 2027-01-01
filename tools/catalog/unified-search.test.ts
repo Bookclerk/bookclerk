@@ -153,6 +153,61 @@ it("skips unrelated title reads for field-only conditions and bounds extra candi
   assert.deepEqual(limits, [5, 5, 10]);
 });
 
+it("keeps the lexical branches of a mixed OR without a field projection or a vector", async () => {
+  const { files, manifest } = searchSet([
+    { n: 1, title: "The Hobbit", authors: ["J.R.R. Tolkien"], near: { 0: 1 } },
+    { n: 2, title: "Dune", authors: ["Frank Herbert"], near: { 1: 1 } },
+    { n: 3, title: "Herbert", authors: ["A. Writer"], near: { 2: 1 } },
+    ...Array.from({ length: 64 }, (_, n) => ({
+      n: 10 + n,
+      title: "Volume " + n,
+      near: { [4 + (n % 10)]: 1 },
+    })),
+  ]);
+  const readRange = memoryRanges(files);
+  const sources: BookSources = {
+    fields: undefined,
+    maps: new FieldMaps(),
+    read: readRange,
+    vector: async () => assert.fail("OR must be lexical"),
+    retrieve: (text, limit, vector) =>
+      searchBooks(text, limit, vector, { manifest, centers: new CenterCache(), readRange }),
+  };
+  for (const query of ["tolkien OR author:herbert", "author:herbert OR tolkien"]) {
+    const result = await unifiedSearch(query, 10, [], sources);
+    assert.deepEqual(result?.books.map((book) => book.title).sort(), ["Dune", "The Hobbit"]);
+  }
+});
+
+it("fills an author prefix even with exact credits, without admitting title matches", async () => {
+  const files = new Map<string, Uint8Array>();
+  await buildFields(memoryBucket(files), "work", "base", [
+    doc(1, "Green", "A. Herb"),
+    doc(2, "Dune", "Frank Herbert"),
+    doc(3, "Herbert", "A. Writer"),
+  ]);
+  const result = await unifiedSearch("author:herb", 10, [], source(files));
+  assert.deepEqual(result?.books.map((book) => book.title).sort(), ["Dune", "Green"]);
+});
+
+it("matches bare format and language terms alongside a word without relying on new postings", async () => {
+  const files = new Map<string, Uint8Array>();
+  const joint = doc(2, "Papers", "Janet");
+  joint.add("media", "ebook");
+  joint.add("language", "English");
+  assert.ok(!joint.keys.has("~ebook"));
+  await buildFields(memoryBucket(files), "work", "base", [
+    doc(1, "Ebook", "Alex"),
+    joint,
+    doc(3, "English", "George"),
+  ]);
+  const titles = async (text: string) =>
+    (await unifiedSearch(text, 10, [], source(files)))?.books.map((book) => book.title).sort();
+  assert.deepEqual(await titles("ebook"), ["Ebook", "Papers"]);
+  assert.deepEqual(await titles("English"), ["English", "Papers"]);
+  assert.deepEqual(await titles("papers english ebook"), ["Papers"]);
+});
+
 it("enforces predicates before allowing a semantic hit, without crossing editions", async () => {
   const { files, manifest } = searchSet([
     { n: 1, title: "Dune", authors: ["Frank Herbert"], near: { 0: 1 } },

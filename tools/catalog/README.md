@@ -657,6 +657,14 @@ multiword author credit follows whole titles and precedes scattered name
 matches. A work with no title or author of its own can display those of
 a confirmed edition.
 
+Bare terms such as `audio` and `English` can match the format or language
+as well as names. Use `media:audio` or `language:English` to require those
+fields. Series positions match whole values, so `position:1` excludes
+`1.5`. An author prefix can find longer credits even when a shorter
+name matches exactly. Without a field index, a query such as
+`tolkien OR author:herbert` looks up both names in one lexical pass and
+checks the author restriction on the second alternative.
+
 For a description longer than 32 words, place `author:"Frank Herbert"`,
 `-abridged` or `NOT author:herbert` outside quoted prose. The planner
 reserves room for these conditions first and sends only the remaining

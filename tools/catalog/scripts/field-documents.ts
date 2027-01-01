@@ -38,7 +38,14 @@ export class FieldDocument {
         list.push(text);
       }
       for (const key of fieldTerms(field, text)) this.keys.add(key);
-      if (this.collection === "work" && nameField(field) && !parseId(text)) {
+      // Media and language use the existing field postings directly, never name prefixes.
+      if (
+        this.collection === "work" &&
+        nameField(field) &&
+        field !== "media" &&
+        field !== "language" &&
+        !parseId(text)
+      ) {
         for (const { word, also } of pieces(text))
           for (const form of [word, ...also]) for (const key of nameKeys(form)) this.keys.add(key);
       }

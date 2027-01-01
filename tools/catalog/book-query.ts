@@ -72,6 +72,8 @@ export const NAME_WEIGHTS = {
   subject: 0.7,
   award: 0.7,
   position: 0.7,
+  language: 0.7,
+  media: 0.7,
 } as const;
 
 /** Whether a field participates in the name matcher. */
@@ -134,7 +136,7 @@ function named(name: string) {
 export function positional(field: PublicField | undefined) {
   return (
     field === undefined ||
-    (nameField(field) && field !== "position") ||
+    (nameField(field) && field !== "position" && field !== "language" && field !== "media") ||
     field === "description" ||
     field === "plot" ||
     field === "chapter"
@@ -293,7 +295,16 @@ export function bookQuery(text: string) {
     says.push(description);
   }
   end();
-  const lexical = or ? arms.flatMap((a) => a.words).join(" ") : says.join(" ");
+  // A field-only OR branch has no free words. Include its positive names
+  // in the single lexical pass, then check every branch independently.
+  const lexical = or
+    ? arms
+        .flatMap((a) => [
+          ...a.words,
+          ...a.required.flatMap((t) => (positional(t.field) ? t.words : [])),
+        ])
+        .join(" ")
+    : says.join(" ");
   const code = identifierOf(trim);
   const namesOnly =
     arms.length > 0 &&

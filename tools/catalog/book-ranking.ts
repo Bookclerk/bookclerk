@@ -86,6 +86,10 @@ function titleKey(words: string[]) {
 /** Exclusions are exact or stemmed, never prefixes or guessed spellings. */
 function strength(word: string, place: Place, exclude: boolean, typos: boolean) {
   const exact = !positional(place.field);
+  if (place.field === "language") {
+    const code = fieldTerms("language", word)[0]?.slice("language\0".length);
+    return place.forms.some(([value]) => value === code) ? 1 : 0;
+  }
   const stem = stemmer(word);
   let best = 0;
   for (const forms of place.forms)
