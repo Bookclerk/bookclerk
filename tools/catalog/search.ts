@@ -640,7 +640,14 @@ export async function weighSets(
     : sets.some(({ titles }) => titles === "ranked")
       ? FEW_TITLED
       : 0;
-  const listed = most + (gone.some((own) => own !== undefined) ? MAX_REPLACED : 0) + titledRead;
+  // Refill copies from the existing replacement allowance. With no
+  // removals, bound additional title reads by the indexed title limit.
+  const extra = gone.some((own) => own !== undefined)
+    ? MAX_REPLACED
+    : titledRead === FEW_TITLED
+      ? TITLED_READ - FEW_TITLED
+      : 0;
+  const listed = most + titledRead + extra;
   type Hit = { set: number; row: number; share: number };
   const byWords: Hit[] = [];
   const byTitle: Hit[] = [];
@@ -678,14 +685,35 @@ export async function weighSets(
   // Extra titles can fill vacancies without expanding the read budget.
   const reserved = Math.min(titledRead, byTitle.length);
   const needed = most + reserved;
-  const alone = [...byTitle.slice(0, reserved), ...byWords, ...byTitle.slice(reserved)].slice(
-    0,
-    listed,
-  );
-  // Each round after the first doubles what was read, so there are few.
-  for (let at = 0, live = 0; at < alone.length && live < needed;) {
-    const batch = alone.slice(at, at + Math.max(at, needed));
-    at += batch.length;
+  // Refill a deleted or duplicate title from its list even with many
+  // ordinary hits. Double the batch on each retry, sharing one global cap.
+  const titleCopies = new Set<bigint>();
+  let nonDeletedTitles = 0;
+  let titlesRead = 0,
+    wordsRead = 0,
+    liveTitles = 0,
+    liveWords = 0;
+  for (let width = needed; titlesRead + wordsRead < listed; width *= 2) {
+    const room = Math.min(width, listed - titlesRead - wordsRead);
+    const titlesLeft = byTitle.length - titlesRead;
+    const wordsLeft = byWords.length - wordsRead;
+    const short = needed - liveTitles - liveWords;
+    // Only take a slot from the other list if it cannot supply enough rows.
+    const needTitles = Math.min(titlesLeft, Math.max(0, reserved - liveTitles, short - wordsLeft));
+    const needWords = Math.min(wordsLeft, Math.max(0, most - liveWords, short - titlesLeft));
+    if (!needTitles && !needWords) break;
+    const titleCount = Math.min(
+      titlesLeft,
+      Math.ceil((room * needTitles) / (needTitles + needWords)),
+    );
+    const words = needWords ? Math.min(wordsLeft, room - titleCount) : 0;
+    const titles = needTitles ? Math.min(titlesLeft, room - words) : 0;
+    const batch = [
+      ...byTitle.slice(titlesRead, titlesRead + titles),
+      ...byWords.slice(wordsRead, wordsRead + words),
+    ];
+    titlesRead += titles;
+    wordsRead += words;
     // Adjacent word hits need just one range. Keep the scoring order
     // unchanged even when file order differs, including ties and removals.
     const ranges: { set: number; first: number; count: number }[] = [];
@@ -705,7 +733,14 @@ export async function weighSets(
       if (!place) throw new Error("missing search row");
       const own = (rows[place.index] as SearchRows).single(place.at);
       if (!own || gone[set]?.(own.key(0)) === true) continue;
-      live++;
+      if (partShare(share).level > 0) {
+        nonDeletedTitles++;
+        if (sets[set]?.titles === "ranked" && titleCopies.size < MAX_TITLED) {
+          const book = own.work(0);
+          if (book?.title) titleCopies.add(book.copyKey);
+          liveTitles = titleCopies.size < MAX_TITLED ? titleCopies.size : nonDeletedTitles;
+        } else liveTitles = nonDeletedTitles;
+      } else liveWords++;
       weigh(set, own, () => share);
     }
   }

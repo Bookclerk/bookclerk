@@ -682,3 +682,62 @@ it("keeps lexical alternatives when many highly ranked titles are copies", async
     ["Harbor", "Other harbor"],
   );
 });
+
+it("replaces removed ranked titles even when ordinary lexical hits fill a page", async () => {
+  const { files, manifest } = searchSet([
+    ...Array.from({ length: 9 }, (_, i) => ({
+      n: i + 1,
+      title: "Harbor",
+      authors: ["Writer " + i],
+      names: { editions: i === 8 ? 5 : 80, titles: [], series: [] },
+    })),
+    ...Array.from({ length: 80 }, (_, i) => ({ n: 100 + i, title: "Other harbor " + i })),
+    ...FILLER,
+  ]);
+  const removed = new Set(Array.from({ length: 8 }, (_, i) => keyOf(i + 1)));
+  let count = 0;
+  const result = await weighSets(
+    "Harbor",
+    1,
+    Promise.resolve(undefined),
+    [
+      {
+        manifest,
+        titles: "ranked",
+        centers: async () => undefined,
+        gone: async () => (key) => removed.has(key),
+        read: async (file, start, length) => {
+          if (file === "works") count += length / rowBytes(manifest.dims);
+          return files.get(searchFilePath(manifest.generation, file))!.slice(start, start + length);
+        },
+      },
+    ],
+    BOOK_READS,
+  );
+  const winner = result.candidates[0]!;
+  assert.equal(winner.rows.key(winner.at), keyOf(9));
+  assert.ok(count <= 4 + 8 + 512);
+});
+
+it("refills a full page of duplicate aliases before ordinary word hits", async () => {
+  const set = live([
+    ...Array.from({ length: 10 }, (_, i) => ({
+      n: i + 1,
+      title: i === 9 ? "Distant coast" : "Ocean voyage",
+      authors: ["Ann Ito"],
+      names: {
+        editions: i === 9 ? 10 : 50,
+        titles: [["Overseas", i === 9 ? 10 : 50] as [string, number]],
+        series: [],
+      },
+    })),
+    ...Array.from({ length: 40 }, (_, i) => ({ n: 100 + i, title: "Other overseas " + i })),
+    ...FILLER,
+  ]);
+  const result = await find("Overseas", undefined, set);
+  assert.deepEqual(
+    result.books.slice(0, 2).map((book) => book.title),
+    ["Ocean voyage", "Distant coast"],
+  );
+  assert.equal(result.books.length, 10);
+});
