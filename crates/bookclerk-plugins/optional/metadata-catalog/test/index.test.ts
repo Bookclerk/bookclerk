@@ -248,6 +248,7 @@ test("only a deliberate global command sends text and displays checked public fi
     });
     assert.equal(result.exitCode, 2);
     assert.equal(result.stdout, "");
+    assert.equal(result.payload.payload.byteLength, 0);
     assert.ok(!result.stderr.includes(query));
   }
   assert.equal(seen.length, start);
