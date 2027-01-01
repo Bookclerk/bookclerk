@@ -236,6 +236,10 @@ jobs:
             exit 1
           fi
           if [[ "$PODCAST_RELEASE" == off ]]; then PODCAST_RELEASE=""; fi
+          if [[ -n "$PODCAST_RELEASE" && ",$IMPORTS," =~ ,podcast-(index|feeds|transcripts), ]]; then
+            echo "::error::Disable live podcast imports before selecting a read-only release"
+            exit 1
+          fi
           if [[ -n "$PODCAST_RELEASE" && ! "$PODCAST_RELEASE" =~ ^[0-9a-f]{64}$ ]]; then
             echo "::error::CATALOG_PODCAST_RELEASE must be a paired release SHA-256 or off"
             exit 1
