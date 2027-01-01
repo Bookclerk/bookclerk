@@ -33,9 +33,25 @@ export function selectedFields(input: string) {
   return result;
 }
 
-/** Build literal bindings only from validated values. */
-export function configureIndex(source: string, fields: string, router: string): string {
+/** The catalog and search pair from which the reviewed public podcast fields were built. */
+const PODCAST_SEED = "59657fc42004e55f0fec2ae447407a7f4c79f59eda2b6b1f8e5881fa98100833";
+
+/** Build literal bindings only from validated values and matched release selections. */
+export function configureIndex(
+  source: string,
+  fields: string,
+  router: string,
+  podcasts = "off",
+): string {
   const entries = selectedFields(fields);
+  for (const [collection, expected] of [
+    ["show", "public-pod-1"],
+    ["episode", "public-pod-2"],
+  ] as const) {
+    const selected = entries.get(collection);
+    if (selected && (podcasts !== PODCAST_SEED || selected !== expected))
+      throw new Error("podcast field generation does not match the selected catalog");
+  }
   const bindings: string[] = [];
   if (router && router !== "off") {
     selection(router);
@@ -70,7 +86,12 @@ function apply(target: Target) {
   const source = readFileSync(target, "utf8");
   writeFileSync(
     target,
-    configureIndex(source, process.env["FIELD_SETS"] ?? "", process.env["ROUTING"] ?? ""),
+    configureIndex(
+      source,
+      process.env["FIELD_SETS"] ?? "",
+      process.env["ROUTING"] ?? "",
+      process.env["PODCAST_RELEASE"],
+    ),
   );
 }
 if (import.meta.main) {

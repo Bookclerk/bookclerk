@@ -545,9 +545,23 @@ it("accepts only unambiguous release pins and never emits configuration supplied
   const original = '[vars]\nB2_BUCKET = "catalog"\n';
   const pin = "a".repeat(64) + ".1500";
   assert.equal(configureIndex(original, "off", "off"), original);
-  const checked = configureIndex(original, "work=books~overlay-1~1024,show=show-1", pin);
+  const pair = "59657fc42004e55f0fec2ae447407a7f4c79f59eda2b6b1f8e5881fa98100833";
+  const checked = configureIndex(
+    original,
+    "work=books~overlay-1~1024,show=public-pod-1,episode=public-pod-2",
+    pin,
+    pair,
+  );
   assert.ok(checked.includes('work = { base = "books", update = "overlay-1", bytes = 1024 }'));
-  assert.ok(checked.includes('show = "show-1"'));
+  assert.ok(checked.includes('show = "public-pod-1"'));
+  assert.ok(checked.includes('episode = "public-pod-2"'));
+  for (const field of ["show=public-pod-1", "episode=public-pod-2"]) {
+    assert.throws(() => configureIndex(original, field, pin, "off"));
+    assert.throws(() => configureIndex(original, field, pin, "a".repeat(64)));
+    assert.throws(() => configureIndex(original, field + "~delta~1024", pin, pair));
+    assert.throws(() => configureIndex(original, field + "-other", pin, pair));
+    assert.ok(configureIndex(original, field, pin, pair).includes("FIELD_GENERATIONS"));
+  }
   assert.ok(checked.includes('SEARCH_ROUTING = "' + pin + '"'));
   for (const bad of [
     "foo=1",

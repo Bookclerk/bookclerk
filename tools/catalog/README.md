@@ -1019,7 +1019,9 @@ For this seed the public field generations are
 the same source before selecting them alongside the release. Their
 generation names are separate from the manifest digest. Disable these
 two collections or restore the matching selections when rolling back.
-Only show and episode filters check the podcast pair.
+Both preview and deployment reject a mismatched release or overlay.
+To add a new pair, verify the fields and update the approved mapping in
+`scripts/select-index.ts`. Other collections can run independently.
 
 The episode page route uses only reviewed public pages under the same
 release prefix, if present. It returns 404 when a page is missing and

@@ -77,11 +77,11 @@ on:
           - sample
         default: "off"
       field_sets:
-        description: "Only for stage-discovery. Comma-separated collection=generation selections"
+        description: "For stage-discovery and stage-search. Comma-separated collection=generation selections"
         type: string
         default: "off"
       routing:
-        description: "Only for stage-discovery. SHA-256.byte-count of the staged routing manifest"
+        description: "For stage-discovery and stage-search. SHA-256.byte-count of the staged routing manifest"
         type: string
         default: "off"
       title_probe:
@@ -124,6 +124,7 @@ jobs:
         env:
           FIELD_SETS: ${{ inputs.field_sets }}
           ROUTING: ${{ inputs.routing }}
+          PODCAST_RELEASE: 59657fc42004e55f0fec2ae447407a7f4c79f59eda2b6b1f8e5881fa98100833
           MODE: ${{ inputs.title_build }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -135,8 +136,8 @@ jobs:
           script=scripts/edge-titles.ts
           if [[ "$MODE" == stage-search ]]; then script=scripts/edge-search.ts; fi
           if [[ "$MODE" == stage-podcasts ]]; then script=scripts/edge-search.ts; export REPLAY=podcasts; fi
-          if [[ "$MODE" == stage-discovery ]]; then
-            script=scripts/edge-discovery.ts
+          if [[ "$MODE" == stage-discovery ]]; then script=scripts/edge-discovery.ts; fi
+          if [[ "$MODE" == stage-search || "$MODE" == stage-discovery ]]; then
             node scripts/select-index.ts title-stage.toml
           fi
           export STAGE_KEY="$(openssl rand -hex 32)"
@@ -154,7 +155,7 @@ jobs:
           unset B2_KEY_ID B2_APPLICATION_KEY TOKEN_SECRET
           node_modules/.bin/wrangler dev --remote -c title-stage.toml --ip 127.0.0.1 --port 8787 \
             --var "STAGE_UNTIL:$(( ($(date +%s) + 900) * 1000 ))" \
-            --var PODCAST_RELEASE:59657fc42004e55f0fec2ae447407a7f4c79f59eda2b6b1f8e5881fa98100833 \
+            --var "PODCAST_RELEASE:$PODCAST_RELEASE" \
             --var BOOK_SEARCH:ed28e7b53f64d9917392cd5baacb8c994dffad59f143f38119fd2a6306087983 \
             --var TITLE_INDEX:titles/v2/7d00301aa9b6ca606f68dfd906d0bc20368beab51f05420701f281a63621339a > "$log" 2>&1 &
           pid=$!
@@ -165,6 +166,9 @@ jobs:
         run: node scripts/edge-titles.ts
       - name: Verify production book search
         if: inputs.title_build == 'verify-search'
+        env:
+          FIELD_SETS: ${{ vars.CATALOG_FIELD_SETS || 'off' }}
+          ROUTING: ${{ vars.CATALOG_ROUTING || 'off' }}
         run: node scripts/edge-search.ts
       - name: Verify production podcasts
         if: inputs.title_build == 'verify-podcasts'
@@ -343,6 +347,7 @@ jobs:
         env:
           FIELD_SETS: ${{ vars.CATALOG_FIELD_SETS || 'off' }}
           ROUTING: ${{ vars.CATALOG_ROUTING || 'off' }}
+          PODCAST_RELEASE: ${{ steps.settings.outputs.podcasts || 'off' }}
         run: node scripts/select-index.ts wrangler.toml
       - name: Deploy Worker
         id: deploy
