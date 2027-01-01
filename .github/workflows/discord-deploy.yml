@@ -36,7 +36,15 @@ on:
     branches: [main]
     paths:
       - "tools/discord/**"
+      - "!tools/discord/preview*"
+      - "!tools/discord/scripts/preview-replay.ts"
+      - "!tools/discord/corpus/replay_gate/**"
   workflow_dispatch:
+    inputs:
+      replay:
+        description: "Replay synthetic interactions through an ephemeral Worker without deployment"
+        type: boolean
+        default: false
 
 # Least privilege for GITHUB_TOKEN:
 #   contents → checkout
@@ -44,7 +52,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: discord-deploy
+  group: ${{ inputs.replay && 'discord-search-replay' || 'discord-deploy' }}
   cancel-in-progress: false
 
 # No job here may restore or save a cache
@@ -52,9 +60,55 @@ concurrency:
 cache-mode: none
 
 jobs:
+  replay:
+    if: github.event_name == 'workflow_dispatch' && inputs.replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: tools/discord
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .tool-versions
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts && npm run typecheck && npm test -- preview.fuzz.test.ts
+      - name: Check that the preview bundle cannot call Discord
+        run: |
+          set -euo pipefail
+          node_modules/.bin/wrangler deploy --dry-run --config preview.toml --outdir "$RUNNER_TEMP/preview"
+          file="$RUNNER_TEMP/preview/preview.js"
+          grep -q 'Discord access disabled' "$file"
+          if grep -q 'discord.com/api' "$file"; then exit 1; fi
+      - name: Replay signed fixtures with the deployed CatalogBooks binding
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export STAGE_KEY="$(openssl rand -hex 32)"
+          echo "::add-mask::$STAGE_KEY"
+          log="$(mktemp)"
+          cleanup() {
+            if [[ -n "${pid:-}" ]]; then kill "$pid" 2>/dev/null || true; fi
+            grep -Eo 'code: [0-9]+|No access to the specified resource|Authentication error|Starting remote preview|Ready on|not supported in remote mode' "$log" || true
+            rm -f "$log" .dev.vars
+          }
+          trap cleanup EXIT
+          printf 'STAGE_KEY=%s\n' "$STAGE_KEY" > .dev.vars
+          node_modules/.bin/wrangler dev --remote --config preview.toml --ip 127.0.0.1 --port 8787 \
+            --var "STAGE_UNTIL:$(( ($(date +%s) + 900) * 1000 ))" > "$log" 2>&1 &
+          pid=$!
+          unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
+          node scripts/preview-replay.ts
+
   deploy:
     # A manual run from another branch would put unreviewed code live.
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.replay
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:

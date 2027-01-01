@@ -2,7 +2,16 @@
 // at once: either the whole answer, when the routing database has it, or a
 // note that the bot is working, which the library's object later replaces.
 
-import { inTime, replace, RESPONSE, say, type Context, type FirstAnswer } from "./answers.ts";
+import {
+  GLOBAL_EDIT_ATTEMPT_MS,
+  GLOBAL_MS,
+  inTime,
+  replace,
+  RESPONSE,
+  say,
+  type Context,
+  type FirstAnswer,
+} from "./answers.ts";
 import { searchCatalog } from "./catalog.ts";
 import { onClubButton, onClubCommand } from "./club.ts";
 import { editAnswer } from "./discord.ts";
@@ -27,8 +36,8 @@ import { MAX_SERVERS, type LibraryRow, type Routing } from "./routing.ts";
 /** Time to choose a library or hand a question to its object, in milliseconds. */
 const ROUTE_MS = 4000;
 
-/** Deadline in milliseconds for all global reads, leaving time to edit the reply. */
-const CATALOG_MS = 14_000;
+/** The command limit is the only service call before acknowledging a search. */
+const COMMAND_LIMIT_MS = 1000;
 
 /**
  * The object of a library.
@@ -49,28 +58,35 @@ function objectOf(env: Env, id: string): DurableObjectStub<LibrarySocket> {
  * @param origin - Who asked.
  * @param library - Library id.
  * @param question - The question.
- * @param request - For a link or a pairing, the id of the waiting request.
+ * @param link - The agreement selected during routing or the request being confirmed.
  */
 async function ask(
   context: Context,
   origin: Origin,
   library: string,
   question: Asked["question"],
-  request?: string,
+  link: Pick<Asked, "request" | "agreement">,
 ): Promise<void> {
   const { application, token, user } = origin;
   const result = await inTime(
-    objectOf(context.env, library).ask({
-      application,
-      token,
-      user: user.id,
-      question,
-      ...(request === undefined ? {} : { request }),
-    }),
+    objectOf(context.env, library).ask(
+      {
+        application,
+        token,
+        user: user.id,
+        question,
+        ...link,
+      },
+      Date.now() + ROUTE_MS,
+    ),
     ROUTE_MS,
   ).catch(() => "offline");
   if (result === "sent") return;
-  await editAnswer(application, token, message(result === "busy" ? TEXT.busy : TEXT.offline));
+  await editAnswer(
+    application,
+    token,
+    message(result === "changed" ? TEXT.linkChanged : result === "busy" ? TEXT.busy : TEXT.offline),
+  );
 }
 
 /**
@@ -87,35 +103,46 @@ async function route(routing: Routing, origin: Origin): Promise<LibraryRow | und
 }
 
 /**
- * Routes a deferred, private search. Only an explicit choice or a confirmed
- * absence of links can send words to the catalog. Once a library is chosen
+ * Routes a deferred, private search or a personal recommendation.
+ * Only an explicit choice or a confirmed absence of links can send words
+ * to the catalog. Once a library is chosen
  * its object owns the answer, even on a miss, refusal or timeout.
  *
  * @param context - Bindings and database.
  * @param origin - Who asks, and where.
- * @param command - The query and optional scope.
+ * @param command - The query and optional scope, or a personal recommendation.
  */
-async function search(
+async function privateAnswer(
   context: Context,
   origin: Origin,
-  { query, scope }: Extract<Command, { name: "search" }>,
+  command: Extract<Command, { name: "search" | "recommend" }>,
 ): Promise<void> {
   const { user, server, application, token } = origin;
   const { env, clubs, routing } = context;
-  if (scope !== "global") {
+  const deadline = Date.now() + GLOBAL_MS;
+  if (command.name === "recommend" || command.scope !== "global") {
     const linked = await inTime(routing.destination(user.id, server?.guild), ROUTE_MS);
     if (linked === "pending") {
       await editAnswer(application, token, message(TEXT.linkPending));
       return;
     }
-    if (linked !== undefined) return ask(context, origin, linked.id, { kind: "search", query });
-    if (scope === "library") {
+    if (linked !== undefined)
+      return ask(
+        context,
+        origin,
+        linked.id,
+        command.name === "recommend"
+          ? { kind: "recommend" }
+          : { kind: "search", query: command.query },
+        { agreement: linked.agreement },
+      );
+    if (command.name === "recommend" || command.scope === "library") {
       await editAnswer(application, token, message(TEXT.noLink));
       return;
     }
   }
-  const result = await inTime(searchCatalog(env, clubs, user.id, server?.guild, query), CATALOG_MS);
-  await editAnswer(application, token, catalogMessage(result));
+  const result = await searchCatalog(env, clubs, user.id, server?.guild, command.query, deadline);
+  await editAnswer(application, token, catalogMessage(result), GLOBAL_EDIT_ATTEMPT_MS);
 }
 
 /**
@@ -220,7 +247,7 @@ async function confirm(
       : await routing.requestLink(origin.user.id, library);
   // Other servers took the last places since they were counted.
   if (request === undefined) return replace(TEXT.tooManyServers);
-  context.later(ask(context, origin, library, question, request));
+  context.later(ask(context, origin, library, question, { request }));
   // Without the buttons: "Cancel" could not call the question back.
   return replace(TEXT.asking);
 }
@@ -250,6 +277,21 @@ async function unlink(
 }
 
 /**
+ * Check the same bounded allowance for commands and nomination buttons.
+ *
+ * @param env - Bindings.
+ * @param user - Discord user id.
+ * @returns A private refusal, or undefined to continue.
+ */
+async function commandRefusal(env: Env, user: string): Promise<FirstAnswer | undefined> {
+  const permitted = await inTime(allowed(env.LIMIT_COMMANDS, user), COMMAND_LIMIT_MS).catch(
+    () => undefined,
+  );
+  if (permitted === undefined) return say(TEXT.commandUnavailable);
+  return permitted ? undefined : say(TEXT.tooManyTries);
+}
+
+/**
  * Answers a command.
  *
  * @param context - Bindings and database.
@@ -264,7 +306,8 @@ export async function onCommand(
 ): Promise<FirstAnswer> {
   const { env, routing } = context;
   const user = origin.user.id;
-  if (!(await allowed(env.LIMIT_COMMANDS, user))) return say(TEXT.tooManyTries);
+  const denied = await commandRefusal(env, user);
+  if (denied) return denied;
   // Discord tells the bot of no other way who belongs to a club.
   if (origin.server?.installed === true && command.name !== "forget" && command.name !== "taste")
     context.later(routing.seeMember(origin.server.guild, user));
@@ -316,19 +359,20 @@ export async function onCommand(
     case "picks":
     case "clearclub":
       return onClubCommand(context, origin, command);
-    case "search": {
+    case "search":
+    case "recommend": {
+      if (command.name === "recommend" && command.theme !== undefined)
+        return recommendTheme(context, origin, command.theme);
       context.later(
-        search(context, origin, command).catch(() =>
-          editAnswer(origin.application, origin.token, message(TEXT.searchUnavailable)),
+        privateAnswer(context, origin, command).catch(() =>
+          editAnswer(
+            origin.application,
+            origin.token,
+            message(TEXT.searchUnavailable),
+            GLOBAL_EDIT_ATTEMPT_MS,
+          ),
         ),
       );
-      return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
-    }
-    case "recommend": {
-      if (command.theme !== undefined) return recommendTheme(context, origin, command.theme);
-      const library = await route(routing, origin);
-      if (library === undefined) return say(TEXT.noLink);
-      context.later(ask(context, origin, library.id, { kind: "recommend" }));
       return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
     }
   }
@@ -355,7 +399,10 @@ export async function onButton(
       return confirm(context, origin, button);
     case "suits":
       return onSuits(context, origin, await route(context.routing, origin), button.work);
-    case "nominate":
+    case "nominate": {
+      const denied = await commandRefusal(context.env, origin.user.id);
+      return denied ?? onClubButton(context, origin, button);
+    }
     case "vote":
     case "pick":
     case "clearclub":

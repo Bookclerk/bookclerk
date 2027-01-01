@@ -68,12 +68,14 @@ interface Reply {
  * @param options - What to send with it.
  * @param options.body - JSON body, for a method that has one.
  * @param options.botToken - The bot token, for calls that need it.
+ * @param timeout - Time allowed for this request, in milliseconds.
  * @returns The reply.
  */
 async function send(
   method: "GET" | "PATCH" | "POST",
   path: string,
   options: { body?: unknown; botToken?: string },
+  timeout = 10_000,
 ): Promise<Reply> {
   const { body, botToken } = options;
   // Discord asks bots to name themselves in this form.
@@ -88,7 +90,7 @@ async function send(
       headers,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       redirect: "manual",
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(timeout),
     });
     return { status: response.status, body: await response.text() };
   } catch {
@@ -105,6 +107,7 @@ async function send(
  * @param path - Path under {@link API}, already encoded.
  * @param body - JSON body.
  * @param botToken - The bot token, for calls that need it.
+ * @param timeout - Time allowed for this request, in milliseconds.
  * @returns How it ended.
  */
 async function call(
@@ -112,8 +115,14 @@ async function call(
   path: string,
   body: unknown,
   botToken?: string,
+  timeout?: number,
 ): Promise<Outcome> {
-  const reply = await send(method, path, { body, ...(botToken === undefined ? {} : { botToken }) });
+  const reply = await send(
+    method,
+    path,
+    { body, ...(botToken === undefined ? {} : { botToken }) },
+    timeout,
+  );
   return readOutcome(reply.status, reply.body);
 }
 
@@ -267,14 +276,17 @@ export async function answeredMessage(
  * @param application - Application id.
  * @param token - The interaction's token.
  * @param message - The new message.
+ * @param attemptMs - Limit for each try, in milliseconds.
  * @returns How it ended.
  */
 export async function editAnswer(
   application: string,
   token: string,
   message: Message,
+  attemptMs?: number,
 ): Promise<Outcome> {
-  const edit = (): Promise<Outcome> => call("PATCH", answerPath(application, token), message);
+  const edit = (): Promise<Outcome> =>
+    call("PATCH", answerPath(application, token), message, undefined, attemptMs);
   let outcome = await edit();
   for (const wait of EDIT_RETRY_MS) {
     if (outcome !== "missing" && outcome !== "later") break;

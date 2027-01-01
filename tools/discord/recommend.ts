@@ -2,7 +2,14 @@
 // without a library. In a server, what the club nominated and picked moves
 // books that resemble it up, and so do its linked members' tastes (tastes.ts).
 
-import { inTime, RESPONSE, type Context, type FirstAnswer } from "./answers.ts";
+import {
+  before,
+  GLOBAL_EDIT_ATTEMPT_MS,
+  GLOBAL_MS,
+  RESPONSE,
+  type Context,
+  type FirstAnswer,
+} from "./answers.ts";
 import {
   bookDetails,
   MAX_BOOKS,
@@ -25,9 +32,6 @@ import {
 /** Most books in one answer, as many as a row of buttons holds. */
 export const RECOMMENDED = 5;
 
-/** Time for catalog, club and taste reads together, in milliseconds. */
-const RECOMMEND_MS = 19_000;
-
 /** How far resembling the club's books can lift a score from 0 to 1. */
 const CLUB_WEIGHT = 0.2;
 
@@ -46,6 +50,47 @@ const COMMON: ReadonlySet<string> = new Set(["fiction", "general", "nonfiction",
 function telling(details: BookDetails | undefined): ReadonlySet<string> {
   const genres = (details?.genres ?? []).map((genre) => genre.toLowerCase());
   return new Set(genres.filter((genre) => !COMMON.has(genre)));
+}
+
+/**
+ * Leave room for different reads on the five-book shelf. Stationery often
+ * appears under dozens of product names with the same long slogan. Keep
+ * those variants in reserve, along with repeated titles. A known series,
+ * audiobook or description is evidence against the stationery heuristic.
+ *
+ * @param ranked - Candidates in the order the club would prefer them.
+ * @param details - Optional facts already read for the club comparison.
+ * @returns Distinct suggestions first, preserving score order in each group.
+ */
+function varied(ranked: FoundBook[], details: ReadonlyMap<string, BookDetails>): FoundBook[] {
+  const variants = new Map<string, Set<string>>();
+  const candidates = ranked.map((book) => {
+    const words =
+      book.title
+        .normalize("NFKC")
+        .toLowerCase()
+        .match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+    const title = words.join(" ") || book.title;
+    const facts = details.get(book.work);
+    if (words.length <= 6 || facts?.audio || facts?.description || facts?.series)
+      return { book, title };
+    const ending = words.slice(-6).join(" ");
+    const group = variants.get(ending) ?? new Set<string>();
+    group.add(title);
+    variants.set(ending, group);
+    return { book, title, group };
+  });
+  const seen = new Set<string>();
+  const first: FoundBook[] = [];
+  const reserve: FoundBook[] = [];
+  for (const { book, title, group } of candidates) {
+    if (seen.has(title) || (group && group.size >= 3)) reserve.push(book);
+    else {
+      seen.add(title);
+      first.push(book);
+    }
+  }
+  return first.concat(reserve);
 }
 
 /**
@@ -78,7 +123,10 @@ export function rank(
       const liked = TASTE_WEIGHT * (tastes.get(book.work) ?? 0);
       return { book, score: book.score + CLUB_WEIGHT * Math.max(0, ...own) + liked };
     });
-  return lifted.toSorted((a, b) => b.score - a.score).map((one) => one.book);
+  return varied(
+    lifted.toSorted((a, b) => b.score - a.score).map((one) => one.book),
+    details,
+  );
 }
 
 /**
@@ -104,11 +152,16 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
   const { env, clubs } = context;
   const { user, server } = origin;
   const guild = clubOf(origin);
-  const found = await searchTheme(env, clubs, user.id, guild, theme);
+  const deadline = Date.now() + GLOBAL_MS;
+  const found = await searchTheme(env, clubs, user.id, guild, theme, deadline);
   if (found === undefined) return message(CLUB_TEXT.noTheme);
-  const club = guild === undefined ? [] : await clubs.works(guild);
+  const club = guild === undefined ? [] : await before(deadline, () => clubs.works(guild));
+  // The ranked shelf already has titles and authors. Losing an optional
+  // lookup should only cost its descriptions or its ranking adjustment.
   const asked = [found.map((book) => book.work), club.slice(0, MAX_BOOKS)];
-  const [theirs, ours] = await Promise.all(asked.map((works) => bookDetails(env, clubs, works)));
+  const [theirs, ours] = await Promise.all(
+    asked.map((works) => bookDetails(env, clubs, works, deadline).catch(() => undefined)),
+  );
   const details = new Map([...(theirs ?? []), ...(ours ?? [])]);
   const ranked = rank(found, details, club);
   const tastes =
@@ -121,7 +174,8 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
             work: book.work,
             asked: askedBook(book, details.get(book.work)),
           })),
-        );
+          deadline,
+        ).catch(() => undefined);
   const books = rank(found, details, club, tastes)
     .slice(0, RECOMMENDED)
     .map((book): Recommended => ({ book, details: details.get(book.work) }));
@@ -143,10 +197,8 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
 export function recommendTheme(context: Context, origin: Origin, theme: string): FirstAnswer {
   const work = async (): Promise<void> => {
     // Whatever goes wrong, the note must not stay.
-    const shown = await inTime(answer(context, origin, theme), RECOMMEND_MS).catch(() =>
-      message(CLUB_TEXT.noTheme),
-    );
-    await editAnswer(origin.application, origin.token, shown);
+    const shown = await answer(context, origin, theme).catch(() => message(CLUB_TEXT.noTheme));
+    await editAnswer(origin.application, origin.token, shown, GLOBAL_EDIT_ATTEMPT_MS);
   };
   context.later(work());
   const flags = clubOf(origin) === undefined ? EPHEMERAL : 0;

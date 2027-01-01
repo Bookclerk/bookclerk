@@ -3,6 +3,7 @@
 // to the server, not to a library it is paired with.
 
 import {
+  inTime,
   replace,
   RESPONSE,
   say,
@@ -11,7 +12,6 @@ import {
   type Context,
   type FirstAnswer,
 } from "./answers.ts";
-import { allowed } from "./env.ts";
 import { findBook, MAX_BOOK_TEXT, suggestBooks } from "./catalog.ts";
 import { MAX_POLL, MIN_POLL, type ClubBook, type Nomination } from "./clubs.ts";
 import { answeredMessage, editAnswer, readTally } from "./discord.ts";
@@ -22,6 +22,7 @@ import {
   clearMessage,
   CLUB_TEXT,
   EPHEMERAL,
+  message,
   nominatedMessage,
   nominationsMessage,
   oneLine,
@@ -32,6 +33,7 @@ import {
   pollMessage,
   TEXT,
   voteMessage,
+  type Message,
 } from "./render.ts";
 
 /** Longest suggestion Discord shows. */
@@ -39,6 +41,12 @@ const MAX_CHOICE = 100;
 
 /** Starts the value of a suggestion that names a nomination. */
 const NOMINATION = "nomination:";
+
+/** Time left for an immediate confirmation after a command check of up to one second. */
+const IMMEDIATE_MS = 600;
+
+/** Bound each step in milliseconds. Expired lookups cannot start a write. */
+const NOMINATION_STEP_MS = 4000;
 
 /** An interaction in a server that added the bot. */
 type ServerOrigin = Origin & {
@@ -94,8 +102,8 @@ async function readBook(
     const { guild } = origin.server;
     const found = await findBook(context.env, context.clubs, guild, command.book);
     if (typeof found === "object") return found;
-    if (chosen) return found === "away" ? CLUB_TEXT.catalogAway : CLUB_TEXT.unknownBook;
-    return CLUB_TEXT.needsAuthor;
+    if (found === "away") return CLUB_TEXT.catalogAway;
+    return chosen ? CLUB_TEXT.unknownBook : CLUB_TEXT.needsAuthor;
   }
   const title = oneLine(command.book, MAX_BOOK_TEXT);
   const authors = oneLine(command.author, MAX_BOOK_TEXT);
@@ -103,24 +111,57 @@ async function readBook(
 }
 
 /**
- * `/nominate`: puts a book on the server's list, for all to see.
+ * Puts a book on the server's list once, whether the first answer was deferred or not.
  *
  * @param context - Bindings and database.
  * @param origin - Who nominates.
  * @param command - The book.
- * @returns The first answer.
+ * @returns A confirmation or a private explanation.
+ */
+async function nomination(
+  context: Context,
+  origin: ServerOrigin,
+  command: Extract<Command, { name: "nominate" }>,
+): Promise<Message> {
+  const book = await inTime(readBook(context, origin, command), NOMINATION_STEP_MS).catch(
+    () => CLUB_TEXT.catalogAway,
+  );
+  if (typeof book === "string") return message(book, EPHEMERAL);
+  const result = await inTime(
+    context.clubs.nominate(origin.server.guild, origin.user.id, book),
+    NOMINATION_STEP_MS,
+  );
+  return result.kind === "added"
+    ? nominatedMessage(book, result.count, result.pickedAt)
+    : message(CLUB_TEXT[result.kind], EPHEMERAL);
+}
+
+/**
+ * Keep immediate successful nominations public. If the catalog or database
+ * is slow, defer privately because the result may be a refusal. The club
+ * can still see every accepted book in `/nominations`.
+ *
+ * @param context - Bindings and database.
+ * @param origin - Who nominates.
+ * @param command - The book.
+ * @returns The immediate result or a private acknowledgement.
  */
 async function nominate(
   context: Context,
   origin: ServerOrigin,
   command: Extract<Command, { name: "nominate" }>,
 ): Promise<FirstAnswer> {
-  const book = await readBook(context, origin, command);
-  if (typeof book === "string") return say(book);
-  const result = await context.clubs.nominate(origin.server.guild, origin.user.id, book);
-  return result.kind === "added"
-    ? show(nominatedMessage(book, result.count, result.pickedAt))
-    : say(CLUB_TEXT[result.kind]);
+  const result = nomination(context, origin, command).catch(() =>
+    message(CLUB_TEXT.unconfirmed, EPHEMERAL),
+  );
+  const ready = await inTime(result, IMMEDIATE_MS).catch(() => undefined);
+  if (ready) return show(ready);
+  // The deferred response already set the private flag. Reuse the one
+  // result, including when the database accepted the write but replied late.
+  context.later(
+    result.then(({ content }) => editAnswer(origin.application, origin.token, message(content))),
+  );
+  return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };
 }
 
 /**
@@ -256,10 +297,8 @@ export async function onClubButton(
 ): Promise<FirstAnswer> {
   if (!inServer(origin)) return replace(CLUB_TEXT.serverOnly);
   // On a message for everyone, which stays as it is.
-  if (button.name === "nominate") {
-    if (!(await allowed(context.env.LIMIT_COMMANDS, origin.user.id))) return say(TEXT.tooManyTries);
+  if (button.name === "nominate")
     return nominate(context, origin, { name: "nominate", book: button.work, author: undefined });
-  }
   if (!origin.server.canManage) return replace(TEXT.managersOnly);
   const { guild } = origin.server;
   switch (button.name) {

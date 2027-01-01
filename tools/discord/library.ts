@@ -8,6 +8,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 
+import { inTime } from "./answers.ts";
 import { editAnswer, postMessage } from "./discord.ts";
 import { allowed, type Env } from "./env.ts";
 import {
@@ -35,6 +36,9 @@ import { Routing } from "./routing.ts";
 
 /** How long a library has to answer a question, in milliseconds. */
 export const ANSWER_MS = 20_000;
+
+/** Maximum time to check a private reply against the routing database, in ms. */
+const CHECK_MS = 4000;
 
 /** Most questions waiting for one library. */
 export const MAX_WAITING = 64;
@@ -72,6 +76,8 @@ export interface Asked {
   readonly question: Exclude<Question, Exchanged>;
   /** For a link or a pairing, the id of the waiting request it settles. */
   readonly request?: string;
+  /** For a private search or recommendation, the agreement selected at routing. */
+  readonly agreement?: string;
 }
 
 /**
@@ -104,6 +110,8 @@ export type AskResult =
   | "sent"
   /** No socket is open. */
   | "offline"
+  /** The selected agreement ended before the handoff. */
+  | "changed"
   /** Too many questions are waiting. */
   | "busy";
 
@@ -201,9 +209,18 @@ export class LibrarySocket extends DurableObject<Env> {
    * Asks the library something for a person on Discord.
    *
    * @param asked - The question, and where its answer goes.
+   * @param sendBy - The Worker's deadline for handing over the question, Unix ms.
    * @returns Whether it was sent.
    */
-  async ask(asked: Asked): Promise<AskResult> {
+  async ask(asked: Asked, sendBy: number): Promise<AskResult> {
+    if (asked.question.kind === "search" || asked.question.kind === "recommend") {
+      // A handoff can wait behind another request. Don't forward the
+      // question if the original agreement has already been replaced.
+      const id = await this.ctx.storage.get<string>(ID);
+      if (id === undefined || Date.now() >= sendBy) return "offline";
+      if ((await this.#routing().linkedName(asked.user, id, asked.agreement)) === undefined)
+        return "changed";
+    }
     const waiting = await this.ctx.storage.list({ prefix: WAITING, limit: MAX_WAITING });
     if (waiting.size >= MAX_WAITING) return "busy";
     const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
@@ -218,11 +235,14 @@ export class LibrarySocket extends DurableObject<Env> {
       asked: now,
       until,
     });
-    if (!this.#send({ type: "ask", nonce, user: asked.user, question })) {
+    // Arm the timeout before sending. A slow handoff can otherwise send a
+    // private question after the Worker has already reported the timeout.
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(until);
+    if (Date.now() >= sendBy || !this.#send({ type: "ask", nonce, user: asked.user, question })) {
       await this.ctx.storage.delete(WAITING + nonce);
+      await this.#rearm();
       return "offline";
     }
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(until);
     return "sent";
   }
 
@@ -292,8 +312,12 @@ export class LibrarySocket extends DurableObject<Env> {
   /** Closes every socket and deletes what the object holds. */
   async remove(): Promise<void> {
     for (const socket of this.ctx.getWebSockets()) socket.close(1008, "library removed");
+    const waiting = await this.ctx.storage.list<Waiting>({ prefix: WAITING });
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+    // No alarm will settle these private notes now.
+    for (const { application, token } of waiting.values())
+      this.ctx.waitUntil(editAnswer(application, token, message(TEXT.offline)));
   }
 
   /**
@@ -334,15 +358,15 @@ export class LibrarySocket extends DurableObject<Env> {
           reply(socket, { type: "late", nonce: frame.nonce });
           return;
         }
-        // The alarm may be behind, and the deadline holds without it.
-        if (waiting.until <= Date.now()) {
-          reply(socket, { type: "late", nonce: frame.nonce });
-          await editAnswer(waiting.application, waiting.token, message(TEXT.silent));
+        try {
+          // The alarm may be behind, and the deadline holds without it.
+          if (waiting.until <= Date.now()) {
+            reply(socket, { type: "late", nonce: frame.nonce });
+            await editAnswer(waiting.application, waiting.token, message(TEXT.silent));
+          } else await this.#settle(id, waiting, frame.answer);
+        } finally {
           await this.#rearm();
-          return;
         }
-        await this.#settle(id, waiting, frame.answer);
-        await this.#rearm();
         return;
       }
       case "code":
@@ -377,8 +401,16 @@ export class LibrarySocket extends DurableObject<Env> {
    * @param answer - The library's answer.
    */
   async #settle(id: string, waiting: Waiting, answer: Answer): Promise<void> {
-    const shown = await this.#answerMessage(id, waiting, answer);
-    await editAnswer(waiting.application, waiting.token, shown);
+    // The answer has claimed the token from the alarm. A failed or stalled
+    // routing check must still replace the note, without showing any books.
+    const privateRead = waiting.question.kind === "search" || waiting.question.kind === "recommend";
+    const check = this.#answerMessage(id, waiting, answer);
+    const remaining = Math.max(1, waiting.until - Date.now());
+    const shown = await (privateRead ? inTime(check, Math.min(remaining, CHECK_MS)) : check).catch(
+      () => refusedMessage("failed"),
+    );
+    const late = privateRead && waiting.until <= Date.now();
+    await editAnswer(waiting.application, waiting.token, late ? message(TEXT.silent) : shown);
   }
 
   /**
@@ -393,11 +425,16 @@ export class LibrarySocket extends DurableObject<Env> {
   async #answerMessage(id: string, waiting: Waiting, answer: Answer): Promise<Message> {
     const routing = this.#routing();
     const { question, user } = waiting;
-    const name = await routing.libraryName(id);
-    if (name === undefined) return refusedMessage("failed");
+    const privateRead = question.kind === "search" || question.kind === "recommend";
+    const name = privateRead
+      ? await routing.linkedName(user, id, waiting.agreement)
+      : await routing.libraryName(id);
+    if (name === undefined)
+      return privateRead ? message(TEXT.linkChanged) : refusedMessage("failed");
     if (answer.kind === "refused") {
       // The library's list is the authority: it no longer knows this person.
-      if (answer.reason === "not_linked") await routing.dropLink(user, id, waiting.asked);
+      if (answer.reason === "not_linked")
+        await routing.dropLink(user, id, waiting.asked, waiting.agreement);
       return refusedMessage(answer.reason);
     }
     switch (question.kind) {
