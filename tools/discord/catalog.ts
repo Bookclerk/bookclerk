@@ -2,7 +2,7 @@
 // no limit of its own there, so the limits are here: per person, per server
 // and per day.
 
-import { inTime } from "./answers.ts";
+import { before, inTime } from "./answers.ts";
 import { allowed, type Env } from "./env.ts";
 import { type ClubBook, type Clubs } from "./clubs.ts";
 import { isWorkId } from "./interactions.ts";
@@ -45,8 +45,11 @@ export const MAX_BOOKS = 25;
  */
 const WAIT_MS = 2000;
 
-/** How long a catalog search may take, in milliseconds. Discord is told to wait. */
-const SEARCH_WAIT_MS = 8000;
+/** A cold ranked search may take this long, in milliseconds, after deferring. */
+const SEARCH_WAIT_MS = 18_500;
+
+/** Identifier and detail lookups retain the shorter limit, in milliseconds. */
+const LOOKUP_MS = 8000;
 
 /** As how many questions a search counts, for all it reads. */
 const SEARCH_COST = 5;
@@ -260,16 +263,14 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
  *
  * @param answer - The answer.
  * @param read - Reads it.
- * @param wait - How long, in milliseconds.
  * @returns What was read, or undefined when it failed or took too long.
  */
 async function within<T>(
   answer: Promise<unknown>,
   read: (reply: unknown) => T | undefined,
-  wait = WAIT_MS,
 ): Promise<T | undefined> {
   try {
-    return read(await inTime(answer, wait));
+    return read(await inTime(answer, WAIT_MS));
   } catch {
     return undefined;
   }
@@ -351,6 +352,7 @@ export type SearchResult =
  * @param clubs - Counts the day's questions.
  * @param guild - The server in which the command was used, if any.
  * @param cost - Daily units for this read.
+ * @param deadline - Last instant for all reads, Unix milliseconds.
  * @returns Whether to go ahead.
  */
 async function canBrowse(
@@ -358,9 +360,11 @@ async function canBrowse(
   clubs: Clubs,
   guild: string | undefined,
   cost: number,
+  deadline: number,
 ): Promise<boolean> {
-  if (guild !== undefined && !(await allowed(env.LIMIT_CLUB, guild))) return false;
-  return clubs.countCall(DAILY_BROWSING, cost);
+  if (guild !== undefined && !(await before(deadline, () => allowed(env.LIMIT_CLUB, guild))))
+    return false;
+  return before(deadline, () => clubs.countCall(DAILY_BROWSING, cost));
 }
 
 /**
@@ -373,6 +377,7 @@ async function canBrowse(
  * @param user - Who asks, used for the limit only.
  * @param guild - Where they ask, used for the limit only.
  * @param text - What to find.
+ * @param deadline - Last instant for all reads, Unix milliseconds.
  * @returns The books or why the search couldn't run.
  */
 export async function searchCatalog(
@@ -381,22 +386,23 @@ export async function searchCatalog(
   user: string,
   guild: string | undefined,
   text: string,
+  deadline: number,
 ): Promise<SearchResult> {
   const catalog = env.CATALOG;
   if (catalog === undefined) return "unavailable";
-  if (!(await allowed(env.LIMIT_THEMES, user))) return "limited";
+  if (!(await before(deadline, () => allowed(env.LIMIT_THEMES, user)))) return "limited";
   const isbn = /^(?:\d{9}[\dX]|97[89]\d{10})$/i.test(text.replaceAll(/[\s-]/g, ""));
   const asin = /^[a-z0-9]{10}$/i.test(text);
   if (isbn || asin || /^[WE][a-z0-9]{26}$/i.test(text)) {
-    if (!(await canBrowse(env, clubs, guild, 1))) return "limited";
-    const reply = await inTime(catalog.find(text), SEARCH_WAIT_MS);
+    if (!(await canBrowse(env, clubs, guild, 1, deadline))) return "limited";
+    const reply = await before(deadline, () => catalog.find(text), LOOKUP_MS);
     if (isObject(reply) && reply["ok"] === false && reply["reason"] === "invalid") return "invalid";
     const books = readBooks(reply);
     if (books === undefined) return "unavailable";
     if (books.length > 0 || !asin || /\d/.test(text)) return { books, titlesOnly: false };
   }
-  if (!(await canBrowse(env, clubs, guild, SEARCH_COST))) return "limited";
-  const reply = await inTime(catalog.search(text, SUGGESTIONS), SEARCH_WAIT_MS);
+  if (!(await canBrowse(env, clubs, guild, SEARCH_COST, deadline))) return "limited";
+  const reply = await before(deadline, () => catalog.search(text, SUGGESTIONS), SEARCH_WAIT_MS);
   if (isObject(reply) && reply["ok"] === false) {
     if (reply["reason"] === "invalid") return "invalid";
     // During publication or rollback the base title index may still work.
@@ -406,8 +412,10 @@ export async function searchCatalog(
       /^[\p{L}\p{N}\p{M} '’]+$/u.test(text) &&
       !/\b(?:AND|OR|NOT)\b/.test(text)
     ) {
-      if (!(await canBrowse(env, clubs, guild, 1))) return "limited";
-      const books = await within(catalog.suggest(text, SUGGESTIONS), readBooks);
+      if (!(await canBrowse(env, clubs, guild, 1, deadline))) return "limited";
+      const books = readBooks(
+        await before(deadline, () => catalog.suggest(text, SUGGESTIONS), WAIT_MS),
+      );
       if (books !== undefined && books.length > 0) return { books, titlesOnly: true };
     }
     return "unavailable";
@@ -424,6 +432,7 @@ export async function searchCatalog(
  * @param user - Who asks.
  * @param guild - The server that asks, if one does.
  * @param text - What about.
+ * @param deadline - Last instant for all reads, Unix milliseconds.
  * @returns The books, the best first, or undefined when the catalog could not
  *   be asked.
  */
@@ -433,11 +442,13 @@ export async function searchTheme(
   user: string,
   guild: string | undefined,
   text: string,
+  deadline: number,
 ): Promise<readonly FoundBook[] | undefined> {
-  if (env.CATALOG === undefined) return undefined;
-  if (!(await allowed(env.LIMIT_THEMES, user))) return undefined;
-  if (!(await canBrowse(env, clubs, guild, SEARCH_COST))) return undefined;
-  return within(env.CATALOG.search(text, MAX_BOOKS), readFound, SEARCH_WAIT_MS);
+  const catalog = env.CATALOG;
+  if (catalog === undefined) return undefined;
+  if (!(await before(deadline, () => allowed(env.LIMIT_THEMES, user)))) return undefined;
+  if (!(await canBrowse(env, clubs, guild, SEARCH_COST, deadline))) return undefined;
+  return readFound(await before(deadline, () => catalog.search(text, MAX_BOOKS), SEARCH_WAIT_MS));
 }
 
 /**
@@ -446,16 +457,19 @@ export async function searchTheme(
  * @param env - Bindings.
  * @param clubs - Counts the day's questions.
  * @param works - Work ids, at most {@link MAX_BOOKS}.
+ * @param deadline - Last instant for all reads, Unix milliseconds.
  * @returns The details by work id; without the books it could not read.
  */
 export async function bookDetails(
   env: Env,
   clubs: Clubs,
   works: readonly string[],
+  deadline: number,
 ): Promise<ReadonlyMap<string, BookDetails>> {
-  if (env.CATALOG === undefined || works.length === 0) return new Map();
-  if (!(await clubs.countCall(DAILY_BROWSING))) return new Map();
-  return (await within(env.CATALOG.books(works), readDetails, SEARCH_WAIT_MS)) ?? new Map();
+  const catalog = env.CATALOG;
+  if (catalog === undefined || works.length === 0) return new Map();
+  if (!(await before(deadline, () => clubs.countCall(DAILY_BROWSING)))) return new Map();
+  return readDetails(await before(deadline, () => catalog.books(works), LOOKUP_MS)) ?? new Map();
 }
 
 /**

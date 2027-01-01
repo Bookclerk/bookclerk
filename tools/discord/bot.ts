@@ -2,7 +2,16 @@
 // at once: either the whole answer, when the routing database has it, or a
 // note that the bot is working, which the library's object later replaces.
 
-import { inTime, replace, RESPONSE, say, type Context, type FirstAnswer } from "./answers.ts";
+import {
+  GLOBAL_EDIT_ATTEMPT_MS,
+  GLOBAL_MS,
+  inTime,
+  replace,
+  RESPONSE,
+  say,
+  type Context,
+  type FirstAnswer,
+} from "./answers.ts";
 import { searchCatalog } from "./catalog.ts";
 import { onClubButton, onClubCommand } from "./club.ts";
 import { editAnswer } from "./discord.ts";
@@ -29,9 +38,6 @@ const ROUTE_MS = 4000;
 
 /** The command limit is the only service call before acknowledging a search. */
 const COMMAND_LIMIT_MS = 1000;
-
-/** Deadline in milliseconds for all global reads, leaving time to edit the reply. */
-const CATALOG_MS = 14_000;
 
 /**
  * The object of a library.
@@ -109,6 +115,7 @@ async function privateAnswer(
 ): Promise<void> {
   const { user, server, application, token } = origin;
   const { env, clubs, routing } = context;
+  const deadline = Date.now() + GLOBAL_MS;
   if (command.name === "recommend" || command.scope !== "global") {
     const linked = await inTime(routing.destination(user.id, server?.guild), ROUTE_MS);
     if (linked === "pending") {
@@ -129,11 +136,8 @@ async function privateAnswer(
       return;
     }
   }
-  const result = await inTime(
-    searchCatalog(env, clubs, user.id, server?.guild, command.query),
-    CATALOG_MS,
-  );
-  await editAnswer(application, token, catalogMessage(result));
+  const result = await searchCatalog(env, clubs, user.id, server?.guild, command.query, deadline);
+  await editAnswer(application, token, catalogMessage(result), GLOBAL_EDIT_ATTEMPT_MS);
 }
 
 /**
@@ -356,7 +360,12 @@ export async function onCommand(
         return recommendTheme(context, origin, command.theme);
       context.later(
         privateAnswer(context, origin, command).catch(() =>
-          editAnswer(origin.application, origin.token, message(TEXT.searchUnavailable)),
+          editAnswer(
+            origin.application,
+            origin.token,
+            message(TEXT.searchUnavailable),
+            GLOBAL_EDIT_ATTEMPT_MS,
+          ),
         ),
       );
       return { type: RESPONSE.deferred, data: { flags: EPHEMERAL } };

@@ -515,6 +515,49 @@ describe("searching the global catalog", () => {
     assert.deepEqual(asked, []);
   });
 
+  it("shows a cold ranked response that arrives after eight seconds", async () => {
+    const cold = {
+      ...CATALOG,
+      search: async (text: string, limit: number) => {
+        await new Promise((resolve) => setTimeout(resolve, 8100));
+        return CATALOG.search(text, limit);
+      },
+    };
+    assert.match(
+      await search("The Hobbit", withCatalog({ CATALOG: cold })),
+      /Global catalog.*\n.*Lamp/,
+    );
+    assert.deepEqual(asked, ["search The Hobbit 10"]);
+  });
+
+  it("charges routing and quotas against one deadline and never sends a late fallback", async () => {
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    vi.spyOn(Routing.prototype, "destination").mockImplementation(async () => {
+      now += 3500;
+      return undefined;
+    });
+    const limit = async () => {
+      now += 15_400;
+      return { success: true };
+    };
+    let finish!: (result: unknown) => void;
+    const slow = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const env = withCatalog({
+      LIMIT_THEMES: { limit },
+      CATALOG: { ...CATALOG, search: () => slow },
+    });
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const answer = await search("Dune", env);
+    assert.equal(answer, TEXT.searchUnavailable);
+    assert.ok(timeout.mock.calls.some(([ms]) => ms === 1750));
+    finish({ ok: false, reason: "not_loaded" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(asked, []);
+    assert.deepEqual(discord, []);
+  }, 3000);
+
   it("searches names and themes for unlinked people, even in a paired server", async () => {
     const routing = new Routing(bindings.ROUTING);
     const library = await FakeLibrary.register();
@@ -660,6 +703,27 @@ describe("recommending for a theme", () => {
     const fast = await interact(3, { custom_id: `nominate:${DUNE}` }, MEMBER, slow);
     assert.equal(textOf(fast), TEXT.tooManyTries);
   });
+
+  it("keeps ranked titles and club exclusions when optional details exhaust the time left", async () => {
+    await clubs.nominate(ID.guild, ID.user, { work: work(0), title: "Lamp", authors: "A. Writer" });
+    const clock = Date.now.bind(Date);
+    let elapsed = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => clock() + elapsed);
+    const reads = vi.spyOn(Routing.prototype, "tasters");
+    const catalog = {
+      ...CATALOG,
+      search: async (text: string, limit: number) => {
+        elapsed += 18_200;
+        return CATALOG.search(text, limit);
+      },
+      books: () => new Promise<never>(() => {}),
+    };
+    const result = await shown(MEMBER, withCatalog({ CATALOG: catalog }));
+    assert.deepEqual(result.titles, ["1. Keeper", "2. Storm", "3. Tide", "4. Rock", "5. Wreck"]);
+    assert.equal(result.buttons[0], `nominate:${work(1)}`);
+    assert.equal(reads.mock.calls.length, 0);
+    assert.equal(discord.length, 1);
+  }, 3000);
 
   it("lifts what resembles the club's books, and leaves those out", async () => {
     const book = { work: work(3), title: "Tide", authors: "A. Writer" };

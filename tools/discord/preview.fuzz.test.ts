@@ -330,6 +330,7 @@ describe("ephemeral Discord preview", () => {
       assert.ok(got.ok && !got.blocked, names[i]);
       if (!["timeout", "suggest-timeout"].includes(names[i] ?? "")) assert.equal(got.calls, 0);
       else assert.ok(got.catalogMs >= 1000);
+      if (names[i] === "timeout") assert.ok(got.catalogMs >= 18_000);
     }
   });
 });

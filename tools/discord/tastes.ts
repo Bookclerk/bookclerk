@@ -3,7 +3,7 @@
 // members, and how one book goes with the person who asks. The library
 // compares, the bot only hears the result and keeps none of it.
 
-import { RESPONSE, say, type Context, type FirstAnswer } from "./answers.ts";
+import { before, RESPONSE, say, type Context, type FirstAnswer } from "./answers.ts";
 import { lookUp, type BookDetails, type CatalogBook } from "./catalog.ts";
 import { editAnswer } from "./discord.ts";
 import { allowed, type Env } from "./env.ts";
@@ -113,6 +113,7 @@ export function agreement(opinions: readonly (readonly Taste[])[], count: number
  * @param context - Bindings and database.
  * @param guild - The server.
  * @param books - The books, the most important first.
+ * @param deadline - Last instant for the recommendation's reads, Unix milliseconds.
  * @returns How far each book is lifted, by work id. Empty when too few
  *   members could be asked.
  */
@@ -120,17 +121,23 @@ export async function clubTaste(
   context: Context,
   guild: string,
   books: readonly { readonly work: string; readonly asked: AskedBook }[],
+  deadline: number,
 ): Promise<ReadonlyMap<string, number>> {
   const { env, routing } = context;
-  const members = await routing.tasters(guild, MAX_ASKED, MAX_PER_LIBRARY);
+  const members = await before(deadline, () => routing.tasters(guild, MAX_ASKED, MAX_PER_LIBRARY));
   if (members.length < MIN_OPINIONS || books.length === 0) return new Map();
   const list = fitting(books.map((book) => book.asked));
   const answers = await Promise.all(
     members.map(async ({ user, library }): Promise<readonly Taste[]> => {
       try {
-        if (!(await allowed(env.LIMIT_TASTES, library))) return [];
+        if (!(await before(deadline, () => allowed(env.LIMIT_TASTES, library)))) return [];
         const question = { kind: "tastes", books: list } as const;
-        const got = await env.LIBRARIES.getByName(library).exchange(user, question, TASTE_WAIT_MS);
+        const wait = Math.min(TASTE_WAIT_MS, deadline - Date.now());
+        const got = await before(
+          deadline,
+          async () => env.LIBRARIES.getByName(library).exchange(user, question, wait),
+          wait,
+        );
         return typeof got === "object" && got.kind === "tastes" ? got.books : [];
       } catch {
         // One library that fails must not take the answer from the club.

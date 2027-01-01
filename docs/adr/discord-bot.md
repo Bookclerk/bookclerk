@@ -149,6 +149,12 @@ learn it, and posting it in a server must be the patron's own choice.
     fails or takes more than a second, the bot replies privately and makes
     no library or catalog request. Autocomplete has a separate 1.8 second
     deadline for all reads together.
+    After deferring a global search or theme, the bot allows 19 seconds
+    for all reads including link selection and rate limits. A cold ranked
+    search may use up to 18.5 seconds. An identifier lookup retains its
+    eight-second limit. Late book details or club taste scores cannot
+    discard a successful ranking. This leaves ten seconds for up to four
+    Discord edits of 1.75 seconds each and three seconds of retry delays.
 19. **Linking is the choice to help a club choose.** A linked member's taste
     may move a theme's recommendations in a server where they use the bot.
     Linking is the opt-in for that one use, so the bot says it before a person

@@ -92,7 +92,10 @@ confirmation blocks automatic catalog selection.
 
 The bot defers the reply before reading links. Only the person asking sees
 it. Global searches share the limits of `/recommend` with a theme and send
-only the text and result limit to `CatalogBooks`.
+only the text and result limit to `CatalogBooks`. A cold ranked search may
+take up to 18.5 seconds. The bot allows 19 seconds in total for routing,
+limits and reads after deferring. If optional details or taste scores are
+late, the bot can still show the recommended titles and authors.
 
 ## Book clubs
 

@@ -2,7 +2,14 @@
 // without a library. In a server, what the club nominated and picked moves
 // books that resemble it up, and so do its linked members' tastes (tastes.ts).
 
-import { inTime, RESPONSE, type Context, type FirstAnswer } from "./answers.ts";
+import {
+  before,
+  GLOBAL_EDIT_ATTEMPT_MS,
+  GLOBAL_MS,
+  RESPONSE,
+  type Context,
+  type FirstAnswer,
+} from "./answers.ts";
 import {
   bookDetails,
   MAX_BOOKS,
@@ -24,9 +31,6 @@ import {
 
 /** Most books in one answer, as many as a row of buttons holds. */
 export const RECOMMENDED = 5;
-
-/** Time for catalog, club and taste reads together, in milliseconds. */
-const RECOMMEND_MS = 19_000;
 
 /** How far resembling the club's books can lift a score from 0 to 1. */
 const CLUB_WEIGHT = 0.2;
@@ -104,11 +108,16 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
   const { env, clubs } = context;
   const { user, server } = origin;
   const guild = clubOf(origin);
-  const found = await searchTheme(env, clubs, user.id, guild, theme);
+  const deadline = Date.now() + GLOBAL_MS;
+  const found = await searchTheme(env, clubs, user.id, guild, theme, deadline);
   if (found === undefined) return message(CLUB_TEXT.noTheme);
-  const club = guild === undefined ? [] : await clubs.works(guild);
+  const club = guild === undefined ? [] : await before(deadline, () => clubs.works(guild));
+  // The ranked shelf already has titles and authors. Losing an optional
+  // lookup should only cost its descriptions or its ranking adjustment.
   const asked = [found.map((book) => book.work), club.slice(0, MAX_BOOKS)];
-  const [theirs, ours] = await Promise.all(asked.map((works) => bookDetails(env, clubs, works)));
+  const [theirs, ours] = await Promise.all(
+    asked.map((works) => bookDetails(env, clubs, works, deadline).catch(() => undefined)),
+  );
   const details = new Map([...(theirs ?? []), ...(ours ?? [])]);
   const ranked = rank(found, details, club);
   const tastes =
@@ -121,7 +130,8 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
             work: book.work,
             asked: askedBook(book, details.get(book.work)),
           })),
-        );
+          deadline,
+        ).catch(() => undefined);
   const books = rank(found, details, club, tastes)
     .slice(0, RECOMMENDED)
     .map((book): Recommended => ({ book, details: details.get(book.work) }));
@@ -143,10 +153,8 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
 export function recommendTheme(context: Context, origin: Origin, theme: string): FirstAnswer {
   const work = async (): Promise<void> => {
     // Whatever goes wrong, the note must not stay.
-    const shown = await inTime(answer(context, origin, theme), RECOMMEND_MS).catch(() =>
-      message(CLUB_TEXT.noTheme),
-    );
-    await editAnswer(origin.application, origin.token, shown);
+    const shown = await answer(context, origin, theme).catch(() => message(CLUB_TEXT.noTheme));
+    await editAnswer(origin.application, origin.token, shown, GLOBAL_EDIT_ATTEMPT_MS);
   };
   context.later(work());
   const flags = clubOf(origin) === undefined ? EPHEMERAL : 0;
