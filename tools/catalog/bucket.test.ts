@@ -443,8 +443,35 @@ describe("bucketBlocks", () => {
     // Blocks of one read are one read of the bucket, and one answer of the cache.
     for (let i = 0; i < 2; i++)
       assert.deepEqual(await read("index/g/000.parquet", 0, file.length, 2), file);
-    assert.equal(reads.length, 2);
+    assert.deepEqual(reads, [`index/g/000.parquet@${BLOCK}`, "index/g/000.parquet@undefined"]);
     await assert.rejects(read("index/g/001.parquet", 0, 5, 1), /missing catalog file/);
+  });
+
+  it("reads a small podcast record file whole and rejects incomplete cache and bucket reads", async () => {
+    const path = "podcast-release/v2/test/podcasts/r-123.parquet";
+    const file = new Uint8Array(30426).fill(13);
+    const stored: Response[] = [];
+    let next = file;
+    const bucket: CatalogBucket = {
+      ...memoryBucket(new Map()),
+      async get(key, range) {
+        assert.equal(key, path);
+        assert.equal(range, undefined);
+        return next;
+      },
+    };
+    const cache = {
+      match: async () => new Response(file.slice(0, 3)),
+      put: async (_key: string, response: Response) => {
+        stored.push(response);
+      },
+    } as unknown as Cache;
+    const read = bucketBlocks(bucket, cache);
+    assert.deepEqual(await read(path, 0, file.length, 1), file);
+    assert.deepEqual(new Uint8Array(await stored[0]!.arrayBuffer()), file);
+    for (next of [file.slice(1), new Uint8Array(file.length + 1)])
+      await assert.rejects(read(path, 0, file.length, 1), /missing catalog file/);
+    assert.equal(stored.length, 1);
   });
 
   it("shares one bucket read among reads of a block at once, and keeps it after the answer", async () => {

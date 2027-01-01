@@ -351,17 +351,21 @@ export function bucketBlocks(
       const held = hit === undefined ? undefined : new Uint8Array(await hit.arrayBuffer());
       const missed = Date.now();
       times.cache.ms += missed - asked;
-      if (held !== undefined) {
+      const offset = index * BLOCK;
+      const length = Math.min(count * BLOCK, size - offset);
+      if (held?.byteLength === length) {
         times.cache.count++;
         return held;
       }
-      const offset = index * BLOCK;
-      const bytes = await bucket.get(path, {
-        offset,
-        length: Math.min(count * BLOCK, size - offset),
-      });
+      // Small Parquet files can fit in a single block. B2 can return 200
+      // for a range spanning the complete object. Ask for that file whole,
+      // preserving strict 206 validation for every actual slice.
+      const bytes = await bucket.get(
+        path,
+        offset === 0 && length === size ? undefined : { offset, length },
+      );
       times.addBucketRead(Date.now() - missed, bytes?.byteLength);
-      if (bytes === undefined) throw new Error(`missing catalog file ${path}`);
+      if (bytes?.byteLength !== length) throw new Error(`missing catalog file ${path}`);
       const kept = cache.put(
         url,
         new Response(bytes, {
