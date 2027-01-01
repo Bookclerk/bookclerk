@@ -161,6 +161,7 @@ export function parseFields(body: string) {
       "dramatic",
       "transcript",
       "captions",
+      "generated",
     ].includes(name);
     const numeric = [
       "year",

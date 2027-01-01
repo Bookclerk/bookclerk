@@ -35,7 +35,7 @@ it("limits public fields and block reads even with damaged inputs", async () => 
         "20",
       ]);
     const query = parseFields(input);
-    if (i < corpus.length) assert.equal(!!query, corpus[i]?.[0] === "valid.json");
+    if (i < corpus.length) assert.equal(!!query, corpus[i]?.[0].startsWith("valid"));
     if (query) {
       const parsed = JSON.parse(input);
       assert.ok(COLLECTIONS.includes(parsed.collection));
