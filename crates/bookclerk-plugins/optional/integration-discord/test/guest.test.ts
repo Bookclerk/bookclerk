@@ -424,7 +424,7 @@ each("reopens only the same private shelf entries, including books not yet held"
         list: (patron) => shelves.list(patron),
         get: async () => ({
           books: [
-            { title: "Book 1", workId: id, listings: [] },
+            { title: "Book 1", workId: id, asin: "B000000007", narrators: "Reader", listings: [] },
             { title: "Dune", asin, narrators: "A reader", listings: [] },
             { title: "Another", isbn: "9780441172719", listings: [] },
           ],
@@ -432,9 +432,9 @@ each("reopens only the same private shelf entries, including books not yet held"
       },
     },
   });
-  const askShelf = async (question: object) => {
+  const askShelf = async (question: object, desk = ctx) => {
     const text = JSON.stringify({ type: "ask", nonce: "q", user: ID.user, question });
-    await guest.onMessage(ctx, socketOf(w) as unknown as HostWebSocket, text);
+    await guest.onMessage(desk, socketOf(w) as unknown as HostWebSocket, text);
     return (
       socketOf(w).sent.at(-1) as unknown as {
         answer: {
@@ -454,6 +454,31 @@ each("reopens only the same private shelf entries, including books not yet held"
   assert.match(JSON.stringify(list), /A true story/);
   const open = (i: number) => askShelf({ kind: "detail", workId: list.books[i]?.workId });
   assert.equal((await open(0)).books[0]?.libraryUrl, libraryUrl);
+  // An unavailable or mismatched holding cannot be treated as absent.
+  const books = ctx.library?.books;
+  assert.ok(books);
+  const selected = { kind: "detail", workId: list.books[0]?.workId };
+  const before = w.calls.filter(([name]) => name === "matches").length;
+  for (const get of [
+    async () => {
+      throw new HostError("rate_limited");
+    },
+    async () => book(2, { workId: "other", held: false }),
+    () => new Promise<never>(() => {}),
+  ]) {
+    assert.deepEqual(await askShelf(selected, { ...ctx, library: { books: { ...books, get } } }), {
+      kind: "refused",
+      reason: "failed",
+    });
+  }
+  assert.deepEqual(await askShelf(selected, { ...ctx, library: {} }), {
+    kind: "refused",
+    reason: "failed",
+  });
+  assert.equal(w.calls.filter(([name]) => name === "matches").length, before);
+  w.books.set("e1", book(1, { workId: id, held: false }));
+  await open(0);
+  assert.equal(w.calls.filter(([name]) => name === "matches").length, before + 1);
   const quote = (await open(1)).books[0]?.access?.offers?.[0];
   assert.equal(quote?.url, url);
   assert.equal(quote?.audience, "member");

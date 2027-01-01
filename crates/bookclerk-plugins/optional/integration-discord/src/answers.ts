@@ -306,7 +306,7 @@ function shelfListing(row: ShelfRow): Book {
   };
 }
 
-/** Read a matching holding again. A Discover listing on its own does not prove ownership. */
+/** Only a matching library reply can confirm either ownership or its absence. */
 async function holding(desk: Desk, patron: string, row: ShelfRow) {
   const books = desk.library?.books;
   if (!row.workId || !books) return undefined;
@@ -314,7 +314,7 @@ async function holding(desk: Desk, patron: string, row: ShelfRow) {
     books.get({ book: { workId: row.workId }, forPatron: patron }).catch(() => undefined),
     1000,
   );
-  return full?.workId === row.workId && full.held ? full : undefined;
+  return full?.workId === row.workId && typeof full.held === "boolean" ? full : undefined;
 }
 
 /** Display private previews, keeping quotes and links off the list. */
@@ -331,7 +331,7 @@ async function recommend(desk: Desk, patron: string, user: string): Promise<Answ
       const full = i < PREVIEWS ? await holding(desk, patron, row) : undefined;
       return {
         ...shelfListing(row),
-        ...(full ? facts(full, false) : {}),
+        ...(full?.held ? facts(full, false) : {}),
         ...(workId ? { workId } : {}),
       };
     }),
@@ -353,7 +353,10 @@ async function recommendationDetail(
   for (const row of await shelfRows(shelves, patron)) {
     if ((await choice(row)) !== key) continue;
     const full = await holding(desk, patron, row);
-    if (full) return { kind: "books", books: [facts(full, true)], more: 0 };
+    // A shelf work ID requires an authoritative answer before shopping.
+    // Store-only entries without a library ID still use Discover.matches.
+    if (row.workId && !full) return refused("failed");
+    if (full?.held) return { kind: "books", books: [facts(full, true)], more: 0 };
     const item = shelfListing(row);
     const asin = row.asin && /^[0-9A-Z]{10}$/.test(row.asin) ? row.asin : undefined;
     const isbn =
