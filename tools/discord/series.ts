@@ -13,6 +13,7 @@ import {
   catalogIdentifier,
   searchCatalog,
   searchTheme,
+  workMetadata,
   type BookDetails,
   type CatalogBook,
 } from "./catalog.ts";
@@ -238,7 +239,7 @@ async function load(
  * @param field - Normalized series name inside the quoted field expression.
  * @returns Unresolved works in catalog order for the second metadata batch.
  */
-export function additionalBooks(
+function additionalBooks(
   entries: readonly Recommended[],
   hits: readonly CatalogBook[],
   field: string,
@@ -255,6 +256,32 @@ export function additionalBooks(
   return hits.filter((book) => !numbered.has(book.work));
 }
 
+/**
+ * An exact member title can name its parent on the work itself. Probe
+ * only that work. If a subseries competes with its parent or the title
+ * names the series too, the full batch must decide which books belong.
+ */
+async function exactMember(
+  { env, clubs }: Context,
+  books: readonly CatalogBook[],
+  query: string,
+  deadline: number,
+): Promise<Recommended | undefined> {
+  const book = books[0];
+  if (
+    !book?.authors ||
+    books.length < 2 ||
+    identifier(query) ||
+    book.title.toLowerCase() !== query.toLowerCase() ||
+    /[:"]|\b(?:AND|OR|NOT)\b/.test(query)
+  )
+    return undefined;
+  const details = await workMetadata(env, clubs, book.work, deadline).catch(() => undefined);
+  const entry = { book, details };
+  const keys = new Set(memberships(entry).map((part) => part.key));
+  return keys.size === 1 && !keys.has(key(query)) ? entry : undefined;
+}
+
 /** One ranked query, optionally followed by one metered, literal field query. */
 async function answer(context: Context, origin: Origin, query: string): Promise<Message> {
   const { env, clubs } = context;
@@ -262,7 +289,10 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
   const deadline = Date.now() + GLOBAL_MS;
   const result = await searchCatalog(env, clubs, user.id, server?.guild, query, deadline);
   if (typeof result === "string") return catalogMessage(result);
-  const entries = await load(context, result.books, deadline);
+  const member = result.titlesOnly
+    ? undefined
+    : await exactMember(context, result.books, query, deadline);
+  let entries = member ? [member] : await load(context, result.books, deadline);
   const choice = resolve(entries, query);
   // A reader explicitly asking for a trilogy should not get its later sequels.
   const requested = words(query);
@@ -270,6 +300,7 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
   const field = subset ?? choice?.part.key ?? key(query);
   const until = relatedDeadline(Date.now(), deadline);
   let related: Recommended[] = [];
+  let loadedMembers = false;
   if (
     until &&
     field.length >= 2 &&
@@ -286,10 +317,31 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
       until,
       false,
     ).catch(() => undefined);
-    if (hits?.length)
-      related = await load(context, additionalBooks(entries, hits, field), deadline);
+    if (hits?.length) {
+      if (member) {
+        // Hydrate the anchor and its siblings together. Keep the anchor
+        // even when a long series pushed it off the first field page.
+        const siblings = hits.filter((hit) => hit.work !== member.book.work);
+        const [anchor, ...rest] = await load(
+          context,
+          [member.book, ...siblings].slice(0, MAX_BOOKS),
+          deadline,
+        );
+        if (anchor && memberships(anchor).length) entries = [anchor];
+        related = rest;
+        loadedMembers = true;
+      } else {
+        related = await load(context, additionalBooks(entries, hits, field), deadline);
+      }
+    }
   }
-  const selected = choice ?? resolve(related, query);
+  if (member && !loadedMembers) {
+    // Preserve the original projection when expansion is unavailable.
+    const fallback = await load(context, result.books, deadline);
+    if (resolve(fallback, query)) entries = fallback;
+  }
+  const selected = (member ? resolve(entries, query) : choice) ?? resolve(related, query);
+  if (member && selected?.part.key !== choice?.part.key) related = [];
   const cards = server?.canPost !== false;
   if (selected) {
     const books = collect(entries, related, selected, subset);

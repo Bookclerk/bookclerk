@@ -68,6 +68,8 @@ export interface Observation {
   readonly meaning: boolean;
   /** Number of attempted catalog calls. */
   readonly calls: number;
+  /** Completed read timings, in order, for the series fixture only. */
+  readonly steps?: readonly number[];
   /** Time awaiting the catalog service, milliseconds. */
   readonly catalogMs: number;
   /** Time to produce the initial reply in the preview isolate. */

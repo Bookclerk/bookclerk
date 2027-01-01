@@ -624,6 +624,26 @@ export async function searchTheme(
 }
 
 /**
+ * Read the work's own metadata without sampling editions. Charge the
+ * same daily unit as a detail batch. A slow probe must leave time to
+ * resolve ambiguous titles through the normal edition lookup.
+ *
+ * @param env - Service bindings.
+ * @param clubs - Shared daily quota.
+ * @param work - The strongest exact title's public catalog ID.
+ * @param deadline - Original series deadline in Unix milliseconds.
+ * @returns Metadata for that exact work only, if available.
+ */
+export async function workMetadata(env: Env, clubs: Clubs, work: string, deadline: number) {
+  const catalog = env.CATALOG;
+  if (!catalog || !isWorkId(work)) return undefined;
+  const until = Math.min(deadline, Date.now() + WAIT_MS);
+  if (!(await before(until, () => clubs.countCall(DAILY_BROWSING)))) return undefined;
+  const reply = await before(until, () => catalog.find(work));
+  return readDetails(reply)?.get(work);
+}
+
+/**
  * What the catalog knows about books.
  *
  * @param env - Bindings.
