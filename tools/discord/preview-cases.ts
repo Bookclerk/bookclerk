@@ -9,6 +9,9 @@ export const PUBLIC_CASES = [
   "isbn",
   "asin",
   "explicit",
+  "field-author",
+  "field-series",
+  "exclude",
 ] as const;
 
 /** Synthetic private cases, identifier controls and failures. */
@@ -16,8 +19,12 @@ export const CONTROLS = [
   "linked",
   "offline",
   "pending",
+  "private-field",
+  "library-timeout",
   "library",
   "routing-error",
+  "routing-timeout",
+  "limit-timeout",
   "catalog-error",
   "timeout",
   "suggest-timeout",
@@ -42,6 +49,8 @@ export interface Observation {
   readonly unloaded: "none" | "titles" | "unavailable" | "unexpected";
   /** Whether a forbidden service call was attempted. */
   readonly blocked: boolean;
+  /** Whether ranked search actually used a semantic vector. */
+  readonly meaning: boolean;
   /** Number of attempted catalog calls. */
   readonly calls: number;
   /** Time awaiting the catalog service, milliseconds. */

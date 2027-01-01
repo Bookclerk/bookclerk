@@ -52,7 +52,7 @@ export const MAX_SERVER_CHECKS = 500;
 const MAX_FAILURES = 3;
 
 /** All autocomplete reads together, leaving time for Discord's reply, in ms. */
-const SUGGEST_MS = 2200;
+const SUGGEST_MS = 1800;
 
 /** Headers on every answer. */
 const SECURITY_HEADERS: Readonly<Record<string, string>> = {

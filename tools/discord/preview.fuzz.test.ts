@@ -23,7 +23,13 @@ const BOOK = {
 const SERVICE: CatalogBooks = {
   find: async () => ({ ok: true, value: [BOOK] }),
   suggest: async () => ({ ok: true, value: [BOOK] }),
-  search: async () => ({ ok: true, value: { books: [BOOK], meaning: true } }),
+  search: async (text) => ({
+    ok: true,
+    value: {
+      books: [text === "author:herbert" ? { ...BOOK, authors: ["Frank Herbert"] } : BOOK],
+      meaning: true,
+    },
+  }),
   books: async () => ({ ok: true, value: [BOOK] }),
 };
 
@@ -74,6 +80,7 @@ describe("ephemeral Discord preview", () => {
           miss: input.endsWith("/asin"),
           unloaded: "none",
           blocked: false,
+          meaning: false,
           calls: 1,
           catalogMs: 25,
           ackMs: 4,
@@ -135,17 +142,29 @@ describe("ephemeral Discord preview", () => {
 
   it("completes all signed interactions and refuses an unsigned request", async () => {
     for (const name of CASES) {
-      if (name === "timeout" || name === "suggest-timeout") continue;
+      if (name.endsWith("timeout")) continue;
       const got = await probe(name);
       assert.equal(got.ok, true, name + " " + JSON.stringify(got));
       assert.equal(got.miss, false);
-      if (["linked", "offline", "library", "pending", "routing-error", "unsigned"].includes(name))
+      if (
+        [
+          "linked",
+          "private-field",
+          "offline",
+          "library",
+          "pending",
+          "routing-error",
+          "unsigned",
+        ].includes(name)
+      )
         assert.equal(got.calls, 0);
     }
   });
   it("distinguishes absent records from invalid answers and service failures", async () => {
     const miss = await probe("asin", { ...SERVICE, find: async () => ({ ok: true, value: [] }) });
     assert.deepEqual([miss.ok, miss.miss], [true, true]);
+    const bad = await probe("asin", { ...SERVICE, find: async () => ({ ok: true, value: [{}] }) });
+    assert.deepEqual([bad.ok, bad.miss], [false, false]);
     assert.equal(
       (await probe("isbn", { ...SERVICE, find: async () => ({ ok: false }) })).ok,
       false,
@@ -182,11 +201,29 @@ describe("ephemeral Discord preview", () => {
     );
   });
 
-  it("finishes stalled searches and autocomplete", async () => {
-    const results = await Promise.all([probe("timeout"), probe("suggest-timeout")]);
-    assert.deepEqual(
-      results.map((r) => r.ok),
-      [true, true],
-    );
+  it("checks field and exclusion results, semantic retrieval and title-only autocomplete", async () => {
+    const plain = {
+      ...SERVICE,
+      search: async () => ({ ok: true, value: { books: [BOOK], meaning: false } }),
+    };
+    assert.equal((await probe("theme", plain)).ok, false);
+    assert.equal((await probe("recommend", plain)).ok, false);
+    assert.equal((await probe("field-author", plain)).ok, false);
+    const excluded = { ...SERVICE, search: async () => SERVICE.search("author:herbert", 10) };
+    assert.equal((await probe("exclude", excluded)).ok, false);
+    const titles = {
+      ...SERVICE,
+      suggest: async () => ({ ok: true, value: [{ ...BOOK, authors: [] }] }),
+    };
+    assert.equal((await probe("autocomplete", titles)).ok, true);
+  });
+  it("finishes stalled commands, routing, library, catalog and autocomplete calls", async () => {
+    const names = CASES.filter((name) => name.endsWith("timeout"));
+    const results = await Promise.all(names.map((name) => probe(name)));
+    for (const [i, got] of results.entries()) {
+      assert.ok(got.ok && !got.blocked, names[i]);
+      if (!["timeout", "suggest-timeout"].includes(names[i] ?? "")) assert.equal(got.calls, 0);
+      else assert.ok(got.catalogMs >= 1000);
+    }
   });
 });

@@ -134,7 +134,10 @@ learn it, and posting it in a server must be the patron's own choice.
     person, 300 questions a minute per server, and 50,000 a day in all.
     Suggestions, global searches and themes may use 40,000 of them, and a ranked search
     counts as five, so a chosen book can still be nominated. Past a limit nothing is suggested, and
-    nominating by title and author still works.
+    nominating by title and author still works. If the command limit check
+    fails or takes more than a second, the bot replies privately and makes
+    no library or catalog request. Autocomplete has a separate 1.8 second
+    deadline for all reads together.
 19. **Linking is the choice to help a club choose.** A linked member's taste
     may move a theme's recommendations in a server where they use the bot.
     Linking is the opt-in for that one use, so the bot says it before a person

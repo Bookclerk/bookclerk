@@ -145,14 +145,19 @@ transport with local mailboxes. The deployment job is skipped.
 The runner sends only fixed case names to Wrangler on loopback. A random
 run credential expires in 15 minutes. Five rounds cover global title,
 author, series, theme, recommendation, nomination autocomplete, ISBN, ASIN
-and explicit global scope. Separate cases exercise linked and unavailable
-libraries, pending and failed lookups, timeouts and invalid signatures.
+and explicit global scope. Run with the public work fields enabled for
+the author filter, quoted series and author exclusion checks. Both theme
+cases require semantic retrieval. Separate cases exercise linked and
+unavailable libraries, private field expressions, pending and failed
+lookups, timeouts and invalid signatures.
 An empty ISBN or ASIN response is reported under `misses`. Positive
 identifier controls use synthetic answers to check the rendering path.
 When ranked search reports `not_loaded`, `notLoaded` counts those replies,
 `titlesOnly` counts labeled fallbacks and `unavailable` counts rendered
 error messages. These still fail the ranked search check. `blocked` counts
 attempts to send an unexpected request across the service boundary.
+`semantic` counts ranked replies that used the query vector. `late`
+counts acknowledgements taking at least two seconds, including timeouts.
 
 The log reports aggregate counts and first, p50, p95 and p99 timings in
 milliseconds. `ackMs` and `totalMs` measure elapsed time in the Worker,
