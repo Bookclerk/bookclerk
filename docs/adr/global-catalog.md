@@ -242,6 +242,9 @@ capacity grant at sign-in. Only these clients trigger a D1 read by the
 verified key id. All tiers share the same retrieval and ranking. The
 per-key rate and isolate concurrency limits are listed in the
 [operator guide](../../tools/catalog/README.md#api-search-capacity).
+The manual [workload sample](../../tools/catalog/README.md#measure-production-workload-costs)
+uses public fixtures and aggregate CPU counters for cost planning.
+No catalog queries from users are collected for this purpose.
 
 Reading needs no standing, so the plugin makes a new key pair for every
 sign-in, which is when its token ends or the host has put the idle plugin

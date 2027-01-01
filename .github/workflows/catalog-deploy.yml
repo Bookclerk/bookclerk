@@ -74,6 +74,7 @@ on:
           - stage-discovery
           - verify-discovery
           - usage
+          - sample
         default: "off"
       field_sets:
         description: "Only for stage-discovery. Comma-separated collection=generation selections"
@@ -94,7 +95,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ (inputs.title_build == 'plan' || inputs.title_build == 'build') && 'catalog-titles' || (inputs.title_build == 'stage' || inputs.title_build == 'verify' || inputs.title_build == 'stage-search' || inputs.title_build == 'verify-search' || inputs.title_build == 'stage-podcasts' || inputs.title_build == 'verify-podcasts' || inputs.title_build == 'stage-discovery' || inputs.title_build == 'verify-discovery' || inputs.title_build == 'usage') && 'catalog-title-validation' || inputs.title_probe && 'catalog-title-rehearsal' || 'catalog-deploy' }}
+  group: ${{ (inputs.title_build == 'plan' || inputs.title_build == 'build') && 'catalog-titles' || (inputs.title_build == 'stage' || inputs.title_build == 'verify' || inputs.title_build == 'stage-search' || inputs.title_build == 'verify-search' || inputs.title_build == 'stage-podcasts' || inputs.title_build == 'verify-podcasts' || inputs.title_build == 'stage-discovery' || inputs.title_build == 'verify-discovery' || inputs.title_build == 'usage' || inputs.title_build == 'sample') && 'catalog-title-validation' || inputs.title_probe && 'catalog-title-rehearsal' || 'catalog-deploy' }}
   cancel-in-progress: false
 
 # No job here may restore or save a cache
@@ -103,7 +104,7 @@ cache-mode: none
 
 jobs:
   edge-titles:
-    if: github.event_name == 'workflow_dispatch' && (inputs.title_build == 'stage' || inputs.title_build == 'verify' || inputs.title_build == 'stage-search' || inputs.title_build == 'verify-search' || inputs.title_build == 'stage-podcasts' || inputs.title_build == 'verify-podcasts' || inputs.title_build == 'stage-discovery' || inputs.title_build == 'verify-discovery' || inputs.title_build == 'usage')
+    if: github.event_name == 'workflow_dispatch' && (inputs.title_build == 'stage' || inputs.title_build == 'verify' || inputs.title_build == 'stage-search' || inputs.title_build == 'verify-search' || inputs.title_build == 'stage-podcasts' || inputs.title_build == 'verify-podcasts' || inputs.title_build == 'stage-discovery' || inputs.title_build == 'verify-discovery' || inputs.title_build == 'usage' || inputs.title_build == 'sample')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -174,9 +175,17 @@ jobs:
           FIELD_SETS: ${{ vars.CATALOG_FIELD_SETS || 'off' }}
           ROUTING: ${{ vars.CATALOG_ROUTING || 'off' }}
         run: node scripts/edge-discovery.ts
-      - name: Report aggregate Worker invocation counters for the preceding fifteen minutes
-        if: inputs.title_build == 'usage'
+      - name: Profile three fixed public workloads with normal authentication
+        id: sample
+        if: inputs.title_build == 'sample'
+        run: node scripts/edge-sample.ts
+      - name: Allow time for aggregate analytics
+        if: inputs.title_build == 'sample'
+        run: sleep 120
+      - name: Report aggregate Worker invocation counters and sampled costs
+        if: inputs.title_build == 'usage' || inputs.title_build == 'sample'
         env:
+          SAMPLE_WINDOWS: ${{ steps.sample.outputs.windows }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node scripts/edge-usage.ts

@@ -18,10 +18,12 @@ if (secret) headers.set("x-stage-key", secret);
 const session = "/catalog/v1/session";
 const search = "/catalog/v1/search";
 /** Refuse redirects, including those of a transient preview. */
-export function send(path: string, body: string, auth = headers) {
+export function send(path: string, body: string, auth = headers, titles = false) {
+  const requestHeaders = new Headers(auth);
+  if (titles) requestHeaders.set("x-catalog-view", "titles");
   return fetch(origin + path, {
     method: "POST",
-    headers: auth,
+    headers: requestHeaders,
     body,
     redirect: "error",
     signal: AbortSignal.timeout(20000),

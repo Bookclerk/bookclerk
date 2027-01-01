@@ -955,6 +955,32 @@ the 24 fixed local searches, repeats and concurrent reads, then set
 `verify-podcasts`. Revert to the preceding pin or `off` and redeploy for
 rollback. Scheduled imports are independent and remain opt-in.
 
+### Measure production workload costs
+
+Run `catalog-deploy.yml` with `title_build=usage` to get the preceding
+15 minutes of aggregate Worker counters. For a controlled sample, use
+`title_build=sample` after activating a verified book index. This signs in
+as a normal reader. It sends 24 title lookups, 24 batches of eight public
+work prefixes and 24 thematic searches in separate windows. The final
+step reads aggregate Cloudflare analytics for those windows. No requests
+are made on behalf of users. The logs contain timings and counts only.
+
+Each CPU mean is the sum of CPU microseconds divided by 1,000 and by
+requests. The forecast requires the expected count with no errors for
+each measured Worker. Repeat when unrelated traffic or delayed analytics
+prevent a match. Include both the catalog and embedding Worker CPU for
+hybrid searches. A service binding adds no inbound request charge.
+
+The [Workers Standard rates](https://developers.cloudflare.com/workers/platform/pricing/)
+assume one account with its included usage available. The five scenarios
+use 2,500 installations over 30 days. Each installation's daily request
+total includes its hybrid calls. Add a million public searches per month
+and count 5,500 daily Discord lookups as hybrid calls. Compare the
+all-title, equal-mix and all-record estimates for the remaining calls.
+These are scenarios, since the live mix, cache reuse and size of each
+record batch can vary. Price ingestion, storage, D1, other Workers and
+build jobs separately.
+
 ### API search capacity
 
 All keys use the same reader, ranking, filters and result limits. The existing
