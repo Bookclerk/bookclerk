@@ -48,6 +48,7 @@ import {
   LOOKUP_PATH,
   RECORDS_PATH,
   SESSION_PATH,
+  SEARCH_PATH,
   type Deps,
   type Env,
   type RateLimiter,
@@ -310,6 +311,7 @@ describe("the catalog plugin's client", () => {
   it("shares the Worker's constants, spellings, keys and ids", async () => {
     assert.deepEqual(plugin.PATHS, {
       session: SESSION_PATH,
+      search: SEARCH_PATH,
       lookup: LOOKUP_PATH,
       records: RECORDS_PATH,
     });

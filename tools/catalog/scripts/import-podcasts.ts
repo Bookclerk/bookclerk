@@ -57,8 +57,10 @@ import {
   sharedGuids,
   showEntries,
   withAppleNumbers,
+  showWords,
   type ShowEntries,
 } from "../podcast-records.ts";
+import type { ShowText } from "../episode-embed.ts";
 import { recordKey } from "../records.ts";
 
 const { values: options, positionals } = parseArgs({
@@ -162,16 +164,19 @@ for (let at = 0; at < listed.length; at += BATCH) {
     batch.map(async ({ show, failing }) => {
       const claimed = show.guid !== undefined && shared.has(show.guid);
       const entry = await showEntries(show, today, claimed);
-      const { id, title, author } = show;
-      const said = [entry.text ?? "", author].join("\n");
+      const { id, title, author, language, guid, feed } = show;
+      const own = guid === undefined || claimed ? {} : { guid };
+      const about = { title, author, language, ...own, feed };
+      // All a search may use of the show, so that any change of it is exported.
+      const said = [entry.text ?? "", author, language, guid ?? "", feed].join("\n");
       const text = await contentName(new TextEncoder().encode(said));
-      return { id, title, author, failing, entry, text };
+      return { id, about, words: showWords(show), failing, entry, text };
     }),
   );
-  for (const { id, title, author, failing, entry, text } of made) {
+  for (const { id, about, words, failing, entry, text } of made) {
     if (entry.text !== undefined && held.get(id)?.text !== text)
       changed.push(
-        JSON.stringify({ id: entry.key, show: id, title, author, text: entry.text }) + "\n",
+        `${JSON.stringify({ id: entry.key, show: id, ...about, text: entry.text, words } satisfies ShowText)}\n`,
       );
     state.set(id, { text, ...(failing === undefined ? {} : { failing }) });
     // The text is not needed again, and all of them together are large.

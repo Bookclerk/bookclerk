@@ -77,7 +77,7 @@ export type FeedAnswer =
       readonly kind: "body";
       /** The document. */
       readonly bytes: Uint8Array;
-      /** Whether it was longer than MAX_FEED_BYTES. */
+      /** Whether it was longer than what was asked for. */
       readonly cut: boolean;
       /** Its `Content-Type`. */
       readonly type: string | null;
@@ -113,20 +113,39 @@ function validator(headers: Headers, name: string): string | undefined {
   return value === null || value === "" || value.length > MAX_VALIDATOR ? undefined : value;
 }
 
+/** How a document is asked for. */
+export interface Asking {
+  /** The media types wanted, as an `Accept` header. */
+  readonly accept: string;
+  /** Most bytes read. */
+  readonly most: number;
+  /** Milliseconds the site has to answer and send it. */
+  readonly timeoutMs: number;
+}
+
+/** How a feed is asked for. */
+const ASK_FEED: Asking = {
+  accept: "application/rss+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.1",
+  most: MAX_FEED_BYTES,
+  timeoutMs: TIMEOUT_MS,
+};
+
 /**
- * Reads a body up to MAX_FEED_BYTES, holding no more than has arrived.
+ * Reads a body up to a size, holding no more than has arrived.
  *
  * @param body - The body; null reads as empty.
+ * @param most - Most bytes read.
  * @returns The bytes, and whether there were more.
  */
 async function readFeed(
   body: ReadableStream<Uint8Array> | null,
+  most: number,
 ): Promise<{ bytes: Uint8Array; cut: boolean }> {
   const chunks: Uint8Array[] = [];
   let length = 0;
   let cut = false;
   for await (const chunk of body ?? []) {
-    const taken = chunk.subarray(0, MAX_FEED_BYTES - length);
+    const taken = chunk.subarray(0, most - length);
     chunks.push(taken);
     length += taken.length;
     cut = taken.length < chunk.length;
@@ -143,25 +162,27 @@ async function readFeed(
 }
 
 /**
- * Asks for a feed.
+ * Asks for a feed, or for a document one names.
  *
  * @param state - The feed's address and what its server said last time.
  * @param now - Current time, seconds since the Unix epoch.
  * @param fetcher - Sends one request; it must not follow redirects itself.
+ * @param asking - How to ask for it.
  * @returns The answer; a network error is a failure, never thrown.
  */
 export async function fetchFeed(
   state: Pick<FeedState, "feed" | "etag" | "modified">,
   now: number,
   fetcher: typeof fetch,
+  asking: Asking = ASK_FEED,
 ): Promise<FeedAnswer> {
   const headers: Record<string, string> = {
     "user-agent": USER_AGENT,
-    accept: "application/rss+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.1",
+    accept: asking.accept,
     ...(state.etag === undefined ? {} : { "if-none-match": state.etag }),
     ...(state.modified === undefined ? {} : { "if-modified-since": state.modified }),
   };
-  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  const signal = AbortSignal.timeout(asking.timeoutMs);
   let url = URL.parse(state.feed);
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -169,7 +190,7 @@ export async function fetchFeed(
       const response = await fetcher(url.href, { headers, redirect: "manual", signal });
       const { status } = response;
       if (status === 200) {
-        const { bytes, cut } = await readFeed(response.body);
+        const { bytes, cut } = await readFeed(response.body, asking.most);
         const etag = validator(response.headers, "etag");
         const modified = validator(response.headers, "last-modified");
         return {
@@ -205,6 +226,8 @@ export interface ShowChanges {
   readonly show: number;
   /** The show's title in its feed; absent for a show no longer listed. */
   readonly title?: string;
+  /** Its language tag in its feed, when that names one. */
+  readonly language?: string;
   /** New episodes, and those whose facts changed. */
   readonly episodes: readonly ListedEpisode[];
   /** Ids of those in `episodes` that were known before. */
@@ -316,6 +339,7 @@ export async function applyAnswer(
       : {
           show: state.show,
           title: feed.title,
+          ...(feed.language === undefined ? {} : { language: feed.language }),
           episodes,
           changed: changed.map(({ id }) => id),
           removed,
@@ -335,6 +359,8 @@ export interface ChangedShow {
   readonly show: number;
   /** The show's title in its feed; absent for a show no longer listed. */
   readonly title?: string;
+  /** Its language tag in its feed, when that names one. */
+  readonly language?: string;
   /** Present when `episodes` replaces every episode the show had. */
   readonly replaced?: true;
   /** What the feed's tags say of the show, when that changed or `replaced`. */
@@ -359,6 +385,7 @@ export interface ChangedShow {
 export function changesLine({
   show,
   title,
+  language,
   episodes,
   changed,
   removed,
@@ -368,6 +395,7 @@ export function changesLine({
   return `${JSON.stringify({
     show,
     ...(title === undefined ? {} : { title }),
+    ...(language === undefined ? {} : { language }),
     ...(replaced ? { replaced } : {}),
     ...(tags === undefined ? {} : { tags }),
     episodes: episodes.map(({ id, episode: { written: _written, ...episode } }) => ({

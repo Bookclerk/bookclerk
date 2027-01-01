@@ -186,17 +186,20 @@ describe("changes waiting to be embedded", () => {
     });
     const key = changesKeys(HOUR, 1, 0).changes;
     const { service, batches } = fakeModel();
-    const first = await embedPiece(bucket, key, 0, HOUR, service);
+    const first = await embedPiece(bucket, key, 0, () => HOUR * 3_600_000, service, true);
     assert.deepEqual(first, { embedded: PIECE_EPISODES, more: true });
     assert.ok(objects.has(key));
     assert.ok(batches.every((batch) => batch.length === EMBED_BATCH));
-    assert.deepEqual(await embedPiece(bucket, key, 1, HOUR, service), { embedded: 1, more: false });
+    assert.deepEqual(await embedPiece(bucket, key, 1, () => HOUR * 3_600_000, service, true), {
+      embedded: 1,
+      more: false,
+    });
     assert.ok(!objects.has(key));
 
     const at = `podcasts/found/2026-12/${HOUR}-01-0`;
     assert.deepEqual([...objects.keys()].sort(), [`${at}-0.jsonl.gz`, `${at}-1.jsonl.gz`]);
     const [head, row] = kept(objects, `${at}-0.jsonl.gz`);
-    assert.deepEqual(head, { ...MADE, gone: [episodeKey(65, "f".repeat(16))] });
+    assert.deepEqual(head, { ...MADE, gone: [episodeKey(65, "f".repeat(16))], shows: [] });
     const { vector, ...rest } = row ?? {};
     assert.deepEqual(rest, {
       key: episodeKey(65, "0".repeat(16)),
@@ -209,7 +212,37 @@ describe("changes waiting to be embedded", () => {
     assert.deepEqual([bytes.length, bytes[0]], [16, 127]);
     assert.deepEqual(kept(objects, `${at}-1.jsonl.gz`)[0], { ...MADE, gone: [] });
     // Done again after its file was deleted, a piece does nothing.
-    assert.deepEqual(await embedPiece(bucket, key, 1, HOUR, service), { embedded: 0, more: false });
+    assert.deepEqual(await embedPiece(bucket, key, 1, () => HOUR * 3_600_000, service, true), {
+      embedded: 0,
+      more: false,
+    });
+  });
+
+  it("say what the feeds tell of their shows and which language they are in", async () => {
+    const tags = {
+      people: [
+        { name: "Bo Host", role: "host", group: "cast" },
+        { name: "Cy", role: "guest", group: "cast" },
+      ],
+      recommends: [{ guid: "g-1", feed: "https://A.example/x/" }],
+    };
+    const { bucket, objects } = withChanges({
+      1: change(65, 1, { tags, language: "nb-NO" }) + change(66, 0, { tags: {} }),
+    });
+    await embedPiece(
+      bucket,
+      changesKeys(HOUR, 1, 0).changes,
+      0,
+      () => HOUR * 3_600_000,
+      fakeModel().service,
+      true,
+    );
+    const [head, row] = kept(objects, `podcasts/found/2026-12/${HOUR}-01-0-0.jsonl.gz`);
+    assert.deepEqual(head?.["shows"], [
+      { show: 65, hosts: ["Bo Host"], recommends: ["g-1", "a.example/x"] },
+      { show: 66, hosts: [], recommends: [] },
+    ]);
+    assert.equal(row?.["language"], "nb-NO");
   });
 
   it("give way to a changed episode's newer row", () => {
@@ -221,9 +254,29 @@ describe("changes waiting to be embedded", () => {
   it("need no model when episodes only went", async () => {
     const { objects, bucket } = withChanges({ 1: change(2, 0, { replaced: true }) });
     const refuse: TextVectorsService = { embed: () => Promise.reject(new Error("asked")) };
-    await embedPiece(bucket, changesKeys(HOUR, 1, 0).changes, 0, HOUR, refuse);
+    await embedPiece(
+      bucket,
+      changesKeys(HOUR, 1, 0).changes,
+      0,
+      () => HOUR * 3_600_000,
+      refuse,
+      true,
+    );
     const lines = kept(objects, `podcasts/found/2026-12/${HOUR}-01-0-0.jsonl.gz`);
-    assert.deepEqual(lines, [{ gone: [episodeKey(2, "")] }]);
+    assert.deepEqual(lines, [{ gone: [episodeKey(2, "")], shows: [] }]);
+  });
+
+  it("leave no transcripts while those are turned off", async () => {
+    const tags = { transcripts: [{ page: "https://example.com/1.vtt", type: "text/vtt" }] };
+    for (const transcripts of [true, false]) {
+      const line = JSON.parse(change(1, 1)) as { episodes: object[] };
+      line.episodes = line.episodes.map((episode) => ({ ...episode, tags }));
+      const { objects, bucket } = withChanges({ 1: `${JSON.stringify(line)}\n` });
+      const file = changesKeys(HOUR, 1, 0).changes;
+      await embedPiece(bucket, file, 0, () => HOUR * 3_600_000, fakeModel().service, transcripts);
+      const left = [...objects.keys()].filter((key) => key.startsWith("podcasts/transcripts/"));
+      assert.equal(left.length, transcripts ? 1 : 0);
+    }
   });
 
   it("stay when the model gives no vectors, or wrong ones", async () => {
@@ -249,10 +302,13 @@ describe("changes waiting to be embedded", () => {
       ],
     ];
     for (const [embed, why] of answers)
-      await assert.rejects(embedPiece(bucket, key, 0, HOUR, { embed }), why);
+      await assert.rejects(
+        embedPiece(bucket, key, 0, () => HOUR * 3_600_000, { embed }, true),
+        why,
+      );
     assert.deepEqual([...objects.keys()], [key]);
     await assert.rejects(
-      embedPiece(bucket, "podcasts/x", 0, HOUR, fakeModel().service),
+      embedPiece(bucket, "podcasts/x", 0, () => HOUR * 3_600_000, fakeModel().service, true),
       /no changes/,
     );
   });
@@ -260,8 +316,31 @@ describe("changes waiting to be embedded", () => {
 
 describe("shows the weekly list left", () => {
   const folder = "podcasts/show-changes/2026-12-26";
+  const exported = Date.UTC(2026, 11, 26) / 3_600_000;
   const text = (show: number, more = ""): string =>
-    `${JSON.stringify({ id: "0".repeat(32), show, title: `Show ${show}`, author: "Ann Host", text: `Show ${show}\u001fAbout.${more}` })}\n`;
+    `${JSON.stringify({ id: "0".repeat(32), show, title: `Show ${show}`, author: "Ann Host", words: "About.", text: `Show ${show}\u001fAbout.${more}` })}\n`;
+
+  it("keeps the words of a pending export from before the separate words field", async () => {
+    const key = `${folder}/texts-000.jsonl`;
+    const old = {
+      id: "0".repeat(32),
+      show: 7,
+      author: "Ann Host",
+      title: "Seas",
+      text: "Seas\u001f\u001fSeashore.",
+    };
+    const objects = new Map([[key, new TextEncoder().encode(JSON.stringify(old))]]);
+    const { service, batches } = fakeModel();
+    await embedShows(memoryBucket(objects), key, 0, service);
+    assert.equal(batches[0]?.[0], old.text);
+    const [, row] = kept(objects, `podcasts/found/shows/${exported}-ff-0-0.jsonl.gz`) as [
+      unknown,
+      Record<string, unknown>,
+    ];
+    assert.equal(row.author, old.author);
+    assert.equal(row.notes, "Seas\nSeashore.");
+    assert.ok(!objects.has(key));
+  });
 
   it("are kept as rows of their own set, a piece at a time, and their file goes", async () => {
     const texts = Array.from({ length: PIECE_EPISODES + 1 }, (_, i) => text(i + 1));
@@ -270,23 +349,25 @@ describe("shows the weekly list left", () => {
       [`${folder}/texts-000.jsonl`, new TextEncoder().encode(texts.join(""))],
       [`${folder}/removed.txt`, new TextEncoder().encode(`${"0".repeat(32)} 900\n`)],
       ["podcasts/show-changes/x.txt", new Uint8Array(1)],
+      ["podcasts/show-changes/2026-02-29/texts-000.jsonl", new Uint8Array(1)],
     ]);
     const bucket = memoryBucket(objects);
     const files = await waitingShows(bucket);
     assert.deepEqual(files, [`${folder}/removed.txt`, `${folder}/texts-000.jsonl`]);
     const { service, batches } = fakeModel();
     const embed = (file: number, piece: number): Promise<{ embedded: number; more: boolean }> =>
-      embedShows(bucket, files[file] ?? "", file, piece, HOUR, service);
+      embedShows(bucket, files[file] ?? "", piece, service);
+    await assert.rejects(embed(2, 0), /no show changes/);
     assert.deepEqual(await embed(0, 0), { embedded: 0, more: false });
     assert.deepEqual(await embed(1, 0), { embedded: PIECE_EPISODES, more: true });
     assert.deepEqual(await embed(1, 1), { embedded: 1, more: false });
     assert.equal(batches[0]?.[0]?.length, SHOW_TEXT);
     assert.equal(batches[0]?.[1], "Show 2\u001fAbout.");
     assert.deepEqual(await waitingShows(bucket), []);
-    assert.deepEqual(kept(objects, `podcasts/found/shows/${HOUR}-ff-0-0.jsonl.gz`), [
+    assert.deepEqual(kept(objects, `podcasts/found/shows/${exported}-fe-0-0.jsonl.gz`), [
       { gone: [showKey(900)] },
     ]);
-    const [head, row] = kept(objects, `podcasts/found/shows/${HOUR}-ff-1-1.jsonl.gz`) as [
+    const [head, row] = kept(objects, `podcasts/found/shows/${exported}-ff-0-1.jsonl.gz`) as [
       unknown,
       Record<string, unknown>,
     ];
@@ -298,7 +379,8 @@ describe("shows the weekly list left", () => {
       key: showKey(show),
       title: `Show ${show}`,
       show: "",
-      notes: `Ann Host\nShow ${show}\nAbout.`,
+      author: "Ann Host",
+      notes: "About.",
     });
     // Done again after its file went, nothing is left to do.
     assert.deepEqual(await embed(1, 0), { embedded: 0, more: false });

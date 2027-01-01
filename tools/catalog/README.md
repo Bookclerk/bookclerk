@@ -14,134 +14,142 @@ plugin. The design is in the
 
 ## What is here
 
-| File                          | What it does                                                                                                                                                                                                                                                                                                                |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `worker.ts`                   | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts, search, MCP, the intake of fingerprints and edition claims, the fingerprint lookup and match, the hourly folds and the merge of the fingerprint layers; also the `CatalogBooks` entrypoint our own Workers bind |
-| `access.ts`                   | Signed access tokens and their tiers                                                                                                                                                                                                                                                                                        |
-| `session.ts`                  | Sign-in: sans-IO parser, proof of work and signature check behind the tokens the `catalog` plugin gets                                                                                                                                                                                                                      |
-| `contributor.ts`              | Contributor keys: registration with a minute of work, and the signing headers every contribution carries                                                                                                                                                                                                                    |
-| `fingerprint-offer.ts`        | Sans-IO parser for fingerprint offers: which prints a plugin holds, by edition identifier and file                                                                                                                                                                                                                          |
-| `prints.ts`                   | Sans-IO parsers for uploaded prints and clips to match, and the comparisons that say two prints, or a clip and a stretch of one, are one recording                                                                                                                                                                          |
-| `intake.ts`                   | The intake database: registered keys, asks, witnesses, comparison verdicts and the vesting rule                                                                                                                                                                                                                             |
-| `cleanup.ts`                  | The daily cleanup: finds the files of generations nothing uses any more, and deletes them where that is switched on                                                                                                                                                                                                         |
-| `migrations/`                 | The intake database's schema (D1), and the folds' bookkeeping                                                                                                                                                                                                                                                               |
-| `edition-claim.ts`            | Sans-IO parser for edition claims: what a library's stores say about an edition                                                                                                                                                                                                                                             |
-| `claim-intake.ts`             | Records edition claims in the intake database and answers each                                                                                                                                                                                                                                                              |
-| `claim-fold.ts`               | The claim fold: publishes each fact two libraries state, under a lease of its own                                                                                                                                                                                                                                           |
-| `claim-files.ts`              | The contributed set: its shard files' names, its manifest, and lookups that read it beside the base index                                                                                                                                                                                                                   |
-| `fingerprint-files.ts`        | The published fingerprint set: prints files, postings files and the manifest that names their layers                                                                                                                                                                                                                        |
-| `snappy.ts`                   | Snappy decoding for pages of the fingerprint files, with every length checked                                                                                                                                                                                                                                               |
-| `fingerprint-fold.ts`         | The fold: publishes newly vested prints from the intake as one layer, under a lease                                                                                                                                                                                                                                         |
-| `fingerprint-merge.ts`        | The merge: rewrites small layers of the fingerprint set as larger ones, a few shards a run                                                                                                                                                                                                                                  |
-| `fingerprint-match.ts`        | Reads of the fingerprint set: prints by digest prefix, and the print a clip of audio is from                                                                                                                                                                                                                                |
-| `plugin-contract.test.ts`     | The `catalog` plugin's client against this Worker, and the answers its unit tests replay                                                                                                                                                                                                                                    |
-| `plugin-contribution.test.ts` | The `catalog` plugin contributing fingerprints and store facts to this Worker                                                                                                                                                                                                                                               |
-| `lookup-request.ts`           | Sans-IO parser for lookup request bodies                                                                                                                                                                                                                                                                                    |
-| `book-reads.ts`               | What the `CatalogBooks` entrypoint answers our own Workers: books by typed title, pasted identifier or id                                                                                                                                                                                                                   |
-| `storage.ts`                  | The manifest and index files in the private bucket, read in cached blocks                                                                                                                                                                                                                                                   |
-| `bucket.ts`                   | The private Backblaze B2 bucket over B2's native API (Backblaze's SDK): sign-in, reads, range reads, writes, listings, deletes                                                                                                                                                                                              |
-| `b2-replies.ts`               | Sans-IO checks of the B2 replies the bucket uses: session hosts and bucket id, listings, upload URLs                                                                                                                                                                                                                        |
-| `claims.ts`                   | Durable Object that records generation claims once (B2 has no conditional writes) and keeps the fold's lease                                                                                                                                                                                                                |
-| `ids.ts`                      | Catalog ids: minting, text form, buckets                                                                                                                                                                                                                                                                                    |
-| `identifiers.ts`              | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN, and any source's own ids by label) and index keys                                                                                                                                                                                                           |
-| `names.ts`                    | Name normalization and the exact and phonetic keys of the name index                                                                                                                                                                                                                                                        |
-| `name-request.ts`             | Sans-IO parser for autocomplete request bodies                                                                                                                                                                                                                                                                              |
-| `name-runs.ts`                | Sorted name entries the import writes between steps, with sparse indexes                                                                                                                                                                                                                                                    |
-| `name-files.ts`               | The autocomplete files as Parquet: writing and prefix reads by row group                                                                                                                                                                                                                                                    |
-| `name-import.ts`              | The import's autocomplete and record phases: merge, plan, partition                                                                                                                                                                                                                                                         |
-| `records.ts`                  | Catalog records: what an edition, work or person record holds, and the records route's answers                                                                                                                                                                                                                              |
-| `vector-files.ts`             | Work vectors as Parquet: int8 quantizing, writing, prefix reads and the vector manifest                                                                                                                                                                                                                                     |
-| `vector-request.ts`           | Sans-IO parser for vector request bodies                                                                                                                                                                                                                                                                                    |
-| `vector-pack.ts`              | Packs an embedding job's output lines into vector files                                                                                                                                                                                                                                                                     |
-| `work-texts.ts`               | The text each work is embedded from                                                                                                                                                                                                                                                                                         |
-| `search.ts`                   | Search by words and meaning: which bytes to read, the score, copies folded                                                                                                                                                                                                                                                  |
-| `search-files.ts`             | The search files: manifest, rows, centers, word table and posting lists, written and read                                                                                                                                                                                                                                   |
-| `search-terms.ts`             | Cuts a text into stems, for the build and the search alike                                                                                                                                                                                                                                                                  |
-| `search-request.ts`           | Sans-IO parser for search bodies                                                                                                                                                                                                                                                                                            |
-| `search-build.ts`             | Groups works by meaning and collects their words, for the build                                                                                                                                                                                                                                                             |
-| `mcp-request.ts`              | Sans-IO checks of an MCP POST: JSON-RPC body and transport headers                                                                                                                                                                                                                                                          |
-| `mcp-tools.ts`                | The MCP tools' descriptions and argument checks (identifiers, names, themes, records and `identify_audio`)                                                                                                                                                                                                                  |
-| `mcp-server.ts`               | Answers MCP discovery, the tool list and tool calls over the catalog files                                                                                                                                                                                                                                                  |
-| `ol-dump.ts`                  | Sans-IO parser for Open Library dump lines                                                                                                                                                                                                                                                                                  |
-| `wikidata-dump.ts`            | Sans-IO parser and text filters for Wikidata dump lines                                                                                                                                                                                                                                                                     |
-| `wikidata-facts.ts`           | Wikidata facts filed under identifier index keys and catalog ids, their files, manifest and answers                                                                                                                                                                                                                         |
-| `languages.ts`                | Language names to the codes Open Library uses                                                                                                                                                                                                                                                                               |
-| `translations.ts`             | Which works are translations of which, from Wikidata's claims about their editions                                                                                                                                                                                                                                          |
-| `librivox-feed.ts`            | Sans-IO parser for pages of LibriVox's catalog feed                                                                                                                                                                                                                                                                         |
-| `librivox-records.ts`         | LibriVox recordings as catalog records: their works, narrators and chapters, files and manifest                                                                                                                                                                                                                             |
+| File                         | What it does                                                                                              |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `worker.ts`                  | The Worker: health check, `robots.txt`, sign-in, the batched lookup, autocomplete, records, vectors, facts, search, MCP, the intake of fingerprints and edition claims, the fingerprint lookup and match, the hourly folds and the merge of the fingerprint layers; also the `CatalogBooks` entrypoint our own Workers bind |
+| `access.ts`                  | Signed access tokens and their tiers                                                                      |
+| `session.ts`                 | Sign-in: sans-IO parser, proof of work and signature check behind the tokens the `catalog` plugin gets             |
+| `contributor.ts` | Contributor keys: registration with a minute of work, and the signing headers every contribution carries |
+| `fingerprint-offer.ts` | Sans-IO parser for fingerprint offers: which prints a plugin holds, by edition identifier and file |
+| `prints.ts` | Sans-IO parsers for uploaded prints and clips to match, and the comparisons that say two prints, or a clip and a stretch of one, are one recording |
+| `intake.ts` | The intake database: registered keys, asks, witnesses, comparison verdicts and the vesting rule |
+| `cleanup.ts` | The daily cleanup: finds the files of generations nothing uses any more, and deletes them where that is switched on |
+| `migrations/` | The intake database's schema (D1), and the folds' bookkeeping |
+| `edition-claim.ts` | Sans-IO parser for edition claims: what a library's stores say about an edition |
+| `claim-intake.ts` | Records edition claims in the intake database and answers each |
+| `claim-fold.ts` | The claim fold: publishes each fact two libraries state, under a lease of its own |
+| `claim-files.ts` | The contributed set: its shard files' names, its manifest, and lookups that read it beside the base index |
+| `fingerprint-files.ts` | The published fingerprint set: prints files, postings files and the manifest that names their layers |
+| `snappy.ts` | Snappy decoding for pages of the fingerprint files, with every length checked |
+| `fingerprint-fold.ts` | The fold: publishes newly vested prints from the intake as one layer, under a lease |
+| `fingerprint-merge.ts` | The merge: rewrites small layers of the fingerprint set as larger ones, a few shards a run |
+| `fingerprint-match.ts` | Reads of the fingerprint set: prints by digest prefix, and the print a clip of audio is from |
+| `plugin-contract.test.ts`    | The `catalog` plugin's client against this Worker, and the answers its unit tests replay                           |
+| `plugin-contribution.test.ts` | The `catalog` plugin contributing fingerprints and store facts to this Worker |
+| `lookup-request.ts`          | Sans-IO parser for lookup request bodies                                                                  |
+| `book-reads.ts`              | What the `CatalogBooks` entrypoint answers our own Workers: books by typed title, pasted identifier or id |
+| `storage.ts`                 | The manifest and index files in the private bucket, read in cached blocks                                 |
+| `bucket.ts` | The private Backblaze B2 bucket over B2's native API (Backblaze's SDK): sign-in, reads, range reads, writes, listings, deletes |
+| `b2-replies.ts` | Sans-IO checks of the B2 replies the bucket uses: session hosts and bucket id, listings, upload URLs |
+| `claims.ts` | Durable Object that records generation claims once (B2 has no conditional writes) and keeps the fold's lease |
+| `ids.ts`                     | Catalog ids: minting, text form, buckets                                                                  |
+| `identifiers.ts`             | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN, and any source's own ids by label) and index keys |
+| `names.ts`                   | Name normalization and the exact and phonetic keys of the name index                                      |
+| `name-request.ts`            | Sans-IO parser for autocomplete request bodies                                                            |
+| `name-runs.ts`               | Sorted name entries the import writes between steps, with sparse indexes                                  |
+| `name-files.ts`              | The autocomplete files as Parquet: writing and prefix reads by row group                                  |
+| `name-import.ts`             | The import's autocomplete and record phases: merge, plan, partition                                       |
+| `records.ts`                 | Catalog records: what an edition, work or person record holds, and the records route's answers            |
+| `vector-files.ts`            | Work vectors as Parquet: int8 quantizing, writing, prefix reads and the vector manifest                   |
+| `vector-request.ts`          | Sans-IO parser for vector request bodies                                                                  |
+| `vector-pack.ts`             | Packs an embedding job's output lines into vector files                                                   |
+| `work-texts.ts`              | The text each work is embedded from                                                                       |
+| `search.ts`                  | Search by words and meaning: which bytes to read, the score, copies folded |
+| `search-files.ts`            | The search files: manifest, rows, centers, word table and posting lists, written and read |
+| `search-terms.ts`            | Cuts a text into stems, for the build and the search alike |
+| `search-request.ts`          | Sans-IO parser for search bodies |
+| `search-build.ts`            | Groups works by meaning and collects their words, for the build |
+| `mcp-request.ts`             | Sans-IO checks of an MCP POST: JSON-RPC body and transport headers                                        |
+| `mcp-tools.ts`               | The MCP tools' descriptions and argument checks (identifiers, names, themes, records and `identify_audio`)        |
+| `mcp-server.ts`              | Answers MCP discovery, the tool list and tool calls over the catalog files                                |
+| `ol-dump.ts`                 | Sans-IO parser for Open Library dump lines                                                                |
+| `wikidata-dump.ts`           | Sans-IO parser and text filters for Wikidata dump lines                                                   |
+| `wikidata-facts.ts`          | Wikidata facts filed under identifier index keys and catalog ids, their files, manifest and answers                       |
+| `languages.ts` | Language names to the codes Open Library uses |
+| `translations.ts` | Which works are translations of which, from Wikidata's claims about their editions |
+| `librivox-feed.ts` | Sans-IO parser for pages of LibriVox's catalog feed |
+| `librivox-records.ts` | LibriVox recordings as catalog records: their works, narrators and chapters, files and manifest |
+| `podcast-export.ts` | Sans-IO checks of Podcast Index's export rows and the choice of which shows are listed |
+| `podcast-records.ts` | Podcasts as catalog records: their ids, lookup labels, titles and embedding texts |
+| `podcast-files.ts` | The podcast files, named by content, with their manifest and the state kept between runs |
+| `xml.ts` | A small, forgiving XML reader for podcast feeds |
+| `podcast-feed.ts` | Sans-IO parser of podcast feeds: episodes, their own notes, and the schedule a feed states |
+| `show-episodes.ts` | Each podcast's file of episodes: brings it up to date, and answers a page of it |
+| `podcast-tags.ts` | What a feed's Podcasting 2.0 tags say of a show and of its episodes |
+| `feed-values.ts` | Texts, numbers, dates and web addresses as feeds write them |
+| `podcast-schedule.ts` | When a podcast's feed is checked again |
+| `podcast-similar.ts` | The podcasts most like one, by what their episodes are about |
+| `podcast-hubs.ts` | WebSub: the hub a feed names, asking it to call, and the calls it makes |
+| `podcast-notices.ts` | The Durable Object that keeps hubs' calls until the hourly run |
+| `open-address.ts` | Which addresses may be asked: hosts on the open internet only |
+| `podcast-signals.ts` | Sans-IO parsers of Podping notices and Podcast Index's change files |
+| `feed-state.ts` | What is remembered of each feed between checks, and which episodes are new, changed or removed |
+| `feed-check.ts` | Asks for feeds within limits and works out what changed, one round at a time |
+| `feed-parts.ts` | One part's round over the bucket, the hour's announcements and the lists of changed shows |
+| `feed-runs.ts` | The Workflow that runs the feed checks every hour |
+| `apple-claim.ts` | Takes the Apple Podcasts numbers libraries found, and keeps those two agree on |
+| `embed-queue.ts`   | The queue that has files of new episodes and changed shows embedded side by side                 |
+| `transcript.ts` | Sans-IO reader of episodes' transcripts: their text, the passages to embed, and what is no transcript |
+| `text-embedder.ts` | The Durable Object whose Container turns texts into vectors for those queues |
+| `embed-answer.ts` | Sans-IO reader of that Container's answers |
+| `embed.Dockerfile` | That Container's image: the server `crates/bookclerk-text-vectors` and the model |
+| `transcript-embed.ts` | Reads the transcripts that are due and writes their episodes' rows again |
+| `episode-embed.ts` | Has a piece of such a file embedded and keeps its words and vectors as rows                      |
+| `episode-sets.ts` | The search sets of episodes and shows: their manifest, their files in pieces, and what a newer set takes from older ones |
+| `episode-search.ts` | Searches the episodes' sets at once, and the shows', and says what counts in each |
+| `show-about.ts` | What the episodes' sets say of each show for the shows' own: its hosts, whom it recommends and the middle of its episodes |
+| `search-languages.ts` | Guesses the language of a search and numbers the languages of rows |
+| `episode-set-build.ts` | Builds one of them from the rows |
+| `episode-import.ts` | The Durable Object that builds the running month's set, and the shows', every day |
+| `episode-job.ts` | What that object and its job say to each other, and the object's steps |
+| `inflate.ts`                 | Resumable gzip decoder that stops at DEFLATE block boundaries                                             |
+| `parquet-index.ts`           | The identifier index as Parquet files: writing and lookups by row group                                   |
+| `index-runs.ts`              | Packed, sorted index rows the import writes between steps                                                 |
+| `ol-import.ts`               | The Open Library import's steps: decode (editions, then authors and works), merge, partition, publish     |
+| `changes.ts` | Joins the base's records with those changed since |
+| `embed-changes.ts` | Makes vectors for the works whose text changed, a range of ids at a time |
+| `embed-workflow.ts` | Runs that as a Workflow, and starts it for new changes |
+| `ol-schedule.ts` | Finds a new Open Library dump and starts its import, of the changes or of everything |
+| `import-workflow.ts`         | The import as a Workflow, over the bucket and HTTP range reads                                            |
+| `scripts/measure-dump.ts`    | Measures decoding, parsing and the index on a dump sample                                                 |
+| `scripts/import-local.ts`     | Runs the Open Library import on a workstation, from downloaded dumps into a folder laid out like the bucket |
+| `scripts/export-texts.ts`    | Writes each work's embedding text from the joined record files, and with `--search` the works a search covers                                            |
+| `scripts/pack-vectors.ts`    | Packs an embedding job's vectors into files and prints the manifest entry                                 |
+| `scripts/build-search.ts` | Builds the search files from the exported works and the embedding job's vectors |
+| `scripts/filter-wikidata.ts` | Filters a Wikidata dump to books and the people, series, genres, awards, languages and works they link to, and the people LibriVox numbers |
+| `wikidata-job-protocol.ts` | What the Wikidata import object and job say to each other, and the object's steps |
+| `catalog-outbound.ts` | What the Worker answers a Container's job that reads the catalog's own files |
+| `import-switch.ts` | Which sources the schedule may import by itself |
+| `import-object.ts` | What the Durable Objects that run an import job in a Container share |
+| `podcast-import.ts` | The Durable Object that looks for a new Podcast Index export and runs the weekly import |
+| `podcast-job.ts` | What the Podcast Index import object and job say to each other, and the object's steps |
+| `wikidata-import.ts` | The Durable Object that runs the Wikidata import job in its Container |
+| `Dockerfile` | The import jobs' Container image |
+| `scripts/job-server.ts` | The server an import job answers its object with, inside its Container |
+| `scripts/podcast-job.ts` | The weekly Podcast Index import job inside its Container |
+| `scripts/podcast-steps.ts` | That job's steps: the live list, the download and the import |
+| `scripts/wikidata-job.ts` | The Wikidata import job inside its Container: runs the steps, serves the files |
+| `scripts/wikidata-steps.ts` | The job's steps: the filter, the plot and bio fetches and the pack |
+| `wikipedia-plot.ts` | Sans-IO reader for Wikipedia article replies and the plot sections kept in book facts |
+| `scripts/fetch-plots.ts` | Reads the plot section of each kept book's English Wikipedia article, or the introduction of each kept person's |
+| `scripts/pack-wikidata.ts`   | Packs the filtered Wikidata entities into facts files, record files and their manifest                                  |
+| `scripts/pack-support.ts` | What the packing scripts share: lookups in a catalog generation, and sorted runs merged into record files |
+| `scripts/catalog-source.ts` | The catalog generation a pack joins to: a folder, or the live one over HTTP |
+| `scripts/fetch-librivox.ts` | Downloads LibriVox's catalog feed into a folder of pages |
+| `scripts/pack-librivox.ts` | Packs those pages into LibriVox record files and their manifest |
+| `scripts/import-podcasts.ts` | Lists Podcast Index's popular shows as catalog files, writing only what changed since the last run |
+| `scripts/seed-feeds.ts` | Reads the listed podcasts' feeds for the first time, on a workstation |
+| `scripts/seed-episodes.ts` | Takes the episodes found there, or the listed shows, to an embedding job, and its vectors back as rows |
+| `scripts/build-episodes.ts` | Builds search sets of episodes or shows |
+| `scripts/episode-job.ts` | The daily build of those sets inside its Container |
+| `scripts/episode-steps.ts` | That job's steps: the rows and the build |
 | `librivox-job.ts` | The LibriVox import object's steps over its job |
 | `librivox-import.ts` | The Durable Object that starts the weekly LibriVox import and runs its job in a Container |
-| `podcast-export.ts`           | Sans-IO checks of Podcast Index's export rows and the choice of which shows are listed                                                                                                                                                                                                                                      |
-| `podcast-records.ts`          | Podcasts as catalog records: their ids, lookup labels, titles and embedding texts                                                                                                                                                                                                                                           |
-| `podcast-files.ts`            | The podcast files, named by content, with their manifest and the state kept between runs                                                                                                                                                                                                                                    |
-| `xml.ts`                      | A small, forgiving XML reader for podcast feeds                                                                                                                                                                                                                                                                             |
-| `podcast-feed.ts`             | Sans-IO parser of podcast feeds: episodes, their own notes, and the schedule a feed states                                                                                                                                                                                                                                  |
-| `show-episodes.ts`            | Each podcast's file of episodes: brings it up to date, and answers a page of it                                                                                                                                                                                                                                             |
-| `podcast-tags.ts`             | What a feed's Podcasting 2.0 tags say of a show and of its episodes                                                                                                                                                                                                                                                         |
-| `feed-values.ts`              | Texts, numbers, dates and web addresses as feeds write them                                                                                                                                                                                                                                                                 |
-| `podcast-schedule.ts`         | When a podcast's feed is checked again                                                                                                                                                                                                                                                                                      |
-| `podcast-similar.ts`          | The podcasts most like one, by meaning                                                                                                                                                                                                                                                                                      |
-| `podcast-hubs.ts`             | WebSub: the hub a feed names, asking it to call, and the calls it makes                                                                                                                                                                                                                                                     |
-| `podcast-notices.ts`          | The Durable Object that keeps hubs' calls until the hourly run                                                                                                                                                                                                                                                              |
-| `open-address.ts`             | Which addresses may be asked: hosts on the open internet only                                                                                                                                                                                                                                                               |
-| `podcast-signals.ts`          | Sans-IO parsers of Podping notices and Podcast Index's change files                                                                                                                                                                                                                                                         |
-| `feed-state.ts`               | What is remembered of each feed between checks, and which episodes are new, changed or removed                                                                                                                                                                                                                              |
-| `feed-check.ts`               | Asks for feeds within limits and works out what changed, one round at a time                                                                                                                                                                                                                                                |
-| `feed-parts.ts`               | One part's round over the bucket, the hour's announcements and the lists of changed shows                                                                                                                                                                                                                                   |
-| `feed-runs.ts`                | The Workflow that runs the feed checks every hour                                                                                                                                                                                                                                                                           |
-| `apple-claim.ts`              | Takes the Apple Podcasts numbers libraries found, and keeps those two agree on                                                                                                                                                                                                                                              |
-| `episode-embed.ts`            | Has new episodes and changed shows embedded every hour and keeps their words and vectors as rows                                                                                                                                                                                                                            |
-| `episode-sets.ts`             | The search sets of episodes and shows: their manifest, their files in pieces, and what a newer set takes from older ones                                                                                                                                                                                                    |
-| `episode-search.ts`           | Searches the episodes' sets at once, and the shows'                                                                                                                                                                                                                                                                         |
-| `episode-set-build.ts`        | Builds one of them from the rows                                                                                                                                                                                                                                                                                            |
-| `episode-import.ts`           | The Durable Object that builds the running month's set, and the shows', every day                                                                                                                                                                                                                                           |
-| `episode-job.ts`              | What that object and its job say to each other, and the object's steps                                                                                                                                                                                                                                                      |
-| `inflate.ts`                  | Resumable gzip decoder that stops at DEFLATE block boundaries                                                                                                                                                                                                                                                               |
-| `parquet-index.ts`            | The identifier index as Parquet files: writing and lookups by row group                                                                                                                                                                                                                                                     |
-| `index-runs.ts`               | Packed, sorted index rows the import writes between steps                                                                                                                                                                                                                                                                   |
-| `ol-import.ts`                | The Open Library import's steps: decode (editions, then authors and works), merge, partition, publish                                                                                                                                                                                                                       |
-| `changes.ts`                  | Joins the base's records with those changed since                                                                                                                                                                                                                                                                           |
-| `embed-changes.ts`            | Makes vectors for the works whose text changed, a range of ids at a time                                                                                                                                                                                                                                                    |
-| `embed-workflow.ts`           | Runs that as a Workflow, and starts it for new changes                                                                                                                                                                                                                                                                      |
-| `ol-schedule.ts`              | Finds a new Open Library dump and starts its import, of the changes or of everything                                                                                                                                                                                                                                        |
-| `import-workflow.ts`          | The import as a Workflow, over the bucket and HTTP range reads                                                                                                                                                                                                                                                              |
-| `scripts/measure-dump.ts`     | Measures decoding, parsing and the index on a dump sample                                                                                                                                                                                                                                                                   |
-| `scripts/import-local.ts`     | Runs the Open Library import on a workstation, from downloaded dumps into a folder laid out like the bucket                                                                                                                                                                                                                 |
-| `scripts/export-texts.ts`     | Writes each work's embedding text from the joined record files, and with `--search` the works a search covers                                                                                                                                                                                                               |
-| `scripts/pack-vectors.ts`     | Packs an embedding job's vectors into files and prints the manifest entry                                                                                                                                                                                                                                                   |
-| `scripts/build-search.ts`     | Builds the search files from the exported works and the embedding job's vectors                                                                                                                                                                                                                                             |
-| `scripts/filter-wikidata.ts`  | Filters a Wikidata dump to books and the people, series, genres, awards, languages and works they link to, and the people LibriVox numbers                                                                                                                                                                                  |
-| `wikidata-job-protocol.ts`    | What the Wikidata import object and job say to each other, and the object's steps                                                                                                                                                                                                                                           |
-| `catalog-outbound.ts`         | What the Worker answers a Container's job that reads the catalog's own files                                                                                                                                                                                                                                                |
-| `import-switch.ts`            | Which sources the schedule may import by itself                                                                                                                                                                                                                                                                             |
-| `import-object.ts`            | What the Durable Objects that run an import job in a Container share                                                                                                                                                                                                                                                        |
-| `podcast-import.ts`           | The Durable Object that looks for a new Podcast Index export and runs the weekly import                                                                                                                                                                                                                                     |
-| `podcast-job.ts`              | What the Podcast Index import object and job say to each other, and the object's steps                                                                                                                                                                                                                                      |
-| `wikidata-import.ts`          | The Durable Object that runs the Wikidata import job in its Container                                                                                                                                                                                                                                                       |
 | `entity-files.ts` | The files that keep what a full Wikidata pass found, for later joins, and their manifest |
-| `Dockerfile`                  | The import jobs' Container image                                                                                                                                                                                                                                                                                   |
-| `scripts/job-server.ts`       | The server an import job answers its object with, inside its Container                                                                                                                                                                                                                                                      |
-| `scripts/podcast-job.ts`      | The weekly Podcast Index import job inside its Container                                                                                                                                                                                                                                                                    |
-| `scripts/podcast-steps.ts`    | That job's steps: the live list, the download and the import                                                                                                                                                                                                                                                                |
-| `scripts/wikidata-job.ts`     | The Wikidata import job inside its Container: runs the steps, serves the files                                                                                                                                                                                                                                              |
-| `scripts/wikidata-steps.ts`   | The job's steps: the filter, the plot and bio fetches and the pack                                                                                                                                                                                                                                                          |
 | `scripts/kept-entities.ts` | Cuts the Wikidata filter's output into those files, and brings it back |
 | `scripts/librivox-job.ts` | The weekly LibriVox import job inside its Container |
 | `scripts/librivox-steps.ts` | That job's steps: the feed, the kept Wikidata entities and the pack |
-| `wikipedia-plot.ts`           | Sans-IO reader for Wikipedia article replies and the plot sections kept in book facts                                                                                                                                                                                                                                       |
-| `scripts/fetch-plots.ts`      | Reads the plot section of each kept book's English Wikipedia article, or the introduction of each kept person's                                                                                                                                                                                                             |
-| `scripts/pack-wikidata.ts`    | Packs the filtered Wikidata entities into facts files, record files and their manifest                                                                                                                                                                                                                                      |
-| `scripts/pack-support.ts`     | What the packing scripts share: lookups in a catalog generation, and sorted runs merged into record files                                                                                                                                                                                                                   |
 | `scripts/lines.ts` | Lines of the files the scripts hand each other |
-| `scripts/catalog-source.ts`   | The catalog generation a pack joins to: a folder, or the live one over HTTP                                                                                                                                                                                                                                                 |
-| `scripts/fetch-librivox.ts`   | Downloads LibriVox's catalog feed into a folder of pages                                                                                                                                                                                                                                                                    |
-| `scripts/pack-librivox.ts`    | Packs those pages into LibriVox record files and their manifest                                                                                                                                                                                                                                                             |
-| `scripts/import-podcasts.ts`  | Lists Podcast Index's popular shows as catalog files, writing only what changed since the last run                                                                                                                                                                                                                          |
-| `scripts/seed-feeds.ts`       | Reads the listed podcasts' feeds for the first time, on a workstation                                                                                                                                                                                                                                                       |
-| `scripts/seed-episodes.ts`    | Takes the episodes found there, or the listed shows, to an embedding job, and its vectors back as rows                                                                                                                                                                                                                      |
-| `scripts/build-episodes.ts`   | Builds search sets of episodes or shows                                                                                                                                                                                                                                                                                     |
-| `scripts/episode-job.ts`      | The daily build of those sets inside its Container                                                                                                                                                                                                                                                                          |
-| `scripts/episode-steps.ts`    | That job's steps: the rows and the build                                                                                                                                                                                                                                                                                    |
 
 ## Develop
 
@@ -184,9 +192,11 @@ Every scheduled import is off until the Actions variable
 `CATALOG_SCHEDULED_IMPORTS` names its source: `openlibrary`, `wikidata` (the
 dump every four months, and its join to newer Open Library files), `librivox`,
 `podcast-index` (the weekly list of shows), `podcast-feeds` (their episodes,
-hourly, and the daily build of their search) or `vectors` (embeds what Open
-Library changed). Separate several with commas, and run the workflow after
-changing it.
+hourly, and the daily build of their search), besides that one
+`podcast-transcripts` (what is said in the episodes), or `vectors` (embeds
+what Open Library changed). Separate several with commas, and run the
+workflow after changing it. A [paired podcast release](#paired-podcast-release)
+overrides all three podcast switches.
 
 The first deploy also creates the intake database for contributions
 (`INTAKE`), and every deploy applies the migrations it lacks.
@@ -316,14 +326,58 @@ node scripts/seed-episodes.ts rows <folder> 0-5 vectors.jsonl seed-00 <model> <r
 node --max-old-space-size=24000 scripts/build-episodes.ts seed-00 <generation> <folder> <out> --publish
 ```
 
+Build the shows' two sets last, with `shows,alike` in place of the set: they
+take hosts, recommendations and similar shows from the episodes' sets in
+`<out>`. Keep each set's `about`, `gone` and `works` pieces there.
+When a later month removes or replaces episodes, the offline `alike`
+build streams older rows to exclude those episodes. The daily job reads
+these pieces from the bucket on demand. A truncated file aborts the build.
+
+The `alike` build also recovers the original sum of episode vectors when
+a show spans sets and a version 2 summary kept only its direction. It
+reads the affected `works` pieces without changing them. To update an
+existing similarity index, build `alike` with a fresh generation against
+a staging copy of the manifest and pieces. To save the sums permanently,
+include the affected sets before `alike` (for example `seed-00,alike`)
+and supply all their original `podcasts/found/` rows along with the show
+rows. Verify counts and generations before switching the manifest. Keep
+the previous files and manifest for rollback.
+
 `shows` in place of the parts and of the set does the same with the shows of
 the first list. Give that set the day as its generation (`YYYY-MM-DD`), and
 copy `podcasts/found/shows/` to the bucket too: the daily build makes the
-shows' set again from all of its rows.
+shows' sets again from all of its rows.
+
+For subsequent feed changes the source hour determines the month of the
+episode and any transcript enrichment. A retry after the closing build
+leaves a marker under `podcasts/late-transcripts/`. Keep that prefix
+until the scheduler confirms a later build covered the missed rows.
+Transcripts first become due the hour after embedding. Keep all files
+under the source month, including `<piece>.<sha256>.jsonl.gz` batches.
+Retries can succeed on different episodes, and the build combines those
+results with any older files named `<piece>.jsonl.gz`.
 
 Copy `<out>/podcasts/search/` to the bucket, its `manifest.json` last: it puts
 the sets live. The order for a first run is `podcasts/search/`, then
 `podcasts/episodes/`, then `podcasts/feeds/`.
+
+### Upgrading podcast search from version 1
+
+Before switching a populated catalog to version 2, copy the live version 1
+manifest to `<out>/podcasts/search/manifest.json` and assemble **all** of its
+original `podcasts/found/` rows under `<folder>`, including the seed rows
+from the workstation. Pause the daily build while taking the snapshot and
+switching versions. Choose a generation unused by any live or retired set.
+
+```bash
+node --max-old-space-size=24000 scripts/build-episodes.ts all <generation> <folder> <out> --publish --upgrade
+```
+
+This rebuilds the episodes in order and then both show sets if the catalog
+had shows. A missing set of rows aborts the run and leaves the local manifest
+in place. Upload the new files first. Switch the manifest together with the
+Worker and resume the daily build. Keep the old manifest and files for rollback.
+Version 2 search and scheduled builds refuse version 1 files.
 
 To measure a dump sample, download an editions dump (or its first tens of
 megabytes) from Open Library and run:
@@ -647,3 +701,54 @@ cluster if that adds at most 512 KiB for the request. It passes only the
 original prefix to scoring. Larger overreads stay clipped. This does not
 change the candidate budget, the ranking or any stored file. The episode
 and podcast readers keep their existing read policy.
+
+### Paired podcast release
+
+The optional `PODCAST_RELEASE` selects a read-only snapshot. Its value is
+the SHA-256 of the lowercase SHA-256 hex of `podcasts/manifest.json`,
+one ASCII colon and the lowercase SHA-256 hex of
+`podcasts/search/manifest.json`, with no newline. Keep the files under
+`podcast-release/v2/<pin>/` with their bucket-relative paths intact.
+The Worker checks both digests together, even when a route needs just one.
+It scopes cached ranges to that prefix and keeps pending reads request-local.
+
+Before publishing, verify every content-named catalog file, feed list and
+state file against the show manifest. Require the original state used to
+produce the sets. Enumerate each search set with `setPieces`, checking size,
+model, revision and dimensions. Verify the transfer against the local
+inventory before writing either manifest. Omit scratch files, change feeds,
+contributed audio and transcripts. The recovered seed pairs
+`state-5a0a774ffa7208d7.txt` with four episode sets (9,563,310 episodes in
+16 feed partitions), shows and alike (216,700 shows apiece). Episode coverage
+is partial. The seed does not grant rights to publish transcript content.
+
+For this seed the public field generations are
+`show=public-pod-1,episode=public-pod-2`. Verify the metadata files against
+the same source before selecting them alongside the release. Their
+generation names are separate from the manifest digest. Disable these
+two collections or restore the matching selections when rolling back.
+Only show and episode filters check the podcast pair.
+
+The episode page route uses only reviewed public pages under the same
+release prefix, if present. It returns 404 when a page is missing and
+503 when the pair is unavailable. The hourly change route returns 503
+while pinned. A client should retain its last live cursor.
+
+Run `catalog-deploy` with `stage-podcasts` on the review branch, compare
+the 24 fixed local searches, repeats and concurrent reads, then set
+`CATALOG_PODCAST_RELEASE` to the validated pin. After deploying main run
+`verify-podcasts`. Revert to the preceding pin or `off` and redeploy for
+rollback.
+
+Keep `podcast-index`, `podcast-feeds` and `podcast-transcripts` out of
+`CATALOG_SCHEDULED_IMPORTS` before switching. Drain existing feed workflows
+first. A configured pin blocks new runs, callbacks and queue processing,
+even if someone enables these switches. The next tick stops a running
+podcast import or search build. Queue messages are acknowledged and the
+original waiting files remain in the live bucket. Intake and vesting of
+Apple claims in D1 continue.
+
+Before enabling any live podcast job, remove the pin, verify the matching
+show state, search sets, feed state and original build rows, and review
+the waiting files and resource budget. A read-only snapshot alone
+cannot seed live imports. All scheduled imports default to off.

@@ -1284,8 +1284,12 @@ Worker the workflows deploy:
   its API reference lists that role as enough.
 - **Account → D1 → Edit**: the first deploy creates its `INTAKE` database, and
   every deploy applies its migrations.
-- **Account → Containers → Edit**, since every deploy pushes the import
-  job's image and updates the container application.
+- **Account → Containers → Edit**, since every deploy pushes the images of
+  the import jobs and of the text model and updates their container
+  applications.
+- **Account → Queues → Edit**. Its first deploy creates the queues
+  `bookclerk-catalog-embed` and `bookclerk-catalog-transcripts`, and every
+  deploy updates their consumers.
 
 `bookclerk-search-words` also needs:
 

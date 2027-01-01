@@ -1,11 +1,11 @@
 /**
- * Requests to the catalog service: signing in and the two read routes.
+ * Requests to the catalog service: signing in and the read routes.
  *
  * `fetch` is passed in so the tests can answer it; in the isolate it is the
  * global `fetch`, which the host's egress gate limits to the host
  * `plugin.toml` declares. Like `protocol.ts`, this module names no SDK type.
  */
-import { MAX_PREFIXES, ORIGIN, PATHS, ProviderFailure, SESSION_WORK_BITS, base64Url, catalogIdHex, hasLeadingZeros, parseRecords, parseTitleRecords, parseRows, parseSession, prefixOf, sessionText, } from "./protocol.js";
+import { MAX_PREFIXES, ORIGIN, PATHS, ProviderFailure, SESSION_WORK_BITS, base64Url, catalogIdHex, hasLeadingZeros, parseRecords, parseTitleRecords, parseSearch, parseRows, parseSession, prefixOf, sessionText, } from "./protocol.js";
 /** Longest a request may take before it is abandoned, in milliseconds. */
 export const REQUEST_TIMEOUT_MS = 10_000;
 /**
@@ -264,7 +264,20 @@ export class CatalogClient {
      * @throws {ProviderFailure} When a request fails.
      */
     async ask(path, prefixes, titles = false) {
-        const body = JSON.stringify({ prefixes });
+        return this.post(path, JSON.stringify({ prefixes }), titles);
+    }
+    /**
+     * Send only an explicitly entered global query. Metadata refreshes never call this.
+     *
+     * @param text - Text supplied to the catalog command.
+     * @param limit - Maximum number of results.
+     * @returns Checked results in rank order.
+     */
+    async search(text, limit) {
+        return parseSearch(await this.post(PATHS.search, JSON.stringify({ text, limit })), limit);
+    }
+    /** Apply the same sign-in, pacing and single token refresh to each read route. */
+    async post(path, body, titles = false) {
         await this.turn();
         let response = await this.send(path, body, await this.token(), titles);
         if (response.status === 401) {

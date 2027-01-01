@@ -1,10 +1,13 @@
 api_version = 3
 id = "catalog"
 name = "Bookclerk catalog"
-description = "Looks up book details, plot summaries and author biographies in Bookclerk's shared catalog without telling it which books you look up, and contributes audio fingerprints and store details to it."
+description = "Sends explicit search queries to the shared catalog. Looks up book details, plot summaries and author biographies in Bookclerk's shared catalog without telling it which books you look up, and contributes audio fingerprints and store details to it."
 version = "0.1.0"
 runtime = "workerd"
-entrypoints = ["metadata"]
+entrypoints = [
+    "metadata",
+    "cli",
+]
 
 [workerd]
 compatibility_date = "2026-08-01"
@@ -106,3 +109,22 @@ domains = ["api.bookclerk.app"]
 [capabilities.media_hosts]
 hosts = ["covers.openlibrary.org"]
 reason = "The catalog names each book's Open Library cover, which is on this host."
+
+[[cli.commands]]
+name = "search"
+about = "Send a query to Bookclerk’s global catalog and print ranked books as JSON"
+
+[[cli.commands.args]]
+name = "query"
+long = "query"
+kind = "string"
+required = true
+positional = false
+
+[[cli.commands.args]]
+name = "limit"
+long = "limit"
+kind = "string"
+required = false
+default = "10"
+positional = false

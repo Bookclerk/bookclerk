@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "sets": [
+    {
+      "name": "shows",
+      "search": {
+        "version": 1,
+        "generation": "g1",
+        "model": "bookclerk-a8m-1",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "dims": 384,
+        "works": 18294,
+        "clusters": 36,
+        "sample": 1024,
+        "sizes": {
+          "works": 11708160,
+          "centers": 411428,
+          "terms": 2301952,
+          "postings": 2102891
+        }
+      },
+      "gone": 0,
+      "about": 0,
+      "showFiles": 2
+    }
+  ],
+  "retired": []
+}

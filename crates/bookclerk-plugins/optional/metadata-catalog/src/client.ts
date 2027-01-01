@@ -1,5 +1,5 @@
 /**
- * Requests to the catalog service: signing in and the two read routes.
+ * Requests to the catalog service: signing in and the read routes.
  *
  * `fetch` is passed in so the tests can answer it; in the isolate it is the
  * global `fetch`, which the host's egress gate limits to the host
@@ -17,6 +17,8 @@ import {
   hasLeadingZeros,
   parseRecords,
   parseTitleRecords,
+  parseSearch,
+  type RankedBooks,
   parseRows,
   parseSession,
   prefixOf,
@@ -377,7 +379,22 @@ export class CatalogClient {
    * @throws {ProviderFailure} When a request fails.
    */
   private async ask(path: string, prefixes: readonly string[], titles = false): Promise<unknown> {
-    const body = JSON.stringify({ prefixes });
+    return this.post(path, JSON.stringify({ prefixes }), titles);
+  }
+
+  /**
+   * Send only an explicitly entered global query. Metadata refreshes never call this.
+   *
+   * @param text - Text supplied to the catalog command.
+   * @param limit - Maximum number of results.
+   * @returns Checked results in rank order.
+   */
+  async search(text: string, limit: number): Promise<RankedBooks> {
+    return parseSearch(await this.post(PATHS.search, JSON.stringify({ text, limit })), limit);
+  }
+
+  /** Apply the same sign-in, pacing and single token refresh to each read route. */
+  private async post(path: string, body: string, titles = false): Promise<unknown> {
     await this.turn();
     let response = await this.send(path, body, await this.token(), titles);
     if (response.status === 401) {

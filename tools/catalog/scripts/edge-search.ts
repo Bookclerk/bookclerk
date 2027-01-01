@@ -1,4 +1,4 @@
-/** Replay public book queries over the authenticated API. No user queries or credentials are logged. */
+/** Replay public book and podcast queries over the authenticated API. No user queries or credentials are logged. */
 import assert from "node:assert/strict";
 import { URL } from "node:url";
 import { readFileSync } from "node:fs";
@@ -8,6 +8,7 @@ import {
   ORIGIN,
   SESSION_WORK_BITS,
 } from "../../../crates/bookclerk-plugins/optional/metadata-catalog/src/protocol.ts";
+import type { FoundEpisodes, FoundPodcasts } from "../episode-search.ts";
 import type { Found } from "../search.ts";
 
 const origin = process.env["STAGE_ORIGIN"] ?? ORIGIN;
@@ -19,11 +20,23 @@ if (staging) {
 } else assert.ok(!secret);
 const headers = new Headers({ "content-type": "application/json" });
 if (secret) headers.set("x-stage-key", secret);
-const samples = JSON.parse(
-  readFileSync(new URL("./book-replay.json", import.meta.url), "utf8"),
-) as [string, string[]][];
+const podcasts = process.env["REPLAY"] === "podcasts";
 const session = "/catalog/v1/session";
 const search = "/catalog/v1/search";
+const replay = new URL(podcasts ? "./podcast-replay.json" : "./book-replay.json", import.meta.url);
+const fixture = JSON.parse(readFileSync(replay, "utf8")) as (
+  [string, string[]] | [boolean, string, string[]]
+)[];
+const samples = fixture.map((row) =>
+  row.length === 2
+    ? { kind: "books" as const, text: row[0], expected: row[1], path: search }
+    : {
+        kind: row[0] ? ("episodes" as const) : ("shows" as const),
+        text: row[1],
+        expected: row[2],
+        path: row[0] ? "/catalog/v1/podcasts/episodes/search" : "/catalog/v1/podcasts/search",
+      },
+);
 let operation = "startup";
 
 /** Refuse redirects, including those of a transient preview. */
@@ -67,17 +80,34 @@ async function connect() {
 async function measure(i: number) {
   const sample = samples[i];
   assert.ok(sample);
-  const [text, expected] = sample;
+  const { kind, text, expected, path } = sample;
   const start = performance.now();
   try {
-    const response = await send(search, JSON.stringify({ text, limit: 10 }));
+    const response = await send(path, JSON.stringify({ text, limit: 10 }));
     const data = await response.arrayBuffer();
     const ms = Math.round(performance.now() - start);
     if (response.status !== 200) return { i, ms, error: response.status };
     assert.match(response.headers.get("cache-control") ?? "", /no-store/);
-    const answer = JSON.parse(new TextDecoder().decode(data)) as Found;
-    const ids = answer.books.map((book) => book.id);
-    assert.ok(ids.length && ids.length <= 10 && ids.every((id) => /^W[0-9A-Z]{26}$/.test(id)));
+    const answer = JSON.parse(new TextDecoder().decode(data)) as
+      Found | FoundEpisodes | FoundPodcasts;
+    const ids =
+      kind === "books"
+        ? (answer as Found).books.map((book) => book.id)
+        : kind === "episodes"
+          ? (answer as FoundEpisodes).episodes.map((episode) => episode.show + "/" + episode.id)
+          : (answer as FoundPodcasts).podcasts.map((show) => String(show.show));
+    const pattern =
+      kind === "books"
+        ? /^W[0-9A-Z]{26}$/
+        : kind === "episodes"
+          ? /^[1-9][0-9]*\/[0-9a-f]{16}$/
+          : /^[1-9][0-9]*$/;
+    assert.ok(
+      ids.length &&
+        ids.length <= 10 &&
+        ids.every((id) => pattern.test(id)) &&
+        new Set(ids).size === ids.length,
+    );
     const timing = response.headers.get("server-timing") ?? "";
     const stats: Record<string, number> = {};
     for (const match of timing.matchAll(/(\w+)(?:;dur=(\d+))?(?:;desc="(\d+)")?/g)) {
@@ -87,6 +117,7 @@ async function measure(i: number) {
     return {
       i,
       ms,
+      kind,
       bytes: data.byteLength,
       meaning: answer.meaning,
       first: ids[0] === expected[0],
@@ -141,7 +172,9 @@ try {
     const indices =
       phase === "distinct"
         ? samples.map((_, i) => i)
-        : [0, 3, 11, 17, 33, 40, 45, 47, 49, 53, 54, 55];
+        : podcasts
+          ? [0, 3, 6, 9, 12, 15, 18, 21]
+          : [0, 3, 11, 17, 33, 40, 45, 47, 49, 53, 54, 55];
     const width = phase === "concurrent" ? 3 : 1;
     for (let offset = 0; offset < indices.length; offset += width) {
       if (!staging && used + width > 27) {
@@ -159,5 +192,7 @@ try {
     summary(phase, rows);
   }
 } catch {
-  throw new Error("Book search verification failed during " + operation);
+  throw new Error(
+    (podcasts ? "Podcast" : "Book") + " search verification failed during " + operation,
+  );
 }

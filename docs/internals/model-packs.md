@@ -199,7 +199,9 @@ token ids, rows through the graph, and the scaling to length 1. The
 [search-words Worker](../../tools/search-words/README.md) runs the same crate
 as Wasm, so a search over the global catalog gets the vector a library would
 compute. On ten test searches in four languages its vectors matched the
-plugin's to six decimal places of cosine similarity.
+plugin's to six decimal places of cosine similarity. The catalog embeds
+podcasts with the same crate as native code, in a Container
+(`bookclerk-text-vectors`).
 
 ## How packs are built
 

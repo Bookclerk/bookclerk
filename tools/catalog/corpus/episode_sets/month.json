@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "sets": [
     {
       "name": "seed-00",
@@ -19,7 +19,8 @@
           "postings": 2102891
         }
       },
-      "gone": 0
+      "gone": 0,
+      "about": 40213
     },
     {
       "name": "2026-12",
@@ -39,7 +40,8 @@
           "postings": 2102891
         }
       },
-      "gone": 3
+      "gone": 3,
+      "about": 40213
     }
   ],
   "retired": [
@@ -61,7 +63,8 @@
           "postings": 2102891
         }
       },
-      "gone": 3
+      "gone": 3,
+      "about": 40213
     }
   ]
 }

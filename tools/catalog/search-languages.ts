@@ -6,6 +6,8 @@
 // words, so its language is guessed from its script or its commonest words;
 // when neither tells, the texts its words are found in do. Sans-IO.
 
+import { foldedWords, wordPairs } from "./search-terms.ts";
+
 /**
  * The languages a row can name, by ISO 639-1 code; a row holds the place in
  * this list plus one, and 0 for any other. Rows are written with it, so
@@ -75,6 +77,34 @@ const COMMON_WORDS: readonly (readonly [string, ReadonlySet<string>])[] = (
     ["da", "og at for med på om en et hvordan"],
   ] as const
 ).map(([language, words]) => [language, new Set(words.split(" "))]);
+
+/** COMMON_WORDS as search-terms.ts folds words, by language byte. */
+const FOLDED_COMMON = new Map(
+  COMMON_WORDS.map(([language, words]) => [
+    languageByte(language),
+    new Set([...words].flatMap(foldedWords)),
+  ]),
+);
+
+/**
+ * The pairs of a search's words that tell something: "their life" does not.
+ *
+ * @param text - The search.
+ * @returns wordPairs without those that hold a common word of the search's
+ *   languages; all of them when the search is one pair, as "The Daily".
+ */
+export function tellingPairs(text: string): string[] {
+  const pairs = wordPairs(text);
+  if (pairs.length < 2) return pairs;
+  const common = guessLanguages(text).map((language) => FOLDED_COMMON.get(language));
+  return pairs.filter(
+    (pair) =>
+      !pair
+        .slice(1)
+        .split(" ")
+        .some((word) => common.some((words) => words?.has(word))),
+  );
+}
 
 /** Letters that speak for a language, and how many common words they are worth. */
 const LETTERS: readonly (readonly [string, RegExp, number])[] = [

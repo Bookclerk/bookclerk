@@ -1,12 +1,12 @@
 # Deploy the global catalog Worker (tools/catalog,
-# docs/adr/global-catalog.md) via wrangler-action when tools/catalog changes
-# on main.
+# docs/adr/global-catalog.md) via wrangler-action when tools/catalog, or a
+# crate in one of its images, changes on main.
 #
 # GitHub repository secrets:
 #   CLOUDFLARE_API_TOKEN   needs Workers Editor on the account, D1 edit,
-#                          Containers edit and Workers Routes edit on the
-#                          DOMAIN zone, and the first deploy needs the
-#                          Worker to exist, see
+#                          Containers edit, Queues edit and Workers Routes
+#                          edit on the DOMAIN zone, and the first deploy
+#                          needs the Worker to exist, see
 #                          docs/contributing/automation.md#cloudflare-worker-deploys
 #   CLOUDFLARE_ACCOUNT_ID
 #   CATALOG_B2_KEY_ID           → Worker B2_KEY_ID
@@ -25,6 +25,7 @@
 #                          may start by itself, separated by commas
 #                          (tools/catalog/import-switch.ts). Unset, none does.
 #                          Run this workflow after changing it.
+#   CATALOG_PODCAST_RELEASE  SHA-256 pin for the paired podcast catalog and search, or off
 #   CATALOG_BOOK_SEARCH  SHA-256 of the verified book search manifest, or off
 #   CATALOG_TITLE_INDEX    override the staged snapshot or set off for rollback
 #   CATALOG_CLEANUP        optional: `delete` lets the daily cleanup delete
@@ -46,6 +47,13 @@ on:
     branches: [main]
     paths:
       - "tools/catalog/**"
+      # What the image of tools/catalog/embed.Dockerfile is built from.
+      - "crates/bookclerk-text-vectors/**"
+      - "crates/bookclerk-search-words/**"
+      - "crates/bookclerk-text-model/**"
+      - "crates/bookclerk-model-pack/**"
+      - "crates/bookclerk-sentencepiece/**"
+      - "crates/bookclerk-plugins/platform/ai-embedder/models.json"
   workflow_dispatch:
     inputs:
       title_build:
@@ -59,6 +67,8 @@ on:
           - verify
           - stage-search
           - verify-search
+          - stage-podcasts
+          - verify-podcasts
         default: "off"
       title_probe:
         description: "Benchmark two B2 searches (use plan to test the published snapshot)"
@@ -71,7 +81,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ (inputs.title_build == 'plan' || inputs.title_build == 'build') && 'catalog-titles' || (inputs.title_build == 'stage' || inputs.title_build == 'verify' || inputs.title_build == 'stage-search' || inputs.title_build == 'verify-search') && 'catalog-title-validation' || inputs.title_probe && 'catalog-title-rehearsal' || 'catalog-deploy' }}
+  group: ${{ (inputs.title_build == 'plan' || inputs.title_build == 'build') && 'catalog-titles' || (inputs.title_build == 'stage' || inputs.title_build == 'verify' || inputs.title_build == 'stage-search' || inputs.title_build == 'verify-search' || inputs.title_build == 'stage-podcasts' || inputs.title_build == 'verify-podcasts') && 'catalog-title-validation' || inputs.title_probe && 'catalog-title-rehearsal' || 'catalog-deploy' }}
   cancel-in-progress: false
 
 # No job here may restore or save a cache
@@ -80,7 +90,7 @@ cache-mode: none
 
 jobs:
   edge-titles:
-    if: github.event_name == 'workflow_dispatch' && (inputs.title_build == 'stage' || inputs.title_build == 'verify' || inputs.title_build == 'stage-search' || inputs.title_build == 'verify-search')
+    if: github.event_name == 'workflow_dispatch' && (inputs.title_build == 'stage' || inputs.title_build == 'verify' || inputs.title_build == 'stage-search' || inputs.title_build == 'verify-search' || inputs.title_build == 'stage-podcasts' || inputs.title_build == 'verify-podcasts')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -96,7 +106,7 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts && npm run typecheck
       - name: Compare authenticated responses through Cloudflare remote staging
-        if: inputs.title_build == 'stage' || inputs.title_build == 'stage-search'
+        if: inputs.title_build == 'stage' || inputs.title_build == 'stage-search' || inputs.title_build == 'stage-podcasts'
         env:
           MODE: ${{ inputs.title_build }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -108,6 +118,7 @@ jobs:
           umask 077
           script=scripts/edge-titles.ts
           if [[ "$MODE" == stage-search ]]; then script=scripts/edge-search.ts; fi
+          if [[ "$MODE" == stage-podcasts ]]; then script=scripts/edge-search.ts; export REPLAY=podcasts; fi
           export STAGE_KEY="$(openssl rand -hex 32)"
           export TOKEN_SECRET="$(openssl rand -hex 32)"
           echo "::add-mask::$STAGE_KEY"
@@ -123,6 +134,7 @@ jobs:
           unset B2_KEY_ID B2_APPLICATION_KEY TOKEN_SECRET
           node_modules/.bin/wrangler dev --remote -c title-stage.toml --ip 127.0.0.1 --port 8787 \
             --var "STAGE_UNTIL:$(( ($(date +%s) + 900) * 1000 ))" \
+            --var PODCAST_RELEASE:59657fc42004e55f0fec2ae447407a7f4c79f59eda2b6b1f8e5881fa98100833 \
             --var BOOK_SEARCH:ed28e7b53f64d9917392cd5baacb8c994dffad59f143f38119fd2a6306087983 \
             --var TITLE_INDEX:titles/v2/7d00301aa9b6ca606f68dfd906d0bc20368beab51f05420701f281a63621339a > "$log" 2>&1 &
           pid=$!
@@ -134,6 +146,9 @@ jobs:
       - name: Verify production book search
         if: inputs.title_build == 'verify-search'
         run: node scripts/edge-search.ts
+      - name: Verify production podcasts
+        if: inputs.title_build == 'verify-podcasts'
+        run: REPLAY=podcasts node scripts/edge-search.ts
 
   title-probe:
     if: github.event_name == 'workflow_dispatch' && (inputs.title_build == 'plan' || inputs.title_build == 'build' || (inputs.title_probe && inputs.title_build == 'off'))
@@ -194,6 +209,7 @@ jobs:
           DOMAIN: ${{ vars.DOMAIN }}
           IMPORTS: ${{ vars.CATALOG_SCHEDULED_IMPORTS }}
           CLEANUP: ${{ vars.CATALOG_CLEANUP }}
+          PODCAST_RELEASE: ${{ vars.CATALOG_PODCAST_RELEASE || 'off' }}
           BOOK_SEARCH: ${{ vars.CATALOG_BOOK_SEARCH || 'off' }}
           TITLE_INDEX: ${{ vars.CATALOG_TITLE_INDEX || 'titles/v2/7d00301aa9b6ca606f68dfd906d0bc20368beab51f05420701f281a63621339a' }}
         run: |
@@ -219,6 +235,15 @@ jobs:
             echo "::error::CATALOG_SCHEDULED_IMPORTS is not a list of source names separated by commas"
             exit 1
           fi
+          if [[ "$PODCAST_RELEASE" == off ]]; then PODCAST_RELEASE=""; fi
+          if [[ -n "$PODCAST_RELEASE" && ",$IMPORTS," =~ ,podcast-(index|feeds|transcripts), ]]; then
+            echo "::error::Disable live podcast imports before selecting a read-only release"
+            exit 1
+          fi
+          if [[ -n "$PODCAST_RELEASE" && ! "$PODCAST_RELEASE" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::CATALOG_PODCAST_RELEASE must be a paired release SHA-256 or off"
+            exit 1
+          fi
           if [[ "$BOOK_SEARCH" == off ]]; then BOOK_SEARCH=""; fi
           if [[ -n "$BOOK_SEARCH" && ! "$BOOK_SEARCH" =~ ^[0-9a-f]{64}$ ]]; then
             echo "::error::CATALOG_BOOK_SEARCH must be a manifest SHA-256 or off"
@@ -239,6 +264,7 @@ jobs:
           {
             echo "ready=true"
             echo "host=api.${DOMAIN}"
+            echo "podcasts=${PODCAST_RELEASE}"
             echo "books=${BOOK_SEARCH}"
             echo "titles=${TITLE_INDEX}"
             echo "imports=${IMPORTS}"
@@ -270,8 +296,8 @@ jobs:
           HOST: ${{ steps.settings.outputs.host }}
         run: printf '\n[[routes]]\npattern = "%s"\ncustom_domain = true\n' "$HOST" >> wrangler.toml
 
-      # Builds the import job's image from tools/catalog/Dockerfile and
-      # pushes it to Cloudflare's registry on the way.
+      # Builds the images from tools/catalog/Dockerfile and embed.Dockerfile
+      # and pushes them to Cloudflare's registry on the way.
       - name: Deploy Worker
         id: deploy
         if: steps.settings.outputs.ready == 'true'
@@ -282,7 +308,7 @@ jobs:
           workingDirectory: tools/catalog
           # No wranglerVersion: the action then uses the wrangler that `npm
           # ci` installed from package-lock.json, the one the tests ran.
-          command: deploy${{ steps.settings.outputs.books && format(' --var BOOK_SEARCH:{0}', steps.settings.outputs.books) || '' }}${{ steps.settings.outputs.titles && format(' --var TITLE_INDEX:{0}', steps.settings.outputs.titles) || '' }} --var CLEANUP:${{ steps.settings.outputs.cleanup }} --var CATALOG_HOST:${{ steps.settings.outputs.host }}${{ steps.settings.outputs.imports && format(' --var SCHEDULED_IMPORTS:{0}', steps.settings.outputs.imports) || '' }}
+          command: deploy${{ steps.settings.outputs.podcasts && format(' --var PODCAST_RELEASE:{0}', steps.settings.outputs.podcasts) || '' }}${{ steps.settings.outputs.books && format(' --var BOOK_SEARCH:{0}', steps.settings.outputs.books) || '' }}${{ steps.settings.outputs.titles && format(' --var TITLE_INDEX:{0}', steps.settings.outputs.titles) || '' }} --var CLEANUP:${{ steps.settings.outputs.cleanup }} --var CATALOG_HOST:${{ steps.settings.outputs.host }}${{ steps.settings.outputs.imports && format(' --var SCHEDULED_IMPORTS:{0}', steps.settings.outputs.imports) || '' }}
           secrets: |
             B2_KEY_ID
             B2_APPLICATION_KEY
