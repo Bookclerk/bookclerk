@@ -37,15 +37,15 @@ export const EPISODE_READS: SearchReads = {
 /** Shared across all episode sets for a normal ten-result page. */
 const EPISODE_PAGE: SearchReads = {
   ...EPISODE_READS,
-  nearWorks: 8192,
-  nearClusters: 16,
+  nearWorks: 6144,
+  nearClusters: 12,
   wordWorks: 24,
 };
 
 /** Show search uses fewer rows. Similar-show recommendations retain their own wider search. */
 const SHOW_PAGE: SearchReads = {
   ...BOOK_READS,
-  nearWorks: 4096,
+  nearWorks: 2048,
   nearClusters: 10,
   wordWorks: 20,
 };

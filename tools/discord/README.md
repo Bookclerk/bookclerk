@@ -405,6 +405,14 @@ and checks five separate cards for Red Rising in reading order. The
 runner shows the completed call times in order for this fixed fixture.
 Only the strongest work ID can be used for its initial metadata check.
 
+The series and six single-run recommendation checks log only times
+and counts for diagnosis. Compare `calls` with the length of
+`completedMs` to spot unfinished or blocked reads. `details` and
+`covers` count works and available covers before ranking. `complete`
+and `relevant` count visible cards with the required facts and evidence
+of the setting. Missing counts mean that stage did not produce a
+validated result. These checks never log titles, queries or identities.
+
 Five more controls run `snarky space travel`, `funny sci-fi`,
 `cult classic sci-fi`, `space opera` and `martian space opera` once each.
 Both space opera probes require five complete, distinct cards with

@@ -5,6 +5,7 @@ import {
   PODCAST_CASES,
   CONTROLS,
   PUBLIC_CASES,
+  shelfProbe,
   type Observation,
   type ReplayCase,
 } from "../preview-cases.ts";
@@ -18,6 +19,11 @@ interface Sample extends Observation {
   readonly firstMs: number;
   /** Last line received. */
   readonly elapsedMs: number;
+}
+
+/** Forward only bounded integer counts. A preview response may never inject text into CI. */
+function validCount(value: unknown, limit: number): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= limit;
 }
 
 /**
@@ -54,8 +60,22 @@ async function measure(name: ReplayCase, secret: string, send: typeof fetch): Pr
   }
   const [head, tail, ...more] = text.trim().split("\n");
   if (firstMs === undefined || !head || !tail || more.length) throw new Error("incomplete");
-  const { ok, miss, unloaded, blocked, meaning, calls, steps, catalogMs, ackMs, totalMs } =
-    JSON.parse(tail) as Observation;
+  const {
+    ok,
+    miss,
+    unloaded,
+    blocked,
+    meaning,
+    calls,
+    steps,
+    details,
+    covers,
+    complete,
+    relevant,
+    catalogMs,
+    ackMs,
+    totalMs,
+  } = JSON.parse(tail) as Observation;
   if (
     typeof ok !== "boolean" ||
     typeof miss !== "boolean" ||
@@ -73,11 +93,15 @@ async function measure(name: ReplayCase, secret: string, send: typeof fetch): Pr
     blocked,
     meaning,
     calls,
-    ...(name === "series-book" &&
+    ...(shelfProbe(name) &&
     Array.isArray(steps) &&
     steps.length <= 4 &&
     steps.every((n) => Number.isSafeInteger(n) && Number(n) >= 0)
-      ? { steps: steps.map(Number) }
+      ? {
+          steps: steps.map(Number),
+          ...(validCount(details, 25) && validCount(covers, details) ? { details, covers } : {}),
+          ...(validCount(complete, 5) && validCount(relevant, 5) ? { complete, relevant } : {}),
+        }
       : {}),
     catalogMs,
     ackMs,
@@ -149,7 +173,16 @@ export async function replaySearch(
     log(
       JSON.stringify({
         name,
-        ...(name === "series-book" ? { calls: list[0]?.calls, completedMs: list[0]?.steps } : {}),
+        ...(shelfProbe(name)
+          ? {
+              calls: list[0]?.calls,
+              completedMs: list[0]?.steps,
+              details: list[0]?.details,
+              covers: list[0]?.covers,
+              complete: list[0]?.complete,
+              relevant: list[0]?.relevant,
+            }
+          : {}),
         attempts,
         failures,
         misses,

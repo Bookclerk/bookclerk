@@ -152,6 +152,17 @@ export interface BookFiles {
   readonly footers: FooterCache;
 }
 
+/** Look up one record across the same layers for early and batched reads. */
+function catalogRecord(id: CatalogId, files: BookFiles): Promise<RecordAnswer | undefined> {
+  return readRecord(
+    recordKey(id.bytes),
+    files.manifest,
+    files.readBlock,
+    files.footers,
+    files.layers,
+  );
+}
+
 /**
  * The records with the given ids, each read by its whole id. They are read
  * side by side, so a list of books waits for its slowest read and not for
@@ -168,24 +179,27 @@ async function recordsById(
   options: {
     /** Called as each record arrives. */
     onRecord?: (id: string, record: RecordAnswer) => void;
+    /** Reuse reads launched during work selection, including failures. */
+    started?: ReadonlyMap<string, Promise<RecordAnswer | undefined>>;
     /** Allow partial answers after this many milliseconds or individual read failures. */
     wait?: number;
   } = {},
 ): Promise<Map<string, RecordAnswer>> {
   const wanted = new Map(ids.map((id) => [formatId(id), id]));
   const found = new Map<string, RecordAnswer>();
-  const reads = [...wanted].map(async ([text, { bytes }]) => {
-    const { manifest, readBlock, footers, layers } = files;
-    const record = await readRecord(recordKey(bytes), manifest, readBlock, footers, layers);
+  let closed = false;
+  const reads = [...wanted].map(async ([text, id]) => {
+    const record = await (options.started?.get(text) ?? catalogRecord(id, files));
     // The key does not say what kind of record it is; the id does.
-    if (record?.id !== text) return;
+    if (closed || record?.id !== text) return;
     found.set(text, record);
     options.onRecord?.(text, record);
   });
   if (options.wait !== undefined) {
     await inTime(Promise.allSettled(reads), options.wait);
-    // Late reads must not change which works or editions make the returned snapshot.
-    return new Map(found);
+    // Late reads cannot change this snapshot or launch more work through onRecord.
+    closed = true;
+    return found;
   }
   await Promise.all(reads);
   return found;
@@ -894,7 +908,26 @@ async function readBooks(
 ): Promise<Book[]> {
   // Search already supplied the names. Keep partial facts when one remote
   // block stalls instead of stripping metadata from every visible book.
-  const records = await recordsById(ids, files, list ? { wait: 3000 } : {});
+  const choices = new Map<string, CatalogId[]>();
+  const started = new Map<string, Promise<RecordAnswer | undefined>>();
+  const records = await recordsById(ids, files, {
+    ...(list ? { wait: 3000 } : {}),
+    onRecord: (id, record) => {
+      if (!details || !workData(record)) return;
+      const keys = editionKeys(record, PER_WORK);
+      choices.set(id, keys);
+      // Even a full list (25 works) has 30 slots, so every first choice
+      // can run while the other works load. Observe failures immediately.
+      const first = keys[0];
+      if (!list || !first || ids.length > EDITION_BUDGET) return;
+      const key = formatId(first);
+      if (!started.has(key))
+        started.set(
+          key,
+          catalogRecord(first, files).catch(() => undefined),
+        );
+    },
+  });
   const works = [...new Set(ids.map(formatId))].flatMap((id) => {
     const record = records.get(id);
     const data = workData(record);
@@ -902,15 +935,16 @@ async function readBooks(
   });
   // Share the same 30 reads. Reassign unused slots from small works to
   // earlier results with more editions, taking one from each work per round.
-  const options = works.map(({ record }) => (details ? editionKeys(record, PER_WORK) : []));
+  const options = works.map(({ id }) => choices.get(id) ?? []);
   const samples = options.map((): CatalogId[] => []);
-  let left = EDITION_BUDGET;
-  for (let i = 0; i < PER_WORK && left; i++) {
+  const batch: CatalogId[] = [];
+  for (let i = 0; i < PER_WORK && batch.length < EDITION_BUDGET; i++) {
     for (const [index, keys] of options.entries()) {
       const key = keys[i];
-      if (key && left) {
+      if (key) {
         samples[index]!.push(key);
-        left--;
+        batch.push(key);
+        if (batch.length === EDITION_BUDGET) break;
       }
     }
   }
@@ -922,7 +956,7 @@ async function readBooks(
           files,
         ),
     details
-      ? recordsById(samples.flat(), files, { wait: list ? 3200 : 4500 })
+      ? recordsById(batch, files, { wait: list ? 3200 : 4500, started })
       : new Map<string, RecordAnswer>(),
   ]);
   return works.map(({ id, record, data }, index) => {

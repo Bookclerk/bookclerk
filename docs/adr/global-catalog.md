@@ -672,8 +672,12 @@ of one when it is: of the same edition where one has both. An audio edition's
 language is not kept, so they can name a translation. For display, `books`
 checks a sample of confirmed editions for the cover ID, recording length,
 narrators, imprint and separate identifiers by format. It takes one
-edition per work per round, up to 12 per work and 30 in one call. A slow
-optional read leaves the facts already collected available to the caller.
+edition per work per round, up to 12 per work and 30 in one call. A
+ranked list has at most 25 works, so the first edition of each can
+start as the work arrives. The batch reuses those reads and issues
+the rest in rounds. Closing the work list prevents further launches
+from late records. A slow optional read leaves the facts already
+collected available to the caller.
 The work's own series and description take precedence. To fill gaps,
 prefer editions matching its title and original language, using the
 languages of matching untranslated editions when the original language
@@ -2103,8 +2107,8 @@ keeps four bytes for each, and there are about 36 million episodes. So the
 episodes have several sets, named in `podcasts/search/manifest.json`: about
 ten of the first run, then one for each month.
 
-- A search for up to ten results takes the nearest 16 groups across
-  all sets, up to 8,192 episodes, plus 24 lexical candidates. Larger
+- A search for up to ten results takes the nearest 12 groups across
+  all sets, up to 6,144 episodes, plus 24 lexical candidates. Larger
   pages allow 40 groups, 20,480 episodes and 40 lexical candidates. More sets therefore
   cost a page and a list for each word, and no more rows. A word counts by
   how many episodes of all sets hold it.
@@ -2120,21 +2124,25 @@ ten of the first run, then one for each month.
   folded into new ones on a workstation.
 
 **Short pages.** Show searches for up to ten results take up to ten
-groups, 4,096 rows and 20 lexical candidates. Similar-show recommendations
+groups, 2,048 rows and 20 lexical candidates. Similar-show recommendations
 and larger pages retain the wider budget. This tuning applies equally to
 all API tiers and leaves the passage reader unchanged.
 
-On the recovered four episode sets and matched show set we compared
-three budgets over 2,452 labeled queries with saved vectors. The table
-compares the previous and selected budgets on the held-out portion.
-Reads count local ranges, including the first center load in each run.
-Bytes are medians in MiB. Hits count a labeled result anywhere in the
-first ten. Individual rankings can change.
+We repeated the short-page comparison on four recovered episode sets
+and their matching show set. The previous budgets used 16 groups
+and 8,192 rows for episodes and ten groups and 4,096 rows for shows.
+Both versions read the same number of lexical candidates.
+The table shows medians for held-out queries with saved vectors
+and center files already in memory. Hits count a labeled result in
+the first ten. The first result stayed the same on all 1,238 queries.
+Other positions can change. Counting the center files on every
+request, total bytes fell by 12.2% across the two collections.
+These figures measure local range reads. Network delays vary.
 
 | Search | Queries | Previous hits | Selected hits | Median reads | Median MiB |
 | --- | ---: | ---: | ---: | --- | --- |
-| Episodes | 606 | 512 | 514 | 140 to 106 | 13.6 to 6.3 |
-| Shows | 632 | 632 | 632 | 59 to 37 | 5.0 to 2.5 |
+| Episodes | 606 | 514 | 516 | 106 to 102 | 6.3 to 5.1 |
+| Shows | 632 | 632 | 632 | 37 to 34 | 2.5 to 1.3 |
 
 **The shows** have a set of their own, `shows`: there are more than a hundred
 episodes for each, which would crowd them out. The weekly run leaves the texts

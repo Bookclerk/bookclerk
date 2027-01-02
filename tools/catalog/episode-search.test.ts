@@ -216,7 +216,7 @@ describe("a search over episodes", () => {
         new SetCache(),
       );
       assert.ok(result.meaning);
-      assert.equal(reads, limit === 10 ? 16 : 20);
+      assert.equal(reads, limit === 10 ? 12 : 20);
     }
   });
 
@@ -637,6 +637,28 @@ describe("what a search for podcasts counts", () => {
     };
     return { set, read, search };
   };
+
+  it("bounds short show searches even when every row belongs to the nearest cluster", async () => {
+    const { set, read } = await shows(
+      Array.from({ length: 2050 }, (_, i) => show(2000 + i, "Radio " + String(i))),
+    );
+    for (const limit of [10, 11]) {
+      let bytes = 0;
+      const found = await searchPodcasts(
+        "unlisted",
+        limit,
+        Promise.resolve({ revision: MADE.revision, vector: vectorOf({ 9: 1 }) }),
+        set,
+        (path, offset, length) => {
+          if (path.includes("/works-")) bytes += length;
+          return read(path, offset, length);
+        },
+        new SetCache(),
+      );
+      assert.ok(found.meaning);
+      assert.equal(bytes, (limit === 10 ? 2048 : 2110) * rowBytes(set.search.dims));
+    }
+  });
 
   it("can rebuild shows from pending version 1 texts and rows already missing notes", async () => {
     const { vector } = quantize([...vectorOf({ 1: 1 })]);
