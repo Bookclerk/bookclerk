@@ -384,7 +384,7 @@ impl Pass<'_, '_> {
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::Conflict`] when the lease was lost, or the
+    /// Returns [`crate::LibraryError::Conflict`] when the lease was lost, or the
     /// write error.
     async fn hold(&mut self) -> Result<()> {
         let Some(fence) = self.fence.as_mut() else {
@@ -519,7 +519,7 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::Conflict`] when the lease was lost, else as
+    /// Returns [`crate::LibraryError::Conflict`] when the lease was lost, else as
     /// [`Self::reconcile_entities`].
     pub async fn reconcile_entities_under(
         &self,
