@@ -2,7 +2,7 @@
 // call takes them. Every deploy registers them (scripts/setup.ts); nothing
 // here calls Discord.
 
-import { DEFAULT_POLL_DAYS, MAX_POLL_DAYS } from "./interactions.ts";
+import { DEFAULT_POLL_DAYS, MAX_POLL_DAYS, MAX_QUERY, queryLimit } from "./interactions.ts";
 
 /**
  * Where a command may be used. 0: servers, 1: direct messages with the bot,
@@ -73,10 +73,16 @@ export interface CommandDefinition {
  * @param name - Its name.
  * @param description - What it is.
  * @param required - Whether it must be given.
+ * @param maxLength - Longest accepted input, in UTF-16 code units.
  * @returns The option.
  */
-function text(name: string, description: string, required: boolean): CommandOption {
-  return { type: 3, name, description, required, max_length: 100 };
+function text(
+  name: string,
+  description: string,
+  required: boolean,
+  maxLength = MAX_QUERY,
+): CommandOption {
+  return { type: 3, name, description, required, max_length: maxLength };
 }
 
 /**
@@ -176,7 +182,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
   command(
     "book",
     "Share one book from your linked library or the global catalog. Set private to show only you.",
-    text("query", "Title, author, ISBN, ASIN or catalog query", true),
+    text("query", "Title, author, ISBN, ASIN or a plot you remember", true, queryLimit("book")),
     scope("Search your selected library if linked, otherwise the global catalog"),
     PRIVATE,
   ),
@@ -206,7 +212,12 @@ export const COMMANDS: readonly CommandDefinition[] = [
   command(
     "recommend",
     "Share up to five books. Leave the query blank to share picks from your linked library.",
-    text("query", "Title, author, identifier, filters or description. Shared by default.", false),
+    text(
+      "query",
+      "Title, author, identifier, filters or plot description. Shared by default.",
+      false,
+      queryLimit("recommend"),
+    ),
     scope(
       "Queries search the global catalog by default. Choose My library only for linked matches.",
     ),

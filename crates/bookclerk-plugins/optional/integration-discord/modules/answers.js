@@ -16,6 +16,8 @@ const PRICE_MS = 5000;
 const RADAR_LIMIT = 6;
 /** Longest title, name or series sent, in UTF-16 code units. */
 const MAX_WORDS = 200;
+/** Host ABI maxSearchTextBytes for a linked library's BookSearch.query. */
+const MAX_SEARCH_TEXT_BYTES = 256;
 /** Most authors or narrators sent of a book. */
 const MAX_NAMES = 5;
 /** Matches counted for a search. */
@@ -236,7 +238,11 @@ async function search(desk, patron, user, question) {
     const books = desk.library?.books;
     if (books === undefined)
         return refused("failed");
-    const words = oneLine(question.query, MAX_WORDS);
+    // The catalog takes longer descriptions. Fit the library's UTF-8 budget
+    // after folding whitespace, without splitting a code point at the boundary.
+    const line = oneLine(question.query, MAX_SEARCH_TEXT_BYTES);
+    const { read } = new TextEncoder().encodeInto(line, new Uint8Array(MAX_SEARCH_TEXT_BYTES));
+    const words = line.slice(0, read).trimEnd();
     if (words === "")
         return { kind: "books", books: [], more: 0 };
     const page = await books.search({ query: words, forPatron: patron, limit: MAX_FOUND });

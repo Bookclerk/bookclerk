@@ -194,6 +194,7 @@ describe("short reader themes", () => {
       "cult classic sci-fi",
       "Ada Writer",
       "a ghost story at sea",
+      "I remember a child in a seaside town who collected postcards. The mail carrier disappeared and the last postcard was addressed to the child.",
       'series:"Lost Souls" -audio',
     ];
     for (const query of queries) await type("recommend", { query }, {}, env);
@@ -249,6 +250,129 @@ describe("short reader themes", () => {
       description: "Journal to keep record of hidden secrets and favorite glaciers.",
     });
     assert.deepEqual(themeScores(undefined, [journal], details, undefined, query), []);
+  });
+
+  it("recognizes a cluster of clues in prose and keeps title, author and guide matches secondary", () => {
+    const hits = [
+      { ...book(0, "Gardener's Letter", "Secret Pears"), score: 0.93 },
+      { ...book(1, "Crossings"), score: 0.82 },
+      { ...book(2, "Crossings", "A. Critic"), score: 0.86 },
+      { ...book(3, "An orchard"), score: 0.82 },
+    ];
+    const close =
+      "The gardener hides secret letters among the pears, and no one knows what happened to her.";
+    const details = new Map<string, BookDetails>([
+      [
+        hits[0]!.work,
+        {
+          ...facts("New York Times bestseller"),
+          description:
+            "A comprehensive guide to successful fruit growing, including seasonal care and techniques.",
+        },
+      ],
+      [hits[1]!.work, { ...facts("Fiction"), description: close }],
+      [hits[2]!.work, { ...facts("Study guides"), description: close }],
+      [
+        hits[3]!.work,
+        {
+          ...facts("Fiction"),
+          description:
+            "A gardener " +
+            "walks along a road. ".repeat(20) +
+            " and finally hides a secret letter among the pears.",
+        },
+      ],
+    ]);
+    const score = (text: string) => themeScores(undefined, hits, details, undefined, text);
+    const query = "Where a gardener hides a secret letter, among pears?";
+    const ordered = rank(score(query), details, []);
+    assert.equal(ordered[0]?.work, hits[1]!.work);
+    assert.deepEqual(score(query), score("A gardener hides a secret letter among pears pears"));
+    assert.deepEqual(
+      score(query),
+      score("I remember this: a gardener hides a secret letter among pears."),
+    );
+    assert.equal(
+      rank(score("Study guide about a gardener hiding a secret letter among pears"), details, [])[0]
+        ?.work,
+      hits[2]!.work,
+    );
+    for (const literal of [
+      "Gardener's Letter",
+      "A. Critic",
+      "secret letters || pear",
+      "secret NOT pear",
+      "secret -pear",
+      '"secret letters"',
+    ]) {
+      assert.deepEqual(score(literal), themeScores(undefined, hits, details), literal);
+    }
+  });
+
+  it("keeps guides eligible for a movie or movies without losing the adaptation clue", () => {
+    const film = book(0, "Screen Stories");
+    const story = { ...book(1, "The Crossing"), score: 0.85 };
+    const description =
+      "The coast guard finds a green suitcase on the beach after a fishing boat goes missing.";
+    const details = new Map<string, BookDetails>([
+      [film.work, { ...facts("Motion pictures"), description }],
+      [story.work, { ...facts("Fiction"), description }],
+    ]);
+    const best = (text: string) =>
+      rank(
+        themeScores(
+          undefined,
+          [film, story],
+          details,
+          undefined,
+          text + " green suitcase fishing boat",
+        ),
+        details,
+        [],
+      )[0]?.work;
+    assert.equal(best(""), story.work);
+    for (const request of ["movie", "movies", "adaptation", "adaptations"]) {
+      assert.equal(best(request), film.work, request);
+    }
+  });
+
+  it("requires plot evidence before a sales preference, and distinguishes recognition from sales", () => {
+    const theme = describeTheme("best selling nautical thriller");
+    assert.ok(theme);
+    const hits = ["Winner", "Listed", "Unrelated", "Thin"].map((t, i) => book(i, t, "Writer " + i));
+    const plot =
+      "A nautical thriller about an ocean voyage. A millionaire discovers something is wrong aboard.";
+    const listed = "nyt:hardcover-fiction=2025-01-11";
+    const details = new Map<string, BookDetails>([
+      [hits[0]!.work, { ...facts("award:hugo=novel"), description: plot }],
+      [hits[1]!.work, { ...facts(listed), description: plot }],
+      [
+        hits[2]!.work,
+        {
+          ...facts(listed),
+          description:
+            "A broken home is repaired with the help of a carpenter, a journalist, and an island's mayor.",
+        },
+      ],
+      [hits[3]!.work, { ...facts("Nautical thriller", listed), description: "212 pages : 12 cm" }],
+    ]);
+    const score = () => themeScores(theme, hits, details);
+    assert.deepEqual(
+      rank(score(), details, [])
+        .slice(0, 2)
+        .map((b) => b.title),
+      ["Listed", "Winner"],
+    );
+    const winnerScore = () => {
+      const winner = score().find((hit) => hit.work === hits[0]!.work);
+      assert.ok(winner);
+      return winner.score;
+    };
+    const awarded = winnerScore();
+    details.set(hits[0]!.work, { ...facts(), description: plot });
+    assert.equal(winnerScore(), awarded);
+    details.set(hits[0]!.work, { ...facts(), description: "From the bestselling author. " + plot });
+    assert.equal(winnerScore(), awarded);
   });
 
   it("keeps a new story ahead of eight spelling and punctuation variants", () => {
@@ -597,6 +721,35 @@ describe("short reader themes", () => {
       rank(scores, new Map(), [], new Map([[hits[1]!.work, 1]]))[0]?.title,
       "The Sequel",
     );
+  });
+
+  it("can use an evidenced match at the end of the existing page without another search", async () => {
+    await emptyRouting();
+    const calls = fakeDiscord();
+    const rows = Array.from({ length: 25 }, (_, i) => ({
+      id: book(i, "").work,
+      title: "Voyage " + i,
+      authors: ["Writer " + i],
+      score: 0.8,
+    }));
+    const search = vi.fn(async () => ({ ok: true, value: { books: rows, meaning: true } }));
+    const books = vi.fn(async (ids: readonly string[]) => ({
+      ok: true,
+      value: ids.map((id) => ({
+        id,
+        genres: id === rows.at(-1)?.id ? ["New York Times bestseller"] : ["Hugo Award Winner"],
+        description:
+          "A nautical thriller about sailors on a voyage across the Atlantic with a desperate stowaway.",
+        editions: [{ format: "print" }],
+      })),
+    }));
+    const env = testEnv({
+      CATALOG: { search, books, find: async () => undefined, suggest: async () => undefined },
+    });
+    await type("recommend", { query: "best selling nautical thriller" }, {}, env);
+    assert.equal(search.mock.calls.length, 1);
+    assert.deepEqual(books.mock.calls, [[rows.map(({ id }) => id), true, "recommend", 10_000]]);
+    assert.match(JSON.stringify(calls[0]?.body), /Voyage 24/);
   });
 
   it("uses one search and one small metadata request, then shows the original words privately", async () => {

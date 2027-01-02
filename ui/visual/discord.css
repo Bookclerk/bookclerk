@@ -381,16 +381,28 @@
 }
 
 .discord .dc-modal input,
+.discord .dc-modal textarea,
 .discord .dc-modal .dc-menu {
   margin-top: 6px;
   width: 100%;
 }
 
-.discord .dc-modal input {
+.discord .dc-modal input,
+.discord .dc-modal textarea {
   border: 1px solid var(--dc-border);
   border-radius: 8px;
-  height: 40px;
   background: var(--dc-field);
+}
+
+.discord .dc-modal input {
+  height: 40px;
+}
+
+.discord .dc-modal textarea {
+  display: block;
+  padding: 10px;
+  resize: none;
+  font: inherit;
 }
 
 .discord .dc-poll ul {

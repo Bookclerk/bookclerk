@@ -49,8 +49,10 @@ finish. A shared message can remain active while multiple readers use it.
    the cover. Separate access, facts and the synopsis into text blocks.
    Expand longer text and edition notes with Discord's
    [collapsible component](https://docs.discord.com/developers/components/reference#collapsible).
-   Group links by format. For private quotes, check one recording
-   and one ebook with Apple. Exclude Google Books and Google Play
+   Group links by format. Compare up to three compatible editions per
+   digital format with Apple. If no recording ISBN resolves, require
+   one audiobook with the exact public catalog title and credit.
+   Keep the lowest verified US price per format. Exclude Google Books and Google Play
    destinations, including those returned by a linked library.
    Prefer a verified DRM-free Libro.fm download, comparing up to three
    public ISBNs. On priced offers use that preference to break ties.
@@ -75,8 +77,18 @@ finish. A shared message can remain active while multiple readers use it.
    directly. For a few complete phrases the catalog expands the text for
    semantic retrieval, including genre and setting requests such as
    `martian space opera`. Check both concepts against up to eight
-   candidates. Use catalog evidence of recognition and series order
-   to distinguish otherwise similar matches.
+   candidates. Use series order and catalog evidence of recognition
+   to distinguish similar genre matches. For a popularity request,
+   check up to 25 candidates. Prefer works with a matching subject
+   and a cataloged bestseller listing when the reader asks for sales.
+   A blurb promoting the author cannot establish a work's sales.
+   Accept up to 500 characters on `/book` and `/recommend`. Use
+   [synopsis retrieval](../../tools/catalog/README.md#search-by-plot)
+   alongside the existing global index for free-text descriptions.
+   For a description of an unknown book, check the same full batch
+   for distinct clues in the synopsis. A shared passage carries more
+   weight than scattered mentions. Keep semantic matches available
+   even when readers and publishers describe a plot in different words.
    Preserve quotes, filters and exclusions. Require a credit and reject
    records known to lack useful details. Treat a missing metadata response
    independently for each book.
@@ -112,6 +124,8 @@ finish. A shared message can remain active while multiple readers use it.
    Show the publisher website alongside Apple when available. Prefer
    the selected episode's own website, falling back to the show website.
    Keep Apple episode links specific to the selected show and track.
+   Preserve the current card on failed navigation. Allow one metered
+   retry for a temporary catalog failure when returning to a show.
    If a track cannot be established, label the show destination explicitly.
    Send no reader information, query, feed URL or transcript to the
    directory.

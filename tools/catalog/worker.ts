@@ -6,6 +6,8 @@
 // limit, and the answer comes from the Parquet files in the private B2
 // bucket through Cloudflare's cache.
 
+import { PLOT_ROUTING, searchPlots } from "./plot-search.ts";
+import { PRIORITY_GENERATION, editionPriorities } from "./work-editions.ts";
 import { COVER_GENERATION, workCover } from "./work-covers.ts";
 import { WorkerEntrypoint } from "cloudflare:workers";
 
@@ -1091,6 +1093,9 @@ async function searchLive(
     const manifest = live?.manifest;
     const sources: BookSources = {
       fields: env.FIELD_GENERATIONS?.work,
+      ...(pin === PLOT_ROUTING && env.FIELD_GENERATIONS?.work === "public-ol-w-1"
+        ? { plot: searchPlots }
+        : {}),
       read: deps.readRange,
       maps: fieldMaps,
       vector: (words) => {
@@ -2440,6 +2445,9 @@ export async function withBookFiles<T>(
     contributed: index,
     readBlock: deps.readBlock,
     footers,
+    ...(readRange && manifest.generation === PRIORITY_GENERATION
+      ? { priority: (id) => editionPriorities(readRange, id) }
+      : {}),
     ...(readRange && manifest.generation === COVER_GENERATION
       ? { cover: (id) => workCover(readRange, id) }
       : {}),

@@ -183,7 +183,7 @@ it("keeps the public destination independent of reader details and trusted priva
       [API + CD, API + AUDIO],
     );
     for (const [, init] of sent) {
-      assert.equal(init.redirect, "error");
+      assert.equal(init.redirect, "manual");
       assert.deepEqual([...new Headers(init.headers).keys()].sort(), [
         "accept",
         "user-agent",

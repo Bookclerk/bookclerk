@@ -233,7 +233,7 @@ export function parseDownpourProduct(
 async function read(url: string, signal: AbortSignal): Promise<string | null | undefined> {
   try {
     const response = await fetch(url, {
-      redirect: "error",
+      redirect: "manual",
       signal,
       cf: { cacheEverything: true, cacheTtlByStatus: { "200": 600, "300-599": 0 } },
     });

@@ -45,6 +45,37 @@ export function editionOf(details: BookDetails | undefined, format: Format | und
   return { asin, isbn: validIsbn(isbn) ? isbn : undefined };
 }
 
+/** Check for explicit evidence of a format before looking up another edition. */
+export function hasFormat(details: BookDetails | undefined, format: Format): boolean {
+  return (
+    !!details &&
+    ((format === "audio" && details.audio) ||
+      !!details.formats?.includes(format) ||
+      !!details.editions?.some((edition) => edition.format === format))
+  );
+}
+
+/**
+ * Collect the catalog's compatible public editions for a single medium.
+ * Keep this separate from editionOf, which also identifies the recording
+ * a linked library is authorized to check for ownership and member prices.
+ *
+ * @param details - One public work, never a private library result.
+ * @param format - The medium being priced.
+ * @returns Distinct valid ISBNs, preserving preference order.
+ */
+export function workIsbns(details: BookDetails | undefined, format: Format): string[] {
+  if (!details || !hasFormat(details, format)) return [];
+  const more =
+    format === "audio"
+      ? details.audioIsbns
+      : format === "ebook"
+        ? details.ebookIsbns
+        : details.printIsbns;
+  const ids = [editionOf(details, format).isbn, ...(more ?? [])].filter(validIsbn);
+  return [...new Set(ids)].slice(0, format === "print" ? 6 : 3);
+}
+
 /** Numeric ISBN-10 values on audio CDs do not identify Audible recordings. */
 const DIGITAL_ASIN = /^B[A-Z0-9]{9}$/;
 
@@ -62,12 +93,20 @@ export function isbnSearch(isbn: string): Destination {
  *
  * @param details - Public catalog facts for this work.
  * @param format - The row receiving these links.
+ * @param verifiedOnly - For linked readers, require a verified product, never a search shortcut.
  * @returns Store-specific destinations without a price or availability claim.
  */
-export function storeLookups(details: BookDetails, format: Format): Destination[] {
-  const { asin, isbn } = editionOf(details, format);
+export function storeLookups(
+  details: BookDetails,
+  format: Format,
+  verifiedOnly = false,
+): Destination[] {
+  if (!hasFormat(details, format)) return [];
+  const { asin } = editionOf(details, format);
+  const codes = workIsbns(details, format);
+  const isbn = codes[0];
   const links: Destination[] = [];
-  if (asin && DIGITAL_ASIN.test(asin))
+  if (!verifiedOnly && asin && DIGITAL_ASIN.test(asin))
     links.push(
       format === "audio"
         ? { label: "Audible", url: "https://www.audible.com/pd/" + asin }
@@ -75,16 +114,17 @@ export function storeLookups(details: BookDetails, format: Format): Destination[
     );
   switch (format) {
     case "audio": {
-      if (!isbn && !details.audioIsbns?.some(validIsbn)) break;
+      const apple = details.stores?.appleAudio;
+      if (apple && isApplePage(format, apple)) links.push({ label: "Apple Books", url: apple });
+      if (!isbn) break;
       if (details.stores?.downpour && isDownpourPage(details.stores.downpour))
         links.unshift({ label: "Downpour", url: details.stores.downpour });
-      else if (!details.stores && isbn) {
+      else if (!verifiedOnly && !details.stores) {
         links.push({ label: "Search Downpour", url: "https://downpour.com/search?q=" + isbn });
         if (asin && /^\d{9}[\dX]$/.test(asin)) links.push(isbnSearch(isbn));
       }
       const url = details.stores?.libro;
-      if (url && isLibroPage(url, [isbn, ...(details.audioIsbns ?? [])]))
-        links.unshift({ label: "Libro.fm · DRM-free", url });
+      if (url && isLibroPage(url, codes)) links.unshift({ label: "Libro.fm · DRM-free", url });
       break;
     }
     case "ebook": {
@@ -96,7 +136,7 @@ export function storeLookups(details: BookDetails, format: Format): Destination[
       if (!isbn) break;
       if (details.stores?.thriftBooks && isThriftItem(details.stores.thriftBooks))
         links.push({ label: "ThriftBooks · New", url: details.stores.thriftBooks });
-      else if (!details.stores) links.push(isbnSearch(isbn));
+      else if (!verifiedOnly && !details.stores) links.push(isbnSearch(isbn));
       break;
   }
   return links;

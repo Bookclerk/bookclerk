@@ -315,10 +315,14 @@ function modal(data: Row): string {
       const label = `<strong>${escape(field.label)}${input.required ? " *" : ""}</strong>`;
       const hint = field.description ? `<small>${escape(field.description)}</small>` : "";
       if (input.type === 3) return `<div>${label}${hint}${menu(input)}</div>`;
-      check(input.type === 4 && input.style === 1, "text field");
+      check(input.type === 4 && (input.style === 1 || input.style === 2), "text field");
       keys(input, "type custom_id style required min_length max_length");
       string(input.custom_id);
-      return `<label>${label}${hint}<input type="text" disabled></label>`;
+      const control =
+        input.style === 2
+          ? '<textarea rows="4" disabled></textarea>'
+          : '<input type="text" disabled>';
+      return `<label>${label}${hint}${control}</label>`;
     })
     .join("");
   return `<div class="dc-modal"><div class="dc-title">${escape(data.title)}</div>${body}<div class="dc-actions"><button class="dc-action dc-style-2" disabled>Cancel</button><button class="dc-action dc-style-1" disabled>Submit</button></div></div>`;

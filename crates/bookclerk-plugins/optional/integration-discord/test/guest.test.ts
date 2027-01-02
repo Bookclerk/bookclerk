@@ -346,6 +346,24 @@ each("searches as the patron, and shows the first matches", async (w) => {
   assert.equal(w.calls.length, count);
 });
 
+each("fits linked searches to the host's UTF-8 budget without splitting a character", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  for (const [input, query] of [
+    ["a".repeat(500), "a".repeat(256)],
+    ["é".repeat(130), "é".repeat(128)],
+    ["海".repeat(100), "海".repeat(85)],
+    ["x".repeat(252) + "🗺!", "x".repeat(252) + "🗺"],
+    ["x".repeat(253) + "🗺!", "x".repeat(253)],
+    ["  a\n\t" + "b".repeat(253) + " 海", "a " + "b".repeat(253)],
+  ] as const) {
+    const before = w.calls.length;
+    await ask(w, { kind: "search", query: input });
+    assert.deepEqual(w.calls[before], ["search", { query, forPatron: "7", limit: 50 }]);
+    assert.ok(Buffer.byteLength(query, "utf8") <= 256);
+  }
+});
+
 each("opens only a private search's first confirmed holding", async (w) => {
   await guest.start(w.state, w.ctx);
   w.links.set(ID.user, "7");

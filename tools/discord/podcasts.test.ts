@@ -324,6 +324,133 @@ describe("shared podcast search and private browser", () => {
     assert.doesNotMatch(JSON.stringify(empty), /a-10008/);
   });
 
+  it("opens Ricky on Apple and returns to the show after a transient read failure", async () => {
+    const selected = {
+      show: DARKNET.show,
+      id: "c4c27b9c4f56a6a8",
+      title: "181: Ricky",
+      number: 181,
+      at: 1792479600,
+      seconds: 4815,
+    };
+    const directory = JSON.stringify({
+      resultCount: 1,
+      results: [
+        {
+          wrapperType: "podcastEpisode",
+          kind: "podcast-episode",
+          collectionId: DARKNET.apple,
+          trackId: 1000796525154,
+          trackName: "Ricky",
+          releaseDate: "2026-10-20T07:00:00Z",
+          trackTimeMillis: 4815000,
+        },
+      ],
+    });
+    calls = fakeDiscord((line) =>
+      line.startsWith("PATCH ") ? new Response("{}") : new Response(directory),
+    );
+    const reads: (string | undefined)[] = [];
+    const podcast = async (_show: number, episode?: string) => {
+      reads.push(episode);
+      if (reads.length === 3) return { ok: false, reason: "not_loaded" };
+      return {
+        ok: true,
+        value: episode ? { ...DARKNET, selected } : { ...DARKNET, episodes: [selected] },
+      };
+    };
+    const limit = vi.fn(async () => ({ success: true }));
+    const env = testEnv({ CATALOG: { ...CATALOG, podcast }, LIMIT_THEMES: { limit } });
+    const show = { custom_id: "show:" + DARKNET.show, component_type: 2 };
+    const source = (card: Message) => ({
+      direct: true,
+      message: { application_id: ID.application, flags: V2, components: card.components },
+    });
+    assert.deepEqual(await interact(3, show, { direct: true }, env), {
+      type: 5,
+      data: { flags: 0 },
+    });
+    const listing = edited();
+    const value = "episode:" + DARKNET.show + ":" + selected.id;
+    assert.ok(native(listing).includes(value));
+    const select = { custom_id: "podcast", component_type: 3, values: [value] };
+    assert.deepEqual(await interact(3, select, source(listing), env), { type: 6 });
+    assert.equal(
+      calls.shift()?.line.split(" ")[1],
+      "https://itunes.apple.com/lookup?id=1296350485&entity=podcastEpisode&limit=50&country=us",
+    );
+    const episode = edited();
+    assert.ok(
+      native(episode).includes("https://podcasts.apple.com/podcast/id1296350485?i=1000796525154"),
+    );
+    assert.ok(native(episode).includes(show.custom_id));
+    assert.deepEqual(await interact(3, show, source(episode), env), { type: 6 });
+    assert.deepEqual(edited(), listing);
+    assert.deepEqual(reads, [undefined, selected.id, undefined, undefined]);
+    assert.equal(limit.mock.calls.length, reads.length);
+  });
+
+  it("keeps the episode and reports unavailable or rate-limited navigation privately", async () => {
+    const source = {
+      permissions: "0",
+      message: { application_id: ID.application, flags: V2 | 64, components: [] },
+    };
+    const podcast = vi.fn(async () => {
+      throw new Error("provider secret");
+    });
+    for (const budget of [2, 1, 0]) {
+      podcast.mockClear();
+      let remaining = budget;
+      const env = testEnv({
+        CATALOG: { ...CATALOG, podcast },
+        LIMIT_THEMES: { limit: async () => ({ success: remaining-- > 0 }) },
+      });
+      const back = { custom_id: "show:7", component_type: 2 };
+      assert.deepEqual(await interact(3, back, source, env), { type: 6 });
+      assert.equal(podcast.mock.calls.length, budget);
+      assert.equal(remaining, budget === 0 ? -1 : budget - 2);
+      assert.equal(calls.length, 1);
+      const notice = calls.pop()!;
+      assert.match(notice.line, /^POST \/webhooks\/\d+\/interaction-token$/);
+      assert.equal(notice.body["flags"], 64);
+      assert.match(
+        String(notice.body["content"]),
+        budget === 2 ? /available right now/ : /wait a minute/,
+      );
+      assert.doesNotMatch(JSON.stringify(notice.body), /provider secret/);
+    }
+  });
+
+  it("retries a private notice if Discord has not registered the acknowledgment yet", async () => {
+    const env = testEnv({ CATALOG, LIMIT_THEMES: SHUT });
+    const back = { custom_id: "show:7", component_type: 2 };
+    const source = {
+      permissions: "0",
+      message: { application_id: ID.application, flags: V2 | 64, components: [] },
+    };
+    calls = fakeDiscord(() =>
+      calls.length === 1 ? new Response('{"code":10015}', { status: 404 }) : new Response("{}"),
+    );
+    assert.deepEqual(await interact(3, back, source, env), { type: 6 });
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0], calls[1]);
+    const notice = calls[0]!;
+    assert.match(notice.line, /^POST \/webhooks\/\d+\/interaction-token$/);
+    assert.equal(notice.authorization, null);
+    assert.equal(notice.body["flags"], 64);
+    assert.match(String(notice.body["content"]), /wait a minute/);
+
+    // An uncertain POST could already have delivered the message.
+    for (const status of [503, 403, 429, 0]) {
+      calls = fakeDiscord(() => {
+        if (status === 0) throw new Error("connection closed");
+        return new Response("{}", { status });
+      });
+      assert.deepEqual(await interact(3, back, source, env), { type: 6 });
+      assert.deepEqual(calls, [notice]);
+    }
+  });
+
   it("gives a catalog episode its own website and Apple track without sending Apple any selection data", async () => {
     const website = "https://darknetdiaries.com/";
     const selected = {

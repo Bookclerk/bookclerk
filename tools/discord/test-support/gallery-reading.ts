@@ -249,6 +249,27 @@ async function bookSamples(): Promise<Sample[]> {
   return [
     sample("book", "catalog", false, snapshot),
     sample("book", "catalog-text", false, readable(snapshot)),
+    sample(
+      "book",
+      "work-stores",
+      false,
+      publicBook(
+        work(88, "The Vanished Light", "Maya Hsu", {
+          audio: true,
+          series: "",
+          genres: ["Mystery"],
+          description:
+            "The lighthouse keeper has vanished, leaving only a logbook and a freshly painted door.",
+          formats: ["audio", "ebook"],
+          editions: [{ format: "audio" }, { format: "ebook", isbn: "9780000000026" }],
+          stores: {
+            appleAudio: "https://books.apple.com/us/audiobook/id12345",
+            appleEbook: "https://books.apple.com/us/book/id23145",
+          },
+        }),
+        true,
+      ),
+    ),
     sample("book", "catalog-no-embeds", false, readable(publicBook(first, false))),
     sample(
       "book",

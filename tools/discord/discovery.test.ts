@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 
 import { COMMANDS } from "./commands.ts";
+import { isObject } from "./library-key.ts";
 import { GLOBAL_QUERY_REQUIRED } from "./recommend.ts";
 import { sections } from "./test-support/sections.ts";
 import { CLUB_TEXT, TEXT } from "./render.ts";
@@ -80,7 +81,7 @@ afterEach(() => {
 });
 
 /** A signed modal submission, including its label wrapper. */
-function submit(form: string, value: string) {
+function submit(form: string, value: string, service = env) {
   return interact(
     5,
     {
@@ -88,7 +89,7 @@ function submit(form: string, value: string) {
       components: [{ type: 18, component: { type: 4, custom_id: "query", value } }],
     },
     {},
-    env,
+    service,
   );
 }
 
@@ -713,6 +714,48 @@ function source(flags = 32768) {
 }
 
 describe("mobile discovery", () => {
+  it("accepts paragraph queries only on book and recommendation lookups", async () => {
+    for (const name of ["book", "recommend", "series", "podcasts"]) {
+      const long = name === "book" || name === "recommend";
+      const max = long ? 500 : 100;
+      const option = COMMANDS.find((c) => c.name === name)?.options?.find(
+        (o) => o.name === "query",
+      );
+      assert.equal(option?.max_length, max);
+      const form = await interact(3, { custom_id: "form:" + name });
+      assert.equal(form.type, 9);
+      const field = form.data?.components?.[0];
+      assert.ok(field && "component" in field && isObject(field.component));
+      assert.equal(field.component["max_length"], max);
+      assert.equal(field.component["style"], long ? 2 : 1);
+      assert.equal((await submit(name, "a".repeat(max + 1))).data?.content, TEXT.unknown);
+    }
+    for (const command of COMMANDS)
+      for (const option of command.options ?? [])
+        if (option.max_length !== undefined && option.name !== "query")
+          assert.equal(option.max_length, 100);
+  });
+
+  it("passes the whole plot to global search and keeps the reply and its controls short", async () => {
+    const query =
+      "A cartographer sails through a chain of islands.\n".repeat(11).slice(0, 488) +
+      " final clue.";
+    assert.equal(query.length, 500);
+    const search = vi.fn(publicEnv.CATALOG!.search);
+    const service = testEnv({ CATALOG: { ...publicEnv.CATALOG!, search } });
+    for (const name of ["book", "recommend"]) {
+      const options = { query: query + " excess", private: true, scope: "global" };
+      assert.deepEqual(await type(name, options, { permissions: "0" }, service), deferred);
+      assert.equal(search.mock.calls.at(-1)?.[0], query);
+      assert.doesNotMatch(last(), /final clue/);
+      assert.equal((await submit(name, query, service)).data?.flags, 0);
+      assert.equal(search.mock.calls.at(-1)?.[0], query);
+      assert.match(last(), /Compass/);
+      assert.doesNotMatch(last(), /final clue/);
+    }
+    assert.equal(search.mock.calls.length, 4);
+  });
+
   it("keeps catalog defaults and rejects empty global recommendations without consulting a link", async () => {
     const library = await FakeLibrary.register();
     await link(routing, ID.user, library.id);
@@ -744,7 +787,8 @@ describe("mobile discovery", () => {
     const from = { permissions: "0" };
     const search = vi.fn(env.CATALOG!.search);
     const service = testEnv({ CATALOG: { ...env.CATALOG!, search } });
-    const query = 'author:"Alice" island mysteries';
+    const query =
+      'author:"Alice" island mysteries ' + "A sailor finds a hidden map. ".repeat(10).trim();
     const books = Array.from({ length: 6 }, (_, i) => ({
       title: i === 0 ? "North" : "Voyage " + String(i),
       authors: ["Alice"],

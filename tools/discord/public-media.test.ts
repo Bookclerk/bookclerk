@@ -203,6 +203,42 @@ describe("public store lookups", () => {
     );
   });
 
+  it("keeps the cheapest verified edition per format and avoids a title search on exact audio hits", async () => {
+    const incoming = [
+      new Response(seed("media", "apple.json")),
+      new Response(seed("media", "apple.json").replace("5.99", "2.99").replace("1639989728", "13")),
+      new Response(seed("media", "book.json")),
+      new Response(seed("media", "book.json").replace("11.99", "5.99").replace("395519191", "14")),
+    ];
+    replies.push(...incoming);
+    const fallback = vi.fn(async () => undefined);
+    const offers = await publicOffersForWork(
+      {
+        audio: true,
+        genres: [],
+        description: "",
+        series: "",
+        editions: [
+          { format: "audio", isbn: AUDIO },
+          { format: "ebook", isbn: ISBN },
+        ],
+        audioIsbns: [AUDIO, "invalid", "9780307969941"],
+        ebookIsbns: [ISBN, "9781101146460"],
+        printIsbns: ["9780441569564"],
+      },
+      fallback,
+    );
+    assert.equal(calls.length, 4);
+    assert.equal(fallback.mock.calls.length, 0);
+    assert.deepEqual(
+      offers.map((o) => [o.url, o.price]),
+      [
+        ["https://books.apple.com/us/audiobook/id13", "US$2.99"],
+        ["https://books.apple.com/us/book/id14", "US$5.99"],
+      ],
+    );
+  });
+
   it("never borrows an ISBN from an unidentified or different edition", async () => {
     const base = { audio: false, description: "", genres: [], series: "", isbn: AUDIO };
     for (const details of [
@@ -262,7 +298,7 @@ describe("public store lookups", () => {
       assert.ok(url.startsWith("https://itunes.apple.com/lookup?isbn="));
       assert.ok(url.endsWith("&country=us&limit=2"));
       assert.equal(init.headers, undefined);
-      assert.equal(init.redirect, "error");
+      assert.equal(init.redirect, "manual");
     }
   });
 

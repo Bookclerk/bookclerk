@@ -1,12 +1,14 @@
 // The few calls the bot makes to Discord's HTTP API, and the sans-IO
 // reading of Discord's replies. No reply text is ever logged or passed on.
 
+import { GLOBAL_EDIT_ATTEMPT_MS } from "./answers.ts";
 import { radarImage } from "./taste-radar.ts";
 import { layoutFallback, V2, wireMessage, type Display, RADAR } from "./discovery-layout.ts";
 import { coverFile, coverSource } from "./public-media.ts";
 import { isSnowflake } from "./interactions.ts";
 import { isObject } from "./library-key.ts";
 import type { Message } from "./render.ts";
+import { EPHEMERAL } from "./render-parts.ts";
 
 /** Discord's API. */
 export const API = "https://discord.com/api/v10";
@@ -29,7 +31,7 @@ export type Outcome =
   /** Anything else. */
   | "failed";
 
-/** Waits before each new try to edit an answer, in milliseconds. */
+/** Waits for Discord to register a deferred acknowledgment, in milliseconds. */
 const EDIT_RETRY_MS: readonly number[] = [250, 750, 2000];
 
 /** Discord error codes for a server or channel the bot cannot find. */
@@ -254,6 +256,26 @@ function webhookPath(application: string, token: string): string {
 /** The private or public destination fixed by the first interaction response. */
 function answerPath(application: string, token: string): string {
   return webhookPath(application, token) + "/messages/@original";
+}
+
+/** Report a failed private navigation without overwriting the usable original card. */
+export async function privateFollowup(
+  application: string,
+  token: string,
+  notice: Message,
+): Promise<Outcome> {
+  const path = webhookPath(application, token);
+  const body = { ...notice, flags: EPHEMERAL };
+  const post = () => call("POST", path, body, undefined, GLOBAL_EDIT_ATTEMPT_MS);
+  let outcome = await post();
+  // A quick denial can reach Discord before it registers the acknowledgment.
+  // Retry only a definite miss. A timed-out POST may already have succeeded.
+  for (const wait of EDIT_RETRY_MS) {
+    if (outcome !== "missing") break;
+    await new Promise((done) => setTimeout(done, wait));
+    outcome = await post();
+  }
+  return outcome;
 }
 
 /**

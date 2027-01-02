@@ -189,7 +189,14 @@ it("keeps the unpriced paperback and audio download public, and prices private",
     assert.ok(text.includes(item));
     assert.doesNotMatch(text, /US\$|15\.80|ThriftBooks.*b\.search|20108248/);
     assert.equal(requests.filter((url) => url.startsWith("https://libro.fm/")).length, 2);
-    assert.equal(requests.length, 7);
+    assert.deepEqual(
+      requests.filter((url) => url.startsWith("https://itunes.apple.com/")),
+      [
+        "https://itunes.apple.com/lookup?isbn=9781664411425&country=us&limit=2",
+        "https://itunes.apple.com/lookup?isbn=9781470380281&country=us&limit=2",
+      ],
+    );
+    assert.equal(requests.length, 9);
     assert.ok(requests.every((url) => !url.includes("Pierce") && !url.includes("Red%20Rising")));
     const receipt = await withStores({}, book, details, deadline, "prices");
     const reply = JSON.stringify(pricingMessage(book.title, receipt));
@@ -231,6 +238,28 @@ it("does not follow arbitrary redirects, accept a second hop or read an unbounde
     try {
       assert.equal(await thriftBooks(print[0]), undefined);
       assert.equal(network.mock.calls.length, expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+});
+
+it("uses at most one more valid print ISBN after an ordinary lookup miss", async () => {
+  for (const status of [200, 404, 429, 503]) {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      calls.push(url);
+      if (init.redirect !== "manual") throw Error("redirects forbidden");
+      if (calls.length === 1) return new Response(null, { status });
+      if (url === work) return new Response(page(corpus.get("work.json")!));
+      return new Response(null, { status: 302, headers: { location: corpus.get("lookup.txt")! } });
+    });
+    try {
+      const quote = await thriftBooks(print[0], ["invalid", ...print]);
+      const retry = status === 200 || status === 404;
+      const search = "https://www.thriftbooks.com/browse/?b.search=";
+      assert.equal(quote?.url, retry ? item : undefined);
+      assert.deepEqual(calls, [search + print[0], ...(retry ? [search + print[1], work] : [])]);
     } finally {
       vi.unstubAllGlobals();
     }

@@ -35,6 +35,8 @@ export interface Theme {
   readonly following?: RegExp;
   /** Nonfiction reference works that can share all the words in a fiction request. */
   readonly reference?: RegExp;
+  /** Prefer catalog list evidence or broader recognition without requiring it. */
+  readonly reception?: "sales" | "popular";
 }
 
 /** Evidence of science fiction even when a catalog record lists only a subgenre. */
@@ -181,14 +183,63 @@ function genreRequest(genre: string): Theme | undefined {
 }
 
 /**
- * Expand only complete, familiar combinations. Short themes can otherwise
- * match a word in an author's name or a product title before the semantic
- * engine has a chance to identify a story. A qualifier, field, exclusion,
- * quote or unfamiliar phrase leaves the entire request intact.
+ * Accept a short subject followed by a genre only when the reader also
+ * asked about popularity. A plain title ending in "fiction" stays literal.
+ * Both search and evidence expressions use only bounded ASCII words.
+ * Never pass through punctuation, operators, field names or author clauses.
+ */
+function category(subject: string): Theme | undefined {
+  const words = subject.replace(/ (?:books?|novels?)$/, "").split(" ");
+  if (words.length < 2 || words.length > 4) return undefined;
+  if (words.some((word) => !/^[a-z]{3,24}$/.test(word) || /^(?:and|not|the)$/.test(word)))
+    return undefined;
+  const genre = words.pop()!;
+  if (
+    !/^(?:thrillers?|mystery|mysteries|suspense|romance|horror|fantasy|fiction|nonfiction|drama|adventure|memoirs?|biography|history|scifi)$/.test(
+      genre,
+    )
+  )
+    return undefined;
+  const label = genre === "scifi" ? "science fiction" : genre.replace(/ies$/, "y");
+  const spelling = label.endsWith("y")
+    ? label.slice(0, -1) + "(?:y|ies)"
+    : label.replace(/s$/, "") + "s?";
+  const fiction = !/^(?:nonfiction|memoirs?|biography|history)$/.test(genre);
+  return {
+    query: "a " + words.join(" ") + " " + label + (fiction ? " novel" : " book"),
+    concepts: [
+      new RegExp("\\b(?:" + words.join("|") + ")s?\\b", "i"),
+      new RegExp("\\b" + spelling + "\\b", "i"),
+    ],
+  };
+}
+
+/**
+ * A popularity request modifies the entire genre. A space in "best seller"
+ * otherwise makes collections titled "Best Sellers" stronger than the plot.
+ * Strip it only for a recognized whole genre, preserving the reader's
+ * literal text for authors, titles, identifiers and structured queries.
  */
 export function describeTheme(theme: string): Theme | undefined {
+  if (/\b(?:AND|OR|NOT)\b/.test(theme)) return;
   const key = theme.trim().toLowerCase().replace(/\s+/g, " ").replace(/[‐‑]/g, "-");
   const genre = key.replace(/\b(?:sci[- ]?fi|science[- ]fiction)\b/g, "scifi");
+  const prefix = /^(best[- ]?sell(?:ers?|ing)|popular) /.exec(genre);
+  const suffix = / best[- ]?sellers?$/.exec(genre);
+  if (!prefix && !suffix) return story(genre);
+  const subject = prefix ? genre.slice(prefix[0].length) : genre.slice(0, suffix!.index);
+  const idea = story(subject) ?? category(subject);
+  if (!idea) return undefined;
+  const reception = prefix?.[1] === "popular" ? "popular" : "sales";
+  return {
+    ...idea,
+    reception,
+    query: idea.query.replace(/^an? /, reception === "sales" ? "a bestselling " : "a popular "),
+  };
+}
+
+/** Complete, known phrases only. Never interpolate untrusted terms into the expansion. */
+function story(genre: string): Theme | undefined {
   const cult =
     /^(?:cult(?:[- ]classics?)? scifi|scifi cult[- ]classics?|cult scifi classics?)$/.test(genre);
   if (cult || /^(?:classics? scifi|scifi classics?)$/.test(genre))
@@ -202,7 +253,7 @@ export function describeTheme(theme: string): Theme | undefined {
     .replace(/\b(?:scifi|space (?:travel|opera|adventures?))\b/g, "space")
     .split(" ");
   if (
-    key === "romantasy" ||
+    genre === "romantasy" ||
     (words.length === 2 && words.includes("fantasy") && words.includes("romance"))
   )
     return {

@@ -17,7 +17,7 @@ import {
   type PodcastDetail,
   type PodcastText,
 } from "./discovery-layout.ts";
-import { editAnswer } from "./discord.ts";
+import { editAnswer, privateFollowup } from "./discord.ts";
 import type { Origin } from "./interactions.ts";
 import { isObject } from "./library-key.ts";
 import { podcastThumbnail } from "./podcast-cover.ts";
@@ -156,7 +156,7 @@ function facts(row: Record<string, unknown>) {
     .join(" · ");
 }
 
-/** Clear old cards and components on error when editing a menu's message. */
+/** Plain notice for a failed lookup, without any catalog fields. */
 function note(content: string): Message {
   return { ...message(content), embeds: [] };
 }
@@ -501,6 +501,9 @@ function deferred(
     answer()
       .catch(() => note(OFFLINE))
       .then((data) => {
+        // Keep a working show or episode and its controls available for retry.
+        if (mode === "update" && !data.components.length)
+          return privateFollowup(origin.application, origin.token, data);
         const reply: Display = mode === "update" ? { ...data, [REPAINT]: true } : data;
         return editAnswer(origin.application, origin.token, reply, GLOBAL_EDIT_ATTEMPT_MS);
       }),
@@ -542,9 +545,27 @@ export function podcastDetail(
   return deferred(context, origin, fresh ? "private" : "update", async () => {
     const directory = episode !== undefined && APPLE.test(episode);
     const deadline = Date.now() + GLOBAL_MS;
-    const reply = await podcastCall(context, origin, deadline, false, async (catalog) =>
-      catalog.podcast?.(show, directory ? undefined : episode, after),
-    );
+    const read = () =>
+      podcastCall(context, origin, deadline, false, async (catalog) => {
+        try {
+          return await catalog.podcast?.(show, directory ? undefined : episode, after);
+        } catch {
+          return { ok: false, reason: "not_loaded" };
+        }
+      });
+    let reply = await read();
+    // A transient service failure on View show gets one more metered read.
+    // Quota denials and missing or invalid selections are final.
+    if (
+      !fresh &&
+      episode === undefined &&
+      after === undefined &&
+      isObject(reply) &&
+      reply["ok"] === false &&
+      reply["reason"] === "not_loaded" &&
+      Date.now() + 2100 < deadline
+    )
+      reply = await read();
     // Resolve the Apple show number anew from the catalog. A selection may
     // only choose among that show's recent rows. Never fetch a feed URL.
     if (

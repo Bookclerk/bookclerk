@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "value": [
+    {
+      "id": "W7Q6Q4RCW21YM7KJ0GPY1AJNMT1",
+      "editions": [{ "format": "ebook", "isbn": "9781101146460" }],
+      "ebookIsbns": ["9781101146460", "9781101146460", "9781101146469", "9780316069359"]
+    },
+    {
+      "id": "W0F0QKA9T5F2PCDDX54DRPNJAPH",
+      "editions": [{ "format": "audio", "isbn": "9781664411425" }],
+      "ebookIsbns": ["9780345539793"]
+    }
+  ]
+}

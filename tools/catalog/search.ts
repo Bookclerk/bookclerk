@@ -10,6 +10,7 @@
 import {
   addPostings,
   closenessTo,
+  copyKey,
   findTerm,
   postingRows,
   readCenters,
@@ -135,6 +136,21 @@ export interface FoundBook {
   readonly authors: readonly string[];
   /** How well it fits, from 0 to 1. */
   readonly score: number;
+}
+
+// A row can have a truncated display title. Carry its full copy key through
+// ranking without exposing a bigint in the JSON or Worker RPC response.
+const rowKeys = new WeakMap<FoundBook, bigint>();
+
+/** Associate a ranked work with the identity stored by its index builder. */
+export function keyedBook(book: FoundBook, key: bigint): FoundBook {
+  rowKeys.set(book, key);
+  return book;
+}
+
+/** Evidence-only results lack a packed row and use their visible metadata. */
+export function bookKey(book: FoundBook): bigint {
+  return rowKeys.get(book) ?? copyKey(book.title, book.authors[0] ?? "");
 }
 
 /** What a search answers. */
@@ -1024,7 +1040,7 @@ export function foundBooks(
     const { copyKey, ...book } = work;
     if (!books.has(copyKey) && !ids.has(book.id)) {
       ids.add(book.id);
-      books.set(copyKey, { ...book, score: roundScore(score) });
+      books.set(copyKey, keyedBook({ ...book, score: roundScore(score) }, copyKey));
     }
   }
   return { books: [...books.values()], meaning };

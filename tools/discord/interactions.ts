@@ -12,8 +12,13 @@ import { isBase64Url, isObject } from "./library-key.ts";
 /** Largest interaction body accepted, in bytes. */
 export const MAX_INTERACTION = 64 * 1024;
 
-/** Longest search text passed on, in UTF-16 code units. */
+/** Limit for short searches, suggestions and nomination fields in UTF-16 code units. */
 export const MAX_QUERY = 100;
+
+/** Allow a plot description in book lookups and recommendations only. */
+export function queryLimit(name: string): number {
+  return name === "book" || name === "recommend" ? 500 : MAX_QUERY;
+}
 
 /** Characters of a linking code, in Crockford's base 32. */
 export const CODE_LENGTH = 8;
@@ -518,7 +523,7 @@ function parseCommand(data: Record<string, unknown>): Command | undefined {
           typeof value === "string" &&
           value.trim()
         )
-          query = value.trim().slice(0, MAX_QUERY);
+          query = value.trim().slice(0, queryLimit(name));
         else if (
           field["name"] === "scope" &&
           field["type"] === 3 &&
@@ -770,15 +775,18 @@ export function parseInteraction(body: string): Interaction | undefined {
     const option = selection(fields[1], "kind");
     if (fields.length === 2 && option === undefined) return undefined;
     const value = input["value"];
-    if (typeof value !== "string" || !value.trim() || value.length > MAX_QUERY) return undefined;
+    if (typeof prompt !== "string" || !prompt.startsWith("prompt:")) return undefined;
+    const name = prompt.slice("prompt:".length);
+    if (typeof value !== "string" || !value.trim() || value.length > queryLimit(name))
+      return undefined;
     const query = value.trim();
-    switch (prompt) {
-      case "prompt:series":
-      case "prompt:recommend":
-      case "prompt:book":
+    switch (name) {
+      case "series":
+      case "recommend":
+      case "book":
         if (
           option !== undefined &&
-          !(prompt === "prompt:book" && option === "default") &&
+          !(name === "book" && option === "default") &&
           option !== "global" &&
           option !== "library"
         )
@@ -787,17 +795,12 @@ export function parseInteraction(body: string): Interaction | undefined {
           kind: "command",
           origin,
           command: {
-            name:
-              prompt === "prompt:book"
-                ? "book"
-                : prompt === "prompt:series"
-                  ? "series"
-                  : "recommend",
+            name,
             query,
             ...(option && option !== "default" ? { scope: option } : {}),
           },
         };
-      case "prompt:podcasts":
+      case "podcasts":
         if (option !== undefined && option !== "episode" && option !== "show") return undefined;
         return {
           kind: "command",

@@ -9,6 +9,7 @@ import {
   answeredMessage,
   editAnswer,
   postMessage,
+  privateFollowup,
   readTally,
   stillIn,
 } from "./preview-discord.ts";
@@ -375,7 +376,14 @@ describe("ephemeral Discord preview", () => {
   });
 
   it("blocks Discord I/O and edits outside the active fixture", async () => {
-    for (const action of [postMessage, announceNomination, answeredMessage, readTally, stillIn])
+    for (const action of [
+      postMessage,
+      announceNomination,
+      privateFollowup,
+      answeredMessage,
+      readTally,
+      stillIn,
+    ])
       assert.throws(action, /Discord access disabled/);
     await assert.rejects(editAnswer("app", "expired", message("test")), /unexpected replay edit/);
   });

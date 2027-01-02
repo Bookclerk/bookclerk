@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { URL } from "node:url";
 import { readFileSync } from "node:fs";
-import { it } from "vitest";
+import { it, vi } from "vitest";
 import { formatId } from "./ids.ts";
 import { ENTRY, FieldMaps, parseFields } from "./field-search.ts";
 import { buildFields, updateFields } from "./scripts/field-pack.ts";
@@ -1093,4 +1093,97 @@ it("joins nearby evidence ranges, skips intervening rows and validates every req
   );
   assert.equal(proofs, 1);
   for (damage of ["id", "short"]) await assert.rejects(run(), /invalid work evidence/);
+});
+
+it("leaves capacity for ordinary reads and stops queued plot probes at timeout", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let release!: () => void;
+  const stalled = new Promise<void>((resolve) => (release = resolve));
+  let reads = 0;
+  let ranked = false;
+  const book = { id: id(3), title: "The Valley", authors: ["Writer"], score: 0.5 };
+  try {
+    const result = unifiedSearch(
+      "three strangers enter a flooded valley carrying a mysterious box",
+      2,
+      [],
+      {
+        ...source(new Map()),
+        fields: undefined,
+        vector: async () => ({ revision: REVISION, vector: vectorOf({ 0: 1 }) }),
+        read: async (path) => {
+          if (path === "plots") {
+            reads++;
+            await stalled;
+          }
+          return new Uint8Array(1);
+        },
+        retrieve: async (_text, _limit, _vector, read) => {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          await read("routing", 0, 1);
+          ranked = true;
+          return { books: [book], meaning: true };
+        },
+        plot: async (_v, read) => {
+          await Promise.all(Array.from({ length: 7 }, (_, i) => read("plots", i, 1)));
+          return [];
+        },
+      },
+    );
+    await vi.advanceTimersByTimeAsync(5);
+    assert.equal(reads, 3);
+    assert.equal(ranked, true);
+    await vi.advanceTimersByTimeAsync(2600);
+    assert.deepEqual((await result)?.books, [book]);
+    release();
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(reads, 3);
+  } finally {
+    release();
+    vi.useRealTimers();
+  }
+});
+
+it("shares one query embedding with synopsis retrieval for unstructured plots only", async () => {
+  const story = "three strangers enter a flooded valley carrying a mysterious box";
+  const book = { id: id(3), title: "Clock Tower", authors: ["Mary Smith"], score: 0.5 };
+  const alternative = { ...book, id: id(4), title: "Lost Valley", score: 0.7 };
+  const vector = { revision: REVISION, vector: vectorOf({ 0: 1 }) };
+  let embeds = 0,
+    plots = 0;
+  const access: BookSources = {
+    ...source(new Map()),
+    fields: undefined,
+    vector: async () => {
+      embeds++;
+      return vector;
+    },
+    retrieve: async (_text, _limit, embedding) => ({ books: [book], meaning: !!(await embedding) }),
+    plot: async (v) => {
+      assert.equal(v, vector);
+      plots++;
+      return [alternative];
+    },
+  };
+  const result = await unifiedSearch(story, 2, [], access);
+  assert.deepEqual(result?.books, [alternative, book]);
+  assert.equal(embeds, 1);
+  assert.equal(plots, 1);
+  for (const query of [
+    "Clock Tower",
+    "science fiction",
+    "9780345539786",
+    "a sentence with many words OR a different one",
+  ])
+    await unifiedSearch(query, 2, [], access);
+  await unifiedSearch(story, 2, ["language\0eng"], access);
+  await unifiedSearch("funny sci-fi", 2, [], access, { recommend: true });
+  assert.equal(plots, 1);
+  const original = await unifiedSearch(story, 2, [], {
+    ...access,
+    plot: async () => {
+      throw Error("unavailable");
+    },
+  });
+  assert.deepEqual(original?.books, [book]);
 });

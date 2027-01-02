@@ -103,8 +103,8 @@ export function newPrint(
 }
 
 /**
- * Ask for one work, regardless of the number of print editions. The two
- * reads share a deadline. A challenge page, stale redirect or partial body
+ * Resolve a single work, allowing one alternate ISBN on a lookup miss.
+ * All reads share a deadline. A challenge page, stale redirect or partial body
  * leaves the bot without a verified item.
  */
 export async function thriftBooks(
@@ -112,17 +112,25 @@ export async function thriftBooks(
   others?: readonly string[],
 ): Promise<Offer | undefined> {
   if (!validIsbn(isbn)) return undefined;
-  const editions = [...new Set([isbn, ...(others ?? []).slice(0, 6)])].slice(0, 6);
+  const editions = [...new Set([isbn, ...(others ?? []).slice(0, 6).filter(validIsbn)])].slice(
+    0,
+    6,
+  );
   const options = {
     redirect: "manual",
     signal: AbortSignal.timeout(1700),
     headers: { "User-Agent": "Bookclerk (https://bookclerk.app)" },
   } as const;
   try {
-    const redirect = await fetch(STORE + "/browse/?b.search=" + isbn, options);
-    await redirect.body?.cancel();
-    if (redirect.status !== 302 && redirect.status !== 301) return undefined;
-    const work = thriftWork(redirect.headers.get("location") ?? "");
+    let work: string | undefined;
+    for (const identifier of editions.slice(0, 2)) {
+      const redirect = await fetch(STORE + "/browse/?b.search=" + identifier, options);
+      await redirect.body?.cancel();
+      if (redirect.status === 404 || redirect.status === 200) continue;
+      if (redirect.status !== 302 && redirect.status !== 301) return undefined;
+      work = thriftWork(redirect.headers.get("location") ?? "");
+      break;
+    }
     if (!work) return undefined;
     const page = await fetch(work, options);
     if (page.status !== 200) {

@@ -259,7 +259,9 @@ it("makes one fixed-origin public request and fails closed on invalid ids, redir
     url,
     "https://itunes.apple.com/lookup?id=1296350485&entity=podcastEpisode&limit=10&country=us",
   );
-  assert.equal(init.redirect, "error");
+  // Construct the request in workerd too. A fetch stub alone permits redirect
+  // modes the real runtime rejects before any network call.
+  assert.equal(new Request(url, init).redirect, "manual");
   assert.ok(init.signal);
   assert.equal(init.headers, undefined);
   assert.equal(init.body, undefined);

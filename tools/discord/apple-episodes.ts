@@ -251,7 +251,9 @@ export async function recentEpisodes(
     "&country=us";
   try {
     const response = await fetch(url, {
-      redirect: "error",
+      // Workers reject redirect: "error" at this compatibility date. Inspect
+      // the first response ourselves and only accept a 200 from this origin.
+      redirect: "manual",
       signal: AbortSignal.timeout(1800),
       cf: { cacheEverything: true, cacheTtlByStatus: { "200": 600, "300-599": 0 } },
     });

@@ -34,6 +34,7 @@ the [Discord bot ADR](../../docs/adr/discord-bot.md) and
 | `render-public.ts`, `series.ts` | One shared work or series and private follow-up actions |
 | `price-key.ts` | Matching a shared title and author to a catalog work without a library handle |
 | `podcasts.ts`, `podcast-cover.ts` | Show and episode results, detail controls and approved artwork |
+| `apple-work.ts` | Match one public work credit to a recording when the catalog's ISBNs miss |
 | `apple-episodes.ts` | Recent episodes and verified episode destinations for Apple Podcasts |
 | `public-media.ts` | Bounded thumbnail attachments and public ISBN price lookups |
 | `storefronts.ts` | Edition identifiers and destinations for each store and format |
@@ -196,8 +197,11 @@ verified, purchasable DRM-free download. Check up to three public audiobook
 ISBNs against its signed-out catalog. Private replies prefer the lowest
 known price per format and currency, breaking ties in favor of Libro.fm.
 The US Apple storefront supplies direct ebook links and can also supply
-private prices for ebooks and recordings. Each quote requires a matching
-format. Use the edition's own ASIN for Audible or Amazon. Filter Google
+private prices for ebooks and recordings. Check up to three compatible
+ISBNs per digital format and keep the lowest verified US price. If
+the recording ISBNs miss, the bot can ask Apple for a single unambiguous
+audiobook matching the public catalog title and full author credit.
+It never sends the reader's words or private library metadata to a store. Use the edition's own ASIN for Audible or Amazon. Filter Google
 Books and Play destinations even in quotes from older linked libraries.
 An ISBN with no format supports a ThriftBooks search only.
 
@@ -256,6 +260,10 @@ match on show, full title, publication second and duration. A confirmed
 episode number may prefix the feed title. If no track is confirmed,
 label the available show link **Show on Apple Podcasts**.
 
+**View show** can retry one temporary catalog failure within the original
+deadline. Both reads count against the same limits. If navigation fails,
+keep the current card and send a short private notice.
+
 If both sources lack episodes, the bot can request up to ten recent
 ones from Apple Podcasts. It sends only the public show number and
 fixed lookup parameters to `itunes.apple.com`. Selecting an episode
@@ -264,7 +272,17 @@ the episode search index. No transcript is downloaded.
 
 ## Book search
 
-Try `/book` with a title or author. By default the bot asks a linked
+Try `/book` with a title or author. If you only remember the story,
+describe who was involved, what went wrong and an unusual detail.
+Both `/book` and `/recommend` accept up to 500 characters in commands
+and multiline forms. Choose `scope:global` for a catalog plot search.
+`/book` opens the strongest match and `/recommend` can show up to five
+possibilities. Include `private:true` to keep the command private.
+The linked library's search interface accepts 256 UTF-8 bytes.
+The updated plugin forwards the longest complete prefix that fits.
+For longer descriptions, choose the global scope explicitly.
+
+By default the bot asks a linked
 library, preferring the server's paired library if you linked it,
 then your default library. Without a link it asks the global catalog.
 Use `scope:library` to require a link or `scope:global` to go straight
@@ -331,9 +349,12 @@ Qualified requests and unfamiliar wording keep their meaning. For
 recognized genres and settings the bot checks up to eight candidates
 against titles, genres and descriptions. Evidence of a cult following
 outranks a broad genre match. Film guides rank below relevant novels.
-Catalog recognition and series position can break close ties. For
-other plain multiword queries, the bot rewards summaries covering
-the requested topics. Club preferences still apply.
+Catalog recognition and series position can break close ties.
+For popularity requests, check up to 25 works for evidence of a
+matching subject and, when requested, a bestseller listing. For
+a remembered plot, compare up to 25 works and reward multiple
+clues appearing together in a synopsis. Plot retrieval uses the
+[global synopsis index](../catalog/README.md#search-by-plot). Club preferences still apply.
 
 For a strong match to a title like `Red Rising`, the bot can make one
 additional search for books by the same author. An exact top score and
