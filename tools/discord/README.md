@@ -278,7 +278,9 @@ Both `/book` and `/recommend` accept up to 500 characters in commands
 and multiline forms. Choose `scope:global` for a catalog plot search.
 `/book` opens the strongest match and `/recommend` can show up to five
 possibilities. Include `private:true` to keep the command private.
-The linked library receives the longer query after its plugin updates.
+The linked library's search interface accepts 256 UTF-8 bytes.
+The updated plugin forwards the longest complete prefix that fits.
+For longer descriptions, choose the global scope explicitly.
 
 By default the bot asks a linked
 library, preferring the server's paired library if you linked it,

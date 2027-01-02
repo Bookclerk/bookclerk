@@ -421,6 +421,36 @@ describe("shared podcast search and private browser", () => {
     }
   });
 
+  it("retries a private notice if Discord has not registered the acknowledgment yet", async () => {
+    const env = testEnv({ CATALOG, LIMIT_THEMES: SHUT });
+    const back = { custom_id: "show:7", component_type: 2 };
+    const source = {
+      permissions: "0",
+      message: { application_id: ID.application, flags: V2 | 64, components: [] },
+    };
+    calls = fakeDiscord(() =>
+      calls.length === 1 ? new Response('{"code":10015}', { status: 404 }) : new Response("{}"),
+    );
+    assert.deepEqual(await interact(3, back, source, env), { type: 6 });
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0], calls[1]);
+    const notice = calls[0]!;
+    assert.match(notice.line, /^POST \/webhooks\/\d+\/interaction-token$/);
+    assert.equal(notice.authorization, null);
+    assert.equal(notice.body["flags"], 64);
+    assert.match(String(notice.body["content"]), /wait a minute/);
+
+    // An uncertain POST could already have delivered the message.
+    for (const status of [503, 403, 429, 0]) {
+      calls = fakeDiscord(() => {
+        if (status === 0) throw new Error("connection closed");
+        return new Response("{}", { status });
+      });
+      assert.deepEqual(await interact(3, back, source, env), { type: 6 });
+      assert.deepEqual(calls, [notice]);
+    }
+  });
+
   it("gives a catalog episode its own website and Apple track without sending Apple any selection data", async () => {
     const website = "https://darknetdiaries.com/";
     const selected = {

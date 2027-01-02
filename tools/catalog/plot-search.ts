@@ -1,13 +1,21 @@
 /** Synopsis-only nearest neighbors for plain descriptions of a book. */
 import {
   SearchRows,
+  ROW_TITLE,
   centersBytes,
   readCenters,
   closenessTo,
   copyKey,
   rowBytes,
 } from "./search-files.ts";
-import { roundScore, type FoundBook, type RangeReader, type SearchVector } from "./search.ts";
+import {
+  bookKey,
+  keyedBook,
+  roundScore,
+  type FoundBook,
+  type RangeReader,
+  type SearchVector,
+} from "./search.ts";
 
 /** Header and size from one verified, immutable offline build. */
 export interface PlotLayout {
@@ -54,14 +62,19 @@ function nearest(groups: readonly SearchRows[], query: Float32Array, limit: numb
   }
   return top.flatMap(({ rows, at, score }) => {
     const work = rows.work(at);
+    if (!work?.title.trim() || !work.authors[0]?.trim()) return [];
+    const { id, title, authors } = work;
+    // A final four-byte code point may not fit. Only complete titles
+    // can be checked against the stored hash of the full title.
+    const bytes = new TextEncoder().encode(title).length;
     if (
-      !work?.title.trim() ||
-      !work.authors[0]?.trim() ||
-      work.copyKey !== copyKey(work.title, work.authors[0])
+      bytes > ROW_TITLE ||
+      (bytes <= ROW_TITLE - 4 && work.copyKey !== copyKey(title, authors[0]!))
     )
       return [];
-    const { id, title, authors } = work;
-    return [{ id, title, authors, score: roundScore(Math.min(0.93, score)) }];
+    return [
+      keyedBook({ id, title, authors, score: roundScore(Math.min(0.93, score)) }, work.copyKey),
+    ];
   });
 }
 
@@ -134,13 +147,16 @@ export function combinePlots(
     combined.set(
       plot.id,
       prior
-        ? {
-            ...prior,
-            score: Math.max(
-              prior.score,
-              roundScore(Math.min(0.959, Math.max(prior.score, plot.score) + 0.07)),
-            ),
-          }
+        ? keyedBook(
+            {
+              ...prior,
+              score: Math.max(
+                prior.score,
+                roundScore(Math.min(0.959, Math.max(prior.score, plot.score) + 0.07)),
+              ),
+            },
+            bookKey(plot),
+          )
         : plot,
     );
   }
@@ -148,7 +164,7 @@ export function combinePlots(
   return [...combined.values()]
     .sort((a, b) => b.score - a.score)
     .filter((b) => {
-      const key = copyKey(b.title, b.authors[0] ?? "");
+      const key = bookKey(b);
       if (copies.has(key)) return false;
       copies.add(key);
       return true;

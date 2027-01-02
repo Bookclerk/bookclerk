@@ -968,6 +968,7 @@ async function readBooks(
   let priority: Promise<readonly string[] | undefined> | undefined;
   const choices = new Map<string, CatalogId[]>();
   const started = new Map<string, Promise<RecordAnswer | undefined>>();
+  const prefetched = new Map<string, RecordAnswer>();
   const records = await recordsById(ids, files, {
     ...(list ? { wait: remaining(workWait) } : {}),
     onRecord: (id, record, work) => {
@@ -979,8 +980,11 @@ async function readBooks(
           id,
           inTime(files.cover(work), remaining(1250)).catch(() => undefined),
         );
-      if (files.priority && ids.length === 1 && (record.editions?.length ?? 0) > PER_WORK)
-        priority = inTime(files.priority(work), remaining(950)).catch(() => undefined);
+      if (files.priority && ids.length === 1 && (record.editions?.length ?? 0) > PER_WORK) {
+        // Leave at least half the remaining budget for catalog-order edition reads.
+        const wait = Math.min(950, Math.floor(remaining(editionWait) / 2));
+        if (wait > 0) priority = inTime(files.priority(work), wait).catch(() => undefined);
+      }
       const keys = editionKeys(record, PER_WORK);
       choices.set(id, keys);
       // Even a full list (25 works) has 30 slots, so every first choice
@@ -991,7 +995,14 @@ async function readBooks(
       if (!started.has(key))
         started.set(
           key,
-          catalogRecord(first, files).catch(() => undefined),
+          catalogRecord(first, files).then(
+            (record) => {
+              // A late timer may leave no time to collect the remaining editions.
+              if (record?.id === key) prefetched.set(key, record);
+              return record;
+            },
+            () => undefined,
+          ),
         );
     },
   });
@@ -1020,6 +1031,7 @@ async function readBooks(
       }
     }
   }
+  const wait = details ? remaining(editionWait) : 0;
   const [names, editions] = await Promise.all([
     list
       ? new Map<string, string>()
@@ -1027,9 +1039,7 @@ async function readBooks(
           works.map((w) => w.data),
           files,
         ),
-    details && remaining(editionWait) > 0
-      ? recordsById(batch, files, { wait: remaining(editionWait), started })
-      : new Map<string, RecordAnswer>(),
+    wait > 0 ? recordsById(batch, files, { wait, started }) : new Map(prefetched),
   ]);
   return Promise.all(
     works.map(async ({ id, record, data }, index) => {

@@ -391,8 +391,8 @@ describe("how one book suits a person", () => {
     assert.match(text, /Ebook · Apple Books · US\$2\.99/);
     assert.deepEqual(
       discord
-        .filter((c) => c.line.includes("https://itunes.apple.com/"))
-        .map((c) => c.line.split(" ")[1]),
+        .map((c) => c.line.split(" ")[1])
+        .filter((url) => url?.startsWith("https://itunes.apple.com/")),
       [...row.audioIsbns.map(lookup), lookup("9781101146460"), search],
     );
     const library = await (await FakeLibrary.register()).connect();

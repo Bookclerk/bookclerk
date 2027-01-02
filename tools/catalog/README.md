@@ -792,7 +792,9 @@ low-activity descriptions before release.
 
 The binary contains the cluster directory, a contiguous sample of
 4,096 active works and all rows in semantic order. A query can read up
-to five additional partitions totalling at most 2,400 rows. Compare
+to five additional partitions totalling at most 2,400 rows. The optional
+lookup can use three of the six shared read slots. After 2.6 seconds
+it stops starting queued reads and regular search continues. Compare
 cosine similarity first and ignore poor matches before applying a bounded
 activity bonus. Retrieve up to six neighbors from the full index plus
 five from the sample. Reward agreement with regular retrieval and

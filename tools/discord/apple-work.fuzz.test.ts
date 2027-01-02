@@ -151,7 +151,12 @@ it("asks anonymously only for a complete public work, preserving the link when d
     }
     const shared = await withStores({}, book, facts, deadline, "public");
     assert.deepEqual(shared?.offers, []);
-    assert.ok(JSON.stringify(storeAccess(shared)).includes(page));
+    assert.deepEqual(
+      storeAccess(shared).rows.flatMap((row) =>
+        row.components.flatMap((button) => ("url" in button ? [button.url] : [])),
+      ),
+      [page],
+    );
     assert.doesNotMatch(JSON.stringify(shared), /16\.99/);
     assert.deepEqual(storeAccess(shared, undefined, true).rows, []);
     assert.deepEqual(storeAccess({ ...shared!, audio: false }).rows, []);

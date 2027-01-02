@@ -309,6 +309,33 @@ describe("short reader themes", () => {
     }
   });
 
+  it("keeps guides eligible for a movie or movies without losing the adaptation clue", () => {
+    const film = book(0, "Screen Stories");
+    const story = { ...book(1, "The Crossing"), score: 0.85 };
+    const description =
+      "The coast guard finds a green suitcase on the beach after a fishing boat goes missing.";
+    const details = new Map<string, BookDetails>([
+      [film.work, { ...facts("Motion pictures"), description }],
+      [story.work, { ...facts("Fiction"), description }],
+    ]);
+    const best = (text: string) =>
+      rank(
+        themeScores(
+          undefined,
+          [film, story],
+          details,
+          undefined,
+          text + " green suitcase fishing boat",
+        ),
+        details,
+        [],
+      )[0]?.work;
+    assert.equal(best(""), story.work);
+    for (const request of ["movie", "movies", "adaptation", "adaptations"]) {
+      assert.equal(best(request), film.work, request);
+    }
+  });
+
   it("requires plot evidence before a sales preference, and distinguishes recognition from sales", () => {
     const theme = describeTheme("best selling nautical thriller");
     assert.ok(theme);
@@ -336,9 +363,16 @@ describe("short reader themes", () => {
         .map((b) => b.title),
       ["Listed", "Winner"],
     );
-    const first = score()[0]!.score;
+    const winnerScore = () => {
+      const winner = score().find((hit) => hit.work === hits[0]!.work);
+      assert.ok(winner);
+      return winner.score;
+    };
+    const awarded = winnerScore();
+    details.set(hits[0]!.work, { ...facts(), description: plot });
+    assert.equal(winnerScore(), awarded);
     details.set(hits[0]!.work, { ...facts(), description: "From the bestselling author. " + plot });
-    assert.equal(score()[0]!.score, first);
+    assert.equal(winnerScore(), awarded);
   });
 
   it("keeps a new story ahead of eight spelling and punctuation variants", () => {

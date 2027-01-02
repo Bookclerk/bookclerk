@@ -200,13 +200,16 @@ function category(subject: string): Theme | undefined {
     )
   )
     return undefined;
-  const label = genre === "scifi" ? "science fiction" : genre;
+  const label = genre === "scifi" ? "science fiction" : genre.replace(/ies$/, "y");
+  const spelling = label.endsWith("y")
+    ? label.slice(0, -1) + "(?:y|ies)"
+    : label.replace(/s$/, "") + "s?";
   const fiction = !/^(?:nonfiction|memoirs?|biography|history)$/.test(genre);
   return {
     query: "a " + words.join(" ") + " " + label + (fiction ? " novel" : " book"),
     concepts: [
       new RegExp("\\b(?:" + words.join("|") + ")s?\\b", "i"),
-      new RegExp("\\b" + label.replace(/s$/, "") + "s?\\b", "i"),
+      new RegExp("\\b" + spelling + "\\b", "i"),
     ],
   };
 }

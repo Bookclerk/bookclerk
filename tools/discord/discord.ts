@@ -1,6 +1,7 @@
 // The few calls the bot makes to Discord's HTTP API, and the sans-IO
 // reading of Discord's replies. No reply text is ever logged or passed on.
 
+import { GLOBAL_EDIT_ATTEMPT_MS } from "./answers.ts";
 import { radarImage } from "./taste-radar.ts";
 import { layoutFallback, V2, wireMessage, type Display, RADAR } from "./discovery-layout.ts";
 import { coverFile, coverSource } from "./public-media.ts";
@@ -30,7 +31,7 @@ export type Outcome =
   /** Anything else. */
   | "failed";
 
-/** Waits before each new try to edit an answer, in milliseconds. */
+/** Waits for Discord to register a deferred acknowledgment, in milliseconds. */
 const EDIT_RETRY_MS: readonly number[] = [250, 750, 2000];
 
 /** Discord error codes for a server or channel the bot cannot find. */
@@ -258,12 +259,23 @@ function answerPath(application: string, token: string): string {
 }
 
 /** Report a failed private navigation without overwriting the usable original card. */
-export function privateFollowup(
+export async function privateFollowup(
   application: string,
   token: string,
   notice: Message,
 ): Promise<Outcome> {
-  return call("POST", webhookPath(application, token), { ...notice, flags: EPHEMERAL });
+  const path = webhookPath(application, token);
+  const body = { ...notice, flags: EPHEMERAL };
+  const post = () => call("POST", path, body, undefined, GLOBAL_EDIT_ATTEMPT_MS);
+  let outcome = await post();
+  // A quick denial can reach Discord before it registers the acknowledgment.
+  // Retry only a definite miss. A timed-out POST may already have succeeded.
+  for (const wait of EDIT_RETRY_MS) {
+    if (outcome !== "missing") break;
+    await new Promise((done) => setTimeout(done, wait));
+    outcome = await post();
+  }
+  return outcome;
 }
 
 /**

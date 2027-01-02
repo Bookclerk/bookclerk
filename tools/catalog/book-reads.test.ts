@@ -1218,6 +1218,65 @@ describe("getBooks", () => {
     assert.equal(read.mock.calls.length, 0);
   });
 
+  it("reserves time for editions when the optional priority page stalls on a short list deadline", async () => {
+    const keys = Array.from({ length: 13 }, (_, index) => index + 6);
+    const main = isolated(1, [
+      record(1, RECORD_KINDS.work, { title: "Clock", authors: [], subjects: [] }),
+      ...keys.map((n) => record(1, RECORD_KINDS.editionOf, LINK_NAME, n)),
+    ]);
+    const ebook = { format: "ebook", isbn: "9781101146460" };
+    const records = [
+      main,
+      ...keys.map((n) =>
+        isolated(n, [
+          edition(
+            n,
+            n === 6
+              ? { media: "ebook", identifiers: [["isbn", ebook.isbn]], covers: [42] }
+              : { media: "print" },
+          ),
+        ]),
+      ),
+    ];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      for (const purpose of ["recommend", "series"] as const) {
+        const priority = vi.fn(() => new Promise<string[]>(() => {}));
+        const files = { ...live(), manifest: { ...manifest, records }, priority };
+        const starts = vi.spyOn(files.footers, "get");
+        const pending = getBooks([id("work", 1)], files, true, purpose, Date.now() + 80);
+        await vi.advanceTimersByTimeAsync(81);
+        const reply = await pending;
+        assert.equal(priority.mock.calls.length, 1);
+        assert.ok(reply.ok);
+        assert.equal(reply.value[0]?.coverId, 42);
+        assert.deepEqual(reply.value[0]?.editions, [ebook, { format: "print" }]);
+        assert.equal(starts.mock.calls.length, 13); // One work and twelve editions.
+        starts.mockRestore();
+      }
+      // A timer can fire late. Keep a completed prefetch, but start no tail reads.
+      const files = {
+        ...live(),
+        manifest: { ...manifest, records },
+        priority: () => new Promise<string[]>(() => {}),
+      };
+      const starts = vi.spyOn(files.footers, "get");
+      const until = Date.now() + 80;
+      const late = getBooks([id("work", 1)], files, true, "recommend", until);
+      await vi.advanceTimersByTimeAsync(1);
+      vi.setSystemTime(until);
+      await vi.advanceTimersByTimeAsync(81);
+      const reply = await late;
+      assert.ok(reply.ok);
+      assert.deepEqual(reply.value[0]?.editions, [ebook]);
+      assert.equal(reply.value[0]?.coverId, 42);
+      assert.equal(starts.mock.calls.length, 2);
+      starts.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shares 30 edition reads round-robin and reassigns slots from short works", async () => {
     const requests = [1, 2, 3, 4].map((n) => id("work", n));
     const owners = new Map<string, number>();

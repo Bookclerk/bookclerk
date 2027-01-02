@@ -24,10 +24,10 @@ import {
 import { fieldLanguage, languageOfTag } from "./languages.ts";
 import { combinePlots } from "./plot-search.ts";
 import { inTime } from "./book-reads.ts";
-import { copyKey } from "./search-files.ts";
 import { changedRows, type FieldRelease } from "./field-updates.ts";
 import {
   MAX_FOUND,
+  bookKey,
   roundScore,
   type Found,
   type FoundBook,
@@ -59,11 +59,11 @@ export interface BookSources {
 }
 
 /** Share six storage slots across the ranked and metadata branches of a single request. */
-function together(reader: RangeReader): RangeReader {
+function together(reader: RangeReader, slots = 6): RangeReader {
   const waiting: (() => void)[] = [];
   let active = 0;
   return async (...args) => {
-    if (active >= 6) await new Promise<void>((resolve) => waiting.push(resolve));
+    if (active >= slots) await new Promise<void>((resolve) => waiting.push(resolve));
     else active++;
     try {
       return await reader(...args);
@@ -73,6 +73,26 @@ function together(reader: RangeReader): RangeReader {
       else active--;
     }
   };
+}
+
+/** Leave half the request's slots for regular search, even if plot reads stall. */
+async function optionalPlots(
+  plot: NonNullable<BookSources["plot"]>,
+  vector: SearchVector,
+  shared: RangeReader,
+) {
+  let done = false;
+  const read = together(async (...args) => {
+    if (done) throw Error("Plot search ended");
+    return shared(...args);
+  }, 3);
+  try {
+    return await inTime(plot(vector, read), 2600);
+  } catch {
+    return undefined;
+  } finally {
+    done = true;
+  }
 }
 
 /** Per-search cap on private metadata transfer and operations, independent of OR count. */
@@ -399,9 +419,7 @@ export async function unifiedSearch(
     runRanking &&
     phrase === text &&
     (only?.words.length ?? 0) >= 6
-      ? embedding().then((v) =>
-          v ? inTime(sources.plot!(v, shared), 2600).catch(() => undefined) : undefined,
-        )
+      ? embedding().then((v) => (v ? optionalPlots(sources.plot!, v, shared) : undefined))
       : undefined,
   ]);
   const hybrid =
@@ -553,7 +571,7 @@ export async function unifiedSearch(
   );
   const copies = new Set<bigint>();
   const distinct = books.filter((book) => {
-    const key = copyKey(book.title, book.authors[0] ?? "");
+    const key = bookKey(existing.get(book.id) ?? book);
     if (copies.has(key)) return false;
     copies.add(key);
     return true;

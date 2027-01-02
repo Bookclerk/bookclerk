@@ -211,6 +211,8 @@ function topicWords(text: string): string[] {
       .replace(/['’]s\b/gi, ""),
   ).words.map((word) =>
     word
+      // "Movie" already ends in -ie. Only the final s marks its plural.
+      .replace(/^movies$/, "movie")
       .replace(/^([a-z]{3,})ies$/, "$1y")
       .replace(/^([a-z]{3,}[^s])s$/, "$1")
       .replace(/^([a-z]{4,})(?:ing|ed)$/, "$1"),
@@ -294,7 +296,9 @@ function topicScore(terms: ReadonlySet<string>, book: FoundBook, facts?: BookDet
       /^(?:study guides?|history and criticism|motion pictures?|films?)$/i.test(tag),
     ) &&
     !facts.genres.some((tag) => /\bfiction\b/i.test(tag)) &&
-    !["study", "guide", "criticism", "film", "movie", "cinema"].some((word) => terms.has(word));
+    !["study", "guide", "criticism", "film", "movie", "cinema", "adaptation"].some((word) =>
+      terms.has(word),
+    );
   const plot = evidence(terms, topicWords(facts.description));
   const labels = evidence(terms, topicWords([book.title, facts.series, ...facts.genres].join(" ")));
   return score + (guide ? 0.07 : 0.2) * plot + 0.035 * labels + presentation(facts, 0.145);

@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { it } from "vitest";
 import { plotDocument, plotReach } from "./scripts/plot-pack.ts";
 import { combinePlots, searchPlots, type PlotLayout } from "./plot-search.ts";
-import { writeCenters, writeSearchRow, rowBytes } from "./search-files.ts";
-import type { RangeReader } from "./search.ts";
+import { SearchRows, writeCenters, writeSearchRow, rowBytes } from "./search-files.ts";
+import { foundBooks, type RangeReader } from "./search.ts";
 
 it("embeds only a usable synopsis, excluding identity, subjects and markup", () => {
   const work = {
@@ -31,7 +31,7 @@ it("bounds aggregate influence with saturation, discarding individual ratings", 
 });
 
 /** First sample row has the largest popularity but points in the opposite direction. */
-function fixture() {
+function fixture(prefix = "") {
   const layout: PlotLayout = {
     path: "plots",
     works: 3,
@@ -55,7 +55,7 @@ function fixture() {
         {
           id: new Uint8Array(16).fill(i),
           authors: ["Author"],
-          title: "Row " + i,
+          title: prefix + "Row " + i,
           vector: [Int8Array.of(-1, 0), Int8Array.of(1, 2), Int8Array.of(9, 1)][i]!,
           recommended: i === 0 ? 255 : 0,
         },
@@ -89,6 +89,37 @@ it("finds a low-activity paraphrase, keeps the stronger work first and collapses
   assert.equal(merged.length, 2);
   assert(merged[0]!.score > lead!.score);
   assert.equal(combinePlots([], found, 1).length, 1);
+});
+
+it("uses whole-title keys when the visible prefixes end before a multibyte character", async () => {
+  const prefix = "x".repeat(157);
+  const { layout, vector, read } = fixture(prefix + "📖");
+  const plots = await searchPlots(vector, read, layout);
+  assert.deepEqual(
+    plots.map((b) => b.title),
+    [prefix, prefix],
+  );
+  const regular = [1, 3].map((i) => {
+    const bytes = new Uint8Array(rowBytes(2));
+    writeSearchRow(
+      {
+        id: new Uint8Array(16).fill(i + 5),
+        title: prefix + "📖Row " + i,
+        authors: ["Author"],
+        vector: Int8Array.of(1, 0),
+      },
+      bytes,
+    );
+    return { rows: new SearchRows(0, bytes, 2), at: 0, set: 0, fit: 0, cosine: 1, score: 0.52 };
+  });
+  const ordinary = foundBooks(regular, 5, true).books;
+  const merged = combinePlots(ordinary, plots, 5);
+  // The first plot and both ordinary titles are distinct. Row 1 is a copy.
+  assert.deepEqual(
+    merged.map((b) => b.id),
+    [plots[0]!.id, ordinary[0]!.id, ordinary[1]!.id],
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(merged)), merged);
 });
 
 it("rejects mismatched vectors, corrupted directories, and partial rows", async () => {
