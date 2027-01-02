@@ -421,7 +421,7 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
     // A confirmed member needs the literal series lookup to find its siblings.
     // Let a cold lookup use spare time beyond the related-title cap, leaving
     // five seconds for the detail batch. Keep the existing short-window rule.
-    const fieldDeadline = siblings ? Math.max(until, deadline - 5000) : until;
+    const fieldDeadline = siblings && regular !== undefined ? deadline - 5000 : until;
     return searchTheme(
       env,
       clubs,

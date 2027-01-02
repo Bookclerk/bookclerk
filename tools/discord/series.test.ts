@@ -439,6 +439,8 @@ describe("one public series and private work details", () => {
       [true, 141, 13_846], // The first two reads in the cold replay took 141 and 13 ms.
       [false, 141, 10_000], // A related-title search keeps its normal cap.
       [true, 5987, 8000], // The detail reserve comes from the original 19 seconds.
+      [true, 10_987, 3000], // Eight seconds is the shortest regular window.
+      [true, 11_187, 2600], // Just below it the one-third cap takes precedence.
       [true, 12_987, 2000], // A short window still gives one third to the field.
     ] as const) {
       const { binding, books, search } = catalog([anchor, other], [first]);
