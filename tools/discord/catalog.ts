@@ -84,9 +84,10 @@ export interface CatalogBooks {
    *
    * @param text - What was typed.
    * @param purpose - Read only work metadata for the series of a known title.
+   * @param budgetMs - Remaining time after checking the series quota.
    * @returns A reply for {@link readBooks}.
    */
-  find(text: string, purpose?: "series"): Promise<unknown>;
+  find(text: string, purpose?: "series", budgetMs?: number): Promise<unknown>;
   /**
    * More about books.
    *
@@ -693,7 +694,9 @@ export async function workMetadata(env: Env, clubs: Clubs, work: string, deadlin
   const budget = Math.max(WAIT_MS, Math.min(4000, deadline - now - 8000));
   const until = Math.min(deadline, now + budget);
   if (!(await before(until, () => clubs.countCall(DAILY_BROWSING)))) return undefined;
-  const reply = await before(until, () => catalog.find(work, "series"));
+  const reply = await before(until, () =>
+    catalog.find(work, "series", Math.max(1, until - Date.now())),
+  );
   return readDetails(reply)?.get(work);
 }
 
@@ -721,8 +724,7 @@ export async function bookDetails(
     deadline,
     () => {
       if (!purpose) return catalog.books(works, true);
-      const remaining = deadline - Date.now();
-      if (remaining >= DEFERRED_DETAILS_MS) return catalog.books(works, true, purpose);
+      const remaining = Math.min(DEFERRED_DETAILS_MS, deadline - Date.now());
       // Reserve the binding round trip. The catalog can spend unused work
       // lookup time on editions, or return the available facts early.
       const budget = Math.max(1, Math.floor(remaining - 1000));

@@ -390,6 +390,35 @@ describe("findBooks", () => {
       assert.deepEqual(await findBooks(text, live(), "series"), { ok: false, reason: "invalid" });
   });
 
+  it("uses the fourth second of a series probe only when the binding still has time", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const wait = new Promise<void>((resolve) => setTimeout(resolve, 3500));
+      const start = Date.now();
+      const probe = (budget: number) =>
+        findBooks(
+          id("work", 1),
+          {
+            ...live(),
+            readBlock: async (...args) => {
+              await wait;
+              return readBlock(...args);
+            },
+          },
+          "series",
+          start + budget,
+        );
+      const full = probe(4000);
+      const short = probe(2500);
+      await vi.advanceTimersByTimeAsync(2501);
+      assert.deepEqual(await short, { ok: true, value: [] });
+      await vi.advanceTimersByTimeAsync(1000);
+      assert.deepEqual(await full, { ok: true, value: [{ ...whole, authors: [] }] });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("finds a book by ISBN, edition id and work id", async () => {
     for (const text of [
       "978-0-306-40615-7",

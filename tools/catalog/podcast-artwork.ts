@@ -199,7 +199,11 @@ export function artworkLookup(
     const result = await reading;
     if (!result) return held.art;
     if (held.art && keepMenu(held.art.recent, result.art.recent, result.partial))
-      return result.art.cover ? { ...held.art, cover: result.art.cover } : held.art;
+      return {
+        ...held.art,
+        ...(result.art.cover ? { cover: result.art.cover } : {}),
+        ...(result.art.website ? { website: result.art.website } : {}),
+      };
     const display = result.art;
     if (!display.cover && held.art?.cover) return { ...display, cover: held.art.cover };
     return display;

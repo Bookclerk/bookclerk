@@ -102,7 +102,9 @@ describe("short reader themes", () => {
     });
     await type("recommend", { query: "space opera" }, {}, env);
     assert.deepEqual(search.mock.calls, [["space opera", 25, { recommend: true }]]);
-    assert.deepEqual(books.mock.calls, [[found.slice(0, 8).map((b) => b.id), true, "recommend"]]);
+    assert.deepEqual(books.mock.calls, [
+      [found.slice(0, 8).map((b) => b.id), true, "recommend", 10_000],
+    ]);
     const visible = JSON.stringify(calls.at(-1)?.body);
     assert.match(visible, /space opera/);
     assert.doesNotMatch(visible, /Writer 0|Hugo award winning/);
@@ -496,7 +498,7 @@ describe("short reader themes", () => {
       [match.query, 25, { recommend: true }],
     ]);
     assert.deepEqual(books.mock.calls, [
-      [[originals[0]!.work, ...sequels.toReversed().map((b) => b.work)], true, "recommend"],
+      [[originals[0]!.work, ...sequels.toReversed().map((b) => b.work)], true, "recommend", 10_000],
     ]);
     const body = JSON.stringify(calls[0]?.body);
     assert.doesNotMatch(
@@ -630,7 +632,9 @@ describe("short reader themes", () => {
     );
     assert.deepEqual(response, { type: 5, data: { flags: 64 } });
     assert.deepEqual(search.mock.calls, [["snarky space travel", 25, { recommend: true }]]);
-    assert.deepEqual(books.mock.calls, [[rows.slice(0, 8).map(({ id }) => id), true, "recommend"]]);
+    assert.deepEqual(books.mock.calls, [
+      [rows.slice(0, 8).map(({ id }) => id), true, "recommend", 10_000],
+    ]);
     assert.equal(calls.length, 1);
     const visible = JSON.stringify(calls[0]!.body);
     assert.match(visible, /snarky space travel/);

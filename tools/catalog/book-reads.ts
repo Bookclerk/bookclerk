@@ -424,6 +424,7 @@ async function editionWorks(
  * @param text - What was pasted.
  * @param files - The live files.
  * @param purpose - A series probe needs only one work and already has its author names.
+ * @param until - Series probe deadline after loading manifests.
  * @returns The books, usually one and empty when the catalog has none, or
  *   `invalid` when the text is no such identifier.
  */
@@ -431,13 +432,14 @@ export async function findBooks(
   text: string,
   files: BookFiles,
   purpose?: "series",
+  until?: number,
 ): Promise<BookReply<Book[]>> {
   const trimmed = text.trim();
   if (trimmed.length > MAX_PREFIX) return { ok: false, reason: "invalid" };
   const id = parseId(trimmed);
   if (purpose === "series") {
     if (id?.kind !== "work") return { ok: false, reason: "invalid" };
-    return { ok: true, value: await readBooks([id], files, false, true) };
+    return { ok: true, value: await readBooks([id], files, false, true, 0, until) };
   }
   let works: CatalogId[];
   if (id?.kind === "work") works = [id];
@@ -931,14 +933,17 @@ async function readBooks(
 ): Promise<Book[]> {
   const remaining = (cap: number) =>
     deadline === undefined ? cap : Math.min(cap, Math.max(0, deadline - Date.now()));
-  if (remaining(3000) <= 0) return [];
+  // The single-work probe never loads editions. It uses its own four-second
+  // cap, independent of the three-second work phase on a list with editions.
+  const workWait = details ? 3000 : 4000;
+  if (remaining(workWait) <= 0) return [];
   // Search already supplied the names. Keep partial facts when one remote
   // block stalls instead of stripping metadata from every visible book.
   const jackets = new Map<string, Promise<number | undefined>>();
   const choices = new Map<string, CatalogId[]>();
   const started = new Map<string, Promise<RecordAnswer | undefined>>();
   const records = await recordsById(ids, files, {
-    ...(list ? { wait: remaining(3000) } : {}),
+    ...(list ? { wait: remaining(workWait) } : {}),
     onRecord: (id, record, work) => {
       if (!details || !workData(record) || remaining(editionWait) <= 0) return;
       // Overlap this single 4 KiB read with edition discovery. A stalled

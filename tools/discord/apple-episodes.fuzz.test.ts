@@ -86,6 +86,35 @@ it("links a catalog selection only to a unique verified track from that Apple sh
   }
 });
 
+it("counts hidden titles when checking track and GUID uniqueness, without publishing them", async () => {
+  const id = "715dc8493c36579a";
+  const facts = { id, title: "184: NoirNet 2", at: 1797321600, number: 184, seconds: 2101 };
+  const row = (JSON.parse(DARKNET) as { results: Record<string, unknown>[] }).results[1]!;
+  const byFacts = { ...row, episodeGuid: "different" };
+  const directory = (...results: unknown[]) =>
+    JSON.stringify({ resultCount: results.length, results });
+  const match = (...results: unknown[]) => matchedEpisode(SHOW, directory(...results), id, facts);
+  for (const trackName of [undefined, null, "", "  ", "https://private.invalid/episode"]) {
+    const sameGuid = { ...row, trackName, trackId: 2 };
+    const sameNumber = { ...row, trackName, episodeGuid: "other" };
+    assert.deepEqual(await match(sameGuid), []);
+    assert.deepEqual(parseAppleEpisodes(SHOW, directory(sameGuid)), []);
+    for (const other of [sameGuid, sameNumber]) {
+      for (const visible of [row, byFacts]) {
+        assert.deepEqual(await match(other, visible), []);
+        assert.deepEqual(await match(visible, other), []);
+      }
+    }
+    const unrelated = { ...sameGuid, episodeGuid: "unrelated" };
+    assert.equal((await match(unrelated, row))[0]?.title, "NoirNet 2");
+    assert.equal((await match(byFacts, unrelated))[0]?.title, "NoirNet 2");
+    assert.deepEqual(
+      parseAppleEpisodes(SHOW, directory(sameNumber, row)),
+      parseAppleEpisodes(SHOW, directory(row)),
+    );
+  }
+});
+
 it("rejects bad identities, strips addresses, and discards impossible dates and lengths", () => {
   const row = {
     wrapperType: "podcastEpisode",

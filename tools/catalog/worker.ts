@@ -2567,6 +2567,12 @@ export async function podcastForWorker(
   return { ok: false, reason: "not_loaded" };
 }
 
+/** Charge the manifest read even when an older caller omits its time budget. */
+function readDeadline(cap: number, budgetMs?: number) {
+  const valid = budgetMs !== undefined && Number.isSafeInteger(budgetMs) && budgetMs > 0;
+  return Date.now() + (valid ? Math.min(cap, budgetMs) : cap);
+}
+
 /**
  * Book reads for Bookclerk's own Workers, reached only through a service
  * binding that names this entrypoint; no address leads here. It takes no
@@ -2612,11 +2618,13 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
    *
    * @param text - What was pasted.
    * @param purpose - Skip author lookups when resolving a known work's series.
+   * @param budgetMs - Work probe budget including manifest loading.
    * @returns The books, usually one.
    */
-  find(text: string, purpose?: "series"): Promise<BookReply<Book[]>> {
+  find(text: string, purpose?: "series", budgetMs?: number): Promise<BookReply<Book[]>> {
+    const until = purpose === "series" ? readDeadline(4000, budgetMs) : undefined;
     return withBookFiles(deployedDeps(this.env, this.ctx), (files) =>
-      findBooks(text, files, purpose),
+      findBooks(text, files, purpose, until),
     );
   }
 
@@ -2652,12 +2660,7 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
     budgetMs?: number,
   ): Promise<BookReply<Book[]>> {
     const until =
-      (purpose === "recommend" || purpose === "series") &&
-      budgetMs !== undefined &&
-      Number.isSafeInteger(budgetMs) &&
-      budgetMs > 0
-        ? Date.now() + Math.min(10_000, budgetMs)
-        : undefined;
+      purpose === "recommend" || purpose === "series" ? readDeadline(10_000, budgetMs) : undefined;
     return withBookFiles(deployedDeps(this.env, this.ctx), (files) =>
       getBooks(ids, files, list === true, purpose, until),
     );

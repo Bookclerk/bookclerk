@@ -19,6 +19,7 @@ import { replaySearch } from "./scripts/preview-replay.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 import { describeTheme } from "../catalog/recommendation.ts";
 import * as worker from "./worker.ts";
+import * as layout from "./discovery-layout.ts";
 
 vi.mock("./discord.ts", () => import("./preview-discord.ts"));
 vi.mock("./apple-episodes.ts", () => import("./preview-discord.ts"));
@@ -239,9 +240,12 @@ describe("ephemeral Discord preview", () => {
       [result.ok, result.calls, result.steps?.length, result.blocked],
       [true, 4, 4, false],
     );
-    assert.deepEqual(find.mock.calls, [[IDEAS[1]!.id, "series"]]);
+    assert.equal(find.mock.calls.length, 1);
+    const probeArgs: readonly unknown[] = find.mock.calls[0]!;
+    assert.deepEqual(probeArgs.slice(0, 2), [IDEAS[1]!.id, "series"]);
+    assert.ok(typeof probeArgs[2] === "number" && probeArgs[2] > 0 && probeArgs[2] <= 4000);
     assert.deepEqual(books.mock.calls, [
-      [[1, 0, 2, 3, 4].map((index) => IDEAS[index]!.id), true, "series"],
+      [[1, 0, 2, 3, 4].map((index) => IDEAS[index]!.id), true, "series", 10_000],
     ]);
     const failed = await probe("series-book", {
       ...service,
@@ -256,13 +260,38 @@ describe("ephemeral Discord preview", () => {
     const search = vi.fn(service.search);
     const result = await probe("series-name", { ...service, find, search });
     assert.deepEqual([result.ok, result.calls, result.blocked], [true, 4, false]);
-    assert.deepEqual(find.mock.calls, [[IDEAS[0]!.id, "series"]]);
+    assert.equal(find.mock.calls.length, 1);
+    const probeArgs: readonly unknown[] = find.mock.calls[0]!;
+    assert.deepEqual(probeArgs.slice(0, 2), [IDEAS[0]!.id, "series"]);
+    assert.ok(typeof probeArgs[2] === "number" && probeArgs[2] > 0 && probeArgs[2] <= 4000);
     assert.deepEqual(search.mock.calls, [
       ["Red Rising", 10],
       ['series:"red rising"', 25, { siblings: true }],
     ]);
     const incomplete = await probe("series-name", related());
     assert.equal(incomplete.ok, false);
+  });
+
+  it("rejects a sixth volume that would open the first book even with correct display labels", async () => {
+    const render = layout.wireMessage;
+    let changed = false;
+    const wire = vi.spyOn(layout, "wireMessage").mockImplementation((message, uploaded) => {
+      const result = render(message, uploaded);
+      const last = result.components.at(-1);
+      const menu = last?.type === 1 ? last.components[0] : undefined;
+      if (menu?.type === 3 && menu.options.length === 6) {
+        Object.assign(menu.options[5]!, { value: menu.options[0]!.value });
+        changed = true;
+      }
+      return result;
+    });
+    try {
+      const result = await probe("series-name", related(true));
+      assert.ok(changed);
+      assert.deepEqual([result.ok, result.calls, result.blocked], [false, 4, false]);
+    } finally {
+      wire.mockRestore();
+    }
   });
 
   it("summarizes every case through loopback and counts errors without printing raw responses", async () => {
@@ -542,7 +571,7 @@ describe("ephemeral Discord preview", () => {
           assert.deepEqual([got.complete, got.relevant], [5, 5]);
         assert.deepEqual(search.mock.calls, [[theme, 25, { recommend: true }]]);
         assert.deepEqual(books.mock.calls, [
-          [IDEAS.slice(1, 9).map((b) => b.id), true, "recommend"],
+          [IDEAS.slice(1, 9).map((b) => b.id), true, "recommend", 10_000],
         ]);
       }
       assert.equal(network.mock.calls.length, 0);
@@ -560,7 +589,9 @@ describe("ephemeral Discord preview", () => {
       ["red rising", 25, { recommend: true }],
       ["novels similar to red rising by pierce brown", 25, { recommend: true }],
     ]);
-    assert.deepEqual(books.mock.calls, [[IDEAS.slice(0, 5).map((b) => b.id), true, "recommend"]]);
+    assert.deepEqual(books.mock.calls, [
+      [IDEAS.slice(0, 5).map((b) => b.id), true, "recommend", 10_000],
+    ]);
     const other = { ...IDEAS[0], score: 1, title: "Red Rising", authors: ["Wrong Author"] };
     const rejected = await probe("related", {
       ...fixture,

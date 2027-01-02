@@ -1,10 +1,15 @@
 // Signed local interactions, a fake public catalog and a private webhook mailbox.
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
+import { GLOBAL_MS } from "./answers.ts";
 import { readDetails, MAX_BOOKS, MAX_BOOK_TEXT, MAX_LIST, type CatalogBooks } from "./catalog.ts";
 import { V2 } from "./discovery-layout.ts";
+import type { Env } from "./env.ts";
+import type { LibrarySocket } from "./library.ts";
 import type { Message } from "./render-parts.ts";
 import { TEXT } from "./render.ts";
+import { Routing } from "./routing.ts";
+import { librarySeries } from "./series.ts";
 import { sections } from "./test-support/sections.ts";
 import {
   emptyRouting,
@@ -78,6 +83,73 @@ describe("one public series and private work details", () => {
     assert.deepEqual(call.body["allowed_mentions"], { parse: [] });
     return call.body;
   }
+
+  it("keeps confirmed linked members if optional expansion fails and still checks the agreement", async () => {
+    const linked = { id: "chosen", name: "Private Library", agreement: "current" };
+    vi.spyOn(Routing.prototype, "destination").mockResolvedValue(linked);
+    const verify = vi.spyOn(Routing.prototype, "linkedName").mockResolvedValue(linked.name);
+    const exchange = vi.fn<LibrarySocket["exchange"]>();
+    const service = testEnv({
+      LIBRARIES: { getByName: () => ({ exchange }) } as unknown as Env["LIBRARIES"],
+    });
+    const options = { query: "East", scope: "library" };
+    const handle = "k".repeat(91);
+    const books = [
+      { title: "East", series: "Compass", seriesPosition: "2", authors: ["Alice"], workId: handle },
+    ];
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    for (const mode of ["busy", "rejection", "timeout", "changed", "denied"]) {
+      exchange.mockClear().mockImplementationOnce(async () => {
+        // Leave just five milliseconds for the optional request.
+        now += GLOBAL_MS - 2005;
+        return { kind: "books", books, more: 0 };
+      });
+      if (mode === "rejection") exchange.mockRejectedValueOnce(Error("unavailable"));
+      else if (mode === "timeout")
+        exchange.mockImplementationOnce(() => new Promise<never>(() => {}));
+      else if (mode === "denied")
+        exchange.mockResolvedValueOnce({ kind: "refused", reason: "not_allowed" });
+      else exchange.mockResolvedValueOnce("busy");
+      verify.mockClear();
+      if (mode === "changed") verify.mockResolvedValueOnce(undefined);
+      const hidden = mode === "rejection";
+      const ack = await type(
+        "series",
+        { ...options, private: hidden },
+        { permissions: "0" },
+        service,
+      );
+      assert.deepEqual(ack, { type: 5, data: { flags: hidden ? 64 : 0 } });
+      assert.deepEqual(exchange.mock.calls[1], [
+        ID.user,
+        { kind: "search", query: "Compass" },
+        5,
+        linked.agreement,
+      ]);
+      if (mode !== "denied")
+        assert.deepEqual(verify.mock.calls, [[ID.user, linked.id, linked.agreement]]);
+      const reply = edited();
+      if (mode === "changed" || mode === "denied") {
+        assert.equal(reply.content, TEXT.sharedUnavailable);
+        assert.doesNotMatch(JSON.stringify(reply), /East|Compass/);
+      } else {
+        const body = JSON.stringify(reply);
+        assert.match(body, /Compass.*East/);
+        assert.equal(body.includes(linked.name), hidden);
+        assert.equal(body.includes(handle), hidden);
+      }
+    }
+  });
+
+  it("selects an exact linked trilogy before a similarly named saga", () => {
+    const saga = { title: "Autumn", authors: ["Bob"], series: "Seasons Saga" };
+    const trilogy = { title: "Spring", authors: ["Alice"], series: "Seasons Trilogy" };
+    const selected = librarySeries("The Seasons Trilogy", [saga, trilogy]);
+    assert.equal(selected?.name, trilogy.series);
+    assert.equal(selected.expand, false);
+    assert.deepEqual(selected.members([]), [trilogy]);
+  });
 
   it("resolves a member title, orders the matching books and opens the reader’s private work", async () => {
     const missing = { ...work(6, "Light Bringer"), genres: ["series:Red Rising Saga"] };
@@ -341,12 +413,15 @@ describe("one public series and private work details", () => {
     }));
     const env = testEnv({ CATALOG: { ...binding, find } });
     await type("series", { query: "golden son" }, { permissions: "0" }, env);
-    assert.deepEqual(find.mock.calls, [[anchor.id, "series"]]);
+    assert.equal(find.mock.calls.length, 1);
+    const probeArgs: readonly unknown[] = find.mock.calls[0]!;
+    assert.deepEqual(probeArgs.slice(0, 2), [anchor.id, "series"]);
+    assert.ok(typeof probeArgs[2] === "number" && probeArgs[2] > 0 && probeArgs[2] <= 4000);
     assert.deepEqual(search.mock.calls, [
       ["golden son", 10],
       ['series:"red rising"', 25, { siblings: true }],
     ]);
-    assert.deepEqual(books.mock.calls, [[[anchor.id, third.id, first.id], true, "series"]]);
+    assert.deepEqual(books.mock.calls, [[[anchor.id, third.id, first.id], true, "series", 10_000]]);
     assert.deepEqual(sections(edited()).titles, [
       "Book 1 · Red Rising",
       "Book 2 · Golden Son",
@@ -386,7 +461,10 @@ describe("one public series and private work details", () => {
         { permissions: "0" },
         testEnv({ CATALOG: { ...binding, find } }),
       );
-      assert.deepEqual(find.mock.calls, [[first.id, "series"]]);
+      assert.equal(find.mock.calls.length, 1);
+      const probeArgs: readonly unknown[] = find.mock.calls[0]!;
+      assert.deepEqual(probeArgs.slice(0, 2), [first.id, "series"]);
+      assert.ok(typeof probeArgs[2] === "number" && probeArgs[2] > 0 && probeArgs[2] <= 2000);
       assert.deepEqual(search.mock.calls, [
         [query, 10],
         ['series:"red rising"', 25, { siblings: true }],
@@ -422,6 +500,20 @@ describe("one public series and private work details", () => {
       assert.equal(search.mock.calls.length, delay ? 1 : 2);
       assert.deepEqual(books.mock.calls, [[[first.id, second.id], true]]);
       assert.deepEqual(sections(edited()).titles, ["Book 1 · Red Rising", "Book 2 · Golden Son"]);
+    }
+  });
+
+  it("keeps ranked siblings when every extra field hit is disqualified by author or series", async () => {
+    for (const wrong of [
+      work(3, "Namesake", "Red Rising", "2", "Someone Else"),
+      work(4, "Another adventure", "Other Series", "2"),
+    ]) {
+      const { env, books } = catalog([first, second], [first, wrong]);
+      await type("series", { query: "Red Rising" }, {}, env);
+      assert.deepEqual(sections(edited()).titles, ["Book 1 · Red Rising", "Book 2 · Golden Son"]);
+      const reads = books.mock.calls.flatMap(([ids]) => ids);
+      assert.equal(reads.filter((id) => id === first.id).length, 1);
+      if (wrong.authors[0] !== first.authors[0]) assert.ok(!reads.includes(wrong.id));
     }
   });
 
@@ -482,7 +574,7 @@ describe("one public series and private work details", () => {
       ["Outbound", 'series:"collected works"', 'series:"voyagers"'],
     );
     assert.deepEqual(books.mock.calls, [
-      [[anchor.id, wrong.id], true, "series"],
+      [[anchor.id, wrong.id], true, "series", 10_000],
       [[start.id], true],
     ]);
     assert.deepEqual(sections(edited()).titles, ["Book 1 · First Flight", "Book 2 · Outbound"]);
@@ -503,7 +595,10 @@ describe("one public series and private work details", () => {
         return { ok: true, value };
       });
       await type("series", { query: "Iron Gold" }, {}, testEnv({ CATALOG: { ...binding, find } }));
-      assert.deepEqual(find.mock.calls, [[anchor.id, "series"]]);
+      assert.equal(find.mock.calls.length, 1);
+      const probeArgs: readonly unknown[] = find.mock.calls[0]!;
+      assert.deepEqual(probeArgs.slice(0, 2), [anchor.id, "series"]);
+      assert.ok(typeof probeArgs[2] === "number" && probeArgs[2] > 0 && probeArgs[2] <= 4000);
       assert.deepEqual(books.mock.calls, [
         [[anchor.id, other.id], true],
         [[first.id], true],

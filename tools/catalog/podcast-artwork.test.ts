@@ -31,7 +31,7 @@ async function menu(image = story) {
 }
 
 /** Stand in for partitioned notices and capture every delayed task, without contacting a host. */
-function harness(fetcher: typeof fetch, pinned = true, failedWrites = 0) {
+function harness(fetcher: typeof fetch, pinned = true, failedWrites = 0, held?: PodcastArtwork) {
   const tasks: Promise<unknown>[] = [];
   const writes: string[] = [];
   const ingested: PodcastArtwork[] = [];
@@ -51,7 +51,7 @@ function harness(fetcher: typeof fetch, pinned = true, failedWrites = 0) {
           assert.match(digest, /^[a-f0-9]{16}$/);
           if (!refresh) return { art: ingested[0] };
           refresh = false;
-          return { ticket: "claim" };
+          return { ticket: "claim", art: held };
         },
         ingestArtwork: async (id: number, ticket: string, art: PodcastArtwork) => {
           assert.equal(id, show);
@@ -332,6 +332,22 @@ describe("private podcast artwork", () => {
     await rig.finish();
     assert.deepEqual(rig.notices, [show]);
     assert.deepEqual(rig.ingested, [result]);
+  });
+
+  it("adds a recovered channel website to a retained menu before a truncated refresh is stored", async () => {
+    const held = { cover, episodes: {}, recent: await menu() };
+    const website = "https://twit.tv/shows/security-now";
+    const body =
+      "<rss><channel><title>Show</title><link>" +
+      website +
+      "</link><item><title>Incomplete</title><description>" +
+      "x".repeat(300 * 1024);
+    const rig = harness(async () => new Response(body), true, 0, held);
+    const result = await rig.lookup(show, feed, true);
+    assert.deepEqual(result, { ...held, website });
+    assert.deepEqual(rig.ingested, []);
+    await rig.finish();
+    assert.deepEqual(rig.ingested, [{ website, episodes: {} }]);
   });
 
   it("uses a persisted selection immediately while a refreshed feed and its write are still pending", async () => {

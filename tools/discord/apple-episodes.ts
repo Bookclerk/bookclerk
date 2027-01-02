@@ -144,7 +144,9 @@ function tracks(
       continue;
     }
     const title = label(row["trackName"], 180);
-    if (!title) continue;
+    // The menu needs a display title. During selection, even a hidden row
+    // can duplicate a track number or claim the requested GUID.
+    if (!title && !identities) continue;
     const at = release(row["releaseDate"]);
     const ms = row["trackTimeMillis"];
     const seconds = validId(ms) && ms <= 9_999_999_000 ? Math.ceil(ms / 1000) : undefined;
@@ -159,7 +161,8 @@ function tracks(
       ...(typeof guid === "string" && guid.length <= 500 && guid.trim()
         ? { guid: guid.replace(/[\p{Cc}\s]+/gu, " ").trim() }
         : {}),
-      exact: row["trackName"] === title && seconds !== undefined && ms === seconds * 1000,
+      exact:
+        !!title && row["trackName"] === title && seconds !== undefined && ms === seconds * 1000,
     });
     episodes.set(track, {
       id,
@@ -220,7 +223,9 @@ export async function matchedEpisode(
     );
   }
   const [track] = matches;
-  return track && matches.length === 1 ? [{ ...track, catalogId: selected }] : [];
+  // Check displayability last. A hidden GUID match must also prevent a
+  // different track from winning on title, publication time and duration.
+  return track?.title && matches.length === 1 ? [{ ...track, catalogId: selected }] : [];
 }
 
 /**

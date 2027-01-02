@@ -78,6 +78,50 @@ describe("PodcastNotices", () => {
     }
   });
 
+  it("saves a recovered website across both retained menus without renewing the rows or ticket", async () => {
+    const store = notices();
+    const begin = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(begin);
+    const row = (id: string) => ({ id, title: "Broadcast", notes: "", explicit: false });
+    const older = row("0000000000000001"),
+      shared = row("0000000000000002"),
+      latest = row("0000000000000003");
+    const first = { episodes: {}, recent: [shared, older] },
+      second = { episodes: {}, recent: [latest, shared] };
+    const website = "https://twit.tv/shows/security-now";
+    try {
+      for (const [index, page] of [first, second].entries()) {
+        clock.mockReturnValue(begin + index * 30 * 60_000);
+        const claim = await store.claimArtwork(2, "abc", true);
+        assert.ok(claim.ticket);
+        await store.ingestArtwork(2, claim.ticket, page);
+      }
+      clock.mockReturnValue(begin + 60 * 60_000);
+      const refresh = await store.claimArtwork(2, "abc", true);
+      assert.ok(refresh.ticket);
+      await store.ingestArtwork(2, refresh.ticket, { website, episodes: {} }, true);
+      await store.ingestArtwork(
+        2,
+        refresh.ticket,
+        { website: "https://elsewhere.org/", episodes: {} },
+        true,
+      );
+      assert.deepEqual(await store.claimArtwork(2, "abc", true), { art: { ...second, website } });
+      assert.deepEqual(await store.claimArtwork(2, "abc", true, older.id), {
+        art: { ...first, website },
+      });
+      clock.mockReturnValue(begin + 24 * 60 * 60_000);
+      assert.deepEqual((await store.claimArtwork(2, "abc", true, older.id)).art, {
+        ...second,
+        website,
+      });
+      clock.mockReturnValue(begin + (24 * 60 + 30) * 60_000);
+      assert.equal((await store.claimArtwork(2, "abc", true)).art, undefined);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("fetches episode facts despite reusable artwork and keeps the artwork on an empty pull", async () => {
     const store = notices();
     const begin = 1_800_000_000_000;

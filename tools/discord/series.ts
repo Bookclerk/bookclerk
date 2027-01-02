@@ -155,14 +155,18 @@ export function librarySeries(query: string, books: readonly Book[]) {
   const part = (book: Book) => membership(book.series ?? "", book.seriesPosition);
   const credit = (book: Book) => ({ authors: book.authors.join(", "), authorNames: book.authors });
   const wanted = key(query);
-  const first = books.find((book) => wanted && part(book).key === wanted) ?? books[0];
+  const requested = words(query);
+  const first =
+    books.find((book) => requested && words(part(book).name) === requested) ??
+    books.find((book) => wanted && part(book).key === wanted) ??
+    books[0];
   if (!first?.series) return undefined;
   const series = part(first);
   if (!series.key) return undefined;
-  const subset = / (?:trilogy|tetralogy)$/.test(words(query)) ? words(query) : undefined;
+  const subset = / (?:trilogy|tetralogy)$/.test(requested) ? requested : undefined;
   return {
     name: series.name,
-    expand: words(query) !== words(series.name),
+    expand: requested !== words(series.name),
     members(other: readonly Book[]) {
       // A library's ordinary search can return neighbors. A series match
       // requires an actual membership and compatible credits on every row.
@@ -425,31 +429,30 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
     ).catch(() => undefined);
   };
   let related: Recommended[] = [];
-  let loadedMembers = false;
   if (choice || !identifier(query)) {
-    const hits = await expand(field, !!member);
-    // An incomplete posting containing only the anchor must not discard
-    // confirmed volumes that the original search can still supply.
-    if (hits?.length && (!member || hits.some((hit) => hit.work !== member.book.work))) {
+    // A namesake from another author shouldn't displace the original
+    // candidates or spend the remaining edition budget.
+    const hits = (await expand(field, !!member))?.filter(
+      (hit) => !member || (hit.work !== member.book.work && sameAuthor(member.book, hit)),
+    );
+    if (hits?.length) {
       if (member) {
         // Hydrate the anchor and its siblings together. Keep the anchor
         // even when a long series pushed it off the first field page.
-        const siblings = hits.filter((hit) => hit.work !== member.book.work);
         const [anchor, ...rest] = await load(
           context,
-          [member.book, ...siblings].slice(0, MAX_BOOKS),
+          [member.book, ...hits].slice(0, MAX_BOOKS),
           deadline,
           "series",
         );
         if (anchor && memberships(anchor).length) entries = [anchor];
         related = rest;
-        loadedMembers = true;
       } else {
         related = await load(context, additionalBooks(entries, hits, field), deadline);
       }
     }
   }
-  if (member && !loadedMembers) {
+  if (member && !related.length) {
     // Preserve the original projection when expansion is unavailable.
     const fallback = await load(context, result.books, deadline);
     if (resolve(fallback, query)) entries = fallback;
@@ -470,7 +473,20 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
   }
   const cards = server?.canPost !== false;
   if (selected) {
-    const books = collect(entries, related, selected, subset);
+    let books = collect(entries, related, selected, subset);
+    // Field hits can still turn out to be another series by the same
+    // author, or duplicate editions. Check untried ranked candidates
+    // only if no sibling survived the full membership checks.
+    if (member && related.length && books.length < 2 && Date.now() < deadline) {
+      const seen = new Set([...entries, ...related].map(({ book }) => book.work));
+      const missing = result.books.filter(
+        (book) => !seen.has(book.work) && sameAuthor(selected.entry.book, book),
+      );
+      if (missing.length) {
+        const extra = await load(context, missing, deadline);
+        books = collect([...entries, ...extra], related, selected, subset);
+      }
+    }
     if (books.length) {
       const labels = books.flatMap(memberships).filter((part) => part.key === selected.part.key);
       const label =

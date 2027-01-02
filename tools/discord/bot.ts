@@ -245,8 +245,12 @@ async function linkedList(
   const initial = await search(query);
   if (typeof initial === "string" || initial.kind !== "books") return failure(initial);
   const series = kind === "series" ? librarySeries(query, initial.books) : undefined;
-  const other = series?.expand ? await search(series.name) : undefined;
-  if (other && (typeof other === "string" || other.kind !== "books")) return failure(other);
+  // The first search already supplied confirmed members. A busy socket or
+  // an expired expansion window needn't discard them. Still honor an
+  // explicit denial and recheck the original agreement before sharing.
+  const other = series?.expand ? await search(series.name).catch(() => undefined) : undefined;
+  if (typeof other === "object" && other.kind === "refused" && other.reason !== "failed")
+    return failure(other);
   const library = await before(
     deadline,
     () => context.routing.linkedName(user, linked.id, linked.agreement),
@@ -254,7 +258,9 @@ async function linkedList(
   );
   if (library === undefined) return message(hidden ? TEXT.linkChanged : TEXT.sharedUnavailable);
   const cards = origin.server?.canPost !== false;
-  const members = series?.members(other?.books ?? []);
+  const members = series?.members(
+    typeof other === "object" && other.kind === "books" ? other.books : [],
+  );
   if (series && members?.length)
     return librarySeriesResults(series.name, members, cards, hidden ? library : undefined);
   const picks = kind === "recommend" && initial.books.length > 0;

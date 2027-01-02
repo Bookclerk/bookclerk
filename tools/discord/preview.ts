@@ -514,24 +514,33 @@ class Trace {
       },
       suggest: (query, n) =>
         call("suggest", n === SUGGESTIONS ? query : "", () => real.suggest(query, n)),
-      find: (query, purpose) => {
+      find: (query, purpose, budgetMs) => {
         if (!seriesProbe(name))
-          return call("find", purpose === undefined ? query : "", () => real.find(query));
+          return call("find", purpose === undefined && budgetMs === undefined ? query : "", () =>
+            real.find(query),
+          );
         const permitted =
           purpose === "series" &&
+          budgetMs !== undefined &&
+          Number.isSafeInteger(budgetMs) &&
+          budgetMs > 0 &&
+          budgetMs <= 4000 &&
           this.calls === 1 &&
           isWorkId(query) &&
           query === this.seed[0]?.work;
-        return call("find", permitted ? INPUT[name] : "", () => real.find(query, "series"));
+        return call("find", permitted ? INPUT[name] : "", () =>
+          real.find(query, "series", budgetMs),
+        );
       },
       books: (ids, list, purpose, budgetMs) => {
         const permitted =
           list === true &&
-          (budgetMs === undefined ||
-            (purpose !== undefined &&
+          (purpose === undefined
+            ? budgetMs === undefined
+            : budgetMs !== undefined &&
               Number.isSafeInteger(budgetMs) &&
               budgetMs > 0 &&
-              budgetMs <= 10_000)) &&
+              budgetMs <= 10_000) &&
           (purpose === undefined ||
             (purpose === "recommend" && recommendation(name)) ||
             (purpose === "series" && seriesProbe(name))) &&
@@ -539,11 +548,7 @@ class Trace {
           ids.length <= MAX_BOOKS &&
           this.works.every((work, i) => isWorkId(work) && work === ids[i]);
         return call("books", permitted ? INPUT[name] : "", () =>
-          purpose
-            ? budgetMs === undefined
-              ? real.books(this.works, list, purpose)
-              : real.books(this.works, list, purpose, budgetMs)
-            : real.books(this.works, list),
+          purpose ? real.books(this.works, list, purpose, budgetMs) : real.books(this.works, list),
         );
       },
     };
@@ -616,6 +621,7 @@ function matchesIdeas(reply: Message, trace: Trace, kind: ReplayCase): boolean {
     menu?.type !== 3 ||
     menu.custom_id !== "suits" ||
     (seriesProbe(kind) ? menu.options.length < 5 : menu.options.length !== 5) ||
+    new Set(menu.options.map((o) => o.value)).size !== menu.options.length ||
     menu.options.some((o) => !works.includes(o.value))
   )
     return false;
