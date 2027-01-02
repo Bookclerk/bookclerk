@@ -1398,7 +1398,7 @@ piling up work.
   `SELECT` and zero dispatch writes.
 - This node's catalog heartbeat runs **before** that reconcile, so a
   catch-up page can't starve the 60 s TTL.
-- Each tick dispatches at most 32 pending outbox rows.
+- Each tick dispatches at most 64 pending outbox rows.
 - A dispatch error clears the empty-reconcile skip cache. A bounded
   reconcile still runs at least every 60 s as a backstop.
 

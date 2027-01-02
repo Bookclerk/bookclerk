@@ -38,6 +38,13 @@ use crate::library_link::{
 };
 use crate::models::WorkRecord;
 
+/// The key alone for a held-work lookup, without the page or taste body.
+#[derive(sea_orm::FromQueryResult)]
+pub(super) struct HeldWorkKey {
+    /// Primary key of the matching index row.
+    pub(super) work_id: String,
+}
+
 /// Binds a lookup keeps free for its predicates besides the `IN (...)`
 /// list (at most a kind, a role or action, and a position today).
 const LOOKUP_RESERVED_BINDS: usize = 8;

@@ -667,24 +667,32 @@ impl LibraryStore {
         _owner: &str,
         lease_secs: u64,
     ) -> Result<PendingWakeProgress> {
-        let page = limit.max(1);
+        let page = limit.max(1).min(
+            u64::try_from(crate::store_support::paging::result_page(self)).unwrap_or(u64::MAX),
+        );
         let now = Utc::now();
         let now_s = now.to_rfc3339();
         let lease_expires =
             (now + Duration::seconds(i64::try_from(lease_secs).unwrap_or(60))).to_rfc3339();
-        let candidates = domain_events::Entity::find()
-            .select_only()
-            .column(domain_events::Column::Id)
-            .column(domain_events::Column::EventType)
-            .filter(domain_events::Column::WakePending.eq(1i64))
-            .filter(wake_lease_free(&now_s))
-            .order_by_asc(domain_events::Column::CreatedAt)
-            .order_by_asc(domain_events::Column::Id)
-            .limit(page)
-            .into_model::<WakeCandidate>()
-            .all(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
+        let (candidates, page) = shrink_on_large_result(page, |take| {
+            let now_s = &now_s;
+            async move {
+                domain_events::Entity::find()
+                    .select_only()
+                    .column(domain_events::Column::Id)
+                    .column(domain_events::Column::EventType)
+                    .filter(domain_events::Column::WakePending.eq(1i64))
+                    .filter(wake_lease_free(now_s))
+                    .order_by_asc(domain_events::Column::CreatedAt)
+                    .order_by_asc(domain_events::Column::Id)
+                    .limit(take)
+                    .into_model::<WakeCandidate>()
+                    .all(&self.db)
+                    .await
+                    .map_err(LibraryError::Orm)
+            }
+        })
+        .await?;
         let mut still_pending = u64::try_from(candidates.len()).unwrap_or(0) >= page;
         let (candidates, finished) = self.finish_unawaited_wakes(candidates, &now_s).await?;
         let mut claimed = u32::try_from(finished).unwrap_or(u32::MAX);
@@ -1586,6 +1594,20 @@ impl LibraryStore {
         let expired = Condition::any()
             .add(event_deliveries::Column::LeaseExpiresAt.is_null())
             .add(event_deliveries::Column::LeaseExpiresAt.lte(now_s.clone()));
+        // A busy consumer checks before every claim. Avoid taking two
+        // write transactions when no lease is due. The updates below
+        // still recheck expiry and cancellation after a racing heartbeat.
+        if event_deliveries::Entity::find()
+            .filter(event_deliveries::Column::State.eq(STATE_RUNNING))
+            .filter(expired.clone())
+            .into_column::<String, _>(event_deliveries::Column::Id)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .is_none()
+        {
+            return Ok(0);
+        }
         let cancelled = self
             .exec_bumped(
                 event_deliveries::Entity::update_many()

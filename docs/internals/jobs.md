@@ -27,7 +27,7 @@ the live union (any enabled node whose heartbeat is within 60s). The events of
 one pass are dispatched together: one read finds them, and one atomic batch
 writes every event's deliveries. Optional
 payload-object filters and `resource_class` (currently `network` only) are
-matched host-side. Each dispatcher tick dispatches at most 32 undispatched
+matched host-side. Each dispatcher tick dispatches at most 64 undispatched
 events, then always runs a wake slice (so a backlog cannot starve sleepers or
 the catalog heartbeat) and continues when either undispatched remain or
 `wake still_pending`. Late-join is a **missing `(event_id, plugin_id)` anti-join**
@@ -63,7 +63,7 @@ on `userId`, and a dropped subscription stops the wake altogether. While no
 live node registers the plugin, a filter cannot match on who the event is
 about. Publish commits `domain_events.wake_pending = 1` and
 returns; the dispatcher claims bounded wake slices with a unique UUID fence
-token (`wake_lease_*` + delivery cursor, at most 32 events and one page
+token (`wake_lease_*` + delivery cursor, at most 64 events and one page
 each sized from negotiated `maxBinds`)
 so producer latency does not track sleeper count. Events that no parked
 delivery waits for are finished together in one write. Cursor release, finish,

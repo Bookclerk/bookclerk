@@ -226,7 +226,7 @@ impl LibraryStore {
     ///
     /// Each work is followed under its own id, an episode's too, and only
     /// when its row says somebody holds it, whichever of its listings was
-    /// written: a catalog answer nobody holds costs four reads and gains
+    /// written: a catalog answer nobody holds costs one lookup and gains
     /// no row, and a held work that has no row yet gets one from the
     /// refresh its own event asks for. A work whose title still reads as
     /// its stored checksum moves no counter, and its row is stamped, so
@@ -248,47 +248,46 @@ impl LibraryStore {
         &self,
         listing_ids: &[String],
     ) -> Result<u64> {
-        /// The distinct values of `values`, in order.
-        fn distinct(values: impl Iterator<Item = String>) -> Vec<String> {
-            values.collect::<BTreeSet<_>>().into_iter().collect()
-        }
-        let ids = distinct(listing_ids.iter().cloned());
-        if ids.is_empty() {
-            return Ok(0);
-        }
-        let edition_ids = distinct(
-            find_chunked(self, &ids, |part| {
-                store_listings::Entity::find()
-                    .filter(store_listings::Column::Id.is_in(part.iter().cloned()))
-            })
-            .await?
-            .into_iter()
-            .map(|row| row.edition_id),
-        );
-        let expression_ids = distinct(
-            find_chunked(self, &edition_ids, |part| {
-                editions::Entity::find().filter(editions::Column::Id.is_in(part.iter().cloned()))
-            })
-            .await?
-            .into_iter()
-            .map(|row| row.expression_id),
-        );
-        let work_ids = distinct(
-            find_chunked(self, &expression_ids, |part| {
-                expressions::Entity::find()
-                    .filter(expressions::Column::Id.is_in(part.iter().cloned()))
-            })
-            .await?
-            .into_iter()
-            .map(|row| row.work_id),
-        );
-        let held: Vec<String> = self
-            .stored_taste_heads(&work_ids)
-            .await?
-            .into_iter()
-            .filter(|(_, head)| head.held)
-            .map(|(work_id, _)| work_id)
-            .collect();
+        use super::library_model::{find_chunked_columns, HeldWorkKey};
+        use sea_orm::sea_query::Query;
+        use taste_work_rows::Column as T;
+
+        // Follow a listing to its own work (including episodes). A single
+        // statement sees one snapshot and never copies store text into the host.
+        let mut held: Vec<_> = find_chunked_columns::<taste_work_rows::Entity, HeldWorkKey, _>(
+            self,
+            listing_ids,
+            T::WorkId,
+            |row| &row.work_id,
+            |part| {
+                let listings = Query::select()
+                    .column(store_listings::Column::EditionId)
+                    .from(store_listings::Entity)
+                    .and_where(store_listings::Column::Id.is_in(part.iter().cloned()))
+                    .to_owned();
+                let recordings = Query::select()
+                    .column(editions::Column::ExpressionId)
+                    .from(editions::Entity)
+                    .and_where(editions::Column::Id.in_subquery(listings))
+                    .to_owned();
+                let works = Query::select()
+                    .column(expressions::Column::WorkId)
+                    .from(expressions::Entity)
+                    .and_where(expressions::Column::Id.in_subquery(recordings))
+                    .to_owned();
+                taste_work_rows::Entity::find()
+                    .select_only()
+                    .column(T::WorkId)
+                    .filter(T::Held.ne(0))
+                    .filter(T::WorkId.in_subquery(works))
+            },
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.work_id)
+        .collect();
+        held.sort_unstable();
+        held.dedup();
         self.refresh_taste_work_rows(&held).await
     }
 
