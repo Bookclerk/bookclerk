@@ -1384,6 +1384,10 @@ def build_plan(
             "tools/catalog/podcast-cover.ts",
         ):
             surf.discord.append(path)
+            # The Playwright gallery calls the bot's real response builders,
+            # including their shared catalog imports and test-support inputs.
+            if path.endswith(".ts") and not path.endswith(".test.ts"):
+                surf.visual.append(path)
             classified = True
         if path.startswith(SEARCH_WORDS_PREFIX):
             surf.search_words.append(path)

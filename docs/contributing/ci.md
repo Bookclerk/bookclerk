@@ -800,7 +800,7 @@ paths):
 | `tools/demo/**` and the files the demo copies | The hosted demo Worker's tests (`demo_test`) |
 | `tools/catalog/**`, and the crates in the image that embeds texts | The global catalog Worker's tests (`catalog_test`) |
 | `tools/link/**` | The sign-in relay Worker's tests (`link_test`) |
-| `tools/discord/**` | The Discord bot Worker's tests (`discord_test`) |
+| `tools/discord/**` | The Discord bot Worker's tests (`discord_test`) and visual checks for TypeScript sources other than `*.test.ts` |
 | `tools/search-words/**`, the crates its Wasm module is built from, and the embedder's test model and model list | The search-words Worker's tests (`search_words_test`) |
 | Markdown, TypeScript, JavaScript, JSON, YAML or CSS anywhere (not lockfiles) | Formatting and Markdown lint (`lint`), on top of whatever else the file selects |
 | `.prettierrc.json`, `.prettierignore`, `.markdownlint-cli2.jsonc`, `tools/lint/**` | Only `lint` |
@@ -967,7 +967,7 @@ when a step matches no test. Name such tests `postgres_*`.
 | `postgres 16/17/18` | An owning package's unit tests are affected | Only the owners' steps, on every supported major |
 | `windows cluster startup + identity` | A `[windows_cluster].paths` input changed, or the full suite; never on a pull request other than a dependency bump | See [Windows cluster](#windows-cluster-startup-and-identity) |
 | `website + collector Workers` | See [Workers](#website-and-collector-workers) | `site_test`, `site_audit`, `collector_test`, `demo_test`, `catalog_test`, `link_test`, `discord_test`, `search_words_test`; a Rust toolchain only for the last |
-| `UI visual and accessibility` | A file under `ui/`, `tools/site/`, `tools/diagnostics-collector/` or `assets/brand/` changed, `SECURITY.md` or `crates/bookclerkd/openapi.json` changed, or the full suite | `ui_visual` in the pinned Playwright image; see [UI visual job](#ui-visual-job) |
+| `UI visual and accessibility` | A file under `ui/`, `tools/site/`, `tools/diagnostics-collector/` or `assets/brand/` changed, a Discord gallery input, `SECURITY.md` or `crates/bookclerkd/openapi.json` changed, or the full suite | `ui_visual` in the pinned Playwright image; see [UI visual job](#ui-visual-job) |
 | `CI Gate` | Always | The stable required check (see the [contract](#plan--execution-contract)) |
 
 The postgres owners are the library, the control plane, the db guest, the
@@ -1297,8 +1297,8 @@ host change that breaks the window. Windows and macOS don't run it yet.
 
 ### UI visual job
 
-The web app's Storybook stories and pages, and the pages and building
-blocks of the website and the diagnostics collector, each checked with
+The job checks the web app's Storybook stories and pages, the website,
+the diagnostics collector and the Discord response gallery. Each is checked with
 axe-core and compared with a baseline screenshot at two viewports in light
 and dark. The job runs inside the Playwright image pinned by digest, so
 every run renders with the same browser and fonts, and needs no Rust
@@ -1309,8 +1309,10 @@ fails when a web app component rendered in no story or page.
 
 A change under `ui/`, `tools/site/`, `tools/diagnostics-collector/` or
 `assets/brand/`, or to `SECURITY.md` or the daemon's OpenAPI document,
-selects it; any other change to the host that serves `ui/dist`, or to
-`docs/`, doesn't. Baselines live in a separate repository, and
+selects it. The job also runs for Discord TypeScript sources except
+`*.test.ts` and the shared catalog modules `recommendation.ts` and
+`podcast-cover.ts`. Other changes to the host serving `ui/dist` or to
+`docs/` don't select it. Baselines live in a separate repository, and
 `ui/visual/baselines.lock` names the approved image of each screenshot;
 the job records a set every run and compares the recorded images with the
 locked ones when there are any, without opening the pages again. See
@@ -2662,7 +2664,7 @@ With `SELECTIVE_CI=1`, a pull request should see these jobs after `plan`:
 | `tools/demo/**` only | Workers (`demo_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain; `packaging/demo/**` selects nothing |
 | `tools/catalog/**` only | Workers (`catalog_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain |
 | `tools/link/**` only | Workers (`link_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain |
-| `tools/discord/**` only | Workers (`discord_test`), `fmt / clippy / docs` (`lint` only) | No Rust toolchain |
+| `tools/discord/**` only | Workers (`discord_test`), visual checks for bot TypeScript sources except `*.test.ts`, `fmt / clippy / docs` (`lint` only) | No Rust toolchain |
 | `tools/search-words/**` only | Workers (`search_words_test`), `fmt / clippy / docs` (`lint` only) | Compiles the Worker's Wasm module |
 | `README.md`, `AGENTS.md`, other top-level prose, `config/config.example.toml`, `scripts/tests/**` | `fmt / clippy / docs` (`lint` only) for Markdown and JSON | The plan job runs the planner and lint tests on every event |
 | `ui/**` only | `fmt / clippy / docs` (UI, UI API docs and `lint`) | No Rust toolchain checks |

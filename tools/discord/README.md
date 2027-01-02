@@ -370,6 +370,16 @@ npm run coverage    # the same, with V8 coverage under coverage/
 The tests run a stand-in for Discord and a stand-in for a library over a
 real WebSocket. They reach no other host.
 
+## Check the Discord layouts
+
+`gallery.test.ts` checks the bot's generated replies, privacy-sensitive
+examples and coverage of registered commands. From `ui/`, run
+`npm run test:discord` to check the same outputs visually. Add an example
+when introducing a command, renderer or new layout. The [visual testing
+guide](../../docs/contributing/ui/visual-testing.md#discord-replies)
+explains how to record the synthetic examples without Discord or library
+credentials. The gallery never contacts a store or a publisher.
+
 ## Replay catalog search
 
 Run the `discord-deploy` workflow manually with the **replay** input to
