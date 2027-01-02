@@ -1,0 +1,14 @@
+<rss xmlns:i="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>Darknet Diaries Deutsch</title>
+    <link>https://darknet-diaries-deutsch.podigee.io/</link>
+    <i:image href="https://images.podigee-cdn.net/0x,sAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=/https://main.podigee-cdn.net/uploads/u13959/a9c31b14-c6fb-47c8-861b-ba1219a0507e.jpg"/>
+    <item>
+      <guid>sample-episode-35</guid>
+      <title>Trauma im Darknet (Teil 2)</title>
+      <link>https://darknet-diaries-deutsch.podigee.io/35-dein-trauma-im-darknet-teil-2</link>
+      <i:image href="https://images.podigee-cdn.net/0x,sBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=/https://main.podigee-cdn.net/uploads/u98358/477b506d-6c89-46d0-aa43-66d727f42307.jpeg"/>
+      <enclosure type="audio/mpeg" url="https://media.example.com/secret.mp3"/>
+    </item>
+  </channel>
+</rss>

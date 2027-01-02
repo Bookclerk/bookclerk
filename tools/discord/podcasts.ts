@@ -1,4 +1,5 @@
 /** Share podcast searches in servers and keep each reader's navigation private. Selection values carry only public directory IDs. */
+import { episodeWebsite, podcastWebsite } from "../catalog/podcast-links.ts";
 import {
   GLOBAL_EDIT_ATTEMPT_MS,
   GLOBAL_MS,
@@ -54,9 +55,8 @@ const DATES = new Intl.DateTimeFormat("en-US", {
 const ID = /^[a-f0-9]{16}$/;
 /** Directory episode keys never overlap catalog hashes or page cursors. */
 const APPLE = /^a-[1-9][0-9]{0,14}$/;
-/** Only canonical episode pages on the two supported directories. */
-const DIRECT =
-  /^https:\/\/(?:open\.spotify\.com\/episode\/[A-Za-z0-9]{22}|podcasts\.apple\.com\/podcast\/id[1-9][0-9]{0,15}\?i=[1-9][0-9]{0,15})$/;
+/** Only a public episode id, never a playlist or arbitrary Spotify path. */
+const SPOTIFY = /^https:\/\/open\.spotify\.com\/episode\/[A-Za-z0-9]{22}$/;
 /** Safe fallback without a URL, server details or search text. */
 const OFFLINE = "The podcast catalog isn’t available right now. Please try again shortly.";
 
@@ -348,6 +348,20 @@ export function podcastResults(
   };
 }
 
+/** Bind an exact Apple track to the selected show and to a directory selection when supplied. */
+function appleTrack(value: unknown, apple: number | undefined, selection?: string) {
+  if (typeof value !== "string" || value.length > 100) return undefined;
+  const match =
+    /^https:\/\/podcasts\.apple\.com\/podcast\/id([1-9]\d{0,14})\?i=([1-9]\d{0,14})$/.exec(value);
+  if (
+    !match ||
+    (apple && String(apple) !== match[1]) ||
+    (selection !== undefined && "a-" + match[2] !== selection)
+  )
+    return undefined;
+  return value;
+}
+
 /** A show, its next page or a single episode. Build links only from public numeric IDs and verified pages. */
 export function podcastPage(
   _origin: Origin,
@@ -364,6 +378,10 @@ export function podcastPage(
   const browser: string[] = [],
     rows: ActionRow[] = [];
   const actions: ActionRow["components"][number][] = [];
+  const apple = number(info["apple"]);
+  const site = podcastWebsite(info["website"]);
+  let website = site;
+  let track: string | undefined;
   const first = {
     type: 2,
     style: 1,
@@ -396,8 +414,14 @@ export function podcastPage(
     heading = plain(title, 120);
     actions.push(first);
     const page = entry["page"];
-    if (typeof page === "string" && DIRECT.test(page))
+    website = episodeWebsite(entry["website"], site) ?? site;
+    if (typeof page === "string" && SPOTIFY.test(page))
       actions.push({ type: 2, style: 5, label: "Open episode", url: page });
+    track = appleTrack(page, apple, directory ? episode : undefined);
+    if (!track && apple && !directory) {
+      const match = recent.find((item) => item.catalogId === episode);
+      if (match) track = appleTrack(match.page, apple, match.id);
+    }
   } else {
     const by = text(info["author"]);
     const entries = recent.length ? recent : info["episodes"];
@@ -447,13 +471,13 @@ export function podcastPage(
       episodes: browser,
     };
   }
-  const apple = number(info["apple"]);
-  if (apple)
+  if (website) actions.push({ type: 2, style: 5, label: "Website", url: website });
+  if (track || apple)
     actions.push({
       type: 2,
       style: 5,
-      label: "Apple Podcasts",
-      url: "https://podcasts.apple.com/podcast/id" + String(apple),
+      label: episode && !track ? "Show on Apple Podcasts" : "Apple Podcasts",
+      url: track ?? "https://podcasts.apple.com/podcast/id" + String(apple),
     });
   else
     actions.push({
@@ -525,7 +549,6 @@ export function podcastDetail(
     // only choose among that show's recent rows. Never fetch a feed URL.
     if (
       !after &&
-      (!episode || directory) &&
       isObject(reply) &&
       reply["ok"] === true &&
       isObject(reply["value"]) &&
@@ -535,9 +558,27 @@ export function podcastDetail(
       const info = reply["value"];
       const apple = number(info["apple"]);
       const items = info["episodes"];
+      const selected = info["selected"];
+      if (
+        apple &&
+        episode &&
+        ID.test(episode) &&
+        matchesEpisode(selected, show, episode) &&
+        !appleTrack(selected["page"], apple)
+      ) {
+        // A recent episode from a feed or index can have a verified track
+        // even if the feed did not publish an Apple link. A directory outage
+        // must not hide the catalog result.
+        const match = await recentEpisodes(apple, episode, selected);
+        return podcastPage(origin, show, episode, after, reply, match);
+      }
       // A feed may have arrived since a directory episode was selected.
       // Refresh that stale selection instead of silently changing providers.
-      if (apple && (items === undefined || (Array.isArray(items) && !items.length)))
+      if (
+        apple &&
+        (!episode || directory) &&
+        (items === undefined || (Array.isArray(items) && !items.length))
+      )
         return podcastPage(origin, show, episode, after, reply, await recentEpisodes(apple));
     }
     return podcastPage(origin, show, episode, after, reply);

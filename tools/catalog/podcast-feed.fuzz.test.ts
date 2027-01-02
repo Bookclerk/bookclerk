@@ -383,6 +383,7 @@ async function publicFacts(xml: string): Promise<void> {
     "season",
     "number",
     "page",
+    "website",
     "explicit",
   ]);
   const rows = result.recent ?? [];
@@ -394,6 +395,14 @@ async function publicFacts(xml: string): Promise<void> {
       Array.from(result.description ?? "").length <= 500,
   );
   assert.match(result.language ?? "en", /^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,2}$/i);
+  for (const link of [result.website, ...rows.map((row) => row.website)]) {
+    if (!link) continue;
+    const url = new URL(link);
+    assert.equal(url.protocol, "https:");
+    assert.equal(url.origin + url.pathname, link);
+    assert.ok(link.length <= 384 && !isPrivateAddress(url));
+    assert.doesNotMatch(url.pathname, /[?#%@\\]|\.(?:mp3|mp4|rss|xml)$/iu);
+  }
   for (const row of rows) {
     assert.ok(Object.keys(row).every((key) => fields.has(key)));
     assert.match(row.id, /^[0-9a-f]{16}$/);

@@ -16,8 +16,6 @@ export interface RateLimiter {
 export interface Env {
   /** Disable outbound store requests in isolated catalog replays. */
   readonly PUBLIC_STORE_PRICES?: "off";
-  /** Optional key for public Google Books offers. */
-  readonly GOOGLE_BOOKS_KEY?: string;
   /** The Discord application's public key, 64 hex digits. */
   readonly DISCORD_BOT_KEY?: string;
   /** The Discord application's id. */

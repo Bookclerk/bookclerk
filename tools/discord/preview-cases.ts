@@ -28,6 +28,7 @@ export const PODCAST_CASES = [
 export const CONTROLS = [
   "book",
   "series-book",
+  "series-name",
   "cult",
   "opera",
   "martian",
@@ -59,7 +60,16 @@ export type ReplayCase = (typeof CASES)[number];
 
 /** Only single-run fixtures with a fixed, public book selection may report enrichment counts. */
 export function shelfProbe(name: ReplayCase): boolean {
-  return ["series-book", "related", "cult", "opera", "martian", "snarky", "funny"].includes(name);
+  return [
+    "series-book",
+    "series-name",
+    "related",
+    "cult",
+    "opera",
+    "martian",
+    "snarky",
+    "funny",
+  ].includes(name);
 }
 
 /** Numeric observations returned to the runner, never responses or identities. */

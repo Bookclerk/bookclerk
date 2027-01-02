@@ -1,0 +1,14 @@
+{
+  "resultCount": 1,
+  "results": [
+    {
+      "wrapperType": "podcastEpisode",
+      "kind": "podcast-episode",
+      "collectionId": 1296350485,
+      "trackId": 1000770272343,
+      "trackName": "Bayrob",
+      "releaseDate": "2026-06-02T07:00:00Z",
+      "trackTimeMillis": 5795000
+    }
+  ]
+}

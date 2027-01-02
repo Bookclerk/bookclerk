@@ -8,6 +8,8 @@ import { COMMANDS } from "./commands.ts";
 import {
   main,
   apply,
+  BIO,
+  installBanner,
   check,
   describe as describeApp,
   type FetchFn,
@@ -51,6 +53,8 @@ function discord(
     const body: unknown = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
     sent.push({ method, url, authorization: new Headers(init.headers).get("Authorization"), body });
     if (method === refuse) return new Response("secret detail", { status: 400 });
+    if (url.endsWith("/users/@me"))
+      return Response.json({ id: ENV.DISCORD_BOT_ID, bot: true, banner: "a".repeat(32) });
     return Response.json({ id: ENV.DISCORD_BOT_ID, verify_key: key });
   };
   return { fetchFn, sent };
@@ -97,11 +101,10 @@ describe("setup", () => {
     await run(["apply", "https://discord.example.org"], ENV, fetchFn);
     assert.deepEqual(
       sent.map(({ method }) => method),
-      ["GET", "PATCH", "PUT", "PATCH"],
+      ["GET", "PATCH", "PUT", "PATCH", "GET"],
     );
     assert.deepEqual(sent[1]?.body, {
-      description:
-        "Your Bookclerk audiobook library in Discord, and a book club for your server.\n\nhttps://bookclerk.app",
+      description: BIO,
       integration_types_config: {
         "0": {
           oauth2_install_params: {
@@ -124,10 +127,68 @@ describe("setup", () => {
     });
   });
 
+  it("sets only a missing banner once and verifies the returned bot and hash", async () => {
+    const credentials = readCredentials(ENV);
+    const data = "data:image/png;base64,iVBORw0KGgo=";
+    let banner: string | null = null;
+    const sent: string[] = [];
+    const reply: FetchFn = async (url, init) => {
+      assert.equal(url, "https://discord.com/api/v10/users/@me");
+      assert.equal(init.redirect, "manual");
+      assert.equal(new Headers(init.headers).get("Authorization"), "Bot " + credentials.token);
+      sent.push(init.method!);
+      if (init.method === "PATCH") {
+        assert.deepEqual(JSON.parse(String(init.body)), { banner: data });
+        banner = "d".repeat(32);
+      }
+      return Response.json({ id: credentials.id, bot: true, banner });
+    };
+    assert.equal(await installBanner(credentials, reply, async () => data), true);
+    assert.equal(await installBanner(credentials, reply), false);
+    assert.deepEqual(sent, ["GET", "PATCH", "GET"]);
+  });
+
+  it("never changes a different identity or logs a profile reply", async () => {
+    const c = readCredentials(ENV);
+    for (const body of [
+      { id: c.id, bot: true },
+      { id: "2".repeat(18), bot: true, banner: null },
+      { id: c.id, bot: false, banner: null },
+    ]) {
+      const methods: string[] = [];
+      await assert.rejects(
+        installBanner(c, async (_url, init) => {
+          methods.push(init.method!);
+          return Response.json(body);
+        }),
+        /did not confirm/,
+      );
+      assert.deepEqual(methods, ["GET"]);
+    }
+    await assert.rejects(
+      installBanner(
+        c,
+        async () => Response.json({ id: c.id, bot: true, banner: null }),
+        async () => "sample",
+      ),
+      /did not confirm the new banner/,
+    );
+  });
+
   it("adds the website to a description and keeps its words", () => {
     const after = (description: unknown) => describeApp(JSON.stringify({ description }));
     assert.equal(after("Our bot. "), "Our bot.\n\nhttps://bookclerk.app");
-    assert.match(after(null) ?? "", /^Your Bookclerk/);
+    assert.equal(after(null), BIO);
+    assert.equal(
+      after(
+        "Search your Bookclerk library, get recommendations and hear about new books in Discord.\n\nhttps://bookclerk.app/",
+      ),
+      BIO,
+    );
+    assert.equal(after(BIO), undefined);
+    assert.ok(BIO.length <= 400 && BIO.split("\n")[0]!.length <= 80);
+    for (const cmd of ["/book", "/podcasts", "/series", "/recommend", "/help"])
+      assert.ok(BIO.includes(cmd));
     assert.equal(after("See https://bookclerk.app/docs"), undefined);
     assert.equal(after("See https://bookclerk.app."), undefined);
     // Another site that only starts like it.

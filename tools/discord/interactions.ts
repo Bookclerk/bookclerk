@@ -126,8 +126,10 @@ export type Command =
       readonly private?: boolean;
     }
   | {
-      /** Match one catalog series by name or book. */
+      /** Match one series by name or book. */
       readonly name: "series";
+      /** Search the global catalog unless the reader chooses the linked library. */
+      readonly scope?: "library" | "global";
       /** The original request. */
       readonly query: string;
       /** True only for a deliberate private request. */
@@ -146,6 +148,8 @@ export type Command =
   | {
       /** Leave the query blank for the reader's linked library picks. */
       readonly name: "recommend";
+      /** A query defaults to global search. A blank request needs the library. */
+      readonly scope?: "library" | "global";
       /** A unified search query. */
       readonly query?: string;
       /** True only for a deliberate private request. */
@@ -517,7 +521,8 @@ function parseCommand(data: Record<string, unknown>): Command | undefined {
           query = value.trim().slice(0, MAX_QUERY);
         else if (
           field["name"] === "scope" &&
-          name === "book" &&
+          field["type"] === 3 &&
+          (name === "book" || name === "series" || name === "recommend") &&
           !scope &&
           (value === "global" || value === "library")
         )
@@ -533,10 +538,11 @@ function parseCommand(data: Record<string, unknown>): Command | undefined {
       }
       const audience = hidden ? { private: true } : {};
       if (name === "picks" || name === "nominations") return { name, ...audience };
-      if (name === "recommend") return { name, ...(query ? { query } : {}), ...audience };
+      const source = scope ? { scope } : {};
+      if (name === "recommend")
+        return { name, ...(query ? { query } : {}), ...source, ...audience };
       if (!query) return undefined;
-      if (name === "book") return { name, query, ...(scope ? { scope } : {}), ...audience };
-      if (name === "series") return { name, query, ...audience };
+      if (name === "book" || name === "series") return { name, query, ...source, ...audience };
       return { name, query, kind: kind ?? "show", ...audience };
     }
     case "taste": {
@@ -762,21 +768,17 @@ export function parseInteraction(body: string): Interaction | undefined {
     }
     if (input["type"] !== 4 || input["custom_id"] !== "query") return undefined;
     const option = selection(fields[1], "kind");
-    if (
-      fields.length === 2 &&
-      (option === undefined || (prompt !== "prompt:book" && prompt !== "prompt:podcasts"))
-    )
-      return undefined;
+    if (fields.length === 2 && option === undefined) return undefined;
     const value = input["value"];
     if (typeof value !== "string" || !value.trim() || value.length > MAX_QUERY) return undefined;
     const query = value.trim();
-    switch (data["custom_id"]) {
+    switch (prompt) {
       case "prompt:series":
-        return { kind: "command", origin, command: { name: "series", query } };
+      case "prompt:recommend":
       case "prompt:book":
         if (
           option !== undefined &&
-          option !== "default" &&
+          !(prompt === "prompt:book" && option === "default") &&
           option !== "global" &&
           option !== "library"
         )
@@ -785,13 +787,16 @@ export function parseInteraction(body: string): Interaction | undefined {
           kind: "command",
           origin,
           command: {
-            name: "book",
+            name:
+              prompt === "prompt:book"
+                ? "book"
+                : prompt === "prompt:series"
+                  ? "series"
+                  : "recommend",
             query,
             ...(option && option !== "default" ? { scope: option } : {}),
           },
         };
-      case "prompt:recommend":
-        return { kind: "command", origin, command: { name: "recommend", query } };
       case "prompt:podcasts":
         if (option !== undefined && option !== "episode" && option !== "show") return undefined;
         return {

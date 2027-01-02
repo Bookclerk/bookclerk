@@ -1,7 +1,7 @@
 // Shortened public Apple results. All outbound requests use a closed mock.
 import assert from "node:assert/strict";
 import { afterEach, it, vi } from "vitest";
-import { parseAppleEpisodes, recentEpisodes } from "./apple-episodes.ts";
+import { matchedEpisode, parseAppleEpisodes, recentEpisodes } from "./apple-episodes.ts";
 import { choose, mutate, rng, seed, seeds } from "./test-support/fuzz.ts";
 
 /** The public Darknet Diaries show number, unrelated to the Podcast Index id. */
@@ -45,6 +45,76 @@ it("decodes directory punctuation exactly once in the title and notes", () => {
   assert.equal(episode?.notes, "It's a reader's guide &apos; &amp; keep");
 });
 
+it("links a catalog selection only to a unique verified track from that Apple show", async () => {
+  // The fixture's synthetic GUID hashed independently using the catalog's 64-bit prefix.
+  const id = "715dc8493c36579a";
+  const [track] = await matchedEpisode(SHOW, DARKNET, id);
+  assert.equal(track?.catalogId, id);
+  assert.equal(track?.page, "https://podcasts.apple.com/podcast/id1296350485?i=1000807172576");
+  assert.doesNotMatch(JSON.stringify(track), /private|guid/i);
+  assert.deepEqual(await matchedEpisode(SHOW + 1, DARKNET, id), []);
+  assert.deepEqual(await matchedEpisode(SHOW, DARKNET, "a-1000807172576"), []);
+  const row = (JSON.parse(DARKNET) as { results: Record<string, unknown>[] }).results[1]!;
+  const match = (results: unknown[]) =>
+    matchedEpisode(SHOW, JSON.stringify({ resultCount: results.length, results }), id);
+  for (const replacement of [null, undefined, 1, "", "private2", "private" + " ".repeat(500)])
+    assert.deepEqual(await match([{ ...row, episodeGuid: replacement }]), []);
+  assert.deepEqual(await match([row, row]), []);
+  assert.deepEqual(await match([row, { ...row, trackId: 2 }]), []);
+  assert.deepEqual(
+    await match([
+      { ...row, collectionId: SHOW + 1 },
+      { ...row, episodeGuid: "other" },
+    ]),
+    [],
+  );
+  assert.deepEqual(
+    await match(
+      Array.from({ length: 11 }, (_, i) => ({
+        ...row,
+        trackId: i + 1,
+        episodeGuid: i === 0 || i === 10 ? "private" : String(i),
+      })),
+    ),
+    [],
+  );
+  const random = rng(142);
+  for (let i = 0; i < 250; i++) {
+    const guid = mutate(random, "private", ["q", "/", "?", "1", "0", "a", "b", "-", "🛰"]);
+    const found = await match([{ ...row, episodeGuid: guid }]);
+    assert.equal(found.length, guid === "private" ? 1 : 0);
+  }
+});
+
+it("counts hidden titles when checking track and GUID uniqueness, without publishing them", async () => {
+  const id = "715dc8493c36579a";
+  const facts = { id, title: "184: NoirNet 2", at: 1797321600, number: 184, seconds: 2101 };
+  const row = (JSON.parse(DARKNET) as { results: Record<string, unknown>[] }).results[1]!;
+  const byFacts = { ...row, episodeGuid: "different" };
+  const directory = (...results: unknown[]) =>
+    JSON.stringify({ resultCount: results.length, results });
+  const match = (...results: unknown[]) => matchedEpisode(SHOW, directory(...results), id, facts);
+  for (const trackName of [undefined, null, "", "  ", "https://private.invalid/episode"]) {
+    const sameGuid = { ...row, trackName, trackId: 2 };
+    const sameNumber = { ...row, trackName, episodeGuid: "other" };
+    assert.deepEqual(await match(sameGuid), []);
+    assert.deepEqual(parseAppleEpisodes(SHOW, directory(sameGuid)), []);
+    for (const other of [sameGuid, sameNumber]) {
+      for (const visible of [row, byFacts]) {
+        assert.deepEqual(await match(other, visible), []);
+        assert.deepEqual(await match(visible, other), []);
+      }
+    }
+    const unrelated = { ...sameGuid, episodeGuid: "unrelated" };
+    assert.equal((await match(unrelated, row))[0]?.title, "NoirNet 2");
+    assert.equal((await match(byFacts, unrelated))[0]?.title, "NoirNet 2");
+    assert.deepEqual(
+      parseAppleEpisodes(SHOW, directory(sameNumber, row)),
+      parseAppleEpisodes(SHOW, directory(row)),
+    );
+  }
+});
+
 it("rejects bad identities, strips addresses, and discards impossible dates and lengths", () => {
   const row = {
     wrapperType: "podcastEpisode",
@@ -86,6 +156,93 @@ it("rejects bad identities, strips addresses, and discards impossible dates and 
   assert.deepEqual(parse([...page, row]), []);
 });
 
+it("identifies a reissued episode only by its unique exact show, full title, publication second and duration", async () => {
+  const id = "79b4cef15dc656c6";
+  const facts = { id, title: "184: NoirNet 2", at: 1797321600, number: 184, seconds: 2101 };
+  const match = (fields: Record<string, unknown>, body = DARKNET) =>
+    matchedEpisode(SHOW, body, id, { ...facts, ...fields });
+  for (const fields of [{}, { title: "NoirNet 2", number: undefined }]) {
+    const [track] = await match(fields);
+    assert.equal(track?.catalogId, id);
+    assert.equal(track?.id, "a-1000807172576");
+  }
+  for (const fields of [
+    { title: "NoirNet" },
+    { title: "noirnet 2" },
+    { number: 185 },
+    { number: undefined },
+    { seconds: 2102 },
+    { seconds: undefined },
+    { at: undefined },
+    { at: 1797321599 },
+    { id: "7".repeat(16) },
+  ])
+    assert.deepEqual(await match(fields), []);
+  assert.deepEqual(await matchedEpisode(SHOW + 1, DARKNET, id, facts), []);
+  assert.deepEqual(await match({}, DARKNET.replace("2101000", "2100999")), []);
+  assert.deepEqual(await match({}, DARKNET.replace("NoirNet 2", "<b>NoirNet 2</b>")), []);
+  const episode = (JSON.parse(DARKNET) as { results: Record<string, unknown>[] }).results[1]!;
+  assert.deepEqual(
+    await match(
+      {},
+      JSON.stringify({ resultCount: 2, results: [episode, { ...episode, trackId: 2 }] }),
+    ),
+    [],
+  );
+});
+
+it("matches older selections with one bounded show lookup while keeping the fallback menu at ten", async () => {
+  const item = (
+    JSON.parse(seed("apple_episodes", "older.json")) as { results: Record<string, unknown>[] }
+  ).results[0]!;
+  const facts = {
+    id: "6afa9b9a0e470e74",
+    title: "175: Bayrob",
+    number: 175,
+    at: 1780383600,
+    seconds: 5795,
+  };
+  const newer = Array.from({ length: 50 }, (_, index) => ({
+    ...item,
+    trackId: index + 1,
+    trackName: "Other " + index,
+    episodeGuid: "other-" + index,
+    description: "a".repeat(4000),
+  }));
+  const directory = (results: unknown[]) =>
+    JSON.stringify({
+      resultCount: results.length + 1,
+      results: [{ wrapperType: "track", kind: "podcast", collectionId: SHOW }, ...results],
+    });
+  let body = "";
+  const request = vi.fn(async (_url: string, _init: RequestInit) => new Response(body));
+  vi.stubGlobal("fetch", request);
+  for (const position of [11, 32, 50]) {
+    body = directory(newer.map((row, index) => (index + 1 === position ? item : row)));
+    assert.ok(body.length > 192 * 1024 && body.length < 384 * 1024);
+    assert.deepEqual(parseAppleEpisodes(SHOW, body), []);
+    const [track] = await recentEpisodes(SHOW, facts.id, facts);
+    assert.equal(track?.catalogId, facts.id);
+    assert.equal(track?.page, "https://podcasts.apple.com/podcast/id1296350485?i=1000770272343");
+    assert.equal(track?.notes, undefined);
+  }
+  assert.equal(request.mock.calls.length, 3);
+  for (const [url, init] of request.mock.calls) {
+    assert.equal(
+      url,
+      "https://itunes.apple.com/lookup?id=1296350485&entity=podcastEpisode&limit=50&country=us",
+    );
+    assert.equal(init.headers, undefined);
+    assert.equal(init.body, undefined);
+  }
+  for (body of [
+    directory([...newer, item]),
+    directory([item, ...newer.slice(1, 49), { ...item, trackId: 51 }]),
+    directory([item]) + " ".repeat(384 * 1024),
+  ])
+    assert.deepEqual(await recentEpisodes(SHOW, facts.id, facts), []);
+});
+
 it("makes one fixed-origin public request and fails closed on invalid ids, redirects and oversized bodies", async () => {
   const request = vi.fn(
     async (_url: string, _init: RequestInit): Promise<Response> => new Response(DARKNET),
@@ -93,6 +250,7 @@ it("makes one fixed-origin public request and fails closed on invalid ids, redir
   vi.stubGlobal("fetch", request);
   for (const value of [0, -1, NaN, 1.5, Infinity, 2 ** 53])
     assert.deepEqual(await recentEpisodes(value), []);
+  assert.deepEqual(await recentEpisodes(SHOW, "not-an-id"), []);
   assert.equal(request.mock.calls.length, 0);
   assert.deepEqual(await recentEpisodes(SHOW), parseAppleEpisodes(SHOW, DARKNET));
   assert.equal(request.mock.calls.length, 1);

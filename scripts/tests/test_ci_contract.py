@@ -1993,21 +1993,9 @@ class DiscordBotSecretTests(unittest.TestCase):
         # The settings check, the application check, the deploy and the setup.
         self.assertEqual(given, 4)
 
-    def test_the_optional_books_key_only_reaches_the_worker_upload(self) -> None:
-        """Keep public price lookups separate from Discord credentials and the replay."""
-        jobs = yaml.safe_load(self.DEPLOY.read_text(encoding="utf-8"))["jobs"]
-        steps = [
-            (job, step) for job, config in jobs.items()
-            for step in config["steps"] if "GOOGLE_BOOKS_KEY" in str(step)
-        ]
-        self.assertEqual(len(steps), 1)
-        job, step = steps[0]
-        self.assertEqual((job, step["id"]), ("deploy", "deploy"))
-        self.assertEqual(step["env"]["GOOGLE_BOOKS_KEY"], "${{ secrets.GOOGLE_BOOKS_KEY }}")
-        self.assertIn(
-            "${{ secrets.GOOGLE_BOOKS_KEY && 'GOOGLE_BOOKS_KEY' || '' }}",
-            step["with"]["secrets"].splitlines(),
-        )
+    def test_discord_no_longer_receives_the_google_books_key(self) -> None:
+        """Keep retired storefront credentials out of every deployment step."""
+        self.assertNotIn("GOOGLE_BOOKS_KEY", self.DEPLOY.read_text(encoding="utf-8"))
 
     def test_the_worker_configuration_names_no_value(self) -> None:
         config = tomllib.loads((REPO / "tools/discord/wrangler.toml").read_text(encoding="utf-8"))

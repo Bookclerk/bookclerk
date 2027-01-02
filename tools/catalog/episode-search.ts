@@ -87,7 +87,7 @@ export interface FoundEpisode {
 export interface FoundEpisodes {
   /** The episodes, best first. */
   readonly episodes: readonly FoundEpisode[];
-  /** False when only words were compared, since the search had no vector. */
+  /** False when only words were compared. */
   readonly meaning: boolean;
 }
 
@@ -105,7 +105,7 @@ export interface FoundPodcast {
 export interface FoundPodcasts {
   /** The shows, best first. */
   readonly podcasts: readonly FoundPodcast[];
-  /** False when only words were compared, since the search had no vector. */
+  /** False when only words were compared. */
   readonly meaning: boolean;
 }
 
@@ -187,6 +187,7 @@ export function rowNames(at: number | undefined, show: string): string[] {
  * @param sets - The live sets of episodes, oldest first.
  * @param readRange - Reads object ranges.
  * @param cache - What this isolate keeps.
+ * @param preview - Prepare a lexical backup for the three visible cards, retaining menu candidates.
  * @returns The episodes, best first.
  */
 export async function searchEpisodes(
@@ -196,6 +197,7 @@ export async function searchEpisodes(
   sets: readonly EpisodeSet[],
   readRange: RangeReader,
   cache: SetCache,
+  preview = false,
 ): Promise<FoundEpisodes> {
   const wanted = wantedOf(limit);
   const kept = cache.get(sets, readRange);
@@ -212,8 +214,10 @@ export async function searchEpisodes(
   const [{ candidates, meaning }, gone] = await Promise.all([
     weighSets(
       text,
-      wanted,
-      vector,
+      // Lexical weighing checks four ordinary rows per requested result.
+      // Twelve rows can still fill a ten-choice menu without reading forty.
+      preview ? Math.min(3, wanted) : wanted,
+      preview ? Promise.resolve(undefined) : vector,
       held.map(({ set, own, newer }) => ({
         manifest: set.search,
         read: (file, offset, length) => readSetFile(set, readRange, file, offset, length),
@@ -256,6 +260,7 @@ export async function searchEpisodes(
  * @param readRange - Reads object ranges.
  * @param cache - What this isolate keeps.
  * @param how - What counts how much.
+ * @param preview - Apply the same short lexical backup as the episode browser.
  * @returns The shows that fit, best first, and whether meaning was compared.
  */
 async function weighShows(
@@ -266,13 +271,14 @@ async function weighShows(
   readRange: RangeReader,
   cache: SetCache,
   how: Weighing,
+  preview = false,
 ): Promise<FoundPodcasts> {
   if (set.search.works === 0) return { podcasts: [], meaning: false };
   const [kept] = cache.get([set], readRange) as [Kept];
   const { candidates, meaning } = await weighSets(
     text,
-    wanted,
-    vector,
+    preview ? Math.min(3, wanted) : wanted,
+    preview ? Promise.resolve(undefined) : vector,
     [
       {
         manifest: set.search,
@@ -304,6 +310,7 @@ async function weighShows(
  * @param set - The live set of the shows.
  * @param readRange - Reads object ranges.
  * @param cache - What this isolate keeps.
+ * @param preview - Prepare a lexical backup for the three visible cards, retaining menu candidates.
  * @returns The shows, best first.
  */
 export async function searchPodcasts(
@@ -313,8 +320,9 @@ export async function searchPodcasts(
   set: EpisodeSet,
   readRange: RangeReader,
   cache: SetCache,
+  preview = false,
 ): Promise<FoundPodcasts> {
-  return weighShows(text, wantedOf(limit), vector, set, readRange, cache, SHOW_WEIGHING);
+  return weighShows(text, wantedOf(limit), vector, set, readRange, cache, SHOW_WEIGHING, preview);
 }
 
 /**

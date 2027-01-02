@@ -53,7 +53,7 @@ const SEARCH_WAIT_MS = 18_500;
 const LOOKUP_MS = 8000;
 
 /** Work and edition reads may take three and seven seconds, plus one for the binding. */
-const RECOMMEND_DETAILS_MS = 11_000;
+const DEFERRED_DETAILS_MS = 11_000;
 
 /** As how many questions a search counts, for all it reads. */
 const SEARCH_COST = 5;
@@ -83,18 +83,26 @@ export interface CatalogBooks {
    * Books with an ISBN, an ASIN or a catalog id.
    *
    * @param text - What was typed.
+   * @param purpose - Read only work metadata for the series of a known title.
+   * @param budgetMs - Remaining time after checking the series quota.
    * @returns A reply for {@link readBooks}.
    */
-  find(text: string): Promise<unknown>;
+  find(text: string, purpose?: "series", budgetMs?: number): Promise<unknown>;
   /**
    * More about books.
    *
    * @param ids - Work ids, at most 25.
    * @param list - Request only metadata for already named ranked results.
    * @param purpose - Allow extra time for editions when the deferred command has enough left.
+   * @param budgetMs - Remaining time for a deferred read, excluding transport.
    * @returns A reply for {@link readDetails}.
    */
-  books(ids: readonly string[], list?: boolean, purpose?: "recommend"): Promise<unknown>;
+  books(
+    ids: readonly string[],
+    list?: boolean,
+    purpose?: "recommend" | "series",
+    budgetMs?: number,
+  ): Promise<unknown>;
   /**
    * Books about something, by words and by meaning.
    *
@@ -138,7 +146,16 @@ export interface BookDetails {
   /** Audio alternatives for public store links only, never used to identify an owned copy. */
   readonly audioIsbns?: readonly string[];
   /** Store destinations resolved from this work's public identifiers. */
-  readonly stores?: { readonly downpour?: string; readonly thriftBooks?: string };
+  readonly stores?: {
+    /** Confirmed DRM-free audiobook download. */
+    readonly libro?: string;
+    /** Best available Downpour audio variant. */
+    readonly downpour?: string;
+    /** Apple Books ebook identified by the edition ISBN. */
+    readonly appleEbook?: string;
+    /** Lowest verified new print item. */
+    readonly thriftBooks?: string;
+  };
   /** Search-only reference for a public edition whose format is unknown. */
   readonly unspecified?: { readonly isbn: string; readonly imprint: string };
   /** The selected recording's duration. */
@@ -671,9 +688,15 @@ export async function searchTheme(
 export async function workMetadata(env: Env, clubs: Clubs, work: string, deadline: number) {
   const catalog = env.CATALOG;
   if (!catalog || !isWorkId(work)) return undefined;
-  const until = Math.min(deadline, Date.now() + WAIT_MS);
+  // Give a cold work block extra time only when the field lookup and
+  // sibling details still have eight seconds left on the original clock.
+  const now = Date.now();
+  const budget = Math.max(WAIT_MS, Math.min(4000, deadline - now - 8000));
+  const until = Math.min(deadline, now + budget);
   if (!(await before(until, () => clubs.countCall(DAILY_BROWSING)))) return undefined;
-  const reply = await before(until, () => catalog.find(work));
+  const reply = await before(until, () =>
+    catalog.find(work, "series", Math.max(1, until - Date.now())),
+  );
   return readDetails(reply)?.get(work);
 }
 
@@ -684,7 +707,7 @@ export async function workMetadata(env: Env, clubs: Clubs, work: string, deadlin
  * @param clubs - Counts the day's questions.
  * @param works - Work ids, at most {@link MAX_BOOKS}.
  * @param deadline - Last instant for all reads, Unix milliseconds.
- * @param purpose - Recommendations may use more of the original read budget for editions.
+ * @param purpose - Recommendations and confirmed series may use more of the original read budget for editions.
  * @returns The details by work id; without the books it could not read.
  */
 export async function bookDetails(
@@ -692,16 +715,22 @@ export async function bookDetails(
   clubs: Clubs,
   works: readonly string[],
   deadline: number,
-  purpose?: "recommend",
+  purpose?: "recommend" | "series",
 ): Promise<ReadonlyMap<string, BookDetails>> {
   const catalog = env.CATALOG;
   if (catalog === undefined || works.length === 0) return new Map();
   if (!(await before(deadline, () => clubs.countCall(DAILY_BROWSING)))) return new Map();
-  const extend = purpose === "recommend" && deadline - Date.now() >= RECOMMEND_DETAILS_MS;
   const reply = await before(
     deadline,
-    () => (extend ? catalog.books(works, true, "recommend") : catalog.books(works, true)),
-    extend ? RECOMMEND_DETAILS_MS : LOOKUP_MS,
+    () => {
+      if (!purpose) return catalog.books(works, true);
+      const remaining = Math.min(DEFERRED_DETAILS_MS, deadline - Date.now());
+      // Reserve the binding round trip. The catalog can spend unused work
+      // lookup time on editions, or return the available facts early.
+      const budget = Math.max(1, Math.floor(remaining - 1000));
+      return catalog.books(works, true, purpose, budget);
+    },
+    purpose ? DEFERRED_DETAILS_MS : LOOKUP_MS,
   );
   return readDetails(reply) ?? new Map();
 }

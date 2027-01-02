@@ -6,6 +6,7 @@ import { episodeId, partOf } from "./feed-state.ts";
 import { artworkFeed, artworkLookup, feedArtwork, type PodcastArtwork } from "./podcast-artwork.ts";
 import { podcastCover } from "./podcast-cover.ts";
 import { parseFeed } from "./podcast-feed.ts";
+import { episodeWebsite, podcastWebsite } from "./podcast-links.ts";
 import { seed } from "./test-support/fuzz.ts";
 import type { Env } from "./worker.ts";
 
@@ -30,7 +31,7 @@ async function menu(image = story) {
 }
 
 /** Stand in for partitioned notices and capture every delayed task, without contacting a host. */
-function harness(fetcher: typeof fetch, pinned = true, failedWrites = 0) {
+function harness(fetcher: typeof fetch, pinned = true, failedWrites = 0, held?: PodcastArtwork) {
   const tasks: Promise<unknown>[] = [];
   const writes: string[] = [];
   const ingested: PodcastArtwork[] = [];
@@ -50,7 +51,7 @@ function harness(fetcher: typeof fetch, pinned = true, failedWrites = 0) {
           assert.match(digest, /^[a-f0-9]{16}$/);
           if (!refresh) return { art: ingested[0] };
           refresh = false;
-          return { ticket: "claim" };
+          return { ticket: "claim", art: held };
         },
         ingestArtwork: async (id: number, ticket: string, art: PodcastArtwork) => {
           assert.equal(id, show);
@@ -80,6 +81,83 @@ function harness(fetcher: typeof fetch, pinned = true, failedWrites = 0) {
 }
 
 describe("private podcast artwork", () => {
+  it("unwraps only public Podigee uploads and keeps RSS.com episodes separate from the show", async () => {
+    const feed = "https://darknet-diaries-deutsch.podigee.io/feed/mp3";
+    assert.equal(artworkFeed(feed), feed);
+    for (const bad of [
+      feed + "/secret",
+      feed + "?private",
+      feed.replace(".io/", ".io.bad.org/"),
+      feed.replace("/feed/mp3", "/private/mp3"),
+      feed.replace("deutsch.", "deutsch.other."),
+    ])
+      assert.equal(artworkFeed(bad), undefined);
+    for (const [file, home, website, album, episode] of [
+      [
+        "podigee.xml",
+        "https://darknet-diaries-deutsch.podigee.io/",
+        "https://darknet-diaries-deutsch.podigee.io/35-dein-trauma-im-darknet-teil-2",
+        "https://main.podigee-cdn.net/uploads/u13959/a9c31b14-c6fb-47c8-861b-ba1219a0507e.jpg",
+        "https://main.podigee-cdn.net/uploads/u98358/477b506d-6c89-46d0-aa43-66d727f42307.jpeg",
+      ],
+      [
+        "rss-com.xml",
+        "https://www.doingfedtime.com/",
+        "https://rss.com/podcasts/darknet/930160",
+        "https://media.rss.com/darknet/20230113_010146_011cb53e10010e32f3700c2b800e94a8.jpg",
+        "https://media.rss.com/darknet/ep_cover_20230429_020431_dee552d19e8a6b48b25e5c1e5571de8c.jpg",
+      ],
+    ] as const) {
+      const body = seed("podcast_feed", file);
+      assert.equal(parseFeed(body)?.website, undefined);
+      const art = await feedArtwork(body);
+      assert.ok(art);
+      assert.equal(art.cover, album);
+      assert.equal(art.website, home);
+      const item = art.recent?.[0];
+      assert.ok(item);
+      assert.equal(item.cover, episode);
+      assert.equal(art.episodes[item.id], episode);
+      assert.equal(episodeWebsite(item.website, art.website), website);
+      assert.doesNotMatch(
+        JSON.stringify(art),
+        /images\.podigee|secret|enclosure|guid|sample-episode/,
+      );
+    }
+  });
+
+  it("keeps private addresses, media, redirects and untrusted item hosts out of the website button", () => {
+    const site = "https://www.radio.org/";
+    assert.equal(
+      episodeWebsite("https://radio.org/episodes/1", site),
+      "https://radio.org/episodes/1",
+    );
+    assert.equal(episodeWebsite("https://elsewhere.org/episodes/1", site), undefined);
+    for (const bad of [
+      undefined,
+      32,
+      "https://radio.local/",
+      "https://127.1/",
+      "https://[::1]/",
+      "https://www.radio.org:8443/",
+      "http://radio.org/",
+      "https://u:p@radio.org/",
+      "https://radio.org./",
+      "https://radio.memberful.com/",
+      "https://private.radio.org/",
+      "https://feed.radio.org/",
+      "https://radio.org/?key=123",
+      site + "redirect/",
+      site + "private/x",
+      site + "link#fragment",
+      site + "feed.xml",
+      site + "audio.mp3",
+      site + "../story",
+      site + "%2fhidden",
+      site + "a".repeat(400),
+    ])
+      assert.equal(podcastWebsite(bad), undefined);
+  });
   it("keeps individual TWiT and PRX thumbnails apart from the channel", async () => {
     const twit =
       "https://elroy.twit.tv/sites/default/files/styles/twit_thumb_720x405/public/images/episodes/2026/12/864140/hero/SN1111_thumbnail.jpg";
@@ -254,6 +332,22 @@ describe("private podcast artwork", () => {
     await rig.finish();
     assert.deepEqual(rig.notices, [show]);
     assert.deepEqual(rig.ingested, [result]);
+  });
+
+  it("adds a recovered channel website to a retained menu before a truncated refresh is stored", async () => {
+    const held = { cover, episodes: {}, recent: await menu() };
+    const website = "https://twit.tv/shows/security-now";
+    const body =
+      "<rss><channel><title>Show</title><link>" +
+      website +
+      "</link><item><title>Incomplete</title><description>" +
+      "x".repeat(300 * 1024);
+    const rig = harness(async () => new Response(body), true, 0, held);
+    const result = await rig.lookup(show, feed, true);
+    assert.deepEqual(result, { ...held, website });
+    assert.deepEqual(rig.ingested, []);
+    await rig.finish();
+    assert.deepEqual(rig.ingested, [{ website, episodes: {} }]);
   });
 
   it("uses a persisted selection immediately while a refreshed feed and its write are still pending", async () => {

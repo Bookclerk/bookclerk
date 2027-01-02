@@ -1382,6 +1382,8 @@ def build_plan(
         if path.startswith(DISCORD_PREFIX) or path in (
             "tools/catalog/recommendation.ts",
             "tools/catalog/podcast-cover.ts",
+            "tools/catalog/podcast-id.ts",
+            "tools/catalog/podcast-links.ts",
         ):
             surf.discord.append(path)
             # The Playwright gallery calls the bot's real response builders,

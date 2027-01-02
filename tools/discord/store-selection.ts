@@ -4,7 +4,8 @@ import { before } from "./answers.ts";
 import type { BookDetails, CatalogBook } from "./catalog.ts";
 import { downpour } from "./downpour.ts";
 import type { Env } from "./env.ts";
-import { publicOffersForWork } from "./public-media.ts";
+import { libro } from "./libro.ts";
+import { publicOffers, publicOffersForWork } from "./public-media.ts";
 import { editionOf } from "./storefronts.ts";
 import { thriftBooks } from "./thriftbooks.ts";
 
@@ -13,7 +14,7 @@ import { thriftBooks } from "./thriftbooks.ts";
  * may also use a direct link when no quote is known. A price-only reply
  * never needs to request unpriced destinations.
  *
- * @param env - Public price controls and optional Google API key.
+ * @param env - Public storefront lookup controls.
  * @param book - Display credit for local verification of the selected product.
  * @param details - Parsed public catalog editions, never library offers.
  * @param deadline - Original command deadline in Unix milliseconds.
@@ -21,7 +22,7 @@ import { thriftBooks } from "./thriftbooks.ts";
  * @returns Work metadata with untracked links and private-only public quotes.
  */
 export async function withStores(
-  env: Pick<Env, "PUBLIC_STORE_PRICES" | "GOOGLE_BOOKS_KEY">,
+  env: Pick<Env, "PUBLIC_STORE_PRICES">,
   book: CatalogBook,
   details: BookDetails | undefined,
   deadline: number,
@@ -30,25 +31,27 @@ export async function withStores(
   if (!details || env.PUBLIC_STORE_PRICES === "off") return details;
   const fallback = { ...details, stores: {} };
   return before(deadline - 100, async () => {
-    const [recording, print, prices] = await Promise.all([
+    const isbn = editionOf(details, "audio").isbn;
+    const [recording, download, print, prices] = await Promise.all([
       view === "prices"
         ? undefined
-        : downpour(
-            editionOf(details, "audio").isbn,
-            book.title,
-            book.authorNames ?? book.authors,
-            details.audioIsbns,
-          ),
+        : downpour(isbn, book.title, book.authorNames ?? book.authors, details.audioIsbns),
+      view === "prices" ? undefined : libro(isbn, details.audioIsbns),
       thriftBooks(editionOf(details, "print").isbn, details.printIsbns),
-      view === "public" ? [] : publicOffersForWork(details, env.GOOGLE_BOOKS_KEY),
+      view === "public"
+        ? publicOffers("ebook", editionOf(details, "ebook").isbn)
+        : publicOffersForWork(details),
     ]);
+    const ebook = prices.find((offer) => offer.format === "ebook");
     return {
       ...details,
       stores: {
+        ...(download ? { libro: download } : {}),
         ...(recording ? { downpour: recording } : {}),
+        ...(ebook ? { appleEbook: ebook.url } : {}),
         ...(print ? { thriftBooks: print.url } : {}),
       },
-      offers: view !== "public" && print ? [...prices, print] : prices,
+      offers: view === "public" ? [] : print ? [...prices, print] : prices,
     };
   }).catch(() => fallback);
 }

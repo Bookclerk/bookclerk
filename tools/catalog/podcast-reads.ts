@@ -1,12 +1,23 @@
 /** Public podcast metadata for the private Worker binding. Feed addresses stay in the catalog. */
 import { inTime, type BookReply } from "./book-reads.ts";
-import type { FoundEpisodes, FoundPodcasts } from "./episode-search.ts";
+import { isPassing } from "./bucket.ts";
+import {
+  searchEpisodes,
+  searchPodcasts,
+  type SetCache,
+  type FoundEpisodes,
+  type FoundPodcasts,
+} from "./episode-search.ts";
+import { ofEpisodes, SHOWS_SET, type EpisodeSet } from "./episode-sets.ts";
 import type { PublishedEpisode } from "./feed-check.ts";
 import type { PodcastArtwork } from "./podcast-artwork.ts";
 import { podcastCover } from "./podcast-cover.ts";
 import type { PodcastManifest } from "./podcast-files.ts";
+import { episodeWebsite, podcastWebsite } from "./podcast-links.ts";
 import { podcastWorkId } from "./podcast-records.ts";
 import { recordKey } from "./records.ts";
+import type { RangeReader, SearchVector } from "./search.ts";
+import type { SearchRequest } from "./search-request.ts";
 import { decodeShowEpisodes, episodesPage, readShowEpisodes } from "./show-episodes.ts";
 import { readRecord, type FooterCache } from "./storage.ts";
 import type { Deps } from "./worker.ts";
@@ -20,6 +31,137 @@ export type PodcastHits = (FoundEpisodes | FoundPodcasts) & {
   /** Display metadata for the first three hits, matched by show and, when present, episode id. */
   previews?: PodcastCard[];
 };
+
+/**
+ * Share term pages, postings, tombstones and matching rows between both
+ * rankings in one request. Only the main ranking needs center files and
+ * large semantic ranges. Let the scorer release those bytes immediately.
+ */
+function sharedRanges(source: RangeReader) {
+  type Span = {
+    offset: number;
+    end: number;
+    sent: boolean;
+    job: Promise<Uint8Array>;
+  };
+  const reads = new Map<string, Span[]>();
+  const small = 16 * 1024;
+  // Joining nearby lexical rows saves a separate storage round trip. Limit
+  // the total bytes read across gaps to a single catalog block per request.
+  let extra = 64 * 1024;
+  let closed = false;
+  const read: RangeReader = async (path, offset, length, size) => {
+    if (closed) throw new Error("podcast search finished");
+    const end = offset + length;
+    const rows = path.includes("/works-");
+    if (path.includes("/centers-") || (rows && length > small))
+      return source(path, offset, length, size);
+    const held = reads.get(path) ?? [];
+    const hit = held.find((span) => span.offset <= offset && end <= span.end);
+    if (hit) return (await hit.job).subarray(offset - hit.offset, end - hit.offset);
+    const last = held.at(-1);
+    if (
+      rows &&
+      last &&
+      !last.sent &&
+      last.end <= offset &&
+      offset - last.end <= extra &&
+      end - last.offset <= small
+    ) {
+      extra -= offset - last.end;
+      last.end = end;
+      return (await last.job).subarray(offset - last.offset, end - last.offset);
+    }
+    const span: Span = {
+      offset,
+      end,
+      sent: false,
+      // The scorer requests each batch of lexical rows in file order.
+      // Gather it for one microtask. Start long postings before tiny ones
+      // so a large last posting cannot hold up the entire shortlist.
+      job: Promise.resolve().then(async () => {
+        if (path.includes("/postings-") && length < small) await Promise.resolve();
+        if (closed) throw new Error("podcast search finished");
+        span.sent = true;
+        try {
+          const bytes = await source(path, offset, span.end - offset, size);
+          if (bytes.length !== span.end - offset) throw new Error("short podcast range");
+          return bytes;
+        } catch (error) {
+          // A speculative miss must not cache a rejection for a later
+          // primary read of the same row.
+          held.splice(held.indexOf(span), 1);
+          throw error;
+        }
+      }),
+    };
+    held.push(span);
+    reads.set(path, held);
+    return (await span.job).subarray(0, length);
+  };
+  return {
+    read,
+    close() {
+      closed = true;
+      reads.clear();
+    },
+  };
+}
+
+/**
+ * Run the normal ranking first. On a cold ten-choice interaction the four
+ * center files alone can exceed 8 MiB. While those or the semantic rows are
+ * in flight, prepare a bounded word ranking over the same verified sets.
+ * Use it on a transient storage failure or near the interaction deadline,
+ * leaving room for visible cards.
+ */
+export async function searchPodcastPage(
+  { text, limit }: SearchRequest,
+  kind: "show" | "episode",
+  vector: Promise<SearchVector | undefined>,
+  sets: readonly EpisodeSet[],
+  source: RangeReader,
+  cache: SetCache,
+  deadline: number,
+): Promise<FoundEpisodes | FoundPodcasts | undefined> {
+  const show = kind === "show" ? sets.find(({ name }) => name === SHOWS_SET) : undefined;
+  const episodes = kind === "episode" ? sets.filter(({ name }) => ofEpisodes(name)) : [];
+  if ((!show && !episodes.length) || Date.now() >= deadline) return undefined;
+  const run = (read: RangeReader, preview = false): Promise<FoundEpisodes | FoundPodcasts> =>
+    show
+      ? searchPodcasts(text, limit, vector, show, read, cache, preview)
+      : searchEpisodes(text, limit, vector, episodes, read, cache, preview);
+  if (limit > 10) return run(source);
+  const requests = sharedRanges(source);
+  const left = () => Math.max(0, deadline - Date.now());
+  let backup: Promise<FoundEpisodes | FoundPodcasts | undefined> | undefined;
+  // An empty word match must not preempt a semantic-only result.
+  const words = () =>
+    (backup ??= run(requests.read, true)
+      .then((result) =>
+        ("episodes" in result ? result.episodes : result.podcasts).length ? result : undefined,
+      )
+      .catch(() => undefined));
+  try {
+    const normal = run(requests.read).catch(async (error: unknown) => {
+      // Only a transient bucket failure can yield to a lexical answer.
+      // Invalid content, ranges and credentials remain hard errors.
+      if (!isPassing(error)) throw error;
+      const fallback = await words();
+      if (!fallback) throw error;
+      return fallback;
+    });
+    const hot = await inTime(normal, Math.min(2000, Math.max(0, left() - 1500)));
+    if (hot || !left()) return hot;
+    const pending = words();
+    const ready = await inTime(normal, Math.max(0, left() - 1500));
+    if (ready) return ready;
+    const usable = pending.then((result) => result ?? normal);
+    return await inTime(Promise.race([normal, usable]), left());
+  } finally {
+    requests.close();
+  }
+}
 
 /** Only public listing information crosses the service boundary. */
 export interface PodcastCard {
@@ -35,6 +177,8 @@ export interface PodcastCard {
   cover?: string;
   /** Apple Podcasts show number. */
   apple?: number;
+  /** Public homepage from the listing or channel, never the feed address. */
+  website?: string;
   /** Public categories. */
   categories: string[];
   /** Published language code. */
@@ -55,15 +199,25 @@ export interface PodcastCard {
 export type EpisodeCard = Pick<
   PublishedEpisode,
   "id" | "title" | "at" | "seconds" | "season" | "number" | "explicit" | "notes" | "page" | "cover"
->;
+> & {
+  /** A public publisher page, kept apart from supported listening directories. */
+  readonly website?: string;
+};
 
 /** A detail selection or page cursor is a complete id, never a path. */
 const EPISODE = /^[a-f0-9]{16}$/;
 /** A deployment pin or a verified slice digest. */
 const SHA = /^[a-f0-9]{64}$/;
-/** Episode pages on known directories without tracking parameters. */
-const DIRECT =
-  /^https:\/\/(?:open\.spotify\.com\/episode\/[A-Za-z0-9]{22}|podcasts\.apple\.com\/podcast\/id[1-9][0-9]{0,15}\?i=[1-9][0-9]{0,15})$/;
+/** Rebuild a directory URL only from the supplied numeric IDs, without region or show slug. */
+function directoryPage(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 384) return undefined;
+  if (/^https:\/\/open\.spotify\.com\/episode\/[A-Za-z0-9]{22}$/.test(value)) return value;
+  const ids =
+    /^https:\/\/podcasts\.apple\.com\/(?:[a-z]{2}\/)?podcast\/(?:[a-zA-Z0-9_-]{1,140}\/)?id([1-9]\d{0,14})\?i=([1-9]\d{0,14})$/.exec(
+      value,
+    );
+  return ids ? "https://podcasts.apple.com/podcast/id" + ids[1] + "?i=" + ids[2] : undefined;
+}
 
 export { podcastCover };
 
@@ -86,18 +240,21 @@ export function label(value: unknown, limit: number) {
 export function card(item: EpisodeCard): EpisodeCard {
   const title = label(item.title, 180);
   const cover = podcastCover(item.cover);
+  const website = podcastWebsite(item.website ?? item.page);
+  const page = directoryPage(item.page);
   if (!title || typeof item.id !== "string" || !EPISODE.test(item.id))
     throw new Error("bad episode");
   const result: EpisodeCard = {
     id: item.id,
     title,
     ...(cover ? { cover } : {}),
+    ...(website ? { website } : {}),
     notes: label(item.notes, 400),
     explicit: item.explicit === true,
   };
   return {
     ...result,
-    ...(typeof item.page === "string" && DIRECT.test(item.page) ? { page: item.page } : {}),
+    ...(page ? { page } : {}),
     ...Object.fromEntries(
       (["at", "seconds", "number", "season"] as const).flatMap((key) => {
         const n = item[key];
@@ -210,11 +367,13 @@ async function listing(
   if (!data || !("podcast" in data) || data.podcast?.podcastIndex !== show) return undefined;
   const { author, language, apple, explicit } = data.podcast;
   const cover = podcastCover(data.podcast.image);
+  const website = podcastWebsite(data.podcast.site);
   const title = label(data.title, 180);
   if (!title) return undefined;
   const info: PodcastCard = {
     show,
     title,
+    ...(website && website !== data.podcast.feed ? { website } : {}),
     ...(cover ? { cover } : {}),
     author: label(author, 120),
     language: label(language, 24),
@@ -239,6 +398,8 @@ interface Listing {
 
 /** Missing public data for a visible result or one menu navigation. */
 interface Recovery {
+  /** Details can also supply missing publisher pages. */
+  website?: boolean;
   /** Check the recent feed when episode facts are missing. */
   episodes: boolean;
   /** A show or episode does not have a usable image. */
@@ -250,7 +411,8 @@ interface Recovery {
 /** One bounded public feed read per visible show, even when several fields are missing. */
 async function supplement({ info, feed }: Listing, deps: Deps, deadline: number, need: Recovery) {
   const recent = new Map<string, EpisodeCard>();
-  const needText = need.episodes || !info.description || !info.author || !info.language;
+  const needText =
+    need.episodes || need.website || !info.description || !info.author || !info.language;
   const wait = Math.min(1350, deadline - Date.now());
   let art: PodcastArtwork | undefined;
   if (deps.artwork && wait > 0 && (needText || need.image)) {
@@ -264,8 +426,10 @@ async function supplement({ info, feed }: Listing, deps: Deps, deadline: number,
     }
   }
   const cover = info.cover ?? podcastCover(art?.cover);
+  const website = info.website ?? podcastWebsite(art?.website);
   const listing: PodcastCard = {
     ...info,
+    ...(website && website !== feed ? { website } : {}),
     ...(cover ? { cover } : {}),
     description: info.description || label(art?.description, 500),
     author: info.author || label(art?.author, 120),
@@ -287,9 +451,13 @@ async function supplement({ info, feed }: Listing, deps: Deps, deadline: number,
   const enrich = (item: EpisodeCard) => {
     const extra = recent.get(item.id);
     const image = item.cover ?? extra?.cover ?? podcastCover(art?.episodes?.[item.id]);
+    const site =
+      episodeWebsite(item.website, listing.website) ??
+      episodeWebsite(extra?.website, listing.website);
+    const { website: _site, ...fields } = { ...extra, ...item };
     return {
-      ...extra,
-      ...item,
+      ...fields,
+      ...(site && site !== feed ? { website: site } : {}),
       notes: item.notes || extra?.notes || "",
       ...(image ? { cover: image } : {}),
     };
@@ -351,7 +519,7 @@ export async function podcastPreviews(
         enrich,
       } = await supplement(record, deps, until, {
         episodes: visible.some(({ item }) => !item?.notes),
-        image: !record.info.cover && (!visible.length || visible.some(({ item }) => !item?.cover)),
+        image: visible.length ? visible.some(({ item }) => !item?.cover) : !record.info.cover,
       });
       const previews = visible.flatMap(({ id, item }) => {
         const picked = item ?? recent.get(id);
@@ -397,7 +565,10 @@ export async function podcastCard(
     enrich,
   } = await supplement(record, deps, Date.now() + 1350, {
     episodes: episode ? !item?.notes : !page?.episodes.length,
-    image: !record.info.cover && !item?.cover,
+    image: episode ? !item?.cover : !record.info.cover,
+    website:
+      !record.info.website ||
+      (episode !== undefined && !episodeWebsite(item?.website, record.info.website)),
     selection: episode ?? after,
   });
   if (episode) {

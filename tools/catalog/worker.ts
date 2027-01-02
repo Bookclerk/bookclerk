@@ -6,6 +6,7 @@
 // limit, and the answer comes from the Parquet files in the private B2
 // bucket through Cloudflare's cache.
 
+import { COVER_GENERATION, workCover } from "./work-covers.ts";
 import { WorkerEntrypoint } from "cloudflare:workers";
 
 import { readTitles, titleChecks, titleRoot, TitleMapCache } from "./title-index.ts";
@@ -66,6 +67,7 @@ import {
 import {
   podcastCard,
   podcastPreviews,
+  searchPodcastPage,
   validSelection,
   type PodcastCard,
   type PodcastHits,
@@ -2417,7 +2419,7 @@ export async function scheduleJoins(
  * @returns Its answer, or `not_loaded` while no generation is published.
  */
 export async function withBookFiles<T>(
-  deps: Omit<Deps, "readRange">,
+  deps: Omit<Deps, "readRange"> & Partial<Pick<Deps, "readRange">>,
   read: (files: BookFiles) => Promise<BookReply<T>>,
 ): Promise<BookReply<T>> {
   const now = deps.now();
@@ -2431,7 +2433,17 @@ export async function withBookFiles<T>(
   if (manifest === undefined) return { ok: false, reason: "not_loaded" };
   const layers = recordLayers(wikidata, librivox, contributed);
   const index = contributed?.index ?? [];
-  return read({ manifest, layers, contributed: index, readBlock: deps.readBlock, footers });
+  const { readRange } = deps;
+  return read({
+    manifest,
+    layers,
+    contributed: index,
+    readBlock: deps.readBlock,
+    footers,
+    ...(readRange && manifest.generation === COVER_GENERATION
+      ? { cover: (id) => workCover(readRange, id) }
+      : {}),
+  });
 }
 
 /**
@@ -2486,14 +2498,15 @@ export async function searchPodcastsForWorker(
   try {
     const live = await liveEpisodeSets(deps, deps.now());
     if (live) {
-      const find = kind === "show" ? findShows : findEpisodes;
       const pair = await deps.podcastPair?.();
-      const found = await find(
+      const found = await searchPodcastPage(
         checked.request,
+        kind,
         searchVector(checked.request.text, env.SEARCH_WORDS),
         live.sets,
         deps.readRange,
-        pair,
+        kind === "show" ? (pair?.shows ?? showCache) : (pair?.episodes ?? episodeCache),
+        deadline,
       );
       if (found) {
         // Live imports have no pinned manifest pair. Allow the private binding
@@ -2554,6 +2567,12 @@ export async function podcastForWorker(
   return { ok: false, reason: "not_loaded" };
 }
 
+/** Charge the manifest read even when an older caller omits its time budget. */
+function readDeadline(cap: number, budgetMs?: number) {
+  const valid = budgetMs !== undefined && Number.isSafeInteger(budgetMs) && budgetMs > 0;
+  return Date.now() + (valid ? Math.min(cap, budgetMs) : cap);
+}
+
 /**
  * Book reads for Bookclerk's own Workers, reached only through a service
  * binding that names this entrypoint; no address leads here. It takes no
@@ -2598,10 +2617,15 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
    * The books a pasted ISBN, ASIN or catalog id names.
    *
    * @param text - What was pasted.
+   * @param purpose - Skip author lookups when resolving a known work's series.
+   * @param budgetMs - Work probe budget including manifest loading.
    * @returns The books, usually one.
    */
-  find(text: string): Promise<BookReply<Book[]>> {
-    return withBookFiles(deployedDeps(this.env, this.ctx), (files) => findBooks(text, files));
+  find(text: string, purpose?: "series", budgetMs?: number): Promise<BookReply<Book[]>> {
+    const until = purpose === "series" ? readDeadline(4000, budgetMs) : undefined;
+    return withBookFiles(deployedDeps(this.env, this.ctx), (files) =>
+      findBooks(text, files, purpose, until),
+    );
   }
 
   /**
@@ -2625,12 +2649,20 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
    *
    * @param ids - Work ids, at most 25.
    * @param list - Whether titles and authors were already read by search.
-   * @param purpose - Allow the longer edition window for recommendations with time left.
+   * @param purpose - Allow the longer edition window for recommendations or a confirmed series.
+   * @param budgetMs - Optional smaller budget for manifests, works and editions together.
    * @returns The books found, in the order asked for.
    */
-  books(ids: readonly string[], list = false, purpose?: "recommend"): Promise<BookReply<Book[]>> {
+  books(
+    ids: readonly string[],
+    list = false,
+    purpose?: "recommend" | "series",
+    budgetMs?: number,
+  ): Promise<BookReply<Book[]>> {
+    const until =
+      purpose === "recommend" || purpose === "series" ? readDeadline(10_000, budgetMs) : undefined;
     return withBookFiles(deployedDeps(this.env, this.ctx), (files) =>
-      getBooks(ids, files, list === true, purpose),
+      getBooks(ids, files, list === true, purpose, until),
     );
   }
 }

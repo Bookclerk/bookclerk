@@ -38,6 +38,8 @@ on:
       - "tools/discord/**"
       - "tools/catalog/recommendation.ts"
       - "tools/catalog/podcast-cover.ts"
+      - "tools/catalog/podcast-id.ts"
+      - "tools/catalog/podcast-links.ts"
       - "!tools/discord/preview*"
       - "!tools/discord/scripts/preview-replay.ts"
       - "!tools/discord/corpus/replay_gate/**"
@@ -206,9 +208,7 @@ jobs:
             DISCORD_BOT_ID
             DISCORD_BOT_KEY
             DISCORD_BOT_TOKEN
-            ${{ secrets.GOOGLE_BOOKS_KEY && 'GOOGLE_BOOKS_KEY' || '' }}
         env:
-          GOOGLE_BOOKS_KEY: ${{ secrets.GOOGLE_BOOKS_KEY }}
           DISCORD_BOT_ID: ${{ secrets.DISCORD_BOT_ID }}
           DISCORD_BOT_KEY: ${{ secrets.DISCORD_BOT_KEY }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}

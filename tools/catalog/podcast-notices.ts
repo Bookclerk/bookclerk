@@ -8,6 +8,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { keepMenu, type PodcastArtwork } from "./podcast-artwork.ts";
+import { podcastWebsite } from "./podcast-links.ts";
 
 /** Result of a refresh claim on a separate artwork partition. */
 interface ArtworkClaim {
@@ -183,6 +184,7 @@ export class PodcastNotices extends DurableObject {
     ];
     if (!lease) return;
     const { cover, episodes, recent, author, language, description } = art;
+    const website = podcastWebsite(art.website);
     const saved = retained(lease.details, now);
     const last = saved?.current.details.recent;
     if (cover || Object.keys(episodes).length) {
@@ -194,9 +196,26 @@ export class PodcastNotices extends DurableObject {
         JSON.stringify({ cover, episodes }),
       );
     }
-    if (keepMenu(last, recent, partial)) {
-      // Commit any image separately without extending the old menu's lifetime.
-      sql.exec("UPDATE feed_overlay SET ticket = NULL WHERE show = ? AND ticket = ?", show, ticket);
+    if (saved && keepMenu(last, recent, partial)) {
+      // The channel link belongs to both menus. Preserve their original
+      // expiries, episode order and refresh backoff on an incomplete pull.
+      let details = lease.details;
+      if (website) {
+        const update = (listing: Listing): Listing => ({
+          ...listing,
+          details: { ...listing.details, website },
+        });
+        details = JSON.stringify({
+          current: update(saved.current),
+          ...(saved.previous ? { previous: update(saved.previous) } : {}),
+        });
+      }
+      sql.exec(
+        "UPDATE feed_overlay SET details = ?, ticket = NULL WHERE show = ? AND ticket = ?",
+        details,
+        show,
+        ticket,
+      );
       return;
     }
     const changed =
@@ -210,11 +229,12 @@ export class PodcastNotices extends DurableObject {
           ...(author ? { author } : {}),
           ...(language ? { language } : {}),
           ...(description ? { description } : {}),
+          ...(website ? { website } : {}),
         },
       },
       ...(previous ? { previous } : {}),
     };
-    const useful = recent?.length || author || language || description;
+    const useful = recent?.length || author || language || description || website;
     sql.exec(
       "UPDATE feed_overlay SET details = ?, until = ?, ticket = NULL WHERE show = ? AND ticket = ?",
       useful ? JSON.stringify(cache) : null,

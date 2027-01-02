@@ -31,7 +31,7 @@ import { CODE_LENGTH, normalizeCode, parseInteraction } from "./interactions.ts"
 import { MAX_LIBRARY_NAME, parseCredential, parseRegistration } from "./library-key.ts";
 import { addedMessage, booksMessage, MAX_CONTENT, plain } from "./render.ts";
 import { isFromDiscord, MAX_SKEW_SECONDS } from "./signature.ts";
-import { parseApplication } from "./scripts/setup.ts";
+import { bannerState, parseApplication } from "./scripts/setup.ts";
 import { PUBLIC_KEY, sign } from "./test-support/bot.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
@@ -278,23 +278,19 @@ describe("interaction", () => {
     const kind = selected(1, "kind");
     if (rows.length === 2 && typeof kind !== "string") return undefined;
     if (
-      prompt === "prompt:book" &&
+      (prompt === "prompt:book" || prompt === "prompt:series" || prompt === "prompt:recommend") &&
       ((!kind && rows.length === 1) ||
-        kind === "default" ||
+        (prompt === "prompt:book" && kind === "default") ||
         kind === "global" ||
         kind === "library")
     )
       return {
         command: {
-          name: "book",
+          name: prompt.slice(7),
           query,
           ...(kind === "global" || kind === "library" ? { scope: kind } : {}),
         },
       };
-    if (rows.length === 1 && prompt === "prompt:series")
-      return { command: { name: prompt.slice(7), query } };
-    if (prompt === "prompt:recommend" && rows.length === 1)
-      return { command: { name: "recommend", query } };
     if (
       prompt === "prompt:podcasts" &&
       (rows.length === 1 || kind === "show" || kind === "episode")
@@ -457,7 +453,7 @@ describe("interaction", () => {
     const options = list === undefined ? [] : list;
     if (!Array.isArray(options)) return undefined;
     const allowed = ["private", ...(onlyList ? [] : ["query"])];
-    if (name === "book") allowed.push("scope");
+    if (["book", "recommend", "series"].includes(name)) allowed.push("scope");
     if (name === "podcasts") allowed.push("kind");
     const keys = options.map((o) => at(o, "name"));
     if (
@@ -472,16 +468,20 @@ describe("interaction", () => {
     const command = { name, ...(flag ? { private: true } : {}) };
     if (onlyList) return { command };
     const query = optionOracle(data, "query")?.substring(0, 100);
-    if (!query) return name === "recommend" && !keys.includes("query") ? { command } : undefined;
+    if (!query && (name !== "recommend" || keys.includes("query"))) return undefined;
     const scope = at(entryOracle(data, "scope"), "value");
     const collection = at(entryOracle(data, "kind"), "value");
-    if (keys.includes("scope") && scope !== "global" && scope !== "library") return undefined;
+    if (
+      keys.includes("scope") &&
+      (at(entryOracle(data, "scope"), "type") !== 3 || (scope !== "global" && scope !== "library"))
+    )
+      return undefined;
     if (keys.includes("kind") && collection !== "show" && collection !== "episode")
       return undefined;
     return {
       command: {
         ...command,
-        query,
+        ...(query ? { query } : {}),
         ...(scope ? { scope } : {}),
         ...(name === "podcasts" ? { kind: collection ?? "show" } : {}),
       },
@@ -645,8 +645,8 @@ describe("interaction", () => {
       '"app_permissions":"8",',
       '"app_permissions":"3072",',
       '"name":"search",',
-      '{"name":"scope","value":"global"},',
-      '{"name":"scope","value":"library"},',
+      '{"name":"scope","type":3,"value":"global"},',
+      '{"name":"scope","type":3,"value":"library"},',
       "cancel",
       "pair:",
       "0",
@@ -1606,6 +1606,31 @@ describe("the application's own record", () => {
         expected = undefined;
       }
       assert.deepEqual(parseApplication(text), expected, text);
+      return expected !== undefined;
+    });
+  });
+});
+
+describe("the bot's profile", () => {
+  it("requires a matching bot identity and explicit empty slot or valid banner hash", () => {
+    const own = "123456789012345678";
+    fuzz("bot_profile", ['"banner":', '"id":', '"bot":', "true", "null", "false", "a_"], (text) => {
+      let expected: "empty" | "present" | undefined;
+      try {
+        const json = JSON.parse(text) as Json;
+        if (at(json, "id") === own && at(json, "bot") === true) {
+          const hash = at(json, "banner");
+          if (hash === null) expected = "empty";
+          if (typeof hash === "string") {
+            const digits = hash.startsWith("a_") ? hash.slice(2) : hash;
+            if (digits.length === 32 && [...digits].every((c) => "0123456789abcdef".includes(c)))
+              expected = "present";
+          }
+        }
+      } catch {
+        expected = undefined;
+      }
+      assert.equal(bannerState(text, own), expected, text);
       return expected !== undefined;
     });
   });

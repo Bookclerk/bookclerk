@@ -11,6 +11,8 @@
 // DISCORD_BOT_TOKEN. No message printed here repeats one of them, or
 // Discord's reply.
 
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { COMMANDS } from "../commands.ts";
 import { API } from "../discord.ts";
 import { SERVER_PERMISSIONS } from "../interactions.ts";
@@ -74,8 +76,19 @@ export function parseApplication(text: string): Application | undefined {
 /** The website, which the application's description links to. */
 const SITE = "https://bookclerk.app";
 
-/** What the description says when nobody wrote one. */
-const DESCRIPTION = "Your Bookclerk audiobook library in Discord, and a book club for your server.";
+/** Keep the first paragraph short enough for the profile popover. */
+export const BIO = [
+  "Find books and podcasts, get recommendations and pick your club’s next read.",
+  "Try /recommend with a title, author or mood. Use /book for details, /series for reading order and /podcasts to browse episodes.",
+  "Link your Bookclerk library for private price checks, taste matches and a wishlist. Start with /help.",
+  SITE,
+].join("\n\n");
+
+/** Replace only Bookclerk's earlier default descriptions. Preserve custom bios. */
+const PREVIOUS = new Set([
+  "Search your Bookclerk library, get recommendations and hear about new books in Discord.",
+  "Your Bookclerk audiobook library in Discord, and a book club for your server.",
+]);
 
 /**
  * Whether a text has an address of the website in it.
@@ -94,8 +107,7 @@ function namesSite(text: string): boolean {
 const MAX_DESCRIPTION = 400;
 
 /**
- * The application's description with a link to the website. Words written on
- * Discord's page stay as they are.
+ * Update a stock description or append the website to a custom profile.
  *
  * @param text - Body of `GET /applications/@me`, which
  *   {@link parseApplication} accepted.
@@ -105,8 +117,13 @@ const MAX_DESCRIPTION = 400;
 export function describe(text: string): string | undefined {
   const json: unknown = JSON.parse(text);
   const had = isObject(json) && typeof json["description"] === "string" ? json["description"] : "";
+  const plain = had
+    .trim()
+    .replace(/\s+https:\/\/bookclerk\.app\/?$/i, "")
+    .trimEnd();
+  if (had.trim() === "" || PREVIOUS.has(plain)) return BIO;
   if (namesSite(had)) return undefined;
-  const linked = `${had.trim() === "" ? DESCRIPTION : had.trimEnd()}\n\n${SITE}`;
+  const linked = `${had.trimEnd()}\n\n${SITE}`;
   return linked.length > MAX_DESCRIPTION ? undefined : linked;
 }
 
@@ -151,7 +168,13 @@ async function call(
   path: string,
   body?: unknown,
 ): Promise<string> {
-  const what = `${method} ${path.endsWith("/commands") ? "the slash commands" : "the application"}`;
+  const target =
+    path === "/users/@me"
+      ? "the bot profile"
+      : path.endsWith("/commands")
+        ? "the slash commands"
+        : "the application";
+  const what = `${method} ${target}`;
   let status: number;
   let text: string;
   try {
@@ -196,10 +219,64 @@ export async function check(credentials: Credentials, fetchFn: FetchFn): Promise
 }
 
 /**
+ * Accept a profile state only for the verified bot. Missing fields and
+ * unexpected replies never authorize replacement of an existing banner.
+ *
+ * @param text - Discord's current user response.
+ * @param id - Verified application ID.
+ * @returns The current banner state, or undefined for an unrecognized reply.
+ */
+export function bannerState(text: string, id: string): "empty" | "present" | undefined {
+  if (text.length > MAX_REPLY || !ID.test(id)) return;
+  let user: unknown;
+  try {
+    user = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (!isObject(user) || user["id"] !== id || user["bot"] !== true) return;
+  if (user["banner"] === null) return "empty";
+  if (typeof user["banner"] === "string" && /^(?:a_)?[0-9a-f]{32}$/.test(user["banner"]))
+    return "present";
+  return;
+}
+
+/** Load the committed social card only when the verified bot has no banner. */
+async function profileImage(): Promise<string> {
+  const image = await readFile(resolve(import.meta.dirname, "../profile/banner.png"));
+  return "data:image/png;base64," + image.toString("base64");
+}
+
+/**
+ * Install the profile banner once, leaving the avatar and any existing banner alone.
+ *
+ * @param credentials - Checked bot identity.
+ * @param fetchFn - Discord transport.
+ * @param load - Read the deployment asset only on first setup.
+ * @returns Whether a new banner was installed.
+ */
+export async function installBanner(
+  { token, id }: Credentials,
+  fetchFn: FetchFn,
+  load = profileImage,
+) {
+  const path = "/users/@me";
+  const state = bannerState(await call(token, fetchFn, "GET", path), id);
+  if (state === "present") return false;
+  if (state !== "empty") throw new Error("Discord did not confirm the bot's banner state");
+  const updated = await call(token, fetchFn, "PATCH", path, { banner: await load() });
+  if (bannerState(updated, id) !== "present")
+    throw new Error("Discord did not confirm the new banner");
+  return true;
+}
+
+/**
  * Sets how the bot can be added, links its description to the website,
  * registers the commands, which name those
- * ways, and points Discord at the Worker. The address goes last: Discord calls it with good and bad signatures before it accepts it,
- * and from then on the bot answers people.
+ * ways, and points Discord at the Worker. Update the optional profile
+ * after registration so it cannot interrupt command setup.
+ *
+ * @returns A non-sensitive deployment summary.
  *
  * @param credentials - The values.
  * @param origin - The Worker's address, `https://` and a host name.
@@ -210,7 +287,7 @@ export async function apply(
   credentials: Credentials,
   origin: string,
   fetchFn: FetchFn,
-): Promise<void> {
+): Promise<string> {
   if (!ORIGIN.test(origin)) throw new Error("The Worker's address is not an https origin");
   const description = describe(await check(credentials, fetchFn));
   const { id, token } = credentials;
@@ -231,6 +308,13 @@ export async function apply(
   await call(token, fetchFn, "PATCH", "/applications/@me", {
     interactions_endpoint_url: `${origin}/v1/interactions`,
   });
+  const installed = await installBanner(credentials, fetchFn);
+  return (
+    "Profile description " +
+    (description === BIO ? "updated" : "preserved") +
+    ", banner " +
+    (installed ? "installed" : "preserved")
+  );
 }
 
 /**
@@ -253,8 +337,8 @@ export async function run(
     return "The Discord id, public key and token belong together";
   }
   if (command === "apply" && origin !== undefined && args.length === 2) {
-    await apply(readCredentials(env), origin, fetchFn);
-    return `Registered ${COMMANDS.length} commands; Discord now calls ${origin}`;
+    const profile = await apply(readCredentials(env), origin, fetchFn);
+    return `Registered ${COMMANDS.length} commands. Discord now calls ${origin}. ${profile}.`;
   }
   throw new Error("usage: setup.ts check | setup.ts apply https://<host>");
 }

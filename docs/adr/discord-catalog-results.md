@@ -2,7 +2,7 @@
 
 - **Status:** Accepted. Supersedes the permission, audience and receipt
   rules in decisions 5, 8, 16 and 18 and the discovery rules in decisions
-  21, 23 and 25–27 of the [Discord bot](discord-bot.md).
+  21 and 23–27 of the [Discord bot](discord-bot.md).
 - **Date:** 2027-01-01
 - **Related:** [Global catalog](global-catalog.md),
   [Genre vocabulary](genre-vocabulary.md)
@@ -50,7 +50,10 @@ finish. A shared message can remain active while multiple readers use it.
    Expand longer text and edition notes with Discord's
    [collapsible component](https://docs.discord.com/developers/components/reference#collapsible).
    Group links by format. For private quotes, check one recording
-   and one ebook with Apple and optionally Google Play for ebooks.
+   and one ebook with Apple. Exclude Google Books and Google Play
+   destinations, including those returned by a linked library.
+   Prefer a verified DRM-free Libro.fm download, comparing up to three
+   public ISBNs. On priced offers use that preference to break ties.
    For Downpour, compare up to three public audio ISBNs and prefer a
    downloadable audiobook. For ThriftBooks, match the store's new,
    in-stock offers to up to six confirmed print ISBNs. Select the
@@ -83,9 +86,10 @@ finish. A shared message can remain active while multiple readers use it.
    in reading order. Keep the original hits on failure. Extra searches
    share the 19-second deadline and reserve five seconds for metadata.
 7. **Share suggestions and club decisions.** Use the global catalog for
-   `/recommend` with a `query`. Without one, ask the linked library for
-   up to five suggestions. Share those picks unless the reader requested
-   a private reply. Only server installations have club preferences and
+   `/recommend` with a `query` unless the reader chose `scope:library`.
+   With no query, ask the linked library for up to five suggestions.
+   An explicit `scope:global` requires a query. Share those picks unless
+   the reader requested a private reply. Only server installations have club preferences and
    nominations. When a nomination takes longer than 600 ms, finish
    the private receipt before posting a successful nomination once.
    Never retry an uncertain announcement.
@@ -105,6 +109,10 @@ finish. A shared message can remain active while multiple readers use it.
    TWiT audio and video art. If neither the index nor the public
    feed provides episodes, look up at most ten recent ones by public
    Apple Podcasts show number. Recheck the show and track on selection.
+   Show the publisher website alongside Apple when available. Prefer
+   the selected episode's own website, falling back to the show website.
+   Keep Apple episode links specific to the selected show and track.
+   If a track cannot be established, label the show destination explicitly.
    Send no reader information, query, feed URL or transcript to the
    directory.
 10. **Choose the source independently of the audience.** Return one
@@ -113,7 +121,10 @@ finish. A shared message can remain active while multiple readers use it.
     of links in automatic mode permits a global search. `scope:library`
     requires a link. A pending link, failed check, miss, timeout or
     offline library never triggers a global search. Keep the existing
-    `search` question on the library connection.
+    `search` question on the library connection. Both `/series` and
+    `/recommend` default to global for a query and honor an explicit
+    library choice. A second library series lookup stays on the same
+    link. Selecting shared library results requires a public credit match.
 11. **Share only bibliographic fields from a library.** Strip library
     names, local selection handles, ownership, links to the library
     and all prices from a shared answer. A private library answer can

@@ -26,7 +26,7 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
     books: {
       title: "Books & podcasts",
       description:
-        "Lookups are public by default. Add `private:true` to a command for a reply only you can see.",
+        "Lookups are public by default. The channel sees your query and results. Add `private:true` for a reply only you can see.",
       fields: [
         {
           name: "Find a specific book",
@@ -41,12 +41,12 @@ const HELP: Readonly<Record<HelpTopic, Required<Pick<Embed, "title" | "descripti
         {
           name: "Get ideas for the club",
           value:
-            "Use `/recommend` with a title, author or idea like **funny sci-fi**. The channel sees your query and picks. Details open privately.",
+            "Try `/recommend` with a title, author or idea like **funny sci-fi**. Use `/series` with a series name or book title. Both search the global catalog by default. Details open privately.",
         },
         {
           name: "Have a Bookclerk library?",
           value:
-            "Use `/link`, then try `/recommend` without a query to share your library picks. Use `/series` with a series name or book title.",
+            "Use `/link`, then add `scope:library` to search your library with `/book`, `/series` or `/recommend`. Leave the query blank on `/recommend` to share your library picks.",
         },
       ],
     },

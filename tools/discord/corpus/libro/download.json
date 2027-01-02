@@ -1,0 +1,11 @@
+{
+  "data": {
+    "audiobook": { "isbn": 9781470380281, "title": "Red Rising" },
+    "purchase_info": {
+      "purchase_available": true,
+      "price": "32.54",
+      "for_sale": true,
+      "requires_drm": false
+    }
+  }
+}
