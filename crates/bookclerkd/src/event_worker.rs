@@ -43,8 +43,9 @@ const RECONCILE_BACKSTOP: Duration = Duration::from_secs(60);
 /// The shortest wait after a failed dispatch pass, so an overdue reconcile
 /// cannot turn a struggling database into a retry loop.
 const DISPATCH_RETRY_DELAY: Duration = Duration::from_secs(5);
-/// Page size for `wake_pending` replay after pending dispatch.
-const WAKE_PENDING_PAGE: u64 = 32;
+/// One host batch per pass amortizes the subscriber catalog read during
+/// scans. Keep wake processing bounded and interleaved with dispatch.
+const WAKE_PENDING_PAGE: u64 = 64;
 
 #[cfg(test)]
 use bookclerkd_core::event_worker::CatalogLease;
@@ -2350,6 +2351,47 @@ mod tests {
         assert_eq!(before[0].heartbeat_at, after[0].heartbeat_at);
     }
 
+    /// A scan-sized burst without sleepers drains in five bounded passes,
+    /// including the final short page, with one delivery per event.
+    #[tokio::test]
+    async fn dispatch_drains_a_large_scan_in_host_sized_pages() {
+        let store = LibraryStore::from_connection(
+            bookclerk_plugin_database_sqlite::open_memory()
+                .await
+                .unwrap(),
+        );
+        for i in 0..312 {
+            store
+                .publish_domain_event(publish_spec(&format!("book_acquired:scan-{i}")))
+                .await
+                .unwrap();
+        }
+        store
+            .upsert_event_subscriber(
+                "node-a",
+                "echo",
+                &[EventCatalogSubscription::new("book_acquired", vec![1])],
+                true,
+            )
+            .await
+            .unwrap();
+        let mut fingerprint = String::new();
+        for expected in [64, 128, 192, 256, 312] {
+            let (next, _, _, more, ready) =
+                dispatch_pending(&store, 7, &fingerprint, true, Duration::ZERO)
+                    .await
+                    .unwrap();
+            fingerprint = next;
+            assert!(ready);
+            assert_eq!(more, expected < 312);
+            assert_eq!(
+                store.count_event_deliveries("pending").await.unwrap(),
+                expected
+            );
+        }
+        assert!(store.next_undispatched_event().await.unwrap().is_none());
+    }
+
     #[tokio::test]
     async fn dispatch_pending_caps_undispatched_and_still_wakes() {
         let store = LibraryStore::from_connection(
@@ -2399,7 +2441,7 @@ mod tests {
             .unwrap());
         let sleeper_id = claimed.id.clone();
 
-        for i in 0..40 {
+        for i in 0..(WAKE_PENDING_PAGE + 8) {
             store
                 .publish_domain_event(publish_spec(&format!("book_acquired:cap-backlog-{i}")))
                 .await
@@ -2419,6 +2461,11 @@ mod tests {
             .unwrap();
         assert!(woken.resume_pending);
         assert!(woken.run_after <= Utc::now() + chrono::Duration::seconds(2));
+
+        dispatch_pending(&store, 7, "", false, Duration::ZERO)
+            .await
+            .unwrap();
+        assert!(store.next_undispatched_event().await.unwrap().is_none());
     }
 
     #[tokio::test]

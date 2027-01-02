@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -28,6 +29,29 @@ class DemoInputTests(unittest.TestCase):
                 old = fingerprints(b"100644 blob old\t" + path + b"\0")
                 new = fingerprints(b"100644 blob new\t" + path + b"\0")
                 self.assertEqual([key for key in old if old[key] != new[key]], [expected])
+
+    def test_named_container_image(self):
+        """Run the deployment rewrite for published and locally built images."""
+        root = Path(__file__).resolve().parents[2]
+        workflow = yaml.safe_load((root / ".github/workflows/demo-deploy.yml").read_text())
+        steps = workflow["jobs"]["deploy"]["steps"]
+        rewrite = next(step["run"] for step in steps if step.get("name") == "Point wrangler at the demo image")
+        for image in ("bookclerk-demo:local", "ghcr.io/example/demo@sha256:" + "a" * 64):
+            with self.subTest(image=image), tempfile.TemporaryDirectory() as directory:
+                config = Path(directory) / "wrangler.toml"
+                shutil.copyfile(root / "tools/demo/wrangler.toml", config)
+                subprocess.run(
+                    ["bash", "-c", rewrite], cwd=directory, check=True,
+                    env={**os.environ, "RUNNER_TEMP": directory, "IMAGE": image},
+                )
+                worker = tomllib.loads(config.read_text())
+                (container,) = worker["containers"]
+                self.assertEqual(container["scheduling_policy"], "durable_object")
+                bindings = {b["name"]: b["class_name"] for b in worker["durable_objects"]["bindings"]}
+                self.assertEqual(bindings["SESSIONS"], container["class_name"])
+                self.assertNotEqual(bindings["SESSIONS"], bindings["LEGACY_SESSIONS"])
+                dockerfile = Path(container["images"]["base"]["dockerfile"])
+                self.assertEqual(dockerfile.read_text(), f"FROM {image}\n")
 
     def test_manual_seed_refresh_after_worker_only_deploy(self):
         """Run the deploy gate with a live Worker whose only image is its parent."""

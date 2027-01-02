@@ -4,7 +4,7 @@
 import type { LiveStatus } from "./live.ts";
 import type { UsageService } from "./usage.ts";
 
-/** What the Worker asks of a visitor's `DemoSession` object over RPC. */
+/** What the Worker asks of a visitor's `VisitorSession` object over RPC. */
 /** The visitor's portal session as the Worker hands it to the browser. */
 export type PortalHandoff = {
   /** bookclerkd's `bookclerk_portal_session` cookie value. */
@@ -53,7 +53,7 @@ export interface SessionApi {
 
 /**
  * The `SESSIONS` Durable Object namespace, as far as the Worker uses it.
- * Cloudflare's `DurableObjectNamespace<DemoSession>` satisfies it.
+ * Cloudflare's `DurableObjectNamespace<VisitorSession>` satisfies it.
  */
 export interface SessionNamespace {
   /**
@@ -79,8 +79,10 @@ export interface SessionNamespace {
 export interface Env {
   /** Sessions, the daily budget and rate counters. */
   DB: D1Database;
-  /** One `DemoSession` object (and container) per visitor. */
+  /** One `VisitorSession` object (and container) per visitor. */
   SESSIONS: SessionNamespace;
+  /** Sessions already open when the scheduling policy changed. */
+  LEGACY_SESSIONS?: SessionNamespace;
   /** HMAC key naming sessions and hashing addresses (secret). */
   SESSION_KEY?: string;
   /** Turnstile widget site key (secret). */

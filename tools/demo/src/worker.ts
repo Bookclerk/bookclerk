@@ -1,11 +1,10 @@
 // Entry point of the bookclerk-demo Worker (wrangler.toml `main`): the
-// request handler and sweep from app.ts, and the container class from
-// session.ts, which Cloudflare binds as SESSIONS.
+// request handler and sweep from app.ts, and both session namespaces during cutover.
 
 import { DEFAULT_DEPS, handle, sweep } from "./app.ts";
 import type { Env } from "./env.ts";
 
-export { DemoSession } from "./session.ts";
+export { DemoSession, VisitorSession } from "./session.ts";
 
 export default {
   /**

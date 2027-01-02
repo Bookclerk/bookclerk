@@ -13,8 +13,8 @@ export const SESSION_COOKIE = "__Host-demo";
 /** bookclerkd's portal session cookie, which the visitor's browser keeps. */
 export const PORTAL_COOKIE = "bookclerk_portal_session";
 
-/** Session tokens are 16 random bytes in unpadded base64url. */
-const TOKEN_RE = /^[A-Za-z0-9_-]{22}$/;
+/** Versioned tokens route new sessions separately from pre-migration cookies. */
+const TOKEN_RE = /^(?:v2[.])?[A-Za-z0-9_-]{22}$/;
 
 /** A cookie name (RFC 6265 token). */
 const COOKIE_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;

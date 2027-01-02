@@ -520,12 +520,9 @@ jobs:
           dir="$RUNNER_TEMP/demo-image"
           mkdir -p "$dir"
           printf 'FROM %s\n' "$IMAGE" > "$dir/Dockerfile"
-          sed -i \
-            -e "s|^image = \"../../packaging/demo/Dockerfile\"\$|image = \"$dir/Dockerfile\"|" \
-            -e "s|^image_build_context = \"../../packaging/demo\"\$|image_build_context = \"$dir\"|" \
-            wrangler.toml
-          grep -qxF "image = \"$dir/Dockerfile\"" wrangler.toml
-          grep -qxF "image_build_context = \"$dir\"" wrangler.toml
+          # Named images use the Dockerfile's directory as the build context.
+          sed -i "s|^dockerfile = \"../../packaging/demo/Dockerfile\"\$|dockerfile = \"$dir/Dockerfile\"|" wrangler.toml
+          grep -qxF "dockerfile = \"$dir/Dockerfile\"" wrangler.toml
 
       # Wrangler pushes the result to Cloudflare's registry.
       - name: Deploy Worker and container

@@ -45,10 +45,10 @@ use super::work_join::JoinEvidence;
 use super::work_split::entity_merge_events;
 use super::{now_str, LibraryStore};
 use crate::entities::{
-    contributor_identifiers, contributors, credits, editions, entity_merges, expressions, series,
-    series_entries, series_identifiers, store_listings, work_identifiers, works,
+    contributor_identifiers, contributors, credits, editions, expressions, series, series_entries,
+    series_identifiers, store_listings, work_identifiers, works,
 };
-use crate::error::{LibraryError, Result};
+use crate::error::Result;
 use crate::sql_plan::{entity_merge_statements, EntityTable};
 use crate::store_support::batch;
 use crate::store_support::leases::LeaseFence;
@@ -384,7 +384,7 @@ impl Pass<'_, '_> {
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::Conflict`] when the lease was lost, or the
+    /// Returns [`crate::LibraryError::Conflict`] when the lease was lost, or the
     /// write error.
     async fn hold(&mut self) -> Result<()> {
         let Some(fence) = self.fence.as_mut() else {
@@ -519,7 +519,7 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::Conflict`] when the lease was lost, else as
+    /// Returns [`crate::LibraryError::Conflict`] when the lease was lost, else as
     /// [`Self::reconcile_entities`].
     pub async fn reconcile_entities_under(
         &self,
@@ -1105,6 +1105,9 @@ impl LibraryStore {
                 );
                 binds.extend([batch::text(&loser), batch::text(&survivor)]);
             }
+            // The guarded insert is the decision for this pair, including
+            // when the plugin replays a committed batch after a lost reply.
+            let inserted = statements.len();
             statements.push(batch::exec(
                 &format!(
                     "INSERT INTO entity_merges (id, kind, loser_id, survivor_id, merged_at) \
@@ -1116,14 +1119,10 @@ impl LibraryStore {
             statements.push(entity_merge_events(table, &merge_id, &now_str()));
             statements.extend(entity_merge_statements(table, &merge_id));
             let operation_id = format!("merge-entities-{merge_id}");
-            self.execute_host_batch(batch::request(&operation_id, statements))
+            let reply = self
+                .execute_host_batch(batch::request(&operation_id, statements))
                 .await?;
-            let written = entity_merges::Entity::find_by_id(merge_id)
-                .one(&self.db)
-                .await
-                .map_err(LibraryError::from_db_err)?
-                .is_some();
-            if !written {
+            if batch::rows_affected(&reply, inserted) != 1 {
                 tracing::debug!(name, "rows changed while they were joined; stopping there");
                 break;
             }

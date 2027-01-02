@@ -2268,61 +2268,59 @@ impl LibraryStore {
     /// row counts a holding), in id order: the works whose rows a change to
     /// those editions' covers or text can show on the library page.
     ///
-    /// A few chunked lookups for the whole set, so a large catalog answer
+    /// One narrow lookup per chunk, so a large catalog answer
     /// that mostly holds unheld works costs no per-edition reads.
     ///
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when a read fails.
     pub async fn held_works_of_editions(&self, edition_ids: &[String]) -> Result<Vec<String>> {
-        let ids: Vec<String> = edition_ids
-            .iter()
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let editions =
-            super::library_model::find_chunked::<editions::Entity, _>(self, &ids, |part| {
-                editions::Entity::find().filter(editions::Column::Id.is_in(part.iter().cloned()))
-            })
-            .await?;
-        let expression_ids: Vec<String> = editions
-            .into_iter()
-            .map(|e| e.expression_id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let work_ids: Vec<String> = super::library_model::find_chunked::<expressions::Entity, _>(
+        use super::library_model::{find_chunked_columns, HeldWorkKey};
+        use library_work_rows::Column as L;
+        use sea_orm::sea_query::ExprTrait as _;
+
+        let mut held: Vec<_> = find_chunked_columns::<library_work_rows::Entity, HeldWorkKey, _>(
             self,
-            &expression_ids,
+            edition_ids,
+            L::WorkId,
+            |row| &row.work_id,
             |part| {
-                expressions::Entity::find()
-                    .filter(expressions::Column::Id.is_in(part.iter().cloned()))
+                // Match top_level_works: use the show for an episode, and
+                // keep the expression's id if its work has since disappeared.
+                let tops = Query::select()
+                    .expr(Func::coalesce([
+                        Expr::col((works::Entity, works::Column::ParentWorkId)),
+                        Expr::col((expressions::Entity, expressions::Column::WorkId)),
+                    ]))
+                    .from(editions::Entity)
+                    .inner_join(
+                        expressions::Entity,
+                        Expr::col((expressions::Entity, expressions::Column::Id))
+                            .equals((editions::Entity, editions::Column::ExpressionId)),
+                    )
+                    .left_join(
+                        works::Entity,
+                        Expr::col((works::Entity, works::Column::Id))
+                            .equals((expressions::Entity, expressions::Column::WorkId)),
+                    )
+                    .and_where(
+                        Expr::col((editions::Entity, editions::Column::Id))
+                            .is_in(part.iter().cloned()),
+                    )
+                    .to_owned();
+                library_work_rows::Entity::find()
+                    .select_only()
+                    .column(L::WorkId)
+                    .filter(L::HoldingCount.gt(0))
+                    .filter(L::WorkId.in_subquery(tops))
             },
         )
         .await?
         .into_iter()
-        .map(|x| x.work_id)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-        let tops = self.top_level_works(&work_ids).await?;
-        let mut held: Vec<String> = super::library_model::find_chunked::<
-            library_work_rows::Entity,
-            _,
-        >(self, &tops, |part| {
-            library_work_rows::Entity::find()
-                .filter(library_work_rows::Column::WorkId.is_in(part.iter().cloned()))
-                .filter(library_work_rows::Column::HoldingCount.gt(0))
-        })
-        .await?
-        .into_iter()
         .map(|row| row.work_id)
         .collect();
-        held.sort();
+        held.sort_unstable();
+        held.dedup();
         Ok(held)
     }
 

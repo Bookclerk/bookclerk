@@ -9,11 +9,8 @@ import type { Env } from "../src/env.ts";
 import { STOREFRONTS } from "../src/lifecycle.ts";
 import type { LiveStatus, SessionState } from "../src/live.ts";
 import { CLOSE_TOO_MANY, LIVE_PATH, LIVE_SYNC, MAX_LIVE_SOCKETS } from "../src/live.ts";
-import { DemoSession } from "../src/session.ts";
+import { VisitorSession } from "../src/session.ts";
 import { createD1 } from "../test-support/d1.ts";
-
-/** A task the object scheduled: when, which method, and its argument. */
-type Task = [when: number | Date, method: string, payload?: unknown];
 
 /** The VM behind a session, as a test scripts and reads it. */
 type Vm = {
@@ -31,69 +28,28 @@ type Vm = {
   onStart: () => Promise<void> | void;
   /** Destroys left to fail. */
   failDestroys: number;
-  /** Tasks the object scheduled. */
-  tasks: Task[];
+  /** Last scheduled alarm in Unix milliseconds, if armed. */
+  alarm: number | null;
+  /** Container settings passed at start. */
+  options?: ContainerStartupOptions;
 };
 
-// The Containers package only runs inside a deployed container object, so its
-// base class is replaced by one that drives the scripted VM. As the real one
-// does, `containerFetch` starts a VM when none runs: the object must never
-// let that happen after its VM is gone.
-vi.mock("@cloudflare/containers", () => ({
-  Container: class {
-    /** The object's context, which carries the scripted VM. */
-    readonly ctx: { vm: Vm; container: { running: boolean } };
+// A real DurableObject constructor accepts only a runtime-owned context.
+// Keep its state and bindings here so the scripted VM can drive the native API.
+vi.mock("cloudflare:workers", async (original) => ({
+  ...(await original<typeof import("cloudflare:workers")>()),
+  DurableObject: class {
+    /** The scripted object context. */
+    readonly ctx: DurableObjectState;
     /** The Worker's bindings. */
     readonly env: Env;
-
     /**
      * @param ctx - Object context.
      * @param env - Bindings.
      */
-    constructor(ctx: { vm: Vm; container: { running: boolean } }, env: Env) {
+    constructor(ctx: DurableObjectState, env: Env) {
       this.ctx = ctx;
       this.env = env;
-    }
-
-    /** Starts the scripted VM. */
-    async startAndWaitForPorts(args: {
-      startOptions: { envVars: Record<string, string> };
-    }): Promise<void> {
-      const { vm } = this.ctx;
-      vm.log.push("start");
-      vm.envVars = args.startOptions.envVars;
-      vm.running = true;
-      await vm.onStart();
-    }
-
-    /** Sends a request to the scripted VM. */
-    async containerFetch(input: Request | string, init?: RequestInit | number): Promise<Response> {
-      const { vm } = this.ctx;
-      if (!vm.running) {
-        vm.log.push("start");
-        vm.running = true;
-      }
-      const request = new Request(input, typeof init === "object" ? init : undefined);
-      const key = `${request.method} ${new URL(request.url).pathname}`;
-      vm.log.push(key);
-      vm.requests.set(key, request);
-      return (await vm.routes[key]?.()) ?? new Response("not found", { status: 404 });
-    }
-
-    /** Destroys the scripted VM, or fails as scripted. */
-    async destroy(): Promise<void> {
-      const { vm } = this.ctx;
-      vm.log.push("destroy");
-      if (vm.failDestroys > 0) {
-        vm.failDestroys -= 1;
-        throw new Error("platform hiccup");
-      }
-      vm.running = false;
-    }
-
-    /** Records a scheduled task. */
-    async schedule(...task: Task): Promise<void> {
-      this.ctx.vm.tasks.push(task);
     }
   },
 }));
@@ -168,7 +124,7 @@ async function session(state?: SessionState, over: Partial<Vm> = {}) {
     envVars: {},
     onStart: () => undefined,
     failDestroys: 0,
-    tasks: [],
+    alarm: null,
     ...over,
   };
   const now = Math.floor(Date.now() / 1000);
@@ -190,12 +146,46 @@ async function session(state?: SessionState, over: Partial<Vm> = {}) {
   const ctx = {
     vm,
     container: {
+      images: { base: "prepared-image" },
+      monitor: () => new Promise<void>(() => {}),
+      start: (options: ContainerStartupOptions) => {
+        vm.log.push("start");
+        vm.options = options;
+        vm.envVars = options.env ?? {};
+        vm.running = true;
+      },
+      setInactivityTimeout: async () => vm.onStart(),
+      getTcpPort: (port: number) => ({
+        fetch: async (url: string, init: Request) => {
+          assert.equal(port, 8787);
+          assert.ok(vm.running);
+          const request = new Request(url, init);
+          const key = `${request.method} ${new URL(request.url).pathname}`;
+          vm.log.push(key);
+          vm.requests.set(key, request);
+          return (await vm.routes[key]?.()) ?? new Response("not found", { status: 404 });
+        },
+      }),
+      destroy: async () => {
+        vm.log.push("destroy");
+        if (vm.failDestroys > 0) {
+          vm.failDestroys -= 1;
+          throw new Error("platform hiccup");
+        }
+        vm.running = false;
+      },
       /** Whether the scripted VM runs. */
       get running() {
         return vm.running;
       },
     },
     storage: {
+      setAlarm: async (time: number) => {
+        vm.alarm = time;
+      },
+      deleteAlarm: async () => {
+        vm.alarm = null;
+      },
       get: async (key: string) => structuredClone(stored.get(key)),
       put: async (key: string, value: unknown) => void stored.set(key, structuredClone(value)),
       delete: async (key: string) => stored.delete(key),
@@ -212,8 +202,8 @@ async function session(state?: SessionState, over: Partial<Vm> = {}) {
   )
     .bind(ID, "0".repeat(64), now, endsAt, "v1", crypto.randomUUID())
     .run();
-  const demo = new DemoSession(
-    ctx as unknown as ConstructorParameters<typeof DemoSession>[0],
+  const demo = new VisitorSession(
+    ctx as unknown as ConstructorParameters<typeof VisitorSession>[0],
     { DB } as Env,
   );
   return {
@@ -309,7 +299,7 @@ describe("ending a session", () => {
   it("starts no new VM to sign out of the stores", async () => {
     const s = await session("ready", { running: false, routes: TWO_STORES });
     assert.deepEqual(await s.demo.end("visitor"), { revoked: 0, failed: 0 });
-    assert.deepEqual(s.vm.log, ["destroy"]);
+    assert.deepEqual(s.vm.log, [], "a stopped VM needs no container calls");
     assert.equal(s.stored.has("secrets"), false);
     assert.deepEqual(await s.ended(), { reason: "visitor", revoked: 0, failed: 0 });
   });
@@ -330,13 +320,41 @@ describe("ending a session", () => {
 
   it("ends at the hard stop and after ten idle minutes", async () => {
     const hard = await session("ready", { routes: TWO_STORES });
-    await hard.demo.expire();
+    hard.stored.set("meta", { ...(hard.stored.get("meta") as object), endsAt: 0 });
+    await hard.demo.alarm();
     assert.deepEqual(await hard.ended(), { reason: "time", revoked: 1, failed: 1 });
     const idle = await session("ready", { routes: TWO_STORES });
-    assert.equal(idle.demo.sleepAfter, "10m");
-    await idle.demo.onActivityExpired();
+    const active = Date.now();
+    idle.stored.set("lastActivity", active);
+    await idle.demo.alarm();
+    assert.equal(idle.vm.alarm, active + 600_000);
+    idle.stored.set("lastActivity", active - 600_000);
+    await idle.demo.status();
+    await idle.demo.alarm();
     assert.deepEqual(await idle.ended(), { reason: "idle", revoked: 1, failed: 1 });
     assert.equal(idle.vm.running, false);
+  });
+
+  it("arms an inherited session once without moving the hard deadline", async () => {
+    const s = await session("ready");
+    const stop = Math.floor(Date.now() / 1000) + 120;
+    s.stored.set("meta", { ...(s.stored.get("meta") as object), endsAt: stop });
+    await s.demo.alarm();
+    assert.equal(s.vm.alarm, stop * 1000);
+    assert.ok(s.stored.has("lastActivity"));
+    assert.equal(s.vm.running, true);
+    await s.demo.fetch(new Request(ORIGIN + "/api/status"));
+    await s.demo.alarm();
+    assert.equal(s.vm.alarm, stop * 1000);
+  });
+
+  it("cleans up interrupted startup without launching a second copy", async () => {
+    const s = await session("starting", { running: true });
+    s.stored.set("bootStarted", true);
+    await s.demo.alarm();
+    assert.deepEqual(s.vm.log, ["destroy"]);
+    assert.equal(s.vm.running, false);
+    assert.equal(s.vm.alarm, null);
   });
 
   it("tries again to destroy a VM that would not go, for about an hour", async () => {
@@ -345,18 +363,17 @@ describe("ending a session", () => {
     // The session is over for the visitor whatever the platform does.
     assert.equal(s.state(), "ended");
     assert.equal(s.stored.has("secrets"), false);
-    assert.deepEqual(s.vm.tasks, [[60, "retryDestroy", 1]]);
-
-    for (let i = 0; i < s.vm.tasks.length && i < 100; i += 1) {
-      await s.demo.retryDestroy(s.vm.tasks[i]![2] as number);
-    }
+    assert.equal(s.stored.get("retry"), 1);
+    assert.ok(s.vm.alarm && s.vm.alarm > Date.now() + 55_000);
+    for (let i = 1; i < 60; i += 1) await s.demo.alarm();
     assert.equal(s.vm.log.filter((entry) => entry === "destroy").length, 60);
 
     const late = await session("ready", { failDestroys: 1 });
     await late.demo.end("visitor");
-    await late.demo.retryDestroy(1);
+    await late.demo.alarm();
     assert.equal(late.vm.running, false);
-    assert.equal(late.vm.tasks.length, 1);
+    assert.equal(late.vm.alarm, null);
+    assert.equal(late.stored.has("retry"), false);
   });
 });
 
@@ -400,11 +417,10 @@ describe("starting a session", () => {
     const s = await session();
     const params = { id: ID, endsAt: s.endsAt, version: "v1", origin: ORIGIN };
     await s.demo.open(params);
+    const alarm = s.vm.alarm;
     await s.demo.open({ ...params, endsAt: s.endsAt + 3600 });
-    assert.deepEqual(s.vm.tasks, [
-      [1, "boot"],
-      [new Date(s.endsAt * 1000), "expire"],
-    ]);
+    assert.ok(alarm && alarm <= Date.now());
+    assert.equal(s.vm.alarm, alarm);
     assert.equal((await s.demo.status()).endsAt, s.endsAt);
   });
 
@@ -412,7 +428,11 @@ describe("starting a session", () => {
     const s = await session("starting", {
       routes: { ...BOOTS, "POST /api/portal/redeem": redeems(PORTAL, STORE) },
     });
-    await s.demo.boot();
+    await s.demo.alarm();
+    assert.equal(s.vm.options?.instance, "basic");
+    assert.equal(s.vm.options?.image, "prepared-image");
+    assert.equal(s.vm.options?.enableInternet, true);
+    assert.ok(s.vm.alarm && s.vm.alarm <= Date.now() + 600_000);
     assert.equal(s.state(), "ready");
     assert.deepEqual(s.stored.get("secrets"), SECRETS);
     const token = s.vm.envVars.BOOKCLERK_OPERATOR_TOKEN;

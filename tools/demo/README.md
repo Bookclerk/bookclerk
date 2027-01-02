@@ -133,7 +133,7 @@ every content signal to `no` (`use=immediate`).
    more in a background tab (Turnstile answers last five), or when the
    widget is missing or expired. If Turnstile's script is gone by then, the
    page reloads.
-2. The visitor's `DemoSession` Durable Object (`src/session.ts`) starts the
+2. The visitor's `VisitorSession` Durable Object (`src/session.ts`) starts the
    container with a fresh operator token and `master.key` password, and the
    demo's own origin as bookclerkd's `public_origin` (so bookclerkd's own
    cross-site checks and the store sign-in pages it serves use it), waits for
@@ -282,7 +282,7 @@ Set in `wrangler.toml` `[vars]`:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `MAX_LIVE_SESSIONS` | 20 | Sessions running at once (also the container `max_instances`); 0 admits none |
+| `MAX_LIVE_SESSIONS` | 20 | Concurrent admissions enforced in D1, with 0 closing admissions |
 | `DAILY_BUDGET_HOURS` | 40 | Visitor-hours reserved per UTC day; unused time is refunded; 0 admits none |
 | `SESSION_MINUTES` | 30 | Length of one session, at most 1440 (one day) |
 | `SESSIONS_PER_HOUR` | 3 | Sessions one IP may start per hour |
@@ -364,6 +364,23 @@ its build provenance and deploys it in a few minutes; otherwise it builds
 the image itself, which takes about 15 minutes. A run after a publish or a
 release stops early when the live demo already runs that commit (and an
 earlier run for it succeeded) or a newer one.
+
+Wrangler prepares the named `base` image from the workflow's one-line
+Dockerfile. Each new `VisitorSession` starts that image with the
+[Durable Object Container API](https://developers.cloudflare.com/containers/guides/migrate-to-durable-object-scheduling-policy/)
+at `basic` size. The object waits for the daemon's health check before
+sign-in. Its alarm handles boot, idle and absolute deadlines, and retries
+failed VM destruction. The Worker checks capacity, inserts the session and
+reserves its time in one D1 transaction because this policy has no
+application-level instance cap.
+
+The first deployment adds a new namespace. The `v2.` prefix on new cookies
+and their stored session IDs keeps requests, sign-in callbacks and sweeps
+on the same namespace. Existing cookies still use `DemoSession`. Keep that
+class, binding and original container application until the old sessions
+have ended and the rollback window closes. Returning a session to another
+namespace would lose its ephemeral library. After the migration, check
+that a new session reaches Discover and Start over ends the previous VM.
 
 Once a day the same workflow keeps the seed current. The baked library's
 store records and Discover shelves are cached for a day, and a container

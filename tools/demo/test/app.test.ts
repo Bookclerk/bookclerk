@@ -347,7 +347,7 @@ describe("launch and admission", () => {
     const set = res.headers.getSetCookie()[0] ?? "";
     assert.match(
       set,
-      /^__Host-demo=[A-Za-z0-9_-]{22}; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=1800$/,
+      /^__Host-demo=v2[.][A-Za-z0-9_-]{22}; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=1800$/,
     );
     assert.equal(deps.calls[0]!.body.response, "token123");
     assert.equal(deps.calls[0]!.body.remoteip, "203.0.113.7");
@@ -445,6 +445,37 @@ describe("launch and admission", () => {
       assert.equal((await startSession(env, deps, `2001:db8:1:2::${host}`)).res.status, 303);
     assert.equal((await startSession(env, deps, "2001:db8:1:2::3")).res.status, 429);
     assert.equal((await startSession(env, deps, "2001:db8:1:3::1")).res.status, 303);
+  });
+
+  it("reserves the final slot and charges its time exactly once", async () => {
+    const env = makeEnv({ MAX_LIVE_SESSIONS: "1" });
+    const requests = await Promise.all(
+      [1, 2, 3].map((i) => startSession(env, makeDeps(), `198.51.100.${i}`)),
+    );
+    assert.deepEqual(
+      requests.map(({ res }) => res.status).sort((a, b) => a - b),
+      [303, 429, 429],
+    );
+    assert.equal(await env.DB.prepare("SELECT reserved FROM budget").first("reserved"), 1800);
+    assert.equal(env.stubs.size, 1);
+  });
+
+  it("routes pre-migration cookies to their original namespace", async () => {
+    const old = makeEnv();
+    const env = makeEnv({ LEGACY_SESSIONS: old.SESSIONS });
+    const deps = makeDeps();
+    await handle(
+      new Request(ORIGIN + "/_demo/session", {
+        headers: { Cookie: "__Host-demo=" + "a".repeat(22) },
+      }),
+      env,
+      deps,
+    );
+    assert.equal(old.stubs.size, 1);
+    assert.equal(env.stubs.size, 0);
+    await startSession(env, deps);
+    assert.equal(env.stubs.size, 1);
+    assert.equal(old.stubs.size, 1);
   });
 
   it("says the demo is busy at the live-session cap", async () => {

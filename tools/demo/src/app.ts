@@ -142,10 +142,13 @@ async function hmacHex(key: string, message: string): Promise<string> {
 function newToken(): string {
   const b = new Uint8Array(16);
   crypto.getRandomValues(b);
-  return btoa(String.fromCharCode(...b))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
+  return (
+    "v2." +
+    btoa(String.fromCharCode(...b))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "")
+  );
 }
 
 /**
@@ -155,10 +158,12 @@ function newToken(): string {
  *
  * @param env - Worker env.
  * @param token - Session token.
- * @returns The id (hex).
+ * @returns The HMAC in hex, prefixed with the namespace generation for new sessions.
  */
-function sessionId(env: ConfiguredEnv, token: string): Promise<string> {
-  return hmacHex(env.SESSION_KEY, `session|${token}`);
+async function sessionId(env: ConfiguredEnv, token: string): Promise<string> {
+  const hash = await hmacHex(env.SESSION_KEY, `session|${token}`);
+  // Persist the generation in D1 too: the sweep and sign-in callbacks have no cookie.
+  return token.startsWith("v2.") ? "v2." + hash : hash;
 }
 
 /**
@@ -184,7 +189,8 @@ async function ipHash(env: ConfiguredEnv, ip: string, nowSeconds: number): Promi
  * @returns The Durable Object stub.
  */
 function sessionStub(env: Env, id: string): SessionApi {
-  return env.SESSIONS.get(env.SESSIONS.idFromName(id));
+  const namespace = id.startsWith("v2.") ? env.SESSIONS : (env.LEGACY_SESSIONS ?? env.SESSIONS);
+  return namespace.get(namespace.idFromName(id));
 }
 
 /** An env with the session key and both Turnstile keys set. */

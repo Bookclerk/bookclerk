@@ -16,8 +16,7 @@ workers_dev = false
 enabled = false
 
 [vars]
-# Admission limits (src/limits.ts). MAX_LIVE_SESSIONS matches the container
-# class's max_instances below, which is the hard cap behind it.
+# Admission limits (src/limits.ts). D1 enforces MAX_LIVE_SESSIONS at insert.
 MAX_LIVE_SESSIONS = "20"
 # Visitor-hours per UTC day: about 15 US dollars a month at worst.
 DAILY_BUDGET_HOURS = "40"
@@ -55,22 +54,29 @@ directory = "./public"
 [triggers]
 crons = ["*/5 * * * *"]
 
-# One container per visitor. basic is 1/4 vCPU and 1 GiB: the spike measured
-# about 530 MB with all plugins running, before the embedding model, which
-# adds about 210 MiB while it is loaded. The deploy workflow points these
-# two lines at a one-line Dockerfile on the demo image it verified or built
-# (packaging/demo/docker-bake.hcl), so wrangler compiles nothing.
+# The Worker starts the named image at basic size. The deploy workflow
+# substitutes a one-line Dockerfile based on the verified or locally built image.
 [[containers]]
-class_name = "DemoSession"
-image = "../../packaging/demo/Dockerfile"
-image_build_context = "../../packaging/demo"
-instance_type = "basic"
-max_instances = 20
+name = "bookclerk-demo-visitors"
+class_name = "VisitorSession"
+scheduling_policy = "durable_object"
+
+[containers.images.base]
+dockerfile = "../../packaging/demo/Dockerfile"
 
 [[durable_objects.bindings]]
 name = "SESSIONS"
+class_name = "VisitorSession"
+
+# Keep the previous namespace available for existing cookies and alarms.
+[[durable_objects.bindings]]
+name = "LEGACY_SESSIONS"
 class_name = "DemoSession"
 
 [[migrations]]
 tag = "v1-demo-session"
 new_sqlite_classes = ["DemoSession"]
+
+[[migrations]]
+tag = "v2-visitor-session"
+new_sqlite_classes = ["VisitorSession"]
