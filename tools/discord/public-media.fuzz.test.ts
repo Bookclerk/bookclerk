@@ -96,38 +96,9 @@ function expected(text: string, name: string, isbn: string): unknown {
     return undefined;
   }
   const envelope = fields(raw);
-  const google = name === "google.json";
-  const list = envelope.get(google ? "items" : "results");
+  const list = envelope.get("results");
   if (!Array.isArray(list) || list.length !== 1) return undefined;
   const row = fields(list[0]);
-  if (google) {
-    if (envelope.get("totalItems") !== 1) return undefined;
-    const id = row.get("id");
-    if (typeof id !== "string" || id.length < 1 || id.length > 64 || /[^\w-]/.test(id))
-      return undefined;
-    const codes = fields(row.get("volumeInfo")).get("industryIdentifiers");
-    if (!Array.isArray(codes)) return undefined;
-    const identifiers = codes
-      .map(fields)
-      .flatMap((code) => (code.get("type") === "ISBN_13" ? [code.get("identifier")] : []));
-    if (identifiers.length !== 1 || identifiers[0] !== isbn) return undefined;
-    const sale = fields(row.get("saleInfo"));
-    if (
-      sale.get("isEbook") !== true ||
-      sale.get("country") !== "US" ||
-      sale.get("saleability") !== "FOR_SALE"
-    )
-      return undefined;
-    const quote = fields(sale.get("retailPrice"));
-    const price = dollars(quote.get("amount"));
-    if (!price || quote.get("currencyCode") !== "USD") return undefined;
-    return {
-      store: "Google Play",
-      format: "ebook",
-      price,
-      url: "https://play.google.com/store/books/details?id=" + id,
-    };
-  }
   if (envelope.get("resultCount") !== 1 || row.get("currency") !== "USD") return undefined;
   if (row.has("country") && !new Set<unknown>(["USA", "US"]).has(row.get("country")))
     return undefined;
@@ -187,12 +158,7 @@ describe("public media seed replay", () => {
       (name, text) => {
         const audio = name === "apple.json";
         const isbn = audio ? "9781470380281" : "9780316069359";
-        const got = parseOffer(
-          text,
-          isbn,
-          audio ? "audio" : "ebook",
-          name === "google.json" ? "google" : "apple",
-        );
+        const got = parseOffer(text, isbn, audio ? "audio" : "ebook");
         assert.deepEqual(got, expected(text, name, isbn));
         return got !== undefined;
       },

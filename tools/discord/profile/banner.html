@@ -1,0 +1,87 @@
+<!doctype html>
+<!-- Discord companion to tools/site/social-card/card.html. Render at 1360 by 480.
+     Leave the lower left clear for the profile portrait at both display sizes. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bookclerk profile banner</title>
+<style>
+  @font-face {
+    font-family: Literata;
+    font-weight: 400 900;
+    src: url("../../site/src/fonts/literata-v40-latin.woff2") format("woff2");
+  }
+  html, body { margin: 0; }
+  body {
+    width: 1360px;
+    height: 480px;
+    overflow: hidden;
+    position: relative;
+    background: #0b3553;
+    color: #0b3553;
+    font-family: Literata, serif;
+  }
+  .back, .card {
+    position: absolute;
+    border-radius: 24px;
+    box-shadow: 0 14px 28px #06233466;
+    width: 1250px;
+    height: 635px;
+  }
+  .back { left: -90px; top: 50px; background: #3d7f7a; transform: rotate(-8deg); }
+  .card {
+    top: 66px;
+    left: 116px;
+    background: #fff8e8;
+    transform: rotate(-2deg);
+  }
+  .card::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent 206px, #cc675b 206px 211px, transparent 211px),
+      repeating-linear-gradient(transparent 0 114px, #cfdbd4 114px 118px);
+  }
+  h1 {
+    position: absolute; margin: 0;
+    left: 505px;
+    top: 62px;
+    font-size: 98px;
+    line-height: 1.15;
+    letter-spacing: -0.035em;
+  }
+  em { font-style: normal; color: #36746f; }
+  b { color: #c84a34; }
+  .hole {
+    position: absolute;
+    background: #3d7f7a;
+    box-shadow: inset 0 6px 10px #0b35534d;
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    top: 60px;
+    left: 80px;
+  }
+  .sound {
+    display: flex;
+    position: absolute;
+    top: 176px;
+    left: 1064px;
+    height: 104px;
+    align-items: center;
+    gap: 16px;
+  }
+  i { background: #c84a34; width: 20px; height: 62%; border-radius: 15px; }
+  i:nth-child(2) { height: 100%; }
+  i:nth-child(3) { height: 54%; }
+</style>
+</head>
+<body>
+  <div class="back"></div>
+  <div class="card">
+    <span class="hole"></span>
+    <h1>Your personal<br><em>book clerk<b>.</b></em></h1>
+    <span class="sound"><i></i><i></i><i></i></span>
+  </div>
+</body>
+</html>

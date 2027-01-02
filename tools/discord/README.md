@@ -34,11 +34,11 @@ the [Discord bot ADR](../../docs/adr/discord-bot.md) and
 | `render-public.ts`, `series.ts` | One shared work or series and private follow-up actions |
 | `price-key.ts` | Matching a shared title and author to a catalog work without a library handle |
 | `podcasts.ts`, `podcast-cover.ts` | Show and episode results, detail controls and approved artwork |
-| `apple-episodes.ts` | Recent episodes for a public show without indexed episodes |
+| `apple-episodes.ts` | Recent episodes and verified episode destinations for Apple Podcasts |
 | `public-media.ts` | Bounded thumbnail attachments and public ISBN price lookups |
 | `storefronts.ts` | Edition identifiers and destinations for each store and format |
 | `discord.ts` | The calls to Discord's API |
-| `scripts/setup.ts` | Checks the application's secrets, and registers the commands and the address with Discord, and adds the website to the application's description |
+| `scripts/setup.ts` | Verifies the app, registers commands and the Worker address, and updates the bot profile |
 
 ## Routes
 
@@ -121,7 +121,7 @@ keep it between you and the bot. This applies even to personal picks.
 | `/book` | The query and one match from your linked library or the global catalog | **Check pricing** checks your own library and accounts |
 | `/series` | One matching series with books in reading order, or the best matching book | Later pages and books opened from the cards or menu |
 | `/podcasts` | The search and first results for shows or episodes | Show details, episode lists and episode details |
-| `/recommend` | Your query and up to five catalog suggestions, or up to five library picks when you omit the query | Details you open |
+| `/recommend` | Your query and up to five suggestions from the catalog or your library, or library picks with no query | Details you open |
 | `/nominate`, `/withdraw` | Accepted changes | Autocomplete, refusals and status checks |
 | `/nominations`, `/picks` | The shortlist or previous picks | Empty-list notices |
 | `/vote`, `/pick` | The poll and the announced winner | Selection menus and preliminary counts |
@@ -191,13 +191,14 @@ purchasing it. The Discord plugin needs both match access
 and the Discord plugin for these features. Older libraries can still
 return plain results.
 
-Full details group store buttons by format. For a private catalog lookup
-without a confirmed holding, the Worker
-can check an audiobook ISBN and an ebook ISBN
-in parallel in the US Apple storefront. Set the optional Actions secret
-`GOOGLE_BOOKS_KEY` to also check ebooks with Google Books. Each quote
-requires a match for that format. The bot can use an edition's own ASIN
-for Audible or Amazon and offer an ISBN search on Google Play for ebooks.
+Full details group store buttons by format. Libro.fm comes first for a
+verified, purchasable DRM-free download. Check up to three public audiobook
+ISBNs against its signed-out catalog. Private replies prefer the lowest
+known price per format and currency, breaking ties in favor of Libro.fm.
+The US Apple storefront supplies direct ebook links and can also supply
+private prices for ebooks and recordings. Each quote requires a matching
+format. Use the edition's own ASIN for Audible or Amazon. Filter Google
+Books and Play destinations even in quotes from older linked libraries.
 An ISBN with no format supports a ThriftBooks search only.
 
 For public and private cards, Downpour lookups use up to three public
@@ -213,8 +214,10 @@ and can change. The bot checks a sample of editions and stores.
 Links contain no affiliate tags or reader identifiers. The replay
 disables all external product lookups.
 
-The Worker fetches a bounded JPEG by numeric Open Library cover ID.
-If the fetch times out or Discord refuses the upload, Discord can display
+The catalog prefers a matching edition and checks a compact work jacket
+index in parallel. The Worker fetches a bounded JPEG by numeric Open
+Library cover ID. On timeouts, connection failures, rate limits, temporary
+server errors or refused uploads, Discord can display
 the public cover URL instead. A missing image leaves the controls usable.
 If Discord rejects the Components V2 layout, the bot can retry with
 plain text and controls at the same destination.
@@ -240,7 +243,18 @@ up to three visible shows or one on a detail page. Each read allows
 It hands off the public show and episode data for ingestion without
 making the reply wait for storage. A feed menu can refresh after
 30 minutes, artwork after seven days and a miss after ten minutes.
-The bot gives Discord validated image URLs.
+The bot gives Discord validated image URLs, including supported RSS.com
+and Podigee artwork. **Website** opens the publisher's show page, or an
+episode page when available on a selected episode. Use the show website
+when an episode has no separate page. Preserve the Apple Podcasts button.
+For an episode, use a verified Apple track URL or compare the indexed ID
+with Apple's episode GUID locally. To cover the older feed pages, a
+selection can check up to 50 tracks for the same show within 384 KiB
+and 1.8 seconds. A directory-only menu still needs just ten tracks.
+When the GUID differs, require a single
+match on show, full title, publication second and duration. A confirmed
+episode number may prefix the feed title. If no track is confirmed,
+label the available show link **Show on Apple Podcasts**.
 
 If both sources lack episodes, the bot can request up to ten recent
 ones from Apple Podcasts. It sends only the public show number and
@@ -264,16 +278,26 @@ on the old link. Check `/libraries` before trying again.
 
 In the global catalog, ISBNs, ASINs and catalog work or edition IDs
 use identifier lookup.
-`/series` accepts a series name or a book such as `Golden Son`. It can
+Use `scope:library` or `scope:global` with `/series` and `/recommend`.
+Both default to the catalog for a query. Add `private:true` to either.
+A library search stays on that library. It ranks its own holdings by
+words and supplies at most ten matches. A series lookup may search again
+by the confirmed series name. Up to five books appear on cards and the
+selector lists the matches. With no query, `/recommend` asks for library
+picks unless you chose `scope:global`, which needs a query.
+
+A global `/series` accepts a series name or a book such as `Golden Son`. It can
 follow a ranked search with one metered series field query. If the best
 hit exactly matches a book title, the bot can read just its work record
 to identify the parent series. When that record points to one distinct
-series, the bot loads editions for the selected book together with its
+series, even one named after that book, the bot loads editions together with its
 siblings. A complete series posting that fits in a single result list
 needs no extra ranked title lookup because the bot sorts those books by
 position. Broad or incomplete postings still use ranking.
 Ambiguous results use the full detail batch. The probe costs
-one daily lookup and uses at most two seconds of the same deadline.
+one daily lookup. It reuses author names from search and allows up to
+four seconds for a cold work record. Time beyond the first two seconds
+comes only from the budget above eight seconds for the remaining reads.
 If a numbered edition changes the series, the bot can make one
 corrective field lookup under the same quota and deadline.
 
@@ -289,16 +313,17 @@ Global searches and recommendations share limits. A cold search may
 take up to 18.5 seconds. The bot allows 19 seconds in total for routing,
 limits and reads after deferring. If optional details or taste scores are
 late, the bot can still show the recommended titles and authors.
-With at least 11 seconds left after search and quota checks,
-recommendations allow up to seven seconds for editions after the
-three-second work lookup. A later start keeps the 3.2-second edition
-window. Both paths use the same sample and the same overall deadline.
+Recommendations and the final list of a confirmed series allow up to
+three seconds for works and seven seconds for editions. With less than 11 seconds left, the bot reserves one second
+for the binding and shares the rest across both phases. An early work
+response leaves more time for editions. The sample and overall deadline
+stay the same.
 
 ### Recommendations from a catalog query
 
 `/recommend query:funny sci-fi` is one example. The `query` option
 accepts titles, authors, identifiers, field filters
-and descriptions. The bot sends the original text to unified search
+and descriptions. In global scope the bot sends the original text to unified search
 with a separate recommendation option. Only the catalog expands a few
 complete phrases such as `snarky space travel`, `funny sci-fi`,
 `cult classic sci-fi` and `martian space opera` for semantic retrieval.
@@ -344,7 +369,7 @@ member role check on a command, button or menu.
 | --- | --- | --- |
 | `/nominate` | Everyone | Puts a book on the server's list. Suggests books of the global catalog while typing; an ISBN or ASIN works too, and so does a title with its author |
 | `/nominations` | Everyone | Shows the list |
-| `/recommend` with a query | Everyone | Suggests up to five books from the global catalog, taking the club's past choices and members' tastes into account. Choose **Nominate…**, select a book and submit it to the club. Opening **Details** is private |
+| `/recommend` with a global query | Everyone | Suggests up to five books from the global catalog, taking the club's past choices and members' tastes into account. Choose **Nominate…**, select a book and submit it to the club. Opening **Details** is private |
 | `/withdraw` | Everyone | Takes back only your own nomination, before it enters a poll |
 | `/picks` | Everyone | Shows what the server picked before |
 | `/taste` | Everyone, anywhere | Chooses whether one's taste may help clubs choose; on unless turned off |
@@ -397,7 +422,7 @@ Select **podcast_replay** to include real show and episode reads after
 deploying the catalog methods and paired metadata. This also disables
 deployment. The gate checks selection IDs and rejects an unrelated detail
 lookup even when the search succeeded. With podcasts enabled the replay
-has 93 cases, including 13 public catalog probes in each of five rounds, 23
+has 94 cases, including 13 public catalog probes in each of five rounds, 24
 single-run controls and five podcast checks. The Security Now audio
 check requires a cover and episode menu with IDs for that show.
 
@@ -414,8 +439,9 @@ exact public work IDs selected from both responses can reach the catalog.
 
 The `/book` check expects just the strongest match for `The Hobbit`
 and its **Check pricing** button in the shared result. Other book
-probes request `private:true`. The `/series` check resolves `Golden Son`
-and checks five separate cards for Red Rising in reading order. The
+probes request `private:true`. The `/series` checks resolve `Golden Son`
+and `Red Rising` and require five separate cards in reading order.
+The name lookup also requires `Light Bringer` in the sixth menu slot. The
 runner shows the completed call times in order for this fixed fixture.
 Only the strongest work ID can be used for its initial metadata check.
 
@@ -513,6 +539,23 @@ Without any of the settings below it posts a notice and deploys nothing.
    list, which need the bot in the server.
 6. It gives Discord the address. Discord calls it with good and bad
    signatures before it accepts it, and from then on the bot answers people.
+
+### Bot profile
+
+During setup, update the application description if it is blank or matches
+one of the previous stock descriptions. Keep custom wording and add the
+project website if it fits. The first paragraph doubles as the short bio.
+
+Once commands are registered, check the current bot ID. Only an explicit
+empty banner allows a [profile update](https://docs.discord.com/developers/resources/user#modify-current-user).
+Send the PNG alone and verify that Discord returns a banner hash for
+that bot. Leave the avatar and any existing banner unchanged.
+
+`profile/banner.html` adapts the website's social card for the avatar
+overlap. Open it from the checkout in Chromium. Wait for the local Literata
+font to load and capture the 1360 by 480 viewport at device scale 1 as
+`profile/banner.png`. Check the lower left at both 300 by 105 and 400 by
+140 before committing the source and image together.
 
 ### By hand, in the developer portal
 

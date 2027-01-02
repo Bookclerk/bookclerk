@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 
 import { COMMANDS } from "./commands.ts";
+import { GLOBAL_QUERY_REQUIRED } from "./recommend.ts";
 import { sections } from "./test-support/sections.ts";
 import { CLUB_TEXT, TEXT } from "./render.ts";
 import { Routing } from "./routing.ts";
@@ -712,6 +713,177 @@ function source(flags = 32768) {
 }
 
 describe("mobile discovery", () => {
+  it("keeps catalog defaults and rejects empty global recommendations without consulting a link", async () => {
+    const library = await FakeLibrary.register();
+    await link(routing, ID.user, library.id);
+    const route = vi.spyOn(Routing.prototype, "destination");
+    const member = { permissions: "0" };
+    for (const name of ["series", "recommend"]) {
+      const scope = COMMANDS.find((c) => c.name === name)?.options?.find((o) => o.name === "scope");
+      assert.equal(scope?.required, false);
+      assert.deepEqual(
+        scope.choices?.map((c) => c.value),
+        ["global", "library"],
+      );
+      assert.match(scope.description, /global catalog by default/i);
+      for (const opts of [{}, { scope: "global", private: true }]) {
+        const answer = await type(name, { query: "Compass", ...opts }, member, publicEnv);
+        assert.equal(answer.data?.flags, opts.private ? 64 : 0);
+        assert.match(last(), /Compass 1/);
+      }
+    }
+    const empty = await type("recommend", { scope: "global" }, member, publicEnv);
+    assert.equal(empty.data?.content, GLOBAL_QUERY_REQUIRED);
+    assert.equal(Number(empty.data.flags) & 64, 64);
+    assert.equal(route.mock.calls.length, 0);
+  });
+
+  it("keeps arbitrary linked recommendation queries local and details bound to the clicker", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await link(routing, ID.user, library.id);
+    const from = { permissions: "0" };
+    const search = vi.fn(env.CATALOG!.search);
+    const service = testEnv({ CATALOG: { ...env.CATALOG!, search } });
+    const query = 'author:"Alice" island mysteries';
+    const books = Array.from({ length: 6 }, (_, i) => ({
+      title: i === 0 ? "North" : "Voyage " + String(i),
+      authors: ["Alice"],
+      workId: i === 0 ? handle : String(i).repeat(91),
+      description: "Sailing by moonlight",
+      held: true,
+      libraryUrl,
+      access: { held: true, libraryUrl, percent: 91 },
+    }));
+    const response = { kind: "books", books: [books[0], ...books], more: 0 };
+    for (const hidden of [true, false]) {
+      const asking = library.answer(response);
+      const first = await type(
+        "recommend",
+        { query, scope: "library", private: hidden },
+        from,
+        service,
+      );
+      assert.deepEqual(first, { type: 5, data: { flags: hidden ? 64 : 0 } });
+      assert.deepEqual((await asking).question, { kind: "search", query });
+      assert.match(last(), /North.*Voyage 4/);
+      assert.doesNotMatch(last(), /Voyage 5|books\.example|91%|in your library.*held/);
+      assert.equal(search.mock.calls.length, 0);
+      if (hidden) {
+        assert.match(last(), /Maple Street/);
+        assert.ok(last().includes("ld:" + handle));
+        const opening = library.answer({ kind: "books", books: [books[0]], more: 0 });
+        assert.deepEqual(
+          await interact(3, { custom_id: "ld", values: [handle] }, from, service),
+          deferred,
+        );
+        assert.deepEqual((await opening).question, { kind: "detail", workId: handle });
+      } else {
+        assert.doesNotMatch(last(), /Maple Street|ld:|k{30}|island mysteries/);
+        const custom_id = last().match(/"custom_id":"(price:[^"]+)"/)?.[1];
+        assert.ok(custom_id);
+        const another = { ...from, user: ID.other, message: source() };
+        assert.deepEqual(await interact(3, { custom_id }, another, service), deferred);
+        assert.equal(search.mock.calls[0]?.[0], "north");
+        assert.match(last(), /mountain journey/);
+        assert.doesNotMatch(last(), /Maple Street|books\.example|k{30}/);
+      }
+    }
+    await type("recommend", { scope: "library", private: true }, from, service);
+    const picks = await library.answer(response);
+    assert.deepEqual(picks.question, { kind: "recommend" });
+    await vi.waitFor(() => assert.match(last(), /Voyage 3/));
+  });
+
+  it("resolves a linked series by book or series name, orders distinct members and uses private selections", async () => {
+    const library = await (await FakeLibrary.register()).connect();
+    await link(routing, ID.user, library.id);
+    const from = { permissions: "0" };
+    const search = vi.fn(env.CATALOG!.search);
+    const service = testEnv({ CATALOG: { ...env.CATALOG!, search } });
+    const books = ["North", "East", "South", "West", "Home", "Journey"].map((title, index) => ({
+      title,
+      series: "Compass",
+      seriesPosition: String(index + 1),
+      authors: ["Alice"],
+      held: true,
+      libraryUrl,
+      workId: index === 0 ? handle : String(index).repeat(91),
+    }));
+    const series = {
+      kind: "books",
+      more: 0,
+      books: [
+        { ...books[0], title: "Unrelated", authors: ["Bob"] },
+        ...books.toReversed(),
+        { ...books[1], title: "Other series", series: "Voyage" },
+        { ...books[2], title: "Collected", seriesPosition: "3" },
+      ],
+    };
+    const pending = type("series", { query: "East", scope: "library" }, from, service);
+    const first = await library.answer({ kind: "books", more: 0, books: [books[1]] });
+    assert.deepEqual(first.question, { kind: "search", query: "East" });
+    const second = await library.answer(series);
+    assert.deepEqual(second.question, { kind: "search", query: "Compass" });
+    assert.deepEqual(await pending, { type: 5, data: { flags: 0 } });
+    assert.match(last(), /North.*East.*South.*West.*Home.*Journey/);
+    assert.doesNotMatch(
+      last(),
+      /Maple Street|k{30}|books\.example|ld:|Unrelated|Other series|Collected|volumes:/,
+    );
+    assert.match(last(), /"custom_id":"price"/);
+    const ready = library.answer({ ...series, books: books.toReversed() });
+    assert.deepEqual(
+      await type("series", { query: "Compass", scope: "library", private: true }, from, service),
+      deferred,
+    );
+    assert.deepEqual((await ready).question, { kind: "search", query: "Compass" });
+    assert.match(last(), /Maple Street.*North.*Journey/);
+    assert.ok(last().includes("ld:" + handle));
+    const solo = library.answer({
+      kind: "books",
+      more: 0,
+      books: [{ title: "Standalone", authors: ["Alice"] }],
+    });
+    await type("series", { query: "Standalone", scope: "library" }, from, service);
+    await solo;
+    assert.match(last(), /Standalone.*couldn’t confirm a series/);
+    assert.equal(search.mock.calls.length, 0);
+  });
+
+  it("never retries a library-only query globally on missing links, misses, refusal or a replaced agreement", async () => {
+    const search = vi.fn(env.CATALOG!.search);
+    const service = testEnv({ CATALOG: { ...env.CATALOG!, search } });
+    const from = { permissions: "0" };
+    const options = { query: "Secret", scope: "library" };
+    for (const name of ["recommend", "series"]) {
+      await type(name, options, from, service);
+      assert.equal(calls.at(-1)?.body.content, TEXT.sharedUnavailable);
+    }
+    const library = await (await FakeLibrary.register()).connect();
+    await link(routing, ID.user, library.id);
+    const empty = library.answer({ kind: "books", more: 0, books: [] });
+    await type("recommend", options, from, service);
+    await empty;
+    assert.match(last(), /No matching book/);
+    const refused = library.answer({ kind: "refused", reason: "not_allowed" });
+    await type("series", options, from, service);
+    await refused;
+    assert.equal(calls.at(-1)?.body.content, TEXT.sharedUnavailable);
+    const pending = type("series", { ...options, private: true }, from, service);
+    const request = await library.next();
+    await routing.unlink(ID.user, library.id);
+    await link(routing, ID.user, library.id);
+    library.send({
+      type: "answer",
+      nonce: request["nonce"],
+      answer: { kind: "books", more: 0, books: [{ title: "Secret", authors: ["Alice"] }] },
+    });
+    await pending;
+    assert.equal(calls.at(-1)?.body.content, TEXT.linkChanged);
+    assert.doesNotMatch(last(), /Secret|Maple Street/);
+    assert.equal(search.mock.calls.length, 0);
+  });
+
   it("shares just the strongest catalog work with scope global, even for linked readers, and keeps every price check private", async () => {
     const library = await FakeLibrary.register();
     await link(routing, ID.user, library.id);
@@ -985,10 +1157,12 @@ describe("mobile discovery", () => {
         {},
         service,
       );
-    for (const form of ["book", "podcasts"])
+    for (const form of ["book", "podcasts", "series", "recommend"])
       assert.match(JSON.stringify(await interact(3, { custom_id: "form:" + form })), /"kind"/);
-    await send("book", "library");
-    assert.equal(calls.at(-1)?.body.content, TEXT.sharedUnavailable);
+    for (const form of ["book", "series", "recommend"]) {
+      await send(form, "library");
+      assert.equal(calls.at(-1)?.body.content, TEXT.sharedUnavailable);
+    }
     for (const scope of ["default", "global"]) {
       await send("book", scope);
       assert.match(last(), /Compass 1/);
@@ -1000,6 +1174,7 @@ describe("mobile discovery", () => {
       ["book", "episode"],
       ["podcasts", "global"],
       ["recommend", "show"],
+      ["series", "default"],
     ] as const)
       assert.equal((await send(form, value)).data?.content, TEXT.unknown);
   });

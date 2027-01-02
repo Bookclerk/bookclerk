@@ -77,7 +77,7 @@ export interface Asked {
   /** Discord id of the person asking. */
   readonly user: string;
   /** The question. */
-  readonly question: Exclude<Question, Exchanged>;
+  readonly question: Exclude<Question, { kind: "tastes" | "suits" }>;
   /** For a link or a pairing, the id of the waiting request it settles. */
   readonly request?: string;
   /** Only shared book lookups use the public metadata projection. */
@@ -111,8 +111,8 @@ interface Waiting extends Omit<Asked, "question"> {
   readonly until: number;
 }
 
-/** A question whose answer the asking Worker waits for. */
-export type Exchanged = Extract<Question, { kind: "tastes" | "suits" }>;
+/** Search may return to the Worker for a list or directly settle a single book. */
+export type Exchanged = Extract<Question, { kind: "tastes" | "suits" | "search" }>;
 
 /** What a library answered, or why there is no answer. */
 export type Exchange = Answer | "offline" | "busy" | "silent";
@@ -266,6 +266,7 @@ export class LibrarySocket extends DurableObject<Env> {
    * @param user - Discord id of the person asked about.
    * @param question - The question.
    * @param wait - How long the library has, in milliseconds.
+   * @param agreement - Link authorized to receive the question. Required for search.
    * @returns The answer, or why there is none.
    */
   async exchange(
@@ -274,6 +275,7 @@ export class LibrarySocket extends DurableObject<Env> {
     wait = ANSWER_MS,
     agreement?: string,
   ): Promise<Exchange> {
+    if (question.kind === "search" && !agreement) return "offline";
     const slow = question.kind === "suits";
     if (this.#exchanges.size >= MAX_WAITING || (slow && this.#suiting)) return "busy";
     if (slow) this.#suiting = true;

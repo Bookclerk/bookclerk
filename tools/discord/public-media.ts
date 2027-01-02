@@ -1,11 +1,10 @@
-// Only public catalog identifiers go to these fixed endpoints. A public Google
-// lookup may include the Worker's key in a request header to Google alone.
+// Only public catalog identifiers go to these fixed endpoints.
 // No Discord tokens, account data, query text or library identifiers cross here.
 
 import type { BookDetails } from "./catalog.ts";
 import type { Format } from "./frames.ts";
 import { isObject } from "./library-key.ts";
-import { applePage, editionOf, googlePage, validIsbn } from "./storefronts.ts";
+import { applePage, editionOf, validIsbn } from "./storefronts.ts";
 
 /**
  * Copies a bounded stream, including chunked or decompressed bodies.
@@ -69,12 +68,12 @@ export function coverSource(name: string) {
  *
  * @param name - The attachment filename from a validated catalog record.
  * @param signal - Shared image deadline for all hops.
- * @returns A small JPEG, or undefined when the image is unavailable or unsafe.
+ * @returns A JPEG, "retry" for temporary failures, or undefined for absent or unsafe images.
  */
 export async function coverFile(
   name: string,
   signal = AbortSignal.timeout(950),
-): Promise<Blob | undefined> {
+): Promise<Blob | "retry" | undefined> {
   const source = coverSource(name);
   if (!source) return undefined;
   const { id } = source;
@@ -88,6 +87,7 @@ export async function coverFile(
       });
       if (response.status !== 200) {
         await response.body?.cancel();
+        if ([403, 408, 429].includes(response.status) || response.status >= 500) return "retry";
         const location = response.headers.get("Location");
         if (response.status !== 302 || !location || !coverRedirect(id, hop, location))
           return undefined;
@@ -112,8 +112,8 @@ export async function coverFile(
       return new Blob([data], { type: "image/jpeg" });
     }
   } catch {
-    // A missing picture must not cost the book its place in the response.
-    return undefined;
+    // On a connection failure Discord can still fetch the original public URL.
+    return "retry";
   }
 }
 
@@ -177,63 +177,16 @@ function apple(row: Record<string, unknown>, format: Format, isbn: string): Offe
 }
 
 /**
- * Checks the exact ISBN and sale territory because Google also returns related volumes.
- *
- * @param row - A single matching volume.
- * @param isbn - Requested ISBN-13.
- * @returns A quote only for an ebook sold in the US.
- */
-function google(row: Record<string, unknown>, isbn: string): Offer | undefined {
-  const id = row["id"],
-    info = row["volumeInfo"],
-    sale = row["saleInfo"];
-  if (
-    typeof id !== "string" ||
-    !/^[A-Za-z0-9_-]{1,64}$/.test(id) ||
-    !isObject(info) ||
-    !isObject(sale)
-  )
-    return undefined;
-  const codes = info["industryIdentifiers"];
-  if (!Array.isArray(codes)) return undefined;
-  const identifiers = (codes as unknown[]).filter(isObject).filter((p) => p["type"] === "ISBN_13");
-  if (identifiers.length !== 1 || identifiers[0]?.["identifier"] !== isbn) return undefined;
-  const retail = sale["retailPrice"];
-  if (
-    sale["isEbook"] !== true ||
-    sale["country"] !== "US" ||
-    sale["saleability"] !== "FOR_SALE" ||
-    !isObject(retail) ||
-    retail["currencyCode"] !== "USD"
-  )
-    return undefined;
-  const price = usd(retail["amount"]);
-  if (!price) return undefined;
-  return {
-    store: "Google Play",
-    format: "ebook",
-    price,
-    url: googlePage(id),
-  };
-}
-
-/**
  * Decodes only unique, exact public lookup responses. Never reuse a web URL
  * returned by a search provider.
  *
  * @param text - Bounded, UTF-8 JSON response.
  * @param isbn - Public edition ISBN sent to the store.
  * @param format - Format of that edition.
- * @param source - Provider that answered.
  * @returns A verified offer, or undefined for ambiguous or malformed replies.
  */
-export function parseOffer(
-  text: string,
-  isbn: string,
-  format: Format,
-  source: "apple" | "google",
-): Offer | undefined {
-  if (format === "print" || (source === "google" && format !== "ebook")) return undefined;
+export function parseOffer(text: string, isbn: string, format: Format): Offer | undefined {
+  if (format === "print" || !validIsbn(isbn)) return undefined;
   let decoded: unknown;
   try {
     decoded = JSON.parse(text);
@@ -241,35 +194,26 @@ export function parseOffer(
     return undefined;
   }
   if (!isObject(decoded)) return undefined;
-  const rows = decoded[source === "apple" ? "results" : "items"];
-  const count = decoded[source === "apple" ? "resultCount" : "totalItems"];
+  const rows = decoded["results"];
+  const count = decoded["resultCount"];
   if (count !== 1 || !Array.isArray(rows) || rows.length !== 1 || !isObject(rows[0]))
     return undefined;
-  return source === "apple" ? apple(rows[0], format, isbn) : google(rows[0], isbn);
+  return apple(rows[0], format, isbn);
 }
 
 /**
  * Reads up to two matches so a second candidate prevents quoting a price.
- * The only secret is sent as a Google header, never as a URL parameter.
  *
  * @param isbn - Valid ISBN-13 for a public edition.
  * @param format - Selected edition format.
- * @param googleKey - If present, request Google Books instead of Apple Books.
  * @returns The public price, if verified in time.
  */
-async function readOffer(
-  isbn: string,
-  format: Format,
-  googleKey?: string,
-): Promise<Offer | undefined> {
-  const target = googleKey
-    ? "https://www.googleapis.com/books/v1/volumes?q=isbn:" + isbn + "&country=US&maxResults=2"
-    : "https://itunes.apple.com/lookup?isbn=" + isbn + "&country=us&limit=2";
+async function readOffer(isbn: string, format: Format): Promise<Offer | undefined> {
+  const target = "https://itunes.apple.com/lookup?isbn=" + isbn + "&country=us&limit=2";
   try {
     const response = await fetch(target, {
       redirect: "error",
       signal: AbortSignal.timeout(1300),
-      ...(googleKey ? { headers: { "X-Goog-Api-Key": googleKey } } : {}),
     });
     if (response.status !== 200) {
       await response.body?.cancel();
@@ -277,12 +221,7 @@ async function readOffer(
     }
     const body = await boundedBody(response, 96 * 1024);
     if (!body) return undefined;
-    return parseOffer(
-      new TextDecoder("utf-8", { fatal: true }).decode(body),
-      isbn,
-      format,
-      googleKey ? "google" : "apple",
-    );
+    return parseOffer(new TextDecoder("utf-8", { fatal: true }).decode(body), isbn, format);
   } catch {
     return undefined;
   }
@@ -293,39 +232,30 @@ async function readOffer(
  *
  * @param format - Positively identified format.
  * @param isbn - Public catalog ISBN-13. No private library identifiers.
- * @param googleKey - Optional Google Books key, scoped to its API.
  * @returns Matching public prices only, with an empty result on a miss.
  */
 export async function publicOffers(
   format: Format | undefined,
   isbn: string | undefined,
-  googleKey?: string,
 ): Promise<Offer[]> {
   if (!format || format === "print" || !validIsbn(isbn)) return [];
-  const result = await Promise.all([
-    readOffer(isbn, format),
-    format === "ebook" && googleKey?.trim() ? readOffer(isbn, format, googleKey) : undefined,
-  ]);
-  return result.filter((o): o is Offer => o !== undefined);
+  const result = await readOffer(isbn, format);
+  return result ? [result] : [];
 }
 
 /**
  * Price at most one public recording and one ebook concurrently. Each
- * must have its own exact ISBN. Print and unknown editions are search-only.
+ * must have its own exact ISBN. Print is handled separately.
  *
  * @param details - Fresh public facts for an unheld work.
- * @param googleKey - Optional Google Books API key.
  * @returns Available quotes in audio, then ebook order.
  */
-export async function publicOffersForWork(
-  details: BookDetails | undefined,
-  googleKey?: string,
-): Promise<Offer[]> {
+export async function publicOffersForWork(details: BookDetails | undefined): Promise<Offer[]> {
   const recording = editionOf(details, "audio").isbn;
   const ebook = editionOf(details, "ebook").isbn;
   const [audioOffers, ebookOffers] = await Promise.all([
     publicOffers("audio", recording),
-    publicOffers("ebook", ebook, googleKey),
+    publicOffers("ebook", ebook),
   ]);
   return [...audioOffers, ...ebookOffers];
 }

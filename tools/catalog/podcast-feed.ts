@@ -31,6 +31,7 @@ import {
 } from "./podcast-tags.ts";
 import { withLink, type FeedLinks } from "./podcast-hubs.ts";
 import { podcastCover } from "./podcast-cover.ts";
+import { podcastWebsite } from "./podcast-links.ts";
 import { readXml, unescapeXml, type XmlHandler } from "./xml.ts";
 
 /** Most episodes read from one feed, as feeds list them. */
@@ -105,6 +106,8 @@ export interface FeedEpisode {
 
 /** What a check needs of a feed. */
 export interface Feed {
+  /** Safe public channel homepage, on private display reads only. */
+  readonly website?: string;
   /** Its title. */
   readonly title: string;
   /** Channel byline, when requested for a private display read. */
@@ -529,6 +532,7 @@ export function parseFeed(xml: string, artwork = false): Feed | undefined {
   if (!reader.found || title === "") return undefined;
   const language = line(channel.get("language"));
   const author = artwork ? line(channel.get("itunes:author") ?? channel.get("dc:creator")) : "";
+  const website = artwork ? podcastWebsite(openAddress(channel.get("link"))) : undefined;
   const description = artwork
     ? line(textLines(channel.get("description") ?? channel.get("itunes:summary") ?? "").join(" "))
     : "";
@@ -544,6 +548,7 @@ export function parseFeed(xml: string, artwork = false): Feed | undefined {
   const notes = ownNotes(drafts.map(({ lines }) => lines));
   return {
     title,
+    ...(website ? { website } : {}),
     ...(author ? { author } : {}),
     ...(description ? { description } : {}),
     ...(cover ? { cover } : {}),

@@ -381,6 +381,15 @@ describe("records that are hard to read", () => {
 });
 
 describe("findBooks", () => {
+  it("keeps work metadata but skips author names and identifier resolution for series", async () => {
+    assert.deepEqual(await findBooks(id("work", 1), live(), "series"), {
+      ok: true,
+      value: [{ ...whole, authors: [] }],
+    });
+    for (const text of ["978-0-306-40615-7", id("edition", 21), "Tide Clock"])
+      assert.deepEqual(await findBooks(text, live(), "series"), { ok: false, reason: "invalid" });
+  });
+
   it("finds a book by ISBN, edition id and work id", async () => {
     for (const text of [
       "978-0-306-40615-7",
@@ -419,7 +428,7 @@ describe("getBooks", () => {
     });
 
   /** Read one work and its confirmed editions from a fresh record file. */
-  async function oneBook(title: string, entries: NameEntry[]) {
+  async function oneBook(title: string, entries: NameEntry[], cover?: BookFiles["cover"]) {
     const records = store(
       "records",
       [
@@ -433,11 +442,30 @@ describe("getBooks", () => {
     );
     const reply = await getBooks([id("work", 1)], {
       ...live(),
+      ...(cover ? { cover } : {}),
       manifest: { ...manifest, records },
     });
     assert.ok(reply.ok && reply.value[0]);
     return reply.value[0];
   }
+
+  it("falls back to a work jacket without supplying fake format or price evidence", async () => {
+    const read = vi.fn(async () => 456);
+    const bare = await oneBook("Luna", [], read);
+    assert.equal(bare.coverId, 456);
+    assert.equal(bare.editions, undefined);
+    assert.equal(bare.audio, false);
+    assert.deepEqual(read.mock.calls, [[{ kind: "work", bytes: bytes(1) }]]);
+    assert.equal(
+      (await oneBook("Luna", [edition(4, { title: "Luna", covers: [789] })], read)).coverId,
+      789,
+    );
+    const failed = await oneBook("Luna", [], async () => {
+      throw new Error("offline");
+    });
+    assert.equal(failed.coverId, undefined);
+    assert.equal(failed.title, "Luna");
+  });
 
   it("answers in the order asked for, once each, without unknown or untitled works", async () => {
     const ids = [3, 5, 1, 99, 3].map((n) => id("work", n));
@@ -1156,9 +1184,14 @@ describe("getBooks", () => {
         return readBlock(path, ...args);
       },
     };
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     try {
       const ids = [id("work", 1), id("work", 2)];
+      const now = Date.now();
+      const late = getBooks(ids, bookFiles, true, "recommend", now + 4000);
+      const spare = getBooks(ids, bookFiles, true, "series", now + 6000);
+      const expired = await getBooks(ids, bookFiles, true, "recommend", now);
+      assert.deepEqual(expired, { ok: true, value: [] });
       const list = getBooks(ids, bookFiles, true);
       const recommendations = getBooks(ids, bookFiles, true, "recommend");
       const stuck = getBooks(
@@ -1178,8 +1211,11 @@ describe("getBooks", () => {
       assert.equal(reply.value.length, 1);
       assert.equal(reply.value[0]?.coverId, 42);
       assert.deepEqual(reply.value[0]?.editions, [{ format: "print" }]);
-      await vi.advanceTimersByTimeAsync(3800);
+      await vi.advanceTimersByTimeAsync(800);
+      assert.deepEqual(await late, reply);
+      await vi.advanceTimersByTimeAsync(3000);
       const longer = await recommendations;
+      assert.deepEqual(await spare, longer);
       assert.ok(longer.ok);
       assert.deepEqual(longer.value[0]?.editions?.map(({ format }) => format).sort(), [
         "audio",

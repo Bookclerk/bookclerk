@@ -84,6 +84,7 @@ const INPUT: Readonly<Record<ReplayCase, string>> = {
   author: "Jane Austen",
   series: "Harry Potter",
   "series-book": "Golden Son",
+  "series-name": "Red Rising",
   theme: "survival on Mars",
   recommend: "survival on Mars",
   related: "red rising",
@@ -131,6 +132,11 @@ function expanded(name: ReplayCase): boolean {
   );
 }
 
+/** Exercise both a member title and a series named for its opening book. */
+function seriesProbe(name: ReplayCase): boolean {
+  return name === "series-book" || name === "series-name";
+}
+
 /** The recommendation command has a different result size and failure message. */
 function recommendation(name: ReplayCase): boolean {
   return name === "recommend" || name === "related" || expanded(name);
@@ -168,16 +174,15 @@ async function signed(name: ReplayCase, token: string): Promise<{ request: Reque
         : undefined;
   const selected = name === "feed-show" || name === "podcast-episode" || name === "podcast-show";
   const podcast = name === "podcast-search" || name === "episode-search";
-  const command =
-    name === "series-book"
-      ? "series"
-      : podcast
-        ? "podcasts"
-        : suggest
-          ? "nominate"
-          : recommendation(name)
-            ? "recommend"
-            : "book";
+  const command = seriesProbe(name)
+    ? "series"
+    : podcast
+      ? "podcasts"
+      : suggest
+        ? "nominate"
+        : recommendation(name)
+          ? "recommend"
+          : "book";
   const data = selected
     ? { custom_id: "podcast", component_type: 3, values: [INPUT[name]] }
     : {
@@ -314,7 +319,7 @@ class Trace {
         return "find";
       return "search";
     }
-    if (name === "series-book" && this.works.length) {
+    if (seriesProbe(name) && this.works.length) {
       if (this.calls === 3) return "search";
       if (this.calls === 2) return "find";
       if (this.calls === 4) return "books";
@@ -354,7 +359,7 @@ class Trace {
         query !==
           (name === "related" && this.calls === 2
             ? "novels similar to red rising by pierce brown"
-            : name === "series-book" && this.calls === 3
+            : seriesProbe(name) && this.calls === 3
               ? 'series:"red rising"'
               : INPUT[name]) ||
         method !== this.expected(name)
@@ -387,7 +392,7 @@ class Trace {
           ) {
             this.meaning = value["meaning"];
             this.found = books.length;
-            if (name === "series-book") {
+            if (seriesProbe(name)) {
               if (this.calls === 1) {
                 this.seed = books.slice(0, 1);
                 this.works = this.seed.map((book) => book.work);
@@ -451,7 +456,7 @@ class Trace {
               details: data.size,
               covers: [...data.values()].filter((book) => book.cover).length,
             };
-        } else if (method !== "books" && name !== "series-book") {
+        } else if (method !== "books" && !seriesProbe(name)) {
           const books = readBooks(reply);
           if (
             books &&
@@ -491,7 +496,7 @@ class Trace {
         ),
       search: (query, n, options) => {
         const recommend = recommendation(name);
-        const field = name === "series-book" && this.calls === 2;
+        const field = seriesProbe(name) && this.calls === 2;
         const allowed =
           n === (recommend || field ? MAX_BOOKS : SUGGESTIONS) &&
           (recommend
@@ -509,21 +514,35 @@ class Trace {
       },
       suggest: (query, n) =>
         call("suggest", n === SUGGESTIONS ? query : "", () => real.suggest(query, n)),
-      find: (query) => {
-        if (name !== "series-book") return call("find", query, () => real.find(query));
-        const permitted = this.calls === 1 && isWorkId(query) && query === this.seed[0]?.work;
-        return call("find", permitted ? INPUT[name] : "", () => real.find(query));
+      find: (query, purpose) => {
+        if (!seriesProbe(name))
+          return call("find", purpose === undefined ? query : "", () => real.find(query));
+        const permitted =
+          purpose === "series" &&
+          this.calls === 1 &&
+          isWorkId(query) &&
+          query === this.seed[0]?.work;
+        return call("find", permitted ? INPUT[name] : "", () => real.find(query, "series"));
       },
-      books: (ids, list, purpose) => {
+      books: (ids, list, purpose, budgetMs) => {
         const permitted =
           list === true &&
-          (purpose === undefined || (purpose === "recommend" && recommendation(name))) &&
+          (budgetMs === undefined ||
+            (purpose !== undefined &&
+              Number.isSafeInteger(budgetMs) &&
+              budgetMs > 0 &&
+              budgetMs <= 10_000)) &&
+          (purpose === undefined ||
+            (purpose === "recommend" && recommendation(name)) ||
+            (purpose === "series" && seriesProbe(name))) &&
           ids.length === this.works.length &&
           ids.length <= MAX_BOOKS &&
           this.works.every((work, i) => isWorkId(work) && work === ids[i]);
         return call("books", permitted ? INPUT[name] : "", () =>
-          purpose === "recommend"
-            ? real.books(this.works, list, "recommend")
+          purpose
+            ? budgetMs === undefined
+              ? real.books(this.works, list, purpose)
+              : real.books(this.works, list, purpose, budgetMs)
             : real.books(this.works, list),
         );
       },
@@ -583,8 +602,9 @@ class Trace {
  * science fiction replays. They are never part of recommendation ranking.
  */
 function matchesIdeas(reply: Message, trace: Trace, kind: ReplayCase): boolean {
-  const works =
-    kind === "series-book" ? [...trace.works, ...trace.seed.map((book) => book.work)] : trace.works;
+  const works = seriesProbe(kind)
+    ? [...trace.works, ...trace.seed.map((book) => book.work)]
+    : trace.works;
   const wire = wireMessage(reply);
   const panels = wire.components.filter((c) => c.type === 17);
   const last = wire.components.at(-1);
@@ -595,14 +615,17 @@ function matchesIdeas(reply: Message, trace: Trace, kind: ReplayCase): boolean {
     panels.length !== 5 ||
     menu?.type !== 3 ||
     menu.custom_id !== "suits" ||
-    (kind === "series-book" ? menu.options.length < 5 : menu.options.length !== 5) ||
+    (seriesProbe(kind) ? menu.options.length < 5 : menu.options.length !== 5) ||
     menu.options.some((o) => !works.includes(o.value))
   )
     return false;
   const choices = menu.options.map((o) => o.label + " " + (o.description ?? ""));
-  if (kind === "series-book") {
+  if (seriesProbe(kind)) {
     if (
       !/red rising/i.test(reply.content) ||
+      (kind === "series-name" &&
+        (!/^(?:Book 6 · )?Light Bringer$/i.test(menu.options[5]?.label ?? "") ||
+          menu.options.slice(0, 6).some((option) => option.description !== "Pierce Brown"))) ||
       ["Red Rising", "Golden Son", "Morning Star", "Iron Gold", "Dark Age"].some(
         (title, i) => menu.options[i]?.label !== "Book " + String(i + 1) + " · " + title,
       )
@@ -810,7 +833,7 @@ function matches(
     first.data.flags !==
       (recommendation(name) ||
       name === "book" ||
-      name === "series-book" ||
+      seriesProbe(name) ||
       name === "podcast-search" ||
       name === "episode-search"
         ? 0
@@ -864,6 +887,7 @@ function matches(
     case "catalog-error":
     case "timeout":
       return trace.calls === 1 && text === TEXT.searchUnavailable;
+    case "series-name":
     case "series-book":
       return trace.calls === 4 && matchesIdeas(reply, trace, name);
     case "related":

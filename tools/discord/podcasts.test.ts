@@ -19,6 +19,7 @@ import {
   type,
   type DiscordCall,
 } from "./test-support/bot.ts";
+import { seed } from "./test-support/fuzz.ts";
 
 /** Realistic fields beside fields that must never be used. */
 const ITEM = {
@@ -152,7 +153,16 @@ describe("shared podcast search and private browser", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   /** Every result replaces one original reply and cannot ping, post or fetch media. */
-  function edited() {
+  function edited(directory = false) {
+    if (directory) {
+      const lookup = calls.shift();
+      assert.equal(
+        lookup?.line.split(" ")[1],
+        "https://itunes.apple.com/lookup?id=12345&entity=podcastEpisode&limit=50&country=us",
+      );
+      assert.equal(lookup.authorization, null);
+      assert.deepEqual(lookup.body, {});
+    }
     assert.equal(calls.length, 1);
     const call = calls.pop();
     assert.ok(call);
@@ -199,7 +209,7 @@ describe("shared podcast search and private browser", () => {
         env,
       );
       assert.deepEqual(res, { type: 6 });
-      previous = edited();
+      previous = edited(choice?.startsWith("episode:"));
       return previous;
     };
     const show = await choose("podcast", "show:7");
@@ -234,6 +244,7 @@ describe("shared podcast search and private browser", () => {
       show,
       apple,
       title: "Security Now (Audio)",
+      website: "https://twit.tv/shows/security-now",
       author: "TWiT",
       cover: "https://f.prxu.org/7057/images/18744d5d-8091-4bb8-b41a-1ed06efcd508/show.jpg",
     };
@@ -278,11 +289,17 @@ describe("shared podcast search and private browser", () => {
     assert.match(menu.placeholder, /Choose an episode/);
     assert.match(native(page), /Latest episodes · Apple Podcasts/);
     assert.ok(native(page).includes(listing.cover));
+    assert.ok(JSON.stringify(page).includes(listing.website));
+    assert.match(
+      JSON.stringify(page),
+      /"label":"Apple Podcasts","url":"https:\/\/podcasts\.apple\.com\/podcast\/id79016499"/,
+    );
     const choice = menu.options[8]!.value;
     assert.equal(choice, "episode:738797:a-1000809998535");
     const opened = await open(choice);
     assert.match(native(opened), /## Security news 8/);
     assert.ok(native(opened).includes(listing.cover));
+    assert.ok(JSON.stringify(opened).includes(listing.website));
     assert.doesNotMatch(JSON.stringify(opened), /mzstatic|darknet-diaries-rss/);
     assert.match(native(opened), /A week in review/);
     assert.ok(
@@ -307,7 +324,83 @@ describe("shared podcast search and private browser", () => {
     assert.doesNotMatch(JSON.stringify(empty), /a-10008/);
   });
 
-  it("uses the catalog's episode art and then the show cover without fetching images or a directory", async () => {
+  it("gives a catalog episode its own website and Apple track without sending Apple any selection data", async () => {
+    const website = "https://darknetdiaries.com/";
+    const selected = {
+      show: DARKNET.show,
+      id: "79b4cef15dc656c6",
+      title: "184: NoirNet 2",
+      number: 184,
+      at: 1797321600,
+      seconds: 2101,
+      website: website + "episode/184",
+    };
+    const value = {
+      show: DARKNET.show,
+      title: DARKNET.title,
+      apple: DARKNET.apple,
+      website,
+      selected,
+    };
+    const env = testEnv({ CATALOG: { ...CATALOG, podcast: async () => ({ ok: true, value }) } });
+    let directory = seed("apple_episodes", "darknet.json");
+    const open = async () => {
+      calls = fakeDiscord((line) =>
+        line.startsWith("PATCH ") ? new Response("{}") : new Response(directory),
+      );
+      await interact(
+        3,
+        { custom_id: "episode:" + DARKNET.show + ":" + selected.id, component_type: 2 },
+        { permissions: "0", bot: "0" },
+        env,
+      );
+      const lookup = calls.shift();
+      assert.equal(
+        lookup?.line.split(" ")[1],
+        "https://itunes.apple.com/lookup?id=1296350485&entity=podcastEpisode&limit=50&country=us",
+      );
+      assert.equal(lookup.authorization, null);
+      assert.deepEqual(lookup.body, {});
+      const detail = edited();
+      native(detail);
+      return JSON.stringify(detail);
+    };
+    const direct = await open();
+    assert.ok(direct.includes(selected.website));
+    assert.ok(direct.includes("https://podcasts.apple.com/podcast/id1296350485?i=1000807172576"));
+    assert.doesNotMatch(direct, /Show on Apple Podcasts|podcastindex|private|guid/i);
+    directory = "{}";
+    selected.website = "https://unrelated.org/episodes/184";
+    const fallback = await open();
+    assert.match(
+      fallback,
+      /"label":"Show on Apple Podcasts","url":"https:\/\/podcasts\.apple\.com\/podcast\/id1296350485"/,
+    );
+    assert.match(fallback, /"label":"Website","url":"https:\/\/darknetdiaries\.com\/"/);
+    assert.doesNotMatch(fallback, /unrelated|\?i=/);
+  });
+
+  it("keeps a direct episode page only for the listed Apple show and falls back to the show site", () => {
+    const website = "https://studio.org/show";
+    const apple = "https://podcasts.apple.com/podcast/id12345";
+    const buttons = (page: string) =>
+      podcastPage(DM, 7, ITEM.id, undefined, {
+        ok: true,
+        value: { ...SHOW, website, selected: { ...ITEM, page } },
+      })
+        .components.flatMap((row) => row.components)
+        .flatMap((button) => ("url" in button ? [[button.label, button.url]] : []));
+    assert.deepEqual(buttons(apple + "?i=456"), [
+      ["Website", website],
+      ["Apple Podcasts", apple + "?i=456"],
+    ]);
+    assert.deepEqual(buttons(apple + "6?i=456"), [
+      ["Website", website],
+      ["Show on Apple Podcasts", apple],
+    ]);
+  });
+
+  it("uses catalog episode art and then the show cover without fetching images", async () => {
     const cover = DARKNET.cover.replace("darknet-diaries-rss", "show");
     const episode = DARKNET.cover.replace("darknet-diaries-rss", "episode");
     const selected = { ...ITEM, cover: episode };
@@ -340,8 +433,12 @@ describe("shared podcast search and private browser", () => {
       [7, undefined, undefined],
     ]);
     assert.equal(searchPodcasts.mock.calls.length, 1);
-    assert.equal(calls.length, 3);
-    assert.ok(calls.every(({ line }) => line.startsWith("PATCH /webhooks/")));
+    assert.equal(calls.length, 4);
+    assert.equal(
+      calls[1]?.line.split(" ")[1],
+      "https://itunes.apple.com/lookup?id=12345&entity=podcastEpisode&limit=50&country=us",
+    );
+    assert.equal(calls.filter(({ line }) => line.startsWith("PATCH /webhooks/")).length, 3);
   });
 
   it("preserves dotted names in the menu and private card but excludes addresses", () => {
@@ -578,7 +675,7 @@ describe("shared podcast search and private browser", () => {
         env,
       );
       assert.deepEqual(await response.json(), { type: 5, data: { flags: 64 } });
-      const detail = edited();
+      const detail = edited(true);
       assert.match(native(detail), /## Exploring Venus.*About this episode/);
     }
   });
@@ -734,6 +831,7 @@ describe("shared podcast search and private browser", () => {
       "image.simplecastcdn.com/images/" + id + "/" + id + "/3000x3000",
       "megaphone-images.spotifycdn.com/podcasts/" + id + "/image",
       "d3t3ozftmdmh3i.cloudfront.net/staging/podcast_uploaded_nologo/13",
+      "d3t3ozftmdmh3i.cloudfront.net/production/podcast_uploaded/13",
       "assets.pippa.io/shows/" + "1".repeat(24),
       "pbcdn1.podbean.com/imglogo/image-logo/22",
       "artwork.captivate.fm/" + id,

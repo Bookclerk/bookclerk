@@ -16,32 +16,34 @@ import {
   type FirstAnswer,
 } from "./answers.ts";
 import type { Source } from "./discovery-source.ts";
-import { seriesResults } from "./render-books.ts";
+import { librarySeriesResults, seriesResults, sharedLibraryBooks } from "./render-books.ts";
 import { bookDetails, bookPage, searchCatalog } from "./catalog.ts";
 import { SERIES_PAGE } from "./render-parts.ts";
 import { podcastDetail, podcastSearch } from "./podcasts.ts";
-import { seriesSearch } from "./series.ts";
+import { librarySeries, seriesSearch } from "./series.ts";
 import { onClubButton, onClubCommand } from "./club.ts";
 import { editAnswer } from "./discord.ts";
-import { recommendTheme } from "./recommend.ts";
+import { GLOBAL_QUERY_REQUIRED, libraryRecommendations, recommendTheme } from "./recommend.ts";
 import { onSuits, privateBook } from "./tastes.ts";
 import { allowed, type Env } from "./env.ts";
 import type { CodeKind } from "./frames.ts";
 import { MAX_QUERY, type Button, type Command, type Origin } from "./interactions.ts";
 import { sha256 } from "./library-key.ts";
-import type { Asked, LibrarySocket } from "./library.ts";
+import type { Asked, Exchange, LibrarySocket } from "./library.ts";
 import {
   addBotMessage,
+  booksMessage,
   catalogMessage,
   confirmMessage,
   EPHEMERAL,
   helpMessage,
   librariesMessage,
   message,
+  refusedMessage,
   type Message,
   TEXT,
 } from "./render.ts";
-import { MAX_SERVERS, type LibraryRow } from "./routing.ts";
+import { MAX_SERVERS, type Destination, type LibraryRow } from "./routing.ts";
 
 /** Time to choose a library or hand a question to its object, in milliseconds. */
 const ROUTE_MS = 4000;
@@ -156,24 +158,24 @@ function canNavigate(origin: Origin, source?: Source): boolean {
 /** Fresh modal input uses the same routes and visibility as a slash command. */
 function prompt(form: Extract<Button, { name: "form" }>["form"]): FirstAnswer {
   const options =
-    form !== "book" && form !== "podcasts"
-      ? []
-      : form === "podcasts"
-        ? [
-            { label: "Shows", value: "show", default: true },
-            { label: "Episodes", value: "episode" },
-          ]
-        : [
-            { label: "My library if linked, otherwise global", value: "default", default: true },
-            { label: "Global catalog", value: "global" },
-            { label: "My library only", value: "library" },
-          ];
+    form === "podcasts"
+      ? [
+          { label: "Shows", value: "show", default: true },
+          { label: "Episodes", value: "episode" },
+        ]
+      : [
+          ...(form === "book"
+            ? [{ label: "My library if linked, otherwise global", value: "default", default: true }]
+            : []),
+          { label: "Global catalog", value: "global", default: form !== "book" },
+          { label: "My library only", value: "library" },
+        ];
   const [title, label] = (
     {
       book: ["Share a book", "Title, author or identifier (public)"],
       series: ["Share a series", "Series name or book (public)"],
       podcasts: ["Find a podcast", "Show or topic (shared in servers)"],
-      recommend: ["Recommend books", "Catalog query (public in a server)"],
+      recommend: ["Recommend books", "Title, author or idea (public in a server)"],
     } as const
   )[form];
   return {
@@ -194,26 +196,80 @@ function prompt(form: Extract<Button, { name: "form" }>["form"]): FirstAnswer {
             required: true,
           },
         },
-        ...(options.length
-          ? [
-              {
-                type: 18,
-                label: form === "podcasts" ? "Look for" : "Search in",
-                component: {
-                  type: 3,
-                  custom_id: "kind",
-                  options,
-                  required: true,
-                  min_values: 1,
-                  max_values: 1,
-                },
-              },
-            ]
-          : []),
+        {
+          type: 18,
+          label: form === "podcasts" ? "Look for" : "Search in",
+          component: {
+            type: 3,
+            custom_id: "kind",
+            options,
+            required: true,
+            min_values: 1,
+            max_values: 1,
+          },
+        },
       ],
     },
   };
 }
+
+/** Library-only requests use patron-visible search results and never fall back to the catalog. */
+async function linkedList(
+  context: Context,
+  origin: Origin,
+  linked: Destination,
+  kind: "series" | "recommend",
+  query: string,
+  hidden: boolean,
+  deadline: number,
+): Promise<Message> {
+  const user = origin.user.id;
+  const socket = objectOf(context.env, linked.id);
+  // Keep the query in this request only. Leave time for a final link check
+  // even if resolving siblings takes the rest of the lookup window.
+  const until = deadline - 2000;
+  const search = (text: string) =>
+    before<Exchange>(until, async () =>
+      socket.exchange(
+        user,
+        { kind: "search", query: text },
+        Math.max(1, until - Date.now()),
+        linked.agreement,
+      ),
+    );
+  const failure = (answer: Exchange) => {
+    if (!hidden) return message(TEXT.sharedUnavailable);
+    if (typeof answer === "string") return message(TEXT[answer]);
+    return refusedMessage(answer.kind === "refused" ? answer.reason : "failed");
+  };
+  const initial = await search(query);
+  if (typeof initial === "string" || initial.kind !== "books") return failure(initial);
+  const series = kind === "series" ? librarySeries(query, initial.books) : undefined;
+  const other = series?.expand ? await search(series.name) : undefined;
+  if (other && (typeof other === "string" || other.kind !== "books")) return failure(other);
+  const library = await before(
+    deadline,
+    () => context.routing.linkedName(user, linked.id, linked.agreement),
+    2000,
+  );
+  if (library === undefined) return message(hidden ? TEXT.linkChanged : TEXT.sharedUnavailable);
+  const cards = origin.server?.canPost !== false;
+  const members = series?.members(other?.books ?? []);
+  if (series && members?.length)
+    return librarySeriesResults(series.name, members, cards, hidden ? library : undefined);
+  const picks = kind === "recommend" && initial.books.length > 0;
+  const list = picks ? libraryRecommendations(initial) : initial;
+  const display = picks ? "recommend" : "search";
+  const reply = hidden
+    ? booksMessage(display, library, list, cards)
+    : await sharedLibraryBooks(display, list, cards);
+  return kind === "series" && list.books.length
+    ? { ...reply, content: [TEXT.seriesFallback, reply.content].filter(Boolean).join("\n") }
+    : reply;
+}
+
+/** Book and library lookups whose audience was fixed by the deferred acknowledgement. */
+type Routed = Extract<Command, { name: "book" | "recommend" | "series" }>;
 
 /**
  * Routes a deferred book lookup or a request for library picks.
@@ -225,11 +281,7 @@ function prompt(form: Extract<Button, { name: "form" }>["form"]): FirstAnswer {
  * @param origin - Who asks, and where.
  * @param command - The query and optional scope, or a personal recommendation.
  */
-async function routedAnswer(
-  context: Context,
-  origin: Origin,
-  command: Extract<Command, { name: "book" | "recommend" }>,
-): Promise<void> {
+async function routedAnswer(context: Context, origin: Origin, command: Routed): Promise<void> {
   const { user, server, application, token } = origin;
   const deadline = Date.now() + GLOBAL_MS;
   if (command.name === "book" && command.scope === "global")
@@ -243,7 +295,20 @@ async function routedAnswer(
     );
     return;
   }
-  if (linked !== undefined)
+  if (linked !== undefined) {
+    if (command.name !== "book" && command.query) {
+      const reply = await linkedList(
+        context,
+        origin,
+        linked,
+        command.name,
+        command.query,
+        !!command.private,
+        deadline,
+      );
+      await editAnswer(application, token, reply, GLOBAL_EDIT_ATTEMPT_MS);
+      return;
+    }
     return ask(
       context,
       origin,
@@ -257,7 +322,8 @@ async function routedAnswer(
           },
       { agreement: linked.agreement, shared: !command.private },
     );
-  if (command.name === "recommend" || command.scope === "library") {
+  }
+  if (command.name !== "book" || command.scope === "library") {
     await editAnswer(
       application,
       token,
@@ -493,7 +559,9 @@ export async function onCommand(
     case "book":
       return deferBooks(context, origin, command);
     case "series":
-      return seriesSearch(context, origin, command.query, command.private);
+      return command.scope === "library"
+        ? deferBooks(context, origin, command)
+        : seriesSearch(context, origin, command.query, command.private);
     case "podcasts":
       return podcastSearch(context, origin, command.kind, command.query, command.private);
     case "addbot":
@@ -540,18 +608,15 @@ export async function onCommand(
     case "clearclub":
       return onClubCommand(context, origin, command);
     case "recommend":
-      return command.query
+      if (command.scope === "global" && !command.query) return say(GLOBAL_QUERY_REQUIRED);
+      return command.query && command.scope !== "library"
         ? recommendTheme(context, origin, command.query, command.private)
         : deferBooks(context, origin, command);
   }
 }
 
 /** Set visibility before resolving a linked library or making any catalog calls. */
-function deferBooks(
-  context: Context,
-  origin: Origin,
-  command: Extract<Command, { name: "book" | "recommend" }>,
-): FirstAnswer {
+function deferBooks(context: Context, origin: Origin, command: Routed): FirstAnswer {
   const flags = command.private ? EPHEMERAL : 0;
   context.later(
     routedAnswer(context, origin, command).catch(() =>

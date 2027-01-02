@@ -19,6 +19,7 @@ import {
   type FoundBook,
 } from "./catalog.ts";
 import { editAnswer } from "./discord.ts";
+import type { BookList } from "./frames.ts";
 import type { Origin } from "./interactions.ts";
 import { askedBook, clubTaste } from "./tastes.ts";
 import { relatedBooks, shortlist, themeScores, titleKey, titleMatch } from "./theme.ts";
@@ -31,8 +32,25 @@ import {
   type Recommended,
 } from "./render.ts";
 
+/** Empty global requests must never disclose the reader's personal picks. */
+export const GLOBAL_QUERY_REQUIRED =
+  "Add a query to search the global catalog, or use `/recommend` without a scope for library picks.";
+
 /** Most books in one answer, as many as a row of buttons holds. */
 export const RECOMMENDED = 5;
+
+/** Keep the library's query rank, showing a title and credit only once. */
+export function libraryRecommendations(list: BookList): BookList {
+  const seen = new Set<string>();
+  const distinct = list.books.filter(({ title, authors }) => {
+    const key = JSON.stringify([title, authors]).toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const books = distinct.slice(0, RECOMMENDED);
+  return { books, more: list.more + distinct.length - books.length };
+}
 
 /**
  * Give a cold related-title search up to ten seconds while preserving at

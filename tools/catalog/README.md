@@ -668,9 +668,12 @@ work and 30 per reply. For a ranked list, the catalog starts each
 work’s first edition as soon as that work arrives. It requests the
 remaining editions in rounds so each title gets a turn before any
 title gets another. Completion order never breaks a tie. Only the
-private service binding can request the longer recommendation window.
+private service binding can request the longer window for recommendations
+and sibling books of a confirmed series.
 It waits up to seven seconds for missing editions after the work phase,
 using the same reads as the usual 3.2-second list lookup.
+A short read budget includes manifest loading and caps
+the work, cover and edition reads at one shared deadline.
 For the cover, prefer a matching edition with
 links to multiple bibliographic catalogs, then a paginated edition
 with an ISBN. An image ID can still refer to a placeholder.
@@ -1130,6 +1133,41 @@ reader checks the manifest, shard and show before returning public fields.
 Clear the setting or use `off` to disable the supplement. These files
 contain display metadata only and do not extend episode search coverage.
 
+For Discord searches of up to ten shows or episodes, the catalog gives
+the usual ranking two seconds before also preparing a word-only fallback.
+Both paths share index reads within the request and honor removals. A
+nonempty fallback can supply the menu after a transient storage failure
+or in the final 1.5 seconds of the 17-second budget. These responses
+set `meaning: false`. An empty fallback never cuts short a search
+by meaning alone. Invalid index data still fails the request.
+
+### Work covers for book cards
+
+The live Open Library base and the jacket projection must match. For each
+monthly snapshot, stream the unmodified works dump through the catalog
+parser. Keep the first positive signed 32-bit cover number for each work.
+The offline packer checks duplicate IDs and capacity before publishing.
+
+```sh
+node scripts/build-covers.ts ol_dump_works_2026-11-30.txt.gz covers.bin
+```
+
+Upload the finished binary to the printed immutable key in the private
+catalog bucket. Verify its SHA-256 by reading the entire object back.
+Update `COVER_GENERATION` and `COVER_PATH` in `work-covers.ts` together.
+A different base generation automatically skips this supplement.
+The November 30 build packed 9,640,575 work jackets into 256 MiB.
+The busiest page holds 203 of 225 available slots. A larger page or a
+different partitioning scheme needs a new format version before overflow.
+
+One cached 4 KiB page covers each 16-bit work prefix. The reader checks
+the version, prefix, count, digest and remaining 14 ID bytes. Only
+titled works requested with details can start this read. It runs alongside
+edition discovery with a 1.25 second limit. The edition's own jacket wins.
+No format, recording, price or ownership is inferred from a work cover.
+
+### Podcast artwork, publisher pages and episodes
+
 The Discord service binding uses an episode's own artwork first, then
 the show's. It can recover missing images, bylines, descriptions,
 language and recent episodes from the listed public feed. Indexed
@@ -1151,7 +1189,8 @@ Discord can display the result before ingestion finishes. Catalog
 objects named `artwork-<part>` on `PODCAST_NOTICES` key data by show
 number and check the feed address digest. A refresh lease prevents
 duplicate work. Store only the public display fields and validated
-artwork URLs. Never retain raw XML, enclosure URLs or original GUIDs
+artwork and publisher website URLs. Show pages and episode links are
+validated separately from media and feed URLs. Never retain raw XML, enclosure URLs or original GUIDs
 in these objects. Reuse images for seven days and refresh listings
 after 30 minutes. Back off failures for ten minutes. The current and
 previous menus can answer clicks for up to a day from each import.

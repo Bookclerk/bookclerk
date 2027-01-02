@@ -182,7 +182,7 @@ export class PodcastNotices extends DurableObject {
       ),
     ];
     if (!lease) return;
-    const { cover, episodes, recent, author, language, description } = art;
+    const { cover, episodes, recent, author, language, description, website } = art;
     const saved = retained(lease.details, now);
     const last = saved?.current.details.recent;
     if (cover || Object.keys(episodes).length) {
@@ -210,11 +210,12 @@ export class PodcastNotices extends DurableObject {
           ...(author ? { author } : {}),
           ...(language ? { language } : {}),
           ...(description ? { description } : {}),
+          ...(website ? { website } : {}),
         },
       },
       ...(previous ? { previous } : {}),
     };
-    const useful = recent?.length || author || language || description;
+    const useful = recent?.length || author || language || description || website;
     sql.exec(
       "UPDATE feed_overlay SET details = ?, until = ?, ticket = NULL WHERE show = ? AND ticket = ?",
       useful ? JSON.stringify(cache) : null,

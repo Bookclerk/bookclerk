@@ -568,7 +568,10 @@ describe("short reader themes", () => {
       });
       await type("recommend", { query: "Lunar Hotel" }, {}, env);
       assert.equal(search.mock.calls.length, 1);
-      assert.deepEqual(books.mock.calls, [[[hit.id], true]]);
+      assert.equal(books.mock.calls.length, 1);
+      const call: readonly unknown[] = books.mock.calls[0]!;
+      assert.deepEqual(call.slice(0, 3), [[hit.id], true, "recommend"]);
+      assert.ok(typeof call[3] === "number" && call[3] > 5000 && call[3] <= 6000);
       assert.match(JSON.stringify(calls[0]?.body), /A lunar hotel opens/);
     } finally {
       clock.mockRestore();

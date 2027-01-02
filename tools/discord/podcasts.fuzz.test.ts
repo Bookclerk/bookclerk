@@ -22,7 +22,7 @@ function permitted(raw: string) {
     const show = id.slice(2);
     const episode = url.searchParams.get("i") ?? "";
     const valid = (s: string) =>
-      s.length > 0 && s.length <= 16 && s[0] !== "0" && !/[^0-9]/u.test(s);
+      s.length > 0 && s.length <= 15 && s[0] !== "0" && !/[^0-9]/u.test(s);
     return (
       valid(show) &&
       valid(episode) &&
@@ -72,9 +72,10 @@ it("preserves exact public episode ids and never forwards arbitrary destinations
     const links = card.components
       .flatMap((row) => row.components)
       .flatMap((c) => ("url" in c ? [c.url] : []));
+    const directApple = permitted(page) && page.startsWith("https://podcasts.apple.com/");
     assert.deepEqual(links, [
       ...(permitted(page) ? [page] : []),
-      "https://podcastindex.org/podcast/7",
+      ...(directApple ? [] : ["https://podcastindex.org/podcast/7"]),
     ]);
     assert.equal(card.embeds?.[0]?.thumbnail?.url, name === "cover.json" ? cover : undefined);
     assert.doesNotMatch(JSON.stringify(card), /secret|private\.invalid|@everyone/u);
@@ -82,7 +83,8 @@ it("preserves exact public episode ids and never forwards arbitrary destinations
     assert.equal(detail.flags, V2);
     assert.ok(!("embeds" in detail || "content" in detail));
     const rendered = JSON.stringify(detail);
-    assert.equal(rendered.includes('"label":"Open episode"'), permitted(page));
+    assert.equal(rendered.includes('"label":"Open episode"'), permitted(page) && !directApple);
+    assert.equal(rendered.includes('"label":"Apple Podcasts"'), directApple);
     assert.equal(rendered.includes(cover), name === "cover.json");
     assert.doesNotMatch(rendered, /secret|private\.invalid|@everyone/u);
     const answer = podcastResults(origin, "episode", {
@@ -133,6 +135,63 @@ it("preserves exact public episode ids and never forwards arbitrary destinations
       accepted && name === "cover.json" ? cover : undefined,
     );
   }
+});
+
+it("keeps the Website button on the listed public host or the show homepage when an item page is unsafe", () => {
+  const selected = JSON.parse(fixture("podcast", "cover.json")) as { id: string };
+  const origin = {
+    application: "app",
+    token: "interaction",
+    direct: true,
+    user: { id: "user", name: "reader" },
+  };
+  const site = "https://radio.org/";
+  const page = site + "episode/1";
+  let exact = 0,
+    fallback = 0;
+  for (let i = 0; i < 1000; i++) {
+    const website =
+      i === 0
+        ? page
+        : mutate(rng(i), page, [
+            ".",
+            "#",
+            "?",
+            "%2F",
+            "%40",
+            "@",
+            "//",
+            "..",
+            "localhost",
+            "[::1]",
+            "/private/",
+            "127.0.0.1",
+            "\\",
+            ":443",
+            "/foo.mp3",
+            "/feed.xml",
+            "\u0000",
+          ]);
+    const card = podcastPage(origin, 7, selected.id, undefined, {
+      ok: true,
+      value: { show: 7, title: "Sky", website: site, selected: { ...selected, website } },
+    });
+    const links = card.components
+      .flatMap((row) => row.components)
+      .flatMap((button) => ("url" in button && button.label === "Website" ? [button.url] : []));
+    assert.equal(links.length, 1);
+    const target = links[0]!;
+    const url = new URL(target);
+    assert.ok(url.origin === "https://radio.org" || url.origin === "https://www.radio.org");
+    assert.equal(target, url.origin + url.pathname);
+    assert.doesNotMatch(target, /[%?#@]|\/private\/|\.mp3|\.xml/i);
+    if (target === site) fallback++;
+    else {
+      exact++;
+      assert.equal(target, website);
+    }
+  }
+  assert.ok(exact && fallback);
 });
 
 it("falls back to show art when an episode supplies a proxy, extra path or tracking parameter", () => {

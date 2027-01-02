@@ -1,11 +1,14 @@
 // A directory fallback for shows without an indexed episode page. No feed
 // links, media URLs, cookies, private identifiers or search strings cross here.
+import { episodeId } from "../catalog/podcast-id.ts";
 import { isObject } from "./library-key.ts";
 import { boundedBody } from "./public-media.ts";
 import { oneLine } from "./render-parts.ts";
 
 /** Public fields shared with the catalog's episode renderer. */
 interface AppleEpisode {
+  /** Set only after a unique match with a catalog selection from this show. */
+  readonly catalogId?: string;
   /** A decimal track id in a namespace distinct from indexed episodes. */
   readonly id: string;
   /** A single line of plain text for the selector. */
@@ -22,10 +25,10 @@ interface AppleEpisode {
   readonly page: string;
 }
 
-/** One menu page, in addition to Apple's optional show row. */
-const LIMIT = 10;
-/** Cap the JSON even for chunked or decompressed replies. */
-const MAX_BYTES = 192 * 1024;
+/** A fallback menu is a single page. Bound the decoded JSON independently of row count. */
+const MENU = { limit: 10, bytes: 192 * 1024 };
+/** One cacheable show lookup covers the 32-item feed menu plus newer publications. */
+const SELECTION = { limit: 50, bytes: 384 * 1024 };
 
 /** Both show and track ids must fit the bot's 15-digit component grammar. */
 function validId(value: unknown): value is number {
@@ -95,7 +98,25 @@ function release(value: unknown): number | undefined {
  * @returns One page of unique episodes, newest first, or an empty page on failure.
  */
 export function parseAppleEpisodes(apple: number, text: string): readonly AppleEpisode[] {
-  if (!validId(apple) || text.length > MAX_BYTES) return [];
+  return tracks(apple, text);
+}
+
+/** Unpublished comparison fields retained only while choosing a track. */
+interface TrackIdentity {
+  /** A normalized RSS identifier. Never transmitted to the catalog or Discord. */
+  readonly guid?: string;
+  /** The display title and duration are both exact and unabridged. */
+  readonly exact: boolean;
+}
+
+/** Retain comparison data only for the optional, request-local match. */
+function tracks(
+  apple: number,
+  text: string,
+  identities?: Map<string, TrackIdentity>,
+): readonly AppleEpisode[] {
+  const { limit, bytes } = identities ? SELECTION : MENU;
+  if (!validId(apple) || text.length > bytes) return [];
   let reply: unknown;
   try {
     reply = JSON.parse(text);
@@ -104,7 +125,7 @@ export function parseAppleEpisodes(apple: number, text: string): readonly AppleE
   }
   if (!isObject(reply)) return [];
   const rows = reply["results"];
-  if (!Array.isArray(rows) || rows.length > LIMIT + 1 || reply["resultCount"] !== rows.length)
+  if (!Array.isArray(rows) || rows.length > limit + 1 || reply["resultCount"] !== rows.length)
     return [];
   const episodes = new Map<number, AppleEpisode>();
   for (const row of rows) {
@@ -116,17 +137,32 @@ export function parseAppleEpisodes(apple: number, text: string): readonly AppleE
     )
       continue;
     const track = row["trackId"];
-    if (!validId(track) || episodes.has(track)) continue;
+    if (!validId(track)) continue;
+    const id = "a-" + track;
+    if (episodes.has(track)) {
+      identities?.delete(id);
+      continue;
+    }
     const title = label(row["trackName"], 180);
     if (!title) continue;
     const at = release(row["releaseDate"]);
     const ms = row["trackTimeMillis"];
     const seconds = validId(ms) && ms <= 9_999_999_000 ? Math.ceil(ms / 1000) : undefined;
-    const notes = excerpt(row["description"]) || excerpt(row["shortDescription"]);
+    // Selection matching needs no description text from Apple.
+    const notes = identities
+      ? undefined
+      : excerpt(row["description"]) || excerpt(row["shortDescription"]);
     const explicit =
       row["contentAdvisoryRating"] === "Explicit" || row["trackExplicitness"] === "explicit";
+    const guid = row["episodeGuid"];
+    identities?.set(id, {
+      ...(typeof guid === "string" && guid.length <= 500 && guid.trim()
+        ? { guid: guid.replace(/[\p{Cc}\s]+/gu, " ").trim() }
+        : {}),
+      exact: row["trackName"] === title && seconds !== undefined && ms === seconds * 1000,
+    });
     episodes.set(track, {
-      id: "a-" + track,
+      id,
       title,
       ...(at ? { at } : {}),
       ...(seconds ? { seconds } : {}),
@@ -135,22 +171,78 @@ export function parseAppleEpisodes(apple: number, text: string): readonly AppleE
       page: "https://podcasts.apple.com/podcast/id" + apple + "?i=" + track,
     });
   }
-  return [...episodes.values()].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).slice(0, LIMIT);
+  return [...episodes.values()].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).slice(0, limit);
+}
+
+/**
+ * Resolve only an exact, unique track in the listed Apple collection.
+ * The feed's opaque GUID never enters a message, component, URL or log.
+ */
+export async function matchedEpisode(
+  apple: number,
+  text: string,
+  selected: string,
+  facts?: Readonly<Record<string, unknown>>,
+): Promise<readonly AppleEpisode[]> {
+  if (!/^[a-f0-9]{16}$/.test(selected)) return [];
+  const identities = new Map<string, TrackIdentity>();
+  const episodes = tracks(apple, text, identities);
+  // Duplicate track numbers or a truncated page cannot prove uniqueness.
+  if (identities.size !== episodes.length) return [];
+  const ids = await Promise.all(
+    episodes.map(async (item) => {
+      const guid = identities.get(item.id)?.guid;
+      return guid && (await episodeId(guid)) === selected ? item : undefined;
+    }),
+  );
+  let matches = ids.filter((item) => item !== undefined);
+  if (!matches.length && facts?.["id"] === selected) {
+    // Some directories republish a show with different GUIDs. Require the
+    // exact collection, full title, release second and duration. A leading
+    // "184: " may be the feed's explicit episode number, never a guess.
+    const name = facts["title"];
+    const number = facts["number"];
+    const prefix = validId(number) ? String(number) + ": " : undefined;
+    if (
+      typeof name !== "string" ||
+      !name ||
+      name.length >= 180 ||
+      !validId(facts["at"]) ||
+      !validId(facts["seconds"])
+    )
+      return [];
+    matches = episodes.filter(
+      (item) =>
+        identities.get(item.id)?.exact &&
+        item.at === facts["at"] &&
+        item.seconds === facts["seconds"] &&
+        (item.title === name || (prefix !== undefined && prefix + item.title === name)),
+    );
+  }
+  const [track] = matches;
+  return track && matches.length === 1 ? [{ ...track, catalogId: selected }] : [];
 }
 
 /**
  * Fetch one public page, using only a catalog-provided Apple Podcasts show id.
  *
  * @param apple - Public numeric show identifier.
+ * @param selected - Optional catalog episode ID, compared locally and never sent to Apple.
+ * @param facts - Public facts for the same selection, used only for local matching.
  * @returns A public episode page, or no episodes if the directory is unavailable.
  */
-export async function recentEpisodes(apple: number): Promise<readonly AppleEpisode[]> {
-  if (!validId(apple)) return [];
+export async function recentEpisodes(
+  apple: number,
+  selected?: string,
+  facts?: Readonly<Record<string, unknown>>,
+): Promise<readonly AppleEpisode[]> {
+  if (!validId(apple) || (selected !== undefined && !/^[a-f0-9]{16}$/.test(selected))) return [];
+  const { limit, bytes } = selected === undefined ? MENU : SELECTION;
   const url =
     "https://itunes.apple.com/lookup?id=" +
     apple +
     "&entity=podcastEpisode&limit=" +
-    LIMIT +
+    limit +
     "&country=us";
   try {
     const response = await fetch(url, {
@@ -162,10 +254,12 @@ export async function recentEpisodes(apple: number): Promise<readonly AppleEpiso
       await response.body?.cancel();
       return [];
     }
-    const body = await boundedBody(response, MAX_BYTES);
-    return body
-      ? parseAppleEpisodes(apple, new TextDecoder("utf-8", { fatal: true }).decode(body))
-      : [];
+    const body = await boundedBody(response, bytes);
+    if (!body) return [];
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(body);
+    return selected === undefined
+      ? parseAppleEpisodes(apple, text)
+      : await matchedEpisode(apple, text, selected, facts);
   } catch {
     return [];
   }

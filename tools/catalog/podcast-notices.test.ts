@@ -36,7 +36,11 @@ describe("PodcastNotices", () => {
     const old = episode("deadbeef00000001");
     const shared = episode("deadbeef00000002");
     const latest = episode("deadbeef00000003");
-    const initial = { episodes: {}, recent: [shared, old] };
+    const initial = {
+      episodes: {},
+      website: "https://radio.org/",
+      recent: [shared, { ...old, website: "https://radio.org/episodes/1" }],
+    };
     const replacement = { episodes: {}, recent: [latest, shared] };
     try {
       const first = await store.claimArtwork(2, "abc", true);

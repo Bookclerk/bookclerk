@@ -2,6 +2,7 @@
 // No reader, library, search text or attribution data belongs in these URLs.
 import type { BookDetails } from "./catalog.ts";
 import { isDownpourPage } from "./downpour.ts";
+import { isLibroPage } from "./libro.ts";
 import { isThriftItem } from "./thriftbooks.ts";
 import type { Format } from "./frames.ts";
 
@@ -72,23 +73,27 @@ export function storeLookups(details: BookDetails, format: Format): Destination[
         ? { label: "Audible", url: "https://www.audible.com/pd/" + asin }
         : { label: "Amazon", url: "https://www.amazon.com/dp/" + asin },
     );
-  if (!isbn) return links;
   switch (format) {
-    case "audio":
+    case "audio": {
+      if (!isbn && !details.audioIsbns?.some(validIsbn)) break;
       if (details.stores?.downpour && isDownpourPage(details.stores.downpour))
-        links.push({ label: "Downpour", url: details.stores.downpour });
-      else if (!details.stores) {
+        links.unshift({ label: "Downpour", url: details.stores.downpour });
+      else if (!details.stores && isbn) {
         links.push({ label: "Search Downpour", url: "https://downpour.com/search?q=" + isbn });
         if (asin && /^\d{9}[\dX]$/.test(asin)) links.push(isbnSearch(isbn));
       }
+      const url = details.stores?.libro;
+      if (url && isLibroPage(url, [isbn, ...(details.audioIsbns ?? [])]))
+        links.unshift({ label: "Libro.fm · DRM-free", url });
       break;
-    case "ebook":
-      links.push({
-        label: "Search Google Play",
-        url: "https://play.google.com/store/search?q=" + isbn + "&c=books",
-      });
+    }
+    case "ebook": {
+      const url = details.stores?.appleEbook;
+      if (isbn && url && isApplePage(format, url)) links.unshift({ label: "Apple Books", url });
       break;
+    }
     case "print":
+      if (!isbn) break;
       if (details.stores?.thriftBooks && isThriftItem(details.stores.thriftBooks))
         links.push({ label: "ThriftBooks · New", url: details.stores.thriftBooks });
       else if (!details.stores) links.push(isbnSearch(isbn));
@@ -104,9 +109,31 @@ export function applePage(format: Format, id: number): string {
   );
 }
 
-/** The sole parameter names a Google volume, never a tracking code. */
-export function googlePage(id: string): string {
-  return "https://play.google.com/store/books/details?id=" + id;
+/** Match a positive Apple product ID in the correct US storefront. */
+function isApplePage(format: Format, url: string): boolean {
+  const id = Number(url.split("/id").at(-1));
+  return Number.isSafeInteger(id) && id > 0 && url === applePage(format, id);
+}
+
+/**
+ * Exclude Google Play before comparing prices, including older libraries
+ * that still supply a quote, a stripped link, or only a storefront name.
+ *
+ * @param url - A library or catalog destination, if provided.
+ * @param store - Display name or plugin key, when known.
+ * @returns Whether this store must be omitted.
+ */
+export function excludedStore(url?: string, store?: string): boolean {
+  const label = store
+    ?.normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^a-z]/g, "");
+  if (label && /^google$|google(?:play|books)|(?:play|books)google/.test(label)) return true;
+  return (
+    !!url &&
+    URL.canParse(url) &&
+    /(?:^|\.)google\.(?:(?:com|co)\.)?(?:com|[a-z]{2})$/.test(new URL(url).hostname)
+  );
 }
 
 /**
@@ -117,19 +144,9 @@ export function googlePage(id: string): string {
  */
 export function pricedPage(offer: PublicOffer) {
   const { format, url, price } = offer;
-  if (!/^(?:US)?\$\d{1,5}\.\d\d$/.test(price)) return undefined;
+  if (excludedStore(url, offer.store) || !/^(?:US)?\$\d{1,5}\.\d\d$/.test(price)) return undefined;
   if (format === "print")
     return isThriftItem(url) ? { store: "ThriftBooks · New", price, url } : undefined;
-  const apple = Number(url.split("/id").at(-1));
-  if (Number.isSafeInteger(apple) && apple > 0 && url === applePage(format, apple))
-    return { store: "Apple Books", price, url };
-  const google = url.split("?id=").at(-1);
-  if (
-    format === "ebook" &&
-    google &&
-    /^[A-Za-z0-9_-]{1,64}$/.test(google) &&
-    url === googlePage(google)
-  )
-    return { store: "Google Play", price, url };
+  if (isApplePage(format, url)) return { store: "Apple Books", price, url };
   return undefined;
 }

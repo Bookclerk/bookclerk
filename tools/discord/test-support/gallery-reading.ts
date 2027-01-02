@@ -4,9 +4,11 @@ import { readable, REPAINT, type Display } from "../discovery-layout.ts";
 import type { Book, RadarAxis, Suits } from "../frames.ts";
 import type { Origin } from "../interactions.ts";
 import { podcastPage, podcastResults } from "../podcasts.ts";
-import { booksMessage, catalogMessage } from "../render.ts";
+import { GLOBAL_QUERY_REQUIRED } from "../recommend.ts";
+import { booksMessage, catalogMessage, message, EPHEMERAL } from "../render.ts";
 import {
   detailMessage,
+  librarySeriesResults,
   seriesResults,
   sharedLibraryBooks,
   themeMessage,
@@ -97,6 +99,8 @@ const EDITIONS: BookDetails = {
     { format: "print", isbn: "9780000000033", imprint: "Sandbar Press · 2024 · 416 pages" },
   ],
   stores: {
+    libro: "https://libro.fm/audiobooks/9780000000019",
+    appleEbook: "https://books.apple.com/us/book/id23145",
     downpour: "https://downpour.com/products/book-1234",
     thriftBooks: "https://www.thriftbooks.com/w/harbor/1234/item/5678/",
   },
@@ -109,9 +113,9 @@ const EDITIONS: BookDetails = {
     },
     {
       format: "ebook",
-      store: "Google Play",
+      store: "Apple Books",
       price: "$5.99",
-      url: "https://play.google.com/store/books/details?id=abC123",
+      url: "https://books.apple.com/us/book/id23145",
     },
     {
       format: "print",
@@ -385,6 +389,7 @@ async function recommendationSamples(): Promise<Sample[]> {
     booksMessage("recommend", LIBRARY, { books, more: books.length ? 4 : 0 }, cards);
   const simple = LOCAL.slice(0, 2).map(({ title, authors }) => ({ title, authors }));
   return [
+    sample("recommend", "global-empty", true, message(GLOBAL_QUERY_REQUIRED, EPHEMERAL)),
     sample("recommend", "club", false, club),
     sample("recommend", "club-text", false, readable(club)),
     sample(
@@ -449,7 +454,7 @@ async function recommendationSamples(): Promise<Sample[]> {
 }
 
 /** The same menu persists as a series moves from its public listing to private pages. */
-function seriesSamples(): Sample[] {
+async function seriesSamples(): Promise<Sample[]> {
   const volumes = TITLES.map(([title, description], i) =>
     work(i + 1, title, "Nia Mercer", {
       ...EDITIONS,
@@ -479,6 +484,18 @@ function seriesSamples(): Sample[] {
   const first = page(0);
   return [
     sample("series", "first", false, first),
+    sample(
+      "series",
+      "library",
+      false,
+      await librarySeriesResults("The Tide Atlas", LOCAL.slice(0, 8), true),
+    ),
+    sample(
+      "series",
+      "library-private",
+      true,
+      await librarySeriesResults("The Tide Atlas", LOCAL.slice(0, 8), true, LIBRARY),
+    ),
     sample("series", "middle", true, page(SERIES_PAGE)),
     sample("series", "last", true, page(2 * SERIES_PAGE)),
     sample("series", "text", false, readable(first)),
@@ -513,6 +530,7 @@ const SHOW = {
   categories: ["Science"],
   language: "eng",
   apple: 50123,
+  website: "https://coast.example.org/",
   cover: "https://substackcdn.com/feed/podcast/71/cover.png",
   description:
     "Maris Calder visits the places where land meets water and asks the people who work there what they hear after dark. " +
@@ -553,7 +571,8 @@ const EPISODES = [
   ...(i === 0
     ? {
         cover: "https://substackcdn.com/feed/podcast/71/episode.png",
-        page: "https://open.spotify.com/episode/" + "a".repeat(22),
+        website: "https://coast.example.org/episodes/12/",
+        page: "https://podcasts.apple.com/podcast/id50123?i=50719",
       }
     : {}),
 }));
@@ -648,7 +667,7 @@ export async function readingSamples(): Promise<readonly Sample[]> {
   return [
     ...(await bookSamples()),
     ...(await recommendationSamples()),
-    ...seriesSamples(),
+    ...(await seriesSamples()),
     ...podcastSamples(),
   ];
 }

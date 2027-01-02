@@ -65,7 +65,10 @@ describe("one public series and private work details", () => {
     await emptyRouting();
     calls = fakeDiscord();
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
 
   /** Inspect the actual payload delivered to the deferred webhook. */
   function edited() {
@@ -338,12 +341,122 @@ describe("one public series and private work details", () => {
     }));
     const env = testEnv({ CATALOG: { ...binding, find } });
     await type("series", { query: "golden son" }, { permissions: "0" }, env);
-    assert.deepEqual(find.mock.calls, [[anchor.id]]);
+    assert.deepEqual(find.mock.calls, [[anchor.id, "series"]]);
     assert.deepEqual(search.mock.calls, [
       ["golden son", 10],
       ['series:"red rising"', 25, { siblings: true }],
     ]);
-    assert.deepEqual(books.mock.calls, [[[anchor.id, third.id, first.id], true]]);
+    assert.deepEqual(books.mock.calls, [[[anchor.id, third.id, first.id], true, "series"]]);
+    assert.deepEqual(sections(edited()).titles, [
+      "Book 1 · Red Rising",
+      "Book 2 · Golden Son",
+      "Book 3 · Morning Star",
+    ]);
+  });
+
+  it("gets the full sequence even when a cold first volume shares the series name", async () => {
+    const clock = Date.now.bind(Date);
+    let elapsed = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => clock() + elapsed);
+    const other = work(8, "Red Rising", "", "", "Ted Starkey");
+    const volumes = [
+      first,
+      work(6, "Light Bringer"),
+      work(3, "Morning Star", "Red Rising", "3"),
+      work(5, "Dark Age", "Red Rising", "5"),
+      work(7, "Red Rising (Artist Edition)", "Red Rising Saga"),
+      work(4, "Iron Gold", "Red Rising", "4"),
+      second,
+    ];
+    for (const query of ["Red Rising", "Red Rising Saga", "The Red Rising Series"]) {
+      const { binding, books, search } = catalog([first, other], volumes);
+      search.mockImplementationOnce(async () => {
+        // Too late for an optional related-title search, still ample
+        // time to check the series index and request a single batch.
+        elapsed += 11_500;
+        return { ok: true, value: { books: [first, other] } };
+      });
+      const find = vi.fn(async () => ({
+        ok: true,
+        value: [{ id: first.id, genres: ["series:Red Rising Trilogy", "series:Red Rising Saga"] }],
+      }));
+      await type(
+        "series",
+        { query },
+        { permissions: "0" },
+        testEnv({ CATALOG: { ...binding, find } }),
+      );
+      assert.deepEqual(find.mock.calls, [[first.id, "series"]]);
+      assert.deepEqual(search.mock.calls, [
+        [query, 10],
+        ['series:"red rising"', 25, { siblings: true }],
+      ]);
+      assert.equal(books.mock.calls.length, 1);
+      const call: readonly unknown[] = books.mock.calls[0]!;
+      assert.deepEqual(call.slice(0, 3), [volumes.map((b) => b.id), true, "series"]);
+      assert.ok(typeof call[3] === "number" && call[3] > 5500 && call[3] <= 6500);
+      const { text, titles } = sections(edited());
+      assert.deepEqual(titles, [
+        "Book 1 · Red Rising",
+        "Book 2 · Golden Son",
+        "Book 3 · Morning Star",
+        "Book 4 · Iron Gold",
+        "Book 5 · Dark Age",
+        "Light Bringer",
+      ]);
+      assert.doesNotMatch(text, /Ted Starkey|Artist Edition/);
+    }
+  });
+
+  it("keeps a known sibling if the field has only the anchor or the read window is nearly over", async () => {
+    const clock = Date.now.bind(Date);
+    let elapsed = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => clock() + elapsed);
+    for (const delay of [0, 17_000]) {
+      const { env, books, search } = catalog([first, second], [first]);
+      search.mockImplementationOnce(async () => {
+        elapsed += delay;
+        return { ok: true, value: { books: [first, second] } };
+      });
+      await type("series", { query: "Red Rising" }, {}, env);
+      assert.equal(search.mock.calls.length, delay ? 1 : 2);
+      assert.deepEqual(books.mock.calls, [[[first.id, second.id], true]]);
+      assert.deepEqual(sections(edited()).titles, ["Book 1 · Red Rising", "Book 2 · Golden Son"]);
+    }
+  });
+
+  it("recognizes a shorter numbered alias only when two field hits share it and the first bears the full series title", async () => {
+    const name = "The Outer Frontier";
+    const start = work(1, name, "Outer Trilogy", "1");
+    const sequel = work(2, "Journey", name, "2");
+    const finale = work(3, "Return", "Outer Trilogy", "3");
+    const wrong = [
+      work(4, "Other author", "Outer Trilogy", "4", "Someone Else"),
+      work(5, "Wrong label", "Outer Limits", "5"),
+      work(6, "Unnumbered", "Outer Trilogy"),
+      work(7, "Duplicate", "Outer Trilogy", "2"),
+    ];
+    const { env } = catalog([start, sequel], [start, sequel, finale, ...wrong]);
+    await type("series", { query: name }, {}, env);
+    assert.deepEqual(sections(edited()).titles, [
+      "Book 1 · The Outer Frontier",
+      "Book 2 · Journey",
+      "Book 3 · Return",
+    ]);
+    for (const field of [[start], [{ ...start, title: "Something else" }, finale]]) {
+      await type("series", { query: name }, {}, catalog([sequel], field).env);
+      assert.deepEqual(sections(edited()).titles, ["Book 2 · Journey"]);
+    }
+  });
+
+  it("uses the bare series position on a work explicitly tagged in a requested trilogy", async () => {
+    const third = {
+      ...work(3, "Morning Star", "Red Rising", "3"),
+      genres: ["series:Red Rising Trilogy"],
+    };
+    const fourth = work(4, "Iron Gold", "Red Rising Saga", "4");
+    const { env } = catalog([first, third], [first, second, third, fourth]);
+    await type("series", { query: "Red Rising Trilogy" }, {}, env);
     assert.deepEqual(sections(edited()).titles, [
       "Book 1 · Red Rising",
       "Book 2 · Golden Son",
@@ -369,7 +482,7 @@ describe("one public series and private work details", () => {
       ["Outbound", 'series:"collected works"', 'series:"voyagers"'],
     );
     assert.deepEqual(books.mock.calls, [
-      [[anchor.id, wrong.id], true],
+      [[anchor.id, wrong.id], true, "series"],
       [[start.id], true],
     ]);
     assert.deepEqual(sections(edited()).titles, ["Book 1 · First Flight", "Book 2 · Outbound"]);
@@ -390,7 +503,7 @@ describe("one public series and private work details", () => {
         return { ok: true, value };
       });
       await type("series", { query: "Iron Gold" }, {}, testEnv({ CATALOG: { ...binding, find } }));
-      assert.deepEqual(find.mock.calls, [[anchor.id]]);
+      assert.deepEqual(find.mock.calls, [[anchor.id, "series"]]);
       assert.deepEqual(books.mock.calls, [
         [[anchor.id, other.id], true],
         [[first.id], true],

@@ -487,6 +487,7 @@ describe("podcasts through the Worker", () => {
       show(1, { title: "The History Hour" }),
       show(2, {
         title: "Knitting Now",
+        link: "https://www.example.org/shows/knitting",
         imageUrl: "https://substackcdn.com/feed/podcast/120/cover.png?v=2",
         description: "<p>Create a scarf.</p><p>Try stripes &amp; checks.</p>",
       }),
@@ -545,7 +546,7 @@ describe("podcasts through the Worker", () => {
   it("browses a recent public feed only for a listed show and resolves selections by stable ID", async () => {
     const feed = "https://feeds.twit.tv/sn.xml";
     const files = await filesOf([
-      show(6, { url: feed, description: "", itunesAuthor: "", language: "" }),
+      show(6, { url: feed, link: "", description: "", itunesAuthor: "", language: "" }),
     ]);
     const { manifest } = nextManifest(
       {
@@ -571,7 +572,14 @@ describe("podcasts through the Worker", () => {
       season: 1,
       number: 21 - i,
       explicit: false,
-      page: i === 0 ? page : "https://private.test/",
+      page:
+        i === 0
+          ? page
+          : i === 2
+            ? "https://twit.tv/shows/security-now/episodes/1111"
+            : i === 3
+              ? "https://different.org/shows/episodes/4"
+              : "https://private.test/",
       guid: "private",
       url: "private",
       tags: { transcripts: ["private"] },
@@ -599,6 +607,7 @@ describe("podcasts through the Worker", () => {
         selections.push(selection);
         return {
           description: "A public description. https://private.test/",
+          website: "https://twit.tv/shows/security-now",
           author: "Broadcasts @private",
           language: "eng",
           cover: image + "?private",
@@ -618,6 +627,12 @@ describe("podcasts through the Worker", () => {
     assert.ok(initial.ok);
     assert.deepEqual(reads, [6]);
     assert.equal(initial.value.cover, image);
+    assert.equal(initial.value.website, "https://twit.tv/shows/security-now");
+    assert.equal(
+      initial.value.episodes?.[2]?.website,
+      "https://twit.tv/shows/security-now/episodes/1111",
+    );
+    assert.equal(initial.value.episodes?.[3]?.website, undefined);
     assert.equal(initial.value.description, "A public description.");
     assert.equal(initial.value.author, "Broadcasts");
     assert.equal(initial.value.language, "eng");
@@ -824,6 +839,7 @@ describe("podcasts through the Worker", () => {
     const other = await podcastForWorker(2, undefined, undefined, env, deps);
     assert.ok(other.ok);
     assert.equal(other.value.cover, "https://substackcdn.com/feed/podcast/120/cover.png");
+    assert.equal(other.value.website, "https://www.example.org/shows/knitting");
     assert.equal(other.value.description, "Create a scarf. Try stripes & checks.");
     assert.deepEqual(await podcastForWorker(1, first, undefined, env, deps), missing);
     staged.set(root + episodesKey(1), packed);
@@ -915,7 +931,7 @@ describe("podcasts through the Worker", () => {
       JSON.stringify([enrichedPage, enrichedShow, enrichedHit, enrichedDetail]),
       /private|wrong|guid|transcripts|feed|tags/i,
     );
-    // A complete selection, an unknown show and malformed input never trigger recovery.
+    // A pinned image must survive a website lookup. Invalid selections never consult the feed.
     const existing = await podcastForWorker(1, "0000000000000002", undefined, pinned, enriched);
     assert.ok(existing.ok);
     assert.equal(existing.value.selected?.cover, art + "pinned.png");
@@ -923,7 +939,7 @@ describe("podcasts through the Worker", () => {
     assert.deepEqual(await podcastForWorker(5, undefined, undefined, pinned, enriched), missing);
     assert.deepEqual(
       lookups,
-      Array.from({ length: 4 }, () => [1, "https://feeds.example.com/1.xml"]),
+      Array.from({ length: 5 }, () => [1, "https://feeds.example.com/1.xml"]),
     );
     // A show can have artwork but no indexed episodes. An absent, well-formed
     // episode ID could also come from an earlier menu built from a recent feed.
@@ -932,7 +948,7 @@ describe("podcasts through the Worker", () => {
       await podcastForWorker(1, "f".repeat(16), undefined, pinned, enriched),
       missing,
     );
-    assert.deepEqual(lookups.slice(4), [
+    assert.deepEqual(lookups.slice(5), [
       [2, "https://feeds.example.com/2.xml"],
       [1, "https://feeds.example.com/1.xml"],
     ]);
@@ -972,6 +988,33 @@ describe("podcasts through the Worker", () => {
     assert.ok(fresh.ok);
     assert.deepEqual(fresh.value.selected, newer);
     assert.equal(fresh.value.total, undefined);
+    // Recover the publisher's own episode link and image even if the
+    // published channel already has a complete description and cover.
+    const pinnedEntry = { id: first, title: "Indexed", notes: "Published", explicit: false };
+    staged.set(
+      root + episodesKey(2),
+      await gzip(
+        [JSON.stringify({ show: 2, hour: 0, tags: {} }), JSON.stringify(pinnedEntry), ""].join(
+          "\n",
+        ),
+      ),
+    );
+    const selected = await podcastForWorker(2, first, undefined, env, {
+      ...deps,
+      artwork: async () => ({
+        website: "https://elsewhere.org/",
+        episodes: { [first]: art + "episode.jpg" },
+        recent: [{ ...newer, id: first, website: "https://example.org/shows/knitting/1" }],
+      }),
+    });
+    assert.ok(selected.ok);
+    assert.equal(selected.value.cover, other.value.cover);
+    assert.equal(selected.value.website, other.value.website);
+    assert.deepEqual(selected.value.selected, {
+      ...pinnedEntry,
+      cover: art + "episode.jpg",
+      website: "https://example.org/shows/knitting/1",
+    });
     // A corrupt pin remains an error. No live listing may silently replace it.
     assert.deepEqual(
       await podcastForWorker(

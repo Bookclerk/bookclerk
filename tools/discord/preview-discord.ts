@@ -41,8 +41,12 @@ function blocked(): never {
   throw new Error("Discord access disabled");
 }
 
+/** Replays use indexed episodes only and never contact a third-party directory. */
+export async function recentEpisodes(): Promise<never[]> {
+  return [];
+}
+
 export {
-  blocked as recentEpisodes,
   blocked as announceNomination,
   blocked as answeredMessage,
   blocked as postMessage,

@@ -1,0 +1,12 @@
+{
+  "data": {
+    "audiobook": { "isbn": "9781470380281" },
+    "purchase_info": {
+      "purchase_available": true,
+      "price": "0.00",
+      "currency": "USD",
+      "for_sale": true,
+      "requires_drm": true
+    }
+  }
+}

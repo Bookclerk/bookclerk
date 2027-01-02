@@ -9,6 +9,7 @@
 // texts and changes out.
 
 import type { Feed, FeedEpisode } from "./podcast-feed.ts";
+import { episodeId, hashOf } from "./podcast-id.ts";
 import { comparedTags, type ShowTags } from "./podcast-tags.ts";
 import { parsePush, type Push } from "./podcast-hubs.ts";
 import type { Habit } from "./podcast-schedule.ts";
@@ -110,32 +111,7 @@ export function partOf(show: number): number {
   return show % FEED_PARTS;
 }
 
-/**
- * Bytes as hex digits.
- *
- * @param bytes - The bytes.
- * @returns Two digits a byte, lower case.
- */
-function hex(bytes: Uint8Array): string {
-  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-/**
- * The first bytes of a text's SHA-256, in hex.
- *
- * @param text - The text.
- * @param bytes - How many bytes.
- * @returns Their hex digits.
- */
-async function hashOf(text: string, bytes: number): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return hex(new Uint8Array(digest, 0, bytes));
-}
-
-/** The stable public episode id shared by the hourly ingest and on-demand artwork reads. */
-export function episodeId(guid: string): Promise<string> {
-  return hashOf(guid, 8);
-}
+export { episodeId };
 
 /**
  * Remembers an episode.

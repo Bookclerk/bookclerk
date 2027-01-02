@@ -131,6 +131,47 @@ it("projects only bounded public episode fields from a feed item", () => {
   }
 });
 
+it("rebuilds regional Apple episode URLs from the exact collection and track numbers", () => {
+  const page = JSON.parse(fixture("podcast_details", "apple.json")) as string;
+  const link = (value: string) =>
+    card({ title: "Studio", notes: "", explicit: false, id: "0".repeat(16), page: value }).page;
+  assert.equal(link(page), "https://podcasts.apple.com/podcast/id1296350485?i=1000807172576");
+  for (const bad of [
+    page + "&token=x",
+    page + "?i=4",
+    page + "#test",
+    page.replace("id1", "id0"),
+    page.replace(".com/", ".com@evil.com/"),
+    page.replace("/us/", "/private/"),
+  ])
+    assert.equal(link(bad), undefined);
+  const random = rng(872);
+  for (let i = 0; i < 700; i++) {
+    const raw = mutate(random, page, [
+      "?i=1",
+      "&",
+      "0",
+      "42",
+      "/",
+      ".",
+      "#",
+      "@",
+      "/id1",
+      "us",
+      "%40",
+      "\\",
+    ]);
+    const out = link(raw);
+    if (!out) continue;
+    const url = new URL(out);
+    assert.equal(url.origin, "https://podcasts.apple.com");
+    assert.match(url.pathname, /^\/podcast\/id[1-9]\d{0,14}$/);
+    assert.match(url.search, /^\?i=[1-9]\d{0,14}$/);
+    assert.ok(raw.endsWith(url.pathname.slice(8) + url.search));
+    assert.equal(new URL(raw).origin, url.origin);
+  }
+});
+
 it("strips CDN parameters and rejects attempts to pass a publisher's site as a cover", () => {
   const base = JSON.parse(fixture("podcast_details", "cover.json")) as string;
   assert.equal(podcastCover(base), base);
@@ -165,6 +206,57 @@ it("strips CDN parameters and rejects attempts to pass a publisher's site as a c
     assert.equal(url.origin + url.pathname, result);
     assert.equal(url.href, result);
     assert.ok([".jpg", ".png", ".jpeg"].some((suffix) => url.pathname.endsWith(suffix)));
+  }
+});
+
+it("limits Podigee wrappers and RSS.com art to canonical static uploads without signed parameters", () => {
+  for (const file of ["podigee.xml", "rss-com.xml"]) {
+    const images = [...fixture("podcast_feed", file).matchAll(/<i:image href="([^"]+)"/g)].map(
+      (m) => m[1]!,
+    );
+    assert.equal(images.length, 2);
+    const random = rng(941);
+    for (let i = 0; i < 1500; i++) {
+      const raw =
+        images[i] ??
+        mutate(random, choose(random, images), [
+          "?key=private",
+          "%2F",
+          "@",
+          "../",
+          "..",
+          "//",
+          "#",
+          "a",
+          "1",
+          ":443",
+          "private",
+          "https://evil.org/",
+          "\\",
+        ]);
+      const result = podcastCover(raw);
+      if (!result) {
+        assert.ok(i >= images.length);
+        continue;
+      }
+      const url = new URL(result);
+      assert.equal(result, url.origin + url.pathname);
+      assert.equal(result, url.href);
+      const parts = url.pathname.slice(1).split("/");
+      if (file === "podigee.xml") {
+        assert.equal(url.origin, "https://main.podigee-cdn.net");
+        assert.equal(parts.length, 3);
+        assert.equal(parts[0], "uploads");
+        assert.match(parts[1]!, /^u\d+$/);
+        assert.match(parts[2]!, /^[a-f0-9-]{36}\.(jpeg|jpg|png)$/);
+        assert.ok(raw.split(/[?#]/)[0]?.endsWith(result));
+      } else {
+        assert.equal(url.origin, "https://media.rss.com");
+        assert.equal(parts.length, 2);
+        assert.match(parts[0]!, /^[a-zA-Z0-9_-]+$/);
+        assert.match(parts[1]!, /^(ep_cover_)?[0-9]{8}_[0-9]{6}_[a-f0-9]{32}\.(jpeg|jpg|png)$/);
+      }
+    }
   }
 });
 

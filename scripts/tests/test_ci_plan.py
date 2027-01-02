@@ -281,7 +281,7 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual({j for j, on in p.jobs.items() if on}, {"check", "site"})
 
     def test_shared_catalog_modules_run_both_consumers(self) -> None:
-        for module in ("recommendation", "podcast-cover"):
+        for module in ("recommendation", "podcast-cover", "podcast-id", "podcast-links"):
             checks = plan(f"tools/catalog/{module}.ts").checks
             self.assertIn("catalog_test", checks)
             self.assertIn("discord_test", checks)

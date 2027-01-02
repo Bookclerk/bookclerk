@@ -133,6 +133,12 @@ function localListing(book: Book): Listing {
   };
 }
 
+/** A public selector is derived only from the displayed title and author. */
+async function sharedListing(book: Book): Promise<Listing> {
+  const item = localListing(book);
+  return { ...item, handle: await priceKey(item.title, item.authors) };
+}
+
 /**
  * Skip at most eight lines of opening dialogue when narration follows.
  * Fail back to the whole passage if no narrative sentence is evident.
@@ -455,6 +461,36 @@ export function libraryResults(
 }
 
 /**
+ * Show the linked library's confirmed series members in reading order.
+ * The selector carries the remaining titles without a public catalog page request.
+ *
+ * @param name - The series label taken from the selected work.
+ * @param books - Ordered works offered by the linked library.
+ * @param cards - Whether the channel permits embeds.
+ * @param library - Library name for a private response only.
+ * @returns A list with private details for the person who opens each book.
+ */
+export async function librarySeriesResults(
+  name: string,
+  books: readonly Book[],
+  cards: boolean,
+  library?: string,
+): Promise<Message> {
+  const shared = library === undefined;
+  const entries = shared ? await Promise.all(books.map(sharedListing)) : books.map(localListing);
+  const heading = plain(name, 90);
+  const byline = shared ? "Details open privately" : "From " + plain(library, 80);
+  return results(
+    heading,
+    entries,
+    cards,
+    shared ? "shared" : "personal",
+    false,
+    "## " + heading + "\n-# " + byline,
+  );
+}
+
+/**
  * Renders the ranked catalog books for a theme, including in public channels.
  *
  * @param theme - The person's requested theme.
@@ -618,12 +654,7 @@ export async function sharedLibraryBooks(
     return message(
       kind === "search" ? "No matching book found." : "No suggestions are available yet.",
     );
-  const entries = await Promise.all(
-    books.map(async (book) => {
-      const item = localListing(book);
-      return { ...item, handle: await priceKey(item.title, item.authors) };
-    }),
-  );
+  const entries = await Promise.all(books.map(sharedListing));
   if (kind === "search") return linkedBook(first, true, { key: entries[0]?.handle });
   return results(
     "Book recommendations",

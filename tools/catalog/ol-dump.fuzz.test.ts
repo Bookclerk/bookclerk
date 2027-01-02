@@ -148,6 +148,12 @@ function check(line: string, label: string): void {
     case "work":
       texts.push(record.title, ...record.subjects);
       lists.push(record.authors, record.subjects);
+      if (record.coverId !== undefined) {
+        assert.ok(
+          Number.isInteger(record.coverId) && record.coverId > 0 && record.coverId <= 2147483647,
+          label,
+        );
+      }
       break;
     case "author":
       texts.push(record.name, ...record.alternateNames);

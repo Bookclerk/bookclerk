@@ -148,6 +148,8 @@ export interface BookFiles {
   readonly contributed?: readonly NameFile[];
   /** Reads file blocks. */
   readonly readBlock: BlockReader;
+  /** Optional public work jackets for the live snapshot. */
+  readonly cover?: (id: CatalogId) => Promise<number | undefined>;
   /** Footer cache. */
   readonly footers: FooterCache;
 }
@@ -178,7 +180,7 @@ async function recordsById(
   files: BookFiles,
   options: {
     /** Called as each record arrives. */
-    onRecord?: (id: string, record: RecordAnswer) => void;
+    onRecord?: (id: string, record: RecordAnswer, key: CatalogId) => void;
     /** Reuse reads launched during work selection, including failures. */
     started?: ReadonlyMap<string, Promise<RecordAnswer | undefined>>;
     /** Allow partial answers after this many milliseconds or individual read failures. */
@@ -193,7 +195,7 @@ async function recordsById(
     // The key does not say what kind of record it is; the id does.
     if (closed || record?.id !== text) return;
     found.set(text, record);
-    options.onRecord?.(text, record);
+    options.onRecord?.(text, record, id);
   });
   if (options.wait !== undefined) {
     await inTime(Promise.allSettled(reads), options.wait);
@@ -421,13 +423,22 @@ async function editionWorks(
  *
  * @param text - What was pasted.
  * @param files - The live files.
+ * @param purpose - A series probe needs only one work and already has its author names.
  * @returns The books, usually one and empty when the catalog has none, or
  *   `invalid` when the text is no such identifier.
  */
-export async function findBooks(text: string, files: BookFiles): Promise<BookReply<Book[]>> {
+export async function findBooks(
+  text: string,
+  files: BookFiles,
+  purpose?: "series",
+): Promise<BookReply<Book[]>> {
   const trimmed = text.trim();
   if (trimmed.length > MAX_PREFIX) return { ok: false, reason: "invalid" };
   const id = parseId(trimmed);
+  if (purpose === "series") {
+    if (id?.kind !== "work") return { ok: false, reason: "invalid" };
+    return { ok: true, value: await readBooks([id], files, false, true) };
+  }
   let works: CatalogId[];
   if (id?.kind === "work") works = [id];
   else if (id?.kind === "edition") works = await editionWorks([id], files);
@@ -446,7 +457,8 @@ export async function findBooks(text: string, files: BookFiles): Promise<BookRep
  * @param ids - Work ids in text form, at most MAX_BOOKS.
  * @param files - The live files.
  * @param list - Only supply display facts, skipping names for ranked lists.
- * @param purpose - A deferred recommendation can allow longer for the same edition sample.
+ * @param purpose - A recommendation or a confirmed series can allow longer for the same edition sample.
+ * @param until - An earlier read deadline in Unix milliseconds, when needed.
  * @returns The books found, in the order asked for, or `invalid` when an
  *   id is not a work's or there are too many.
  */
@@ -454,7 +466,8 @@ export async function getBooks(
   ids: readonly string[],
   files: BookFiles,
   list = false,
-  purpose?: "recommend",
+  purpose?: "recommend" | "series",
+  until?: number,
 ): Promise<BookReply<Book[]>> {
   if (ids.length > MAX_BOOKS) return { ok: false, reason: "invalid" };
   const works: CatalogId[] = [];
@@ -463,10 +476,12 @@ export async function getBooks(
     if (id?.kind !== "work") return { ok: false, reason: "invalid" };
     works.push(id);
   }
-  // The bot opts in only with 11 s left. Allow 3 s for works, 7 s for
-  // editions and leave 1 s for the manifests and binding round trip.
-  const editionWait = !list ? 4500 : purpose === "recommend" ? 7000 : 3200;
-  return { ok: true, value: await readBooks(works, files, true, list, editionWait) };
+  // Up to 3 s for works and 7 s for editions. A late batch
+  // shares its remaining time across both phases, including jackets.
+  const extended = list && (purpose === "recommend" || purpose === "series");
+  const editionWait = !list ? 4500 : extended ? 7000 : 3200;
+  const deadline = extended ? until : undefined;
+  return { ok: true, value: await readBooks(works, files, true, list, editionWait, deadline) };
 }
 
 /**
@@ -912,15 +927,27 @@ async function readBooks(
   details = false,
   list = false,
   editionWait = 4500,
+  deadline?: number,
 ): Promise<Book[]> {
+  const remaining = (cap: number) =>
+    deadline === undefined ? cap : Math.min(cap, Math.max(0, deadline - Date.now()));
+  if (remaining(3000) <= 0) return [];
   // Search already supplied the names. Keep partial facts when one remote
   // block stalls instead of stripping metadata from every visible book.
+  const jackets = new Map<string, Promise<number | undefined>>();
   const choices = new Map<string, CatalogId[]>();
   const started = new Map<string, Promise<RecordAnswer | undefined>>();
   const records = await recordsById(ids, files, {
-    ...(list ? { wait: 3000 } : {}),
-    onRecord: (id, record) => {
-      if (!details || !workData(record)) return;
+    ...(list ? { wait: remaining(3000) } : {}),
+    onRecord: (id, record, work) => {
+      if (!details || !workData(record) || remaining(editionWait) <= 0) return;
+      // Overlap this single 4 KiB read with edition discovery. A stalled
+      // page can never extend the edition deadline or invalidate a result.
+      if (files.cover)
+        jackets.set(
+          id,
+          inTime(files.cover(work), remaining(1250)).catch(() => undefined),
+        );
       const keys = editionKeys(record, PER_WORK);
       choices.set(id, keys);
       // Even a full list (25 works) has 30 slots, so every first choice
@@ -962,25 +989,29 @@ async function readBooks(
           works.map((w) => w.data),
           files,
         ),
-    details
-      ? recordsById(batch, files, { wait: editionWait, started })
+    details && remaining(editionWait) > 0
+      ? recordsById(batch, files, { wait: remaining(editionWait), started })
       : new Map<string, RecordAnswer>(),
   ]);
-  return works.map(({ id, record, data }, index) => {
-    const { resolved } = record;
-    const facts = details ? presentation(record, data.title, samples[index]!, editions) : {};
-    const genres = resolved?.genres?.map((g) => g.value) ?? data.subjects;
-    const series = facts.series ?? workSeries(record);
-    return {
-      ...bookLine(id, data, names),
-      ...(record.description === undefined ? {} : { description: record.description.text }),
-      genres,
-      series,
-      display: bookDisplay(genres, series),
-      ...(resolved?.published === undefined ? {} : { published: resolved.published.value }),
-      audio: (record.audio?.length ?? 0) > 0,
-      ...audioIdentifiers(record),
-      ...facts,
-    };
-  });
+  return Promise.all(
+    works.map(async ({ id, record, data }, index) => {
+      const { resolved } = record;
+      const facts = details ? presentation(record, data.title, samples[index]!, editions) : {};
+      const jacket = facts.coverId ?? (await jackets.get(id));
+      const genres = resolved?.genres?.map((g) => g.value) ?? data.subjects;
+      const series = facts.series ?? workSeries(record);
+      return {
+        ...bookLine(id, data, names),
+        ...(record.description === undefined ? {} : { description: record.description.text }),
+        genres,
+        series,
+        display: bookDisplay(genres, series),
+        ...(resolved?.published === undefined ? {} : { published: resolved.published.value }),
+        audio: (record.audio?.length ?? 0) > 0,
+        ...audioIdentifiers(record),
+        ...facts,
+        ...(jacket ? { coverId: jacket } : {}),
+      };
+    }),
+  );
 }

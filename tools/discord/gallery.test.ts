@@ -29,7 +29,7 @@ describe("Discord visual coverage", () => {
       const json = JSON.stringify(payload);
       if (payload && typeof payload === "object" && "content" in payload)
         assert.ok(typeof payload.content === "string" && payload.content.length <= 2000, id);
-      assert.doesNotMatch(json, /@everyone|@here|<@\d+>/, id);
+      assert.doesNotMatch(json, /@everyone|@here|<@\d+>|play\.google\.com|books\.google\.com/, id);
       if (!hidden) {
         assert.equal(radar, undefined, id);
         assert.doesNotMatch(
@@ -79,6 +79,8 @@ describe("Discord visual coverage", () => {
       "recommend-catalog",
       "recommend-club",
       "series-first",
+      "series-library",
+      "series-library-private",
       "series-middle",
       "series-last",
       "podcasts-shows",
@@ -99,6 +101,14 @@ describe("Discord visual coverage", () => {
       if (id.startsWith("recommend-") || id === "series-first")
         assert.equal(JSON.stringify(payload).split('"label":"Details"').length - 1, 5, id);
     }
+    const episode = JSON.stringify(get("podcasts-episode").payload);
+    assert.match(episode, /coast\.example\.org\/episodes\/12\//);
+    assert.match(episode, /podcasts\.apple\.com\/podcast\/id50123\?i=50719/);
+    const inherited = JSON.stringify(get("podcasts-episode-inherited").payload);
+    assert.match(inherited, /"https:\/\/coast\.example\.org\/"/);
+    assert.ok(get("series-library-private").private);
+    assert.ok(get("recommend-global-empty").private);
+    assert.match(JSON.stringify(get("book-catalog").payload), /libro\.fm\/audiobooks/);
     assert.ok(get("book-pricing-member").radar);
     assert.match(JSON.stringify(get("nominations-long").payload), /and \d+ more/);
     assert.match(JSON.stringify(get("book-pricing-no-link").payload), /JPY/);

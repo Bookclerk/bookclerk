@@ -14,7 +14,7 @@ import { sections } from "./test-support/sections.ts";
 import { message, themeMessage, type Message } from "./render.ts";
 import { seed } from "./test-support/fuzz.ts";
 
-/** A documented public ISBN in the Apple example, also used in the Google fixture. */
+/** A documented public ISBN in the Apple example. */
 const ISBN = "9780316069359";
 /** An audiobook ISBN with a valid checksum. */
 const AUDIO = "9781470380281";
@@ -111,7 +111,7 @@ describe("Open Library covers", () => {
     assert.equal(calls.length, 0);
     replies.push(image());
     const blob = await coverFile("cover-240727.jpg");
-    assert.ok(blob);
+    assert.ok(blob instanceof Blob);
     assert.equal(blob.type, "image/jpeg");
     assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), IMAGE);
     assert.equal(calls[0]?.url, "https://covers.openlibrary.org/b/id/240727-M.jpg?default=false");
@@ -150,7 +150,6 @@ describe("Open Library covers", () => {
       new Response("Not found", { status: 404 }),
       new Response("redirect", { status: 302 }),
       Response.redirect("https://localhost/", 302),
-      new Error("Request timed out"),
     ];
     for (const response of responses) {
       replies.push(response);
@@ -176,15 +175,13 @@ describe("public store lookups", () => {
     replies.push(
       new Response(seed("media", "apple.json")),
       new Response(seed("media", "book.json")),
-      new Response(seed("media", "google.json")),
     );
-    const offers = await publicOffersForWork(details, "example-key");
+    const offers = await publicOffersForWork(details);
     assert.deepEqual(
       offers.map((o) => [o.format, o.store]),
       [
         ["audio", "Apple Books"],
         ["ebook", "Apple Books"],
-        ["ebook", "Google Play"],
       ],
     );
     assert.deepEqual(
@@ -192,14 +189,13 @@ describe("public store lookups", () => {
       [
         "https://itunes.apple.com/lookup?isbn=" + AUDIO + "&country=us&limit=2",
         "https://itunes.apple.com/lookup?isbn=" + ISBN + "&country=us&limit=2",
-        "https://www.googleapis.com/books/v1/volumes?q=isbn:" + ISBN + "&country=US&maxResults=2",
       ],
     );
     assert.deepEqual(
       calls.map((c) => c.init.headers),
-      [undefined, undefined, { "X-Goog-Api-Key": "example-key" }],
+      [undefined, undefined],
     );
-    assert.doesNotMatch(JSON.stringify(offers), /PRIVATE|example-key/);
+    assert.doesNotMatch(JSON.stringify(offers), /PRIVATE/);
     replies.push(new Error("timeout"), new Response(seed("media", "book.json")));
     assert.deepEqual(
       (await publicOffersForWork(details)).map((o) => o.format),
@@ -220,7 +216,7 @@ describe("public store lookups", () => {
         editions: [{ format: "audio" as const }, { format: "print" as const, isbn: ISBN }],
       },
     ])
-      assert.deepEqual(await publicOffersForWork(details, "key"), []);
+      assert.deepEqual(await publicOffersForWork(details), []);
     assert.equal(calls.length, 0);
     replies.push(new Response(seed("media", "apple.json")));
     const legacy = await publicOffersForWork({ ...base, audio: true });
@@ -228,7 +224,7 @@ describe("public store lookups", () => {
     assert.equal(calls.length, 1);
   });
 
-  it("asks about valid catalog ISBNs only and keeps Google optional", async () => {
+  it("asks about valid catalog ISBNs only and sends no credentials", async () => {
     for (const isbn of [
       undefined,
       "123",
@@ -236,7 +232,7 @@ describe("public store lookups", () => {
       "9780316069359&user=person",
       "1234567890128",
     ]) {
-      assert.deepEqual(await publicOffers("ebook", isbn, "key"), []);
+      assert.deepEqual(await publicOffers("ebook", isbn), []);
     }
     assert.deepEqual(await publicOffers(undefined, ISBN), []);
     assert.deepEqual(await publicOffers("print", ISBN), []);
@@ -245,7 +241,7 @@ describe("public store lookups", () => {
       new Response(seed("media", "book.json")),
       new Response(seed("media", "apple.json")),
     );
-    assert.deepEqual(await publicOffers("ebook", ISBN, " "), [
+    assert.deepEqual(await publicOffers("ebook", ISBN), [
       {
         format: "ebook",
         price: "US$11.99",
@@ -253,7 +249,7 @@ describe("public store lookups", () => {
         url: "https://books.apple.com/us/book/id395519191",
       },
     ]);
-    assert.deepEqual(await publicOffers("audio", AUDIO, "fake-test-key"), [
+    assert.deepEqual(await publicOffers("audio", AUDIO), [
       {
         format: "audio",
         price: "US$5.99",
@@ -270,30 +266,6 @@ describe("public store lookups", () => {
     }
   });
 
-  it("sends the Google key to the fixed API only and never returns it in the store URL", async () => {
-    replies.push(
-      new Response(seed("media", "book.json")),
-      new Response(seed("media", "google.json")),
-    );
-    const offers = await publicOffers("ebook", ISBN, "fake-test-key");
-    assert.equal(offers.length, 2);
-    assert.deepEqual(offers[1], {
-      store: "Google Play",
-      format: "ebook",
-      url: "https://play.google.com/store/books/details?id=catalog_3-Y",
-      price: "US$8.99",
-    });
-    assert.equal(calls.length, 2);
-    assert.equal(calls[0]?.init.headers, undefined);
-    assert.equal(
-      calls[1]?.url,
-      "https://www.googleapis.com/books/v1/volumes?q=isbn:" + ISBN + "&country=US&maxResults=2",
-    );
-    assert.equal(calls[1]?.init.redirect, "error");
-    assert.deepEqual(calls[1]?.init.headers, { "X-Goog-Api-Key": "fake-test-key" });
-    assert.doesNotMatch(JSON.stringify(offers), /fake-test-key/);
-  });
-
   it("preserves independent successes on malformed, unavailable or oversized replies", async () => {
     for (const error of [
       new Response("!"),
@@ -301,17 +273,25 @@ describe("public store lookups", () => {
       new Response("error", { status: 503 }),
       new Error("timeout"),
     ]) {
-      replies.push(error, new Response(seed("media", "google.json")));
-      const result = await publicOffers("ebook", ISBN, "fake-test-key");
+      replies.push(error, new Response(seed("media", "book.json")));
+      const result = await publicOffersForWork({
+        audio: true,
+        description: "",
+        series: "",
+        genres: [],
+        editions: [
+          { format: "audio", isbn: AUDIO },
+          { format: "ebook", isbn: ISBN },
+        ],
+      });
       assert.equal(result.length, 1);
-      assert.equal(result[0]?.store, "Google Play");
+      assert.equal(result[0]?.format, "ebook");
     }
   });
 
   it("rejects mismatched, ambiguous and unpriced rows, even with matching titles", () => {
     const audio = seed("media", "apple.json");
     const ebook = seed("media", "book.json");
-    const google = seed("media", "google.json");
     for (const text of [
       audio.replace("USA", "CAN"),
       audio.replace("USD", "CAD"),
@@ -323,32 +303,19 @@ describe("public store lookups", () => {
       audio.replace("collectionPrice", "notPrice"),
       audio.replace("collectionId", "trackId"),
     ])
-      assert.equal(parseOffer(text, AUDIO, "audio", "apple"), undefined);
+      assert.equal(parseOffer(text, AUDIO, "audio"), undefined);
     for (const text of [
       "{}",
       "null",
       "unfinished{",
+      seed("media", "google.json"),
       audio,
       ebook.replace(/"resultCount":\s*1/, '"resultCount":2'),
       ebook.replace('"price"', '"isbn":"wrong","price"'),
       ebook.replace("11.99", "1.999"),
     ])
-      assert.equal(parseOffer(text, ISBN, "ebook", "apple"), undefined);
-    for (const text of [
-      google.replace("FOR_SALE", "NOT_FOR_SALE"),
-      google.replace("US", "UK"),
-      google.replace(ISBN, AUDIO),
-      google.replace("catalog_3-Y", "id#secret"),
-      google.replace("ISBN_13", "ISBN_10"),
-      google.replace(
-        /"industryIdentifiers":\s*\[/,
-        '"industryIdentifiers":[{"type":"ISBN_13","identifier":"other"},',
-      ),
-      google.replace("8.99", "10001"),
-    ])
-      assert.equal(parseOffer(text, ISBN, "ebook", "google"), undefined);
-    assert.equal(parseOffer(google, ISBN, "audio", "google"), undefined);
-    assert.equal(parseOffer(ebook, ISBN, "print", "apple"), undefined);
+      assert.equal(parseOffer(text, ISBN, "ebook"), undefined);
+    assert.equal(parseOffer(ebook, ISBN, "print"), undefined);
   });
 });
 
@@ -370,6 +337,81 @@ describe("Discord multipart delivery", () => {
     ],
     { cards: true, buttons: false },
   );
+
+  /** Five different covers exercise the V2 component cap after upload preparation. */
+  const shelf = themeMessage(
+    "distant worlds",
+    Array.from({ length: 5 }, (_, i) => ({
+      book: {
+        title: "World " + i,
+        work: "W" + String(i + 1).padStart(26, "0"),
+        authors: "A. Writer",
+      },
+      details: {
+        audio: true,
+        description: "An expedition into deep space.",
+        genres: ["Space Opera"],
+        series: "Worlds #" + (i + 1),
+        cover: "attachment://cover-" + (i + 1) + ".jpg",
+      },
+    })),
+    { cards: true, buttons: false },
+  );
+
+  it("delivers five distinct V2 accessories and controls through the actual multipart edit", async () => {
+    replies.push(...Array.from({ length: 5 }, () => image()), new Response(null, { status: 204 }));
+    assert.equal(await editAnswer("application", "only", shelf), "ok");
+    const form = calls[5]?.init.body;
+    assert.ok(form instanceof FormData);
+    const raw = form.get("payload_json");
+    assert.ok(typeof raw === "string");
+    assert.match(raw, /"flags":32768/);
+    assert.equal(raw.match(/"type":11,/g)?.length, 5);
+    assert.equal(raw.match(/"label":"Details"/g)?.length, 5);
+    for (let i = 0; i < 5; i++) {
+      const file: ReturnType<FormData["get"]> = form.get("files[" + i + "]");
+      assert.ok(file instanceof File);
+      assert.equal(file.name, "cover-" + (i + 1) + ".jpg");
+      assert.ok(raw.includes("attachment://" + file.name));
+    }
+  });
+
+  it("retains public cover URLs after transient download failures, never the redirect target", async () => {
+    replies.push(
+      new Error("Request timed out"),
+      ...[429, 503, 403, 408].map((status) => new Response(null, { status })),
+      new Response(null, { status: 204 }),
+    );
+    assert.equal(await editAnswer("application", "only", shelf), "ok");
+    const raw = calls[5]?.init.body;
+    assert.ok(typeof raw === "string");
+    assert.match(raw, /"flags":32768/);
+    assert.equal(raw.match(/"type":11,/g)?.length, 5);
+    for (let i = 1; i <= 5; i++)
+      assert.ok(raw.includes("https://covers.openlibrary.org/b/id/" + i + "-M.jpg?default=false"));
+    assert.doesNotMatch(raw, /attachment:|timed out/);
+  });
+
+  it("keeps a mixture of local and deferred covers without reviving unsafe or missing images", async () => {
+    replies.push(
+      image(),
+      new Response(null, { status: 429 }),
+      new Response(null, { status: 404 }),
+      Response.redirect("https://private.example.org/", 302),
+      image(IMAGE, "text/html"),
+      new Response(null, { status: 204 }),
+    );
+    assert.equal(await editAnswer("application", "only", shelf), "ok");
+    const form = calls[5]?.init.body;
+    assert.ok(form instanceof FormData);
+    const raw = form.get("payload_json");
+    assert.ok(typeof raw === "string");
+    assert.equal(raw.match(/"type":11,/g)?.length, 2);
+    assert.ok(raw.includes("attachment://cover-1.jpg"));
+    assert.ok(raw.includes("https://covers.openlibrary.org/b/id/2-M.jpg?default=false"));
+    assert.doesNotMatch(raw, /private.example|[345]-M.jpg|cover-[345]/);
+    assert.equal(raw.match(/"label":"Details"/g)?.length, 5);
+  });
 
   it("sends native sections alongside files and keeps the public thumbnail without upload permission", async () => {
     replies.push(image(), new Response(null, { status: 403 }), new Response(null, { status: 204 }));

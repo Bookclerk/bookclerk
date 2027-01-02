@@ -128,37 +128,52 @@ const SPACE = IDEAS.map((row, i) => ({
 }));
 
 /** Only the second public search has the continuations. */
-function related(): CatalogBooks {
-  const works = ["Red Rising", "Golden Son", "Morning Star", "Iron Gold", "Dark Age"].map(
-    (title, i) => ({
-      ...IDEAS[i]!,
-      title,
-      authors: ["Pierce Brown"],
-      score: 1,
-      series: [{ name: "Red Rising", place: String(i + 1) }],
-    }),
-  );
+function related(fullSeries = false): CatalogBooks {
+  const works = [
+    "Red Rising",
+    "Golden Son",
+    "Morning Star",
+    "Iron Gold",
+    "Dark Age",
+    ...(fullSeries ? ["Light Bringer"] : []),
+  ].map((title, i) => ({
+    ...IDEAS[i]!,
+    title,
+    authors: ["Pierce Brown"],
+    score: 1,
+    series: [{ name: "Red Rising", place: String(i + 1) }],
+  }));
   return {
     ...SERVICE,
     find: async (id) => ({
       ok: true,
       value:
-        id === works[1]!.id
-          ? [{ ...works[1], series: [], genres: ["series:Red Rising Saga"] }]
-          : [],
+        id === works[0]!.id
+          ? [
+              {
+                ...works[0],
+                series: [],
+                genres: ["series:Red Rising Trilogy", "series:Red Rising Saga"],
+              },
+            ]
+          : id === works[1]!.id
+            ? [{ ...works[1], series: [], genres: ["series:Red Rising Saga"] }]
+            : [],
     }),
     search: async (text) => ({
       ok: true,
       value: {
         meaning: true,
         books:
-          text === "Golden Son"
-            ? works.slice(1, 3)
-            : text === 'series:"red rising"'
-              ? works
-              : text === "red rising"
-                ? works.slice(0, 1)
-                : works.slice(1),
+          text === "Red Rising"
+            ? [works[0], { ...IDEAS[7], title: "Red Star", authors: ["Other Author"] }]
+            : text === "Golden Son"
+              ? works.slice(1, 3)
+              : text === 'series:"red rising"'
+                ? works
+                : text === "red rising"
+                  ? works.slice(0, 1)
+                  : works.slice(1),
       },
     }),
     books: async (ids) => ({ ok: true, value: works.filter((b) => ids.includes(b.id)) }),
@@ -224,13 +239,30 @@ describe("ephemeral Discord preview", () => {
       [result.ok, result.calls, result.steps?.length, result.blocked],
       [true, 4, 4, false],
     );
-    assert.deepEqual(find.mock.calls, [[IDEAS[1]!.id]]);
-    assert.deepEqual(books.mock.calls, [[[1, 0, 2, 3, 4].map((index) => IDEAS[index]!.id), true]]);
+    assert.deepEqual(find.mock.calls, [[IDEAS[1]!.id, "series"]]);
+    assert.deepEqual(books.mock.calls, [
+      [[1, 0, 2, 3, 4].map((index) => IDEAS[index]!.id), true, "series"],
+    ]);
     const failed = await probe("series-book", {
       ...service,
       find: async () => ({ ok: true, value: [{ id: IDEAS[0]!.id, genres: ["series:Other"] }] }),
     });
     assert.deepEqual([failed.ok, failed.blocked], [false, true]);
+  });
+
+  it("requires all six distinct Red Rising books from the series name, even with a single matching title", async () => {
+    const service = related(true);
+    const find = vi.fn(service.find);
+    const search = vi.fn(service.search);
+    const result = await probe("series-name", { ...service, find, search });
+    assert.deepEqual([result.ok, result.calls, result.blocked], [true, 4, false]);
+    assert.deepEqual(find.mock.calls, [[IDEAS[0]!.id, "series"]]);
+    assert.deepEqual(search.mock.calls, [
+      ["Red Rising", 10],
+      ['series:"red rising"', 25, { siblings: true }],
+    ]);
+    const incomplete = await probe("series-name", related());
+    assert.equal(incomplete.ok, false);
   });
 
   it("summarizes every case through loopback and counts errors without printing raw responses", async () => {
@@ -667,8 +699,8 @@ describe("ephemeral Discord preview", () => {
       if (name.endsWith("timeout")) continue;
       const got = await probe(
         name,
-        name === "related" || name === "series-book"
-          ? related()
+        name === "related" || name === "series-book" || name === "series-name"
+          ? related(name === "series-name")
           : name === "cult"
             ? themes(CLASSICS)
             : name === "opera" || name === "martian"

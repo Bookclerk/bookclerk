@@ -292,8 +292,8 @@ export async function answeredMessage(
 
 /**
  * Prepares up to five public thumbnails once for all attempts to edit a reply.
- * A lookup failure removes just that image. If Discord refuses an upload the
- * text fallback drops every attachment reference and keeps all other controls.
+ * For temporary failures and refused uploads, give Discord the original
+ * public URL. Omit known misses and unsafe images, preserving all controls.
  *
  * @param original - Rendered message with optional attachment thumbnails.
  * @returns The best available body and its JSON-only fallback.
@@ -312,9 +312,12 @@ export async function withCovers(
   const chart = axes ? await radarImage(axes).catch(() => undefined) : undefined;
   const loaded = await Promise.all(
     [...names].map(async (name) => {
-      const signal = AbortSignal.timeout(950);
-      const file = await coverFile(name, signal);
-      return { name, file, remote: file || signal.aborted ? coverSource(name)?.url : undefined };
+      const result = await coverFile(name);
+      return {
+        name,
+        file: result === "retry" ? undefined : result,
+        remote: result ? coverSource(name)?.url : undefined,
+      };
     }),
   );
   const files: { name: string; file: Blob }[] = loaded.flatMap(({ name, file }) =>

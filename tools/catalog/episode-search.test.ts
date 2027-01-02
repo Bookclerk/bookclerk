@@ -9,7 +9,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, it, vi } from "vitest";
+import { NetworkError } from "@backblaze-labs/b2-sdk";
 
 import { CATALOG_ORIGIN, serveFound } from "./catalog-outbound.ts";
 import {
@@ -64,6 +65,7 @@ import {
   type SetFile,
 } from "./episode-sets.ts";
 import type { PodcastDeps } from "./podcast-job.ts";
+import { searchPodcastPage } from "./podcast-reads.ts";
 import { episodeSteps } from "./scripts/episode-steps.ts";
 import { jobServer, runScript } from "./scripts/job-server.ts";
 import { AboutShows, knownShows, legacyRecounts } from "./show-about.ts";
@@ -196,6 +198,198 @@ async function find(
 }
 
 beforeEach(() => objects.clear());
+
+describe("the private podcast page deadline", () => {
+  const vector = Promise.resolve({ revision: MADE.revision, vector: vectorOf({ 0: 1 }) });
+  const query = { text: "Lighthouse", limit: 10 };
+  it("coalesces nearby lexical rows within the extra block allowance without changing a result", async () => {
+    const set = await publish("seed-00", [
+      found(
+        Array.from({ length: 500 }, (_, i) =>
+          row(1, i, { title: i % 8 === 0 ? "Lighthouse " + i : "Other " + i }),
+        ),
+      ),
+    ]);
+    const source = memoryRanges(objects);
+    const sizes: number[] = [];
+    const read = (path: string, offset: number, length: number) => {
+      if (path.includes("/works-")) sizes.push(length);
+      return source(path, offset, length);
+    };
+    const words = Promise.resolve(undefined);
+    const expected = await searchEpisodes(query.text, 10, words, [set], read, new SetCache());
+    const baseline = sizes.splice(0);
+    const result = await searchPodcastPage(
+      query,
+      "episode",
+      words,
+      [set],
+      read,
+      new SetCache(),
+      Date.now() + 17_000,
+    );
+    assert.deepEqual(result, expected);
+    assert.ok(sizes.length < baseline.length);
+    const gap = sizes.reduce((a, b) => a + b, 0) - baseline.reduce((a, b) => a + b, 0);
+    assert.ok(gap > 0 && gap <= 64 * 1024);
+    assert.ok(sizes.every((n) => n <= 16 * 1024));
+  });
+  it("uses available words on transient storage failure, while broken index data remains an error", async () => {
+    const set = await publish("seed-00", [found([...FILLER, row(1, 1, { title: "Lighthouse" })])]);
+    const source = memoryRanges(objects);
+    const attempt = (error: Error, text = query.text) =>
+      searchPodcastPage(
+        { ...query, text },
+        "episode",
+        vector,
+        [set],
+        async (path, off, len) => {
+          if (path.includes("/centers-")) throw error;
+          return source(path, off, len);
+        },
+        new SetCache(),
+        Date.now() + 17_000,
+      );
+    const fallback = await attempt(new NetworkError("connection lost"));
+    assert.ok(
+      fallback && !fallback.meaning && "episodes" in fallback && fallback.episodes[0]?.show === 1,
+    );
+    await assert.rejects(attempt(new NetworkError("no connection"), "absent"), /no connection/);
+    await assert.rejects(attempt(new Error("bad index")), /bad index/);
+  });
+  for (const kind of ["episode", "show"] as const) {
+    it(
+      "prepares a complete " +
+        kind +
+        " menu while cold centers are outstanding, reusing the dictionary",
+      async () => {
+        const shows = kind === "show";
+        const rows = Array.from({ length: 16 }, (_, i) =>
+          row(1 + i, shows ? 0 : 1, { title: i === 0 ? "Lighthouse" : "Lighthouse keeper " + i }),
+        );
+        const main = await publish(shows ? SHOWS_SET : "seed-00", [found([...rows, ...FILLER])]);
+        const sets = [main];
+        if (!shows) sets.push(await publish("2026-12", [found([], [episodeKey(2, idOf(1))])]));
+        const source = memoryRanges(objects);
+        const calls: string[] = [];
+        vi.useFakeTimers();
+        try {
+          let finished = false;
+          const pending = searchPodcastPage(
+            query,
+            kind,
+            vector,
+            sets,
+            async (path, off, len) => {
+              calls.push(path + ":" + off + ":" + len);
+              if (path.includes("/centers-"))
+                await new Promise((resolve) => setTimeout(resolve, 21_000));
+              return source(path, off, len);
+            },
+            new SetCache(),
+            Date.now() + 17_000,
+          ).then((result) => {
+            finished = true;
+            return result;
+          });
+          await vi.advanceTimersByTimeAsync(15_499);
+          assert.equal(finished, false);
+          assert.ok(calls.some((call) => call.includes("/works-")));
+          assert.ok(calls.some((call) => call.includes("/postings-")));
+          assert.equal(new Set(calls).size, calls.length);
+          await vi.advanceTimersByTimeAsync(1);
+          assert.equal(finished, true);
+          const result = await pending;
+          assert.ok(result && !result.meaning);
+          const menu = "episodes" in result ? result.episodes : result.podcasts;
+          assert.equal(menu.length, 10);
+          assert.equal(menu[0]?.show, 1);
+          if (!shows) assert.ok(!menu.some((row) => row.show === 2));
+          const issued = calls.length;
+          await vi.advanceTimersByTimeAsync(6_000);
+          assert.equal(calls.length, issued);
+          assert.equal(vi.getTimerCount(), 0);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+  }
+  it("retains the full hybrid order when a slow cluster arrives on time", async () => {
+    const set = await publish("seed-00", [
+      found([
+        ...FILLER,
+        row(1, 1, { title: "Lighthouse" }),
+        row(2, 1, { title: "A beam of light", near: { 0: 1 } }),
+      ]),
+    ]);
+    const source = memoryRanges(objects);
+    const expected = await searchEpisodes(query.text, 10, vector, [set], source, new SetCache());
+    assert.ok(expected.meaning && expected.episodes.some((x) => x.show === 2));
+    vi.useFakeTimers();
+    try {
+      const pending = searchPodcastPage(
+        query,
+        "episode",
+        vector,
+        [set],
+        async (path, off, len) => {
+          if (path.includes("/centers-"))
+            await new Promise((resolve) => setTimeout(resolve, 14_999));
+          return source(path, off, len);
+        },
+        new SetCache(),
+        Date.now() + 17_000,
+      );
+      await vi.advanceTimersByTimeAsync(15_000);
+      assert.deepEqual(await pending, expected);
+      assert.equal(vi.getTimerCount(), 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("keeps a semantic-only result eligible until the deadline and stops when no path completes", async () => {
+    const set = await publish("seed-00", [
+      found([...FILLER, row(2, 1, { title: "A beam of light", near: { 0: 1 } })]),
+    ]);
+    const source = memoryRanges(objects);
+    vi.useFakeTimers();
+    try {
+      for (const delay of [16_500, 18_000]) {
+        let finished = false;
+        const pending = searchPodcastPage(
+          query,
+          "episode",
+          vector,
+          [set],
+          async (path, off, len) => {
+            if (path.includes("/centers-"))
+              await new Promise((resolve) => setTimeout(resolve, delay));
+            return source(path, off, len);
+          },
+          new SetCache(),
+          Date.now() + 17_000,
+        ).then((value) => {
+          finished = true;
+          return value;
+        });
+        await vi.advanceTimersByTimeAsync(16_000);
+        assert.equal(finished, false);
+        await vi.advanceTimersByTimeAsync(1_000);
+        assert.equal(finished, true);
+        const result = await pending;
+        if (delay < 17_000)
+          assert.ok(
+            result?.meaning && "episodes" in result && result.episodes.some((x) => x.show === 2),
+          );
+        else assert.equal(result, undefined);
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("a search over episodes", () => {
   it("shares the short-page cluster budget across all sets and preserves larger pages", async () => {

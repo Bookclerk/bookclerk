@@ -141,6 +141,20 @@ const PRIVATE: CommandOption = {
   required: false,
 };
 
+/** Choose a source independently of who sees the response. */
+function scope(description: string): CommandOption {
+  return {
+    type: 3,
+    name: "scope",
+    description,
+    required: false,
+    choices: [
+      { name: "Global catalog", value: "global" },
+      { name: "My library only", value: "library" },
+    ],
+  };
+}
+
 /** Every command. */
 export const COMMANDS: readonly CommandDefinition[] = [
   command(
@@ -163,22 +177,14 @@ export const COMMANDS: readonly CommandDefinition[] = [
     "book",
     "Share one book from your linked library or the global catalog. Set private to show only you.",
     text("query", "Title, author, ISBN, ASIN or catalog query", true),
-    {
-      type: 3,
-      name: "scope",
-      description: "Search your selected library if linked, otherwise the global catalog",
-      required: false,
-      choices: [
-        { name: "Global catalog", value: "global" },
-        { name: "My library only", value: "library" },
-      ],
-    },
+    scope("Search your selected library if linked, otherwise the global catalog"),
     PRIVATE,
   ),
   command(
     "series",
     "Show one series and its books in reading order. Shared by default.",
     text("query", "Series name or a book in the series", true),
+    scope("Search the global catalog by default, or only your linked library"),
     PRIVATE,
   ),
   command(
@@ -201,6 +207,9 @@ export const COMMANDS: readonly CommandDefinition[] = [
     "recommend",
     "Share up to five books. Leave the query blank to share picks from your linked library.",
     text("query", "Title, author, identifier, filters or description. Shared by default.", false),
+    scope(
+      "Queries search the global catalog by default. Choose My library only for linked matches.",
+    ),
     PRIVATE,
   ),
   command("taste", "Choose whether your library's knowledge of your taste helps clubs choose", {

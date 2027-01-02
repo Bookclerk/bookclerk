@@ -1,5 +1,4 @@
-// One public series at a time. Work ids go to the existing private details
-// handler. The series query never asks a reader's library for information.
+// One series at a time. Keep catalog and linked library selections separate.
 import { withStores } from "./store-selection.ts";
 import {
   GLOBAL_EDIT_ATTEMPT_MS,
@@ -19,6 +18,7 @@ import {
   type CatalogBook,
 } from "./catalog.ts";
 import { editAnswer } from "./discord.ts";
+import { MAX_BOOKS as MAX_LINKED, type Book } from "./frames.ts";
 import type { Origin } from "./interactions.ts";
 import { relatedDeadline } from "./recommend.ts";
 import { catalogMessage, TEXT, type Recommended } from "./render.ts";
@@ -127,17 +127,64 @@ function resolve(entries: readonly Recommended[], query: string) {
 }
 
 /** A catalog credit can use "Surname, Given" order. A comma never creates another author. */
-function credits(book: CatalogBook) {
+function credits(book: Pick<CatalogBook, "authors" | "authorNames">) {
   return (book.authorNames ?? [book.authors])
     .map((name) => normalized(name.replace(/^([^,]+),\s*([^,]+)$/u, "$2 $1")))
     .filter(Boolean);
 }
 
 /** Keep coauthored sequels but exclude other authors' identically named series. */
-function sameAuthor(a: CatalogBook, b: CatalogBook) {
+function sameAuthor(
+  a: Pick<CatalogBook, "authors" | "authorNames">,
+  b: Pick<CatalogBook, "authors" | "authorNames">,
+) {
   if (!a.authors || !b.authors) return true;
   const authors = credits(a);
   return credits(b).some((author) => authors.includes(author));
+}
+
+/**
+ * Resolve a linked library series from a series name or the strongest book.
+ * The caller can search that same library once more by the confirmed name.
+ *
+ * @param query - Original series request.
+ * @param books - Search hits visible to this patron.
+ * @returns The series and a collector for its volumes, or undefined for a book fallback.
+ */
+export function librarySeries(query: string, books: readonly Book[]) {
+  const part = (book: Book) => membership(book.series ?? "", book.seriesPosition);
+  const credit = (book: Book) => ({ authors: book.authors.join(", "), authorNames: book.authors });
+  const wanted = key(query);
+  const first = books.find((book) => wanted && part(book).key === wanted) ?? books[0];
+  if (!first?.series) return undefined;
+  const series = part(first);
+  if (!series.key) return undefined;
+  const subset = / (?:trilogy|tetralogy)$/.test(words(query)) ? words(query) : undefined;
+  return {
+    name: series.name,
+    expand: words(query) !== words(series.name),
+    members(other: readonly Book[]) {
+      // A library's ordinary search can return neighbors. A series match
+      // requires an actual membership and compatible credits on every row.
+      const titles = new Set<string>();
+      const positions = new Set<number>();
+      return [...books, ...other]
+        .flatMap((book) => {
+          const { name, key: label, number } = part(book);
+          if (label !== series.key || (subset && words(name) !== subset)) return [];
+          if (!sameAuthor(credit(first), credit(book))) return [];
+          const title = words(workTitle(book.title, label));
+          if (!title || titles.has(title) || (number !== undefined && positions.has(number)))
+            return [];
+          titles.add(title);
+          if (number !== undefined) positions.add(number);
+          return [{ book, number }];
+        })
+        .sort((a, b) => (a.number ?? Infinity) - (b.number ?? Infinity))
+        .slice(0, MAX_LINKED)
+        .map(({ book }) => book);
+    },
+  };
 }
 
 /** One selectable work. Unnumbered books follow the books with known places. */
@@ -156,6 +203,36 @@ function workTitle(title: string, series: string): string {
   return title;
 }
 
+/**
+ * Some publishers shorten a series name to its first words. Accept that
+ * alias only when the series field returns a first volume bearing the
+ * full title and a second numbered work with the same short label and credit.
+ */
+function shortLabel(
+  related: readonly Recommended[],
+  choice: NonNullable<ReturnType<typeof resolve>>,
+) {
+  const main = choice.part.key;
+  if (!choice.entry.book.authors) return undefined;
+  const hits = related.filter(({ book }) => book.authors && sameAuthor(choice.entry.book, book));
+  const anchor = hits.find(({ book }) => words(book.title) === main);
+  if (!anchor) return undefined;
+  const labels = memberships(anchor).filter(
+    (part) => part.number === 1 && main.startsWith(part.key + " "),
+  );
+  if (new Set(labels.map((part) => part.key)).size !== 1) return undefined;
+  const alias = labels[0]!.key;
+  return hits.some(
+    (hit) =>
+      words(hit.book.title) !== main &&
+      memberships(hit).some(
+        (part) => part.key === alias && part.number !== undefined && part.number > 1,
+      ),
+  )
+    ? alias
+    : undefined;
+}
+
 /** Combine direct and field matches without repeating a work or a split edition. */
 function collect(
   initial: readonly Recommended[],
@@ -164,6 +241,8 @@ function collect(
   subset: string | undefined,
 ) {
   const books = new Map<string, Member>();
+  const alias = subset ? undefined : shortLabel(related, choice);
+  const alternate: Member[] = [];
   for (const entry of [...initial, ...related]) {
     const { book } = entry;
     const title = workTitle(book.title, choice.part.key);
@@ -174,16 +253,30 @@ function collect(
     );
     // A field hit alone supports membership only with matching authors
     // and no conflicting catalog metadata.
-    if (
-      !matches.length &&
-      (parts.length || !related.includes(entry) || !book.authors || !choice.entry.book.authors)
-    )
-      continue;
-    const number = matches.find((part) => part.number !== undefined)?.number;
+    if (!matches.length) {
+      if (!related.includes(entry) || !book.authors || !choice.entry.book.authors) continue;
+      if (parts.length) {
+        const place = parts.find((part) => part.key === alias && part.number !== undefined);
+        if (place) alternate.push({ ...entry, book: { ...book, title }, number: place.number });
+        continue;
+      }
+    }
+    // An exact subset tag may omit the place printed on the same
+    // work's unqualified series label. Never borrow another subset's place.
+    const number =
+      matches.find((part) => part.number !== undefined)?.number ??
+      (subset && matches.length
+        ? parts.find((part) => words(part.name) === key(subset) && part.number !== undefined)
+            ?.number
+        : undefined);
     const normalized = words(title);
     const previous = books.get(normalized);
     if (!previous || (number !== undefined && previous.number === undefined))
       books.set(normalized, { ...entry, book: { ...book, title }, number });
+  }
+  for (const entry of alternate) {
+    const title = words(entry.book.title);
+    if (!books.has(title)) books.set(title, entry);
   }
   // Keep the highest ranked edition of each position across translations.
   const seen = new Set<string | number>();
@@ -222,12 +315,14 @@ async function load(
   { env, clubs }: Context,
   books: readonly CatalogBook[],
   deadline: number,
+  purpose?: "series",
 ): Promise<Recommended[]> {
   const details = await bookDetails(
     env,
     clubs,
     books.map((book) => book.work),
     deadline,
+    purpose,
   ).catch(() => new Map<string, BookDetails>());
   return books.map((book) => ({ book, details: details.get(book.work) }));
 }
@@ -258,9 +353,9 @@ function additionalBooks(
 }
 
 /**
- * An exact member title can name its parent on the work itself. Probe
- * only that work. If a subseries competes with its parent or the title
- * names the series too, the full batch must decide which books belong.
+ * A first volume can share its title with the entire series. When
+ * the strongest work confirms just one series, use that series before
+ * spending the caller's time on unrelated titles from the first page.
  */
 async function exactMember(
   { env, clubs }: Context,
@@ -269,18 +364,27 @@ async function exactMember(
   deadline: number,
 ): Promise<Recommended | undefined> {
   const book = books[0];
+  const requested = words(query);
+  const exact = book?.title.toLowerCase() === query.toLowerCase();
   if (
     !book?.authors ||
     books.length < 2 ||
     identifier(query) ||
-    book.title.toLowerCase() !== query.toLowerCase() ||
+    (!exact && words(book.title) !== requested.replace(/ (?:series|saga)$/, "")) ||
     /[:"]|\b(?:AND|OR|NOT)\b/.test(query)
   )
     return undefined;
   const details = await workMetadata(env, clubs, book.work, deadline).catch(() => undefined);
   const entry = { book, details };
   const keys = new Set(memberships(entry).map((part) => part.key));
-  return keys.size === 1 && !keys.has(key(query)) ? entry : undefined;
+  // A suffix supplied by the reader must agree with the work. A literal
+  // title may instead identify a volume with a differently named parent.
+  if (keys.size !== 1) return undefined;
+  if (keys.has(key(query))) return entry;
+  // A shorter label may be a competing series prefix. Let the other
+  // ranked titles establish whether the full name is itself a series.
+  const [parent] = keys;
+  return exact && !requested.startsWith(parent + " ") ? entry : undefined;
 }
 
 /** One ranked query, optionally followed by one metered, literal field query. */
@@ -300,7 +404,14 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
   const subset = / (?:trilogy|tetralogy)$/.test(requested) ? requested : undefined;
   let field = subset ?? choice?.part.key ?? key(query);
   const expand = async (name: string, siblings: boolean) => {
-    const until = relatedDeadline(Date.now(), deadline);
+    const now = Date.now();
+    const remaining = deadline - now;
+    // A confirmed series can use the bounded posting lookup even after a
+    // cold first search. Keep at least two thirds of a short window for
+    // details. Don't spend the final three seconds on another query.
+    const regular = relatedDeadline(now, deadline);
+    const until =
+      regular ?? (choice && remaining >= 3000 ? now + Math.floor(remaining / 3) : undefined);
     if (!until || name.length < 2 || name.length > 120 || name.split(" ").length > 12)
       return undefined;
     return searchTheme(
@@ -310,14 +421,16 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
       server?.guild,
       'series:"' + name + '"',
       until,
-      siblings ? "siblings" : "rank",
+      siblings || !regular ? "siblings" : "rank",
     ).catch(() => undefined);
   };
   let related: Recommended[] = [];
   let loadedMembers = false;
   if (choice || !identifier(query)) {
     const hits = await expand(field, !!member);
-    if (hits?.length) {
+    // An incomplete posting containing only the anchor must not discard
+    // confirmed volumes that the original search can still supply.
+    if (hits?.length && (!member || hits.some((hit) => hit.work !== member.book.work))) {
       if (member) {
         // Hydrate the anchor and its siblings together. Keep the anchor
         // even when a long series pushed it off the first field page.
@@ -326,6 +439,7 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
           context,
           [member.book, ...siblings].slice(0, MAX_BOOKS),
           deadline,
+          "series",
         );
         if (anchor && memberships(anchor).length) entries = [anchor];
         related = rest;
@@ -359,7 +473,10 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
     const books = collect(entries, related, selected, subset);
     if (books.length) {
       const labels = books.flatMap(memberships).filter((part) => part.key === selected.part.key);
-      const label = labels.find((part) => words(part.name) === field)?.name ?? selected.part.name;
+      const label =
+        labels.find((part) => words(part.name) === requested)?.name ??
+        labels.find((part) => words(part.name) === field)?.name ??
+        selected.part.name;
       return seriesResults(label, seriesMenu(books), 0, books.slice(0, SERIES_PAGE));
     }
   }

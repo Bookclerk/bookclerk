@@ -23,8 +23,8 @@ import {
 const BOOK = { title: "Red Rising", authors: "Pierce Brown", work: "W" + "1".repeat(26) };
 /** Public listing URL for an edition-specific price. */
 const APPLE = "https://books.apple.com/us/audiobook/id1639989728";
-/** The only permitted public lookup parameter identifies the ebook. */
-const GOOGLE = "https://play.google.com/store/books/details?id=abc_DB-3";
+/** An independent listing for the ebook. */
+const EBOOK = "https://books.apple.com/us/book/id395519191";
 /** A local work link that must stay confined to its own private result. */
 const LIBRARY = "https://library.example.org/books/wrk_1";
 /** Public shelf data. No membership state is embedded here. */
@@ -43,7 +43,7 @@ const DETAILS: BookDetails = {
   ],
   offers: [
     { store: "Apple Books", format: "audio", price: "$11.99", url: APPLE },
-    { store: "Google Play", format: "ebook", price: "$3.99", url: GOOGLE },
+    { store: "Apple Books", format: "ebook", price: "$3.99", url: EBOOK },
   ],
   genres: ["Science fiction"],
   cover: "attachment://cover-351.jpg",
@@ -168,7 +168,8 @@ describe("help cards", () => {
     const text = helpMessage("books", false).content;
     assert.match(text, /\/series/);
     assert.match(text, /\/book.*shares one match/);
-    assert.match(text, /\/link.*without a query/);
+    assert.match(text, /\/link.*scope:library.*Leave the query blank/);
+    assert.match(text, /\/series.*global catalog by default/);
     assert.match(text, /channel sees your query/);
     assert.match(text, /\/podcasts/);
     assert.match(helpMessage("account", false).content, /\/recommend private:true/);
@@ -232,7 +233,7 @@ describe("private editions and prices", () => {
     for (const rich of [false, true]) {
       const card = detailMessage(ENTRY, rich);
       valid(card);
-      assert.deepEqual(urls(card), [APPLE, GOOGLE, print]);
+      assert.deepEqual(urls(card), [APPLE, EBOOK, print]);
       if (rich) assert.equal(card.embeds?.[0]?.thumbnail?.url, DETAILS.cover);
       const text = JSON.stringify(wireMessage(card));
       assert.match(text, /16 h 12 min.*Narrated by Tim Gerard Reynolds/);
@@ -240,7 +241,7 @@ describe("private editions and prices", () => {
       assert.match(text, /Audiobook · Ebook · Print/);
       assert.doesNotMatch(text, /format:/);
       assert.match(text, /Audio · Apple Books · \$11\.99/);
-      assert.match(text, /Ebook · Google Play · \$3\.99/);
+      assert.match(text, /Ebook · Apple Books · \$3\.99/);
     }
   });
 
@@ -305,7 +306,7 @@ describe("private editions and prices", () => {
       JSON.stringify(wire),
       /Darrow mines.*Full synopsis.*Last sentence.*Edition details.*Publisher/,
     );
-    assert.deepEqual(urls(readable(view)), [APPLE, GOOGLE, print]);
+    assert.deepEqual(urls(readable(view)), [APPLE, EBOOK, print]);
     assert.match(readable(view).content, /Audiobook · Ebook · Print/);
   });
 
@@ -320,7 +321,6 @@ describe("private editions and prices", () => {
     assert.deepEqual(urls(lookups), [
       MEMBER.url,
       "https://downpour.com/search?q=9781470380281",
-      "https://play.google.com/store/search?q=9780316069359&c=books",
       print,
     ]);
   });
@@ -346,7 +346,7 @@ describe("private editions and prices", () => {
     const sample = "https://store.example.org/clip.mp3";
     const legacy = { library: "Shelf", suits: { held: false, price: MEMBER, sample } };
     const audio = detailMessage(ENTRY, true, legacy);
-    assert.deepEqual(urls(audio), [sample, MEMBER.url, GOOGLE]);
+    assert.deepEqual(urls(audio), [sample, MEMBER.url, EBOOK]);
     assert.match(audio.content, /Audio.*Lowest price/);
     const reading = detailMessage(
       {
@@ -362,7 +362,7 @@ describe("private editions and prices", () => {
       legacy,
     );
     assert.doesNotMatch(JSON.stringify(reading), /Lowest price|clip\.mp3|audible\.com|4\.99/);
-    assert.deepEqual(urls(reading), [GOOGLE]);
+    assert.deepEqual(urls(reading), [EBOOK]);
   });
 
   it("puts the reader’s price first, keeps credit costs separate and shows observation time", () => {
@@ -381,7 +381,7 @@ describe("private editions and prices", () => {
     assert.ok(answer.content.indexOf("Member") < answer.content.indexOf("Public"));
     assert.match(answer.content, /USD or 1 credit · <t:[0-9]+:R>/);
     assert.equal(answer.content.match(/credit/g)?.length, 1);
-    assert.deepEqual(urls(answer), ["https://store.example.org/sample.mp3", MEMBER.url, GOOGLE]);
+    assert.deepEqual(urls(answer), ["https://store.example.org/sample.mp3", MEMBER.url, EBOOK]);
     assert.match(JSON.stringify(answer), /audible\.com · \$4\.99/);
   });
 
@@ -409,7 +409,7 @@ describe("private editions and prices", () => {
 
   it("blocks malformed public cover, store and sample links", () => {
     const offers: NonNullable<BookDetails["offers"]> = [
-      { store: "Google", price: "$0", url: GOOGLE + "&token=secret", format: "ebook" },
+      { store: "Apple", price: "$0", url: EBOOK + "?token=secret", format: "ebook" },
       {
         store: "Google",
         price: "$0",

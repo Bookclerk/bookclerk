@@ -1,0 +1,14 @@
+<rss xmlns:i="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>Darknet Demystified</title>
+    <link>https://www.doingfedtime.com</link>
+    <i:image href="https://media.rss.com/darknet/20230113_010146_011cb53e10010e32f3700c2b800e94a8.jpg"/>
+    <item>
+      <guid>sample-episode-6</guid>
+      <title>Episode 6</title>
+      <link>https://rss.com/podcasts/darknet/930160</link>
+      <i:image href="https://media.rss.com/darknet/ep_cover_20230429_020431_dee552d19e8a6b48b25e5c1e5571de8c.jpg"/>
+      <enclosure type="audio/mpeg" url="https://media.example.com/secret.mp3"/>
+    </item>
+  </channel>
+</rss>

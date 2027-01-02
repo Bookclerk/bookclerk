@@ -84,19 +84,13 @@ describe("unpriced edition searches", () => {
     ]);
   });
 
-  it("offers all formats in separate rows and never sends a physical CD identifier to Audible", () => {
+  it("never guesses an ebook store or sends a physical CD identifier to Audible", () => {
     assert.deepEqual(buttons(storeAccess(RED_RISING)), [
       [
         ["Audio · Search Downpour", "https://downpour.com/search?q=9781664411425"],
         [
           "Audio · Search ThriftBooks",
           "https://www.thriftbooks.com/browse/?b.search=9781664411425",
-        ],
-      ],
-      [
-        [
-          "Ebook · Search Google Play",
-          "https://play.google.com/store/search?q=9780345539793&c=books",
         ],
       ],
       [
@@ -159,7 +153,7 @@ describe("unpriced edition searches", () => {
 });
 
 describe("private work offers", () => {
-  /** Synthetic public offers exercise both price providers without a real lookup. */
+  /** A stale Google quote must never displace a supported store, even when cheaper. */
   const quoted: BookDetails = {
     ...RED_RISING,
     offers: [
@@ -186,17 +180,67 @@ describe("private work offers", () => {
 
   it("compares unlinked full-page prices too, preserving ties", () => {
     const links = buttons(storeAccess(quoted)).flat();
-    assert.ok(links.some(([, url]) => url?.includes("Vol_3")));
-    assert.ok(links.every(([, url]) => !url?.includes("/id2")));
-    const offers = quoted.offers!.map((offer) =>
-      offer.format === "ebook" ? { ...offer, price: "US$3.99" } : offer,
-    );
+    assert.ok(links.every(([, url]) => !url?.includes("Vol_3")));
+    assert.ok(links.some(([, url]) => url?.includes("/id2")));
+    const offers = [
+      ...quoted.offers!,
+      { ...quoted.offers![1]!, url: "https://books.apple.com/us/book/id3" },
+    ];
     assert.equal(
       buttons(storeAccess({ ...quoted, offers }))
         .flat()
         .filter(([label]) => label?.startsWith("Ebook")).length,
       2,
     );
+  });
+
+  it("removes Google Play before choosing connected prices, samples or legacy links", () => {
+    const google = { ...MEMBER, amount: 1, url: "https://play.google.com/store/books" };
+    for (const compact of [false, true]) {
+      const access = storeAccess(
+        quoted,
+        {
+          library: "Mine",
+          suits: {
+            held: false,
+            sample: "https://books.google.co.uk/sample",
+            price: google,
+            offers: [
+              google,
+              { ...google, store: "Google Play Books", url: "https://old.example.org/book" },
+              { ...google, store: "google_play", url: "https://example.org/book" },
+              { store: "Google Books", amount: 0, currency: "USD", audience: "public" },
+              MEMBER,
+            ],
+          },
+        },
+        compact,
+      );
+      assert.deepEqual(
+        buttons(access)
+          .flat()
+          .map(([, url]) => url),
+        [MEMBER.url, quoted.offers![1]!.url],
+      );
+      assert.doesNotMatch(JSON.stringify(access), /google|old\.example|0\.01|Free/i);
+      const legacy = storeAccess(
+        undefined,
+        { library: "Mine", suits: { held: false, price: google } },
+        compact,
+      );
+      assert.deepEqual(legacy.rows, []);
+      assert.match(legacy.lines.join(" "), /No verified store prices/);
+      const fallback = storeAccess(
+        undefined,
+        {
+          library: "Mine",
+          suits: { held: false, offers: [google], price: MEMBER },
+        },
+        compact,
+      );
+      assert.equal(buttons(fallback)[0]?.[0]?.[1], MEMBER.url);
+      assert.doesNotMatch(JSON.stringify(fallback), /google|0\.01/i);
+    }
   });
 
   it("keeps a menu row with six tied recordings, two ebooks, a new print item and a wishlist", () => {
@@ -213,9 +257,8 @@ describe("private work offers", () => {
     const facts = {
       ...quoted,
       offers: [
-        ...quoted.offers!.map((row) =>
-          row.format === "ebook" ? { ...row, price: "US$4.99" } : row,
-        ),
+        ...quoted.offers!,
+        { ...quoted.offers![1]!, url: "https://books.apple.com/us/book/id3" },
         print,
       ],
     };
@@ -242,10 +285,7 @@ describe("private work offers", () => {
       short.components
         .flatMap((row) => row.components)
         .map((button) => "url" in button && button.url),
-      [
-        "https://books.apple.com/us/audiobook/id1",
-        "https://play.google.com/store/books/details?id=Vol_3",
-      ],
+      ["https://books.apple.com/us/audiobook/id1", "https://books.apple.com/us/book/id2"],
     );
     const unpriced = pricingMessage("Space Travel", SPACE_TRAVEL);
     assert.deepEqual(unpriced.components, []);
@@ -259,7 +299,7 @@ describe("private work offers", () => {
         offers: [MEMBER, { ...MEMBER, audience: "public" }],
       },
     });
-    assert.doesNotMatch(JSON.stringify(linked), /Maple Street|sample|Public|Apple Books/);
+    assert.doesNotMatch(JSON.stringify(linked), /Maple Street|sample|Public|audiobook\/id1|Google/);
     assert.match(linked.content, /95%.*\n.*Shop.*Member/);
   });
 
@@ -273,7 +313,7 @@ describe("private work offers", () => {
     assert.match(access.lines[1] ?? "", /Audio.*Public/);
     assert.deepEqual(buttons(access), [
       [["Audio · shop.example.org · $4.99", MEMBER.url]],
-      [["Ebook · Google Play · US$3.99", "https://play.google.com/store/books/details?id=Vol_3"]],
+      [["Ebook · Apple Books · US$4.99", "https://books.apple.com/us/book/id2"]],
     ]);
   });
 
@@ -298,7 +338,7 @@ describe("private work offers", () => {
         offers[1]!.url,
         offers[2]!.url,
         "https://books.apple.com/us/audiobook/id1",
-        "https://play.google.com/store/books/details?id=Vol_3",
+        "https://books.apple.com/us/book/id2",
       ],
     );
     const cheaper = storeAccess(quoted, {
@@ -336,6 +376,29 @@ describe("private work offers", () => {
     );
     assert.equal(new Set(rows.flat().map((cell) => cell[1])).size, 9);
     assert.ok(rows[0]?.[1]?.[0]?.startsWith("Hear a sample"));
+  });
+
+  it("puts exact Libro.fm links first among equal prices and keeps a cheaper competitor", () => {
+    const libro = {
+      ...MEMBER,
+      store: "Libro.fm",
+      url: "https://libro.fm/audiobooks/9781470380281-red-rising",
+    };
+    const choices = (amount: number) =>
+      buttons(
+        storeAccess(undefined, {
+          library: "Mine",
+          suits: {
+            held: false,
+            offers: [{ ...MEMBER, amount, store: "Libro.fm" }, libro],
+          },
+        }),
+      )
+        .flat()
+        .map(([, url]) => url);
+    assert.deepEqual(choices(499), [libro.url, MEMBER.url]);
+    assert.deepEqual(choices(498), [MEMBER.url]);
+    assert.deepEqual(choices(500), [libro.url]);
   });
 
   it("keeps taste, credit and price information even without a clickable offer", () => {

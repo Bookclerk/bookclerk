@@ -188,7 +188,8 @@ it("keeps the unpriced paperback and audio download public, and prices private",
     assert.match(text, /downpour\.com\/products\/book-bau5\?variant=50147583328560/);
     assert.ok(text.includes(item));
     assert.doesNotMatch(text, /US\$|15\.80|ThriftBooks.*b\.search|20108248/);
-    assert.equal(requests.length, 5);
+    assert.equal(requests.filter((url) => url.startsWith("https://libro.fm/")).length, 2);
+    assert.equal(requests.length, 7);
     assert.ok(requests.every((url) => !url.includes("Pierce") && !url.includes("Red%20Rising")));
     const receipt = await withStores({}, book, details, deadline, "prices");
     const reply = JSON.stringify(pricingMessage(book.title, receipt));

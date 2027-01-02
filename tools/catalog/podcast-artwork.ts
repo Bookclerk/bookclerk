@@ -39,6 +39,11 @@ export function artworkFeed(value: unknown): string | undefined {
   if (typeof value !== "string" || value.length > 384 || !value.startsWith("https://"))
     return undefined;
   const url = URL.parse(value);
+  // Podigee uses one public subdomain per show, with a fixed RSS route.
+  const podigee =
+    url &&
+    /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.podigee\.io$/.test(url.hostname) &&
+    url.pathname === "/feed/mp3";
   return url &&
     url.href === value &&
     !url.port &&
@@ -46,13 +51,15 @@ export function artworkFeed(value: unknown): string | undefined {
     !value.includes("#") &&
     isOpenAddress(url) &&
     !isPrivateAddress(url) &&
-    FEEDS.get(url.hostname)?.test(url.pathname)
+    (podigee || FEEDS.get(url.hostname)?.test(url.pathname))
     ? value
     : undefined;
 }
 
 /** The only values retained outside the feed read. Episode keys use the hourly ingest's IDs. */
 export interface PodcastArtwork {
+  /** The channel's public homepage when the listing lacks one. */
+  readonly website?: string;
   /** A verified display URL for the whole show. */
   readonly cover?: string;
   /** Only public image URLs for complete feed items with stable episode IDs. */
@@ -125,6 +132,7 @@ export async function feedArtwork(xml: string): Promise<PodcastArtwork | undefin
   const recent = listed.map((item) => card({ ...item, id: ids.get(item)! }));
   return {
     ...(parsed.cover ? { cover: parsed.cover } : {}),
+    ...(parsed.website ? { website: parsed.website } : {}),
     episodes: Object.fromEntries(pictures.map((item) => [ids.get(item)!, item.cover!])),
     ...(author ? { author } : {}),
     ...(description ? { description } : {}),

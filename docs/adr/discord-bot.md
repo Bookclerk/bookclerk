@@ -2,7 +2,7 @@
 
 - **Status:** Accepted. [Sharing catalog results in Discord](discord-catalog-results.md)
   supersedes the audience and receipt rules in decisions 16 and 18
-  and the discovery rules in decisions 21, 23 and 25–27.
+  and the discovery and storefront rules in decisions 21 and 23–27.
 - **Date:** 2026-12-26
 - **Related:** [Event delivery model](event-delivery-model.md),
   [Plugin activity bindings](plugin-activity-bindings.md),

@@ -83,6 +83,8 @@ export interface WorkRecord {
   readonly authors: readonly string[];
   /** Subject headings. */
   readonly subjects: readonly string[];
+  /** First public jacket on the work, independent of its editions. */
+  readonly coverId?: number;
   /** Description (description()), when it has one. */
   readonly description?: string;
 }
@@ -417,7 +419,12 @@ export function parseDumpLine(line: string): ParseResult {
           alternateNames: list(json["alternate_names"], text),
         },
       };
-    case "/type/work":
+    case "/type/work": {
+      const coverId = list(json["covers"], (value) =>
+        typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2147483647
+          ? value
+          : undefined,
+      )[0];
       return {
         ok: true,
         record: {
@@ -431,9 +438,11 @@ export function parseDumpLine(line: string): ParseResult {
               : undefined,
           ),
           subjects: list(json["subjects"], text),
+          ...(coverId === undefined ? {} : { coverId }),
           ...withDescription(json),
         },
       };
+    }
     default: {
       const subtitle = text(json["subtitle"]);
       const publishDate = text(json["publish_date"]);

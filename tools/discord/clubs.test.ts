@@ -735,10 +735,13 @@ describe("searching the global catalog", () => {
     for (const options of [
       [query, scope(null)],
       [query, scope("all")],
+      [query, { ...scope("global"), type: 5 }],
       [query, scope("global"), scope("library")],
     ]) {
-      const first = await interact(2, { name: "book", options }, MEMBER, withCatalog());
-      assert.equal(first.data?.content, TEXT.unknown);
+      for (const name of ["book", "series", "recommend"]) {
+        const first = await interact(2, { name, options }, MEMBER, withCatalog());
+        assert.equal(first.data?.content, TEXT.unknown);
+      }
     }
     assert.deepEqual(asked, []);
   });

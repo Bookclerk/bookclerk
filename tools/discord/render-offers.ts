@@ -3,6 +3,7 @@
 
 import { RADAR } from "./discovery-layout.ts";
 import type { BookDetails } from "./catalog.ts";
+import { isLibroPage } from "./libro.ts";
 import {
   isDiscoverUrl,
   isLibraryUrl,
@@ -21,7 +22,14 @@ import {
   type LinkComponent,
   type Message,
 } from "./render-parts.ts";
-import { editionOf, isbnSearch, pricedPage, storeLookups, validIsbn } from "./storefronts.ts";
+import {
+  editionOf,
+  excludedStore,
+  isbnSearch,
+  pricedPage,
+  storeLookups,
+  validIsbn,
+} from "./storefronts.ts";
 
 export { editionOf, validIsbn };
 
@@ -56,7 +64,7 @@ function linkButton(url: string, label: string): LinkComponent {
  */
 export function libraryAccess(library: string, url: string | undefined): Access {
   const name = `**${plain(library, 80)}**`;
-  if (!isLibraryUrl(url))
+  if (!isLibraryUrl(url) || excludedStore(url))
     return {
       lines: [`In your library · ${name}\nOpen Bookclerk and search for this title.`],
       rows: [],
@@ -159,11 +167,14 @@ function destinations(
     return storeLookups(details, format).map((page) =>
       linkButton(page.url, LABELS[format] + " · " + page.label),
     );
-  return choices.flatMap(({ button, amount, currency }) => {
+  const best = choices.flatMap(({ button, amount, currency }) => {
     if (!button || choices.some((other) => other.currency === currency && other.amount < amount))
       return [];
     return [button];
   });
+  // Keep every lowest price. Prefer verified Libro.fm product links among
+  // those already selected without trusting a library-supplied display name.
+  return best.sort((a, b) => Number(isLibroPage(b.url)) - Number(isLibroPage(a.url)));
 }
 
 /**
@@ -198,10 +209,11 @@ export function storeAccess(
   const { asin, isbn } = editionOf(details, "audio");
   const recording = !details || asin || isbn ? suits : undefined;
   const quotes: Choice[] = [];
-  if (recording?.offers?.length) {
-    const sorted = recording.offers
-      .slice(0, 6)
-      .sort((a, b) => Number(b.audience === "member") - Number(a.audience === "member"));
+  const sorted = recording?.offers
+    ?.slice(0, 6)
+    .filter((offer) => !excludedStore(offer.url, offer.store))
+    .sort((a, b) => Number(b.audience === "member") - Number(a.audience === "member"));
+  if (sorted?.length) {
     for (const offer of sorted) {
       const { line, button } = quote(offer, offer, compact);
       // A price check needs only the best cash quotes in each currency.
@@ -222,7 +234,12 @@ export function storeAccess(
         lines.push(line);
       quotes.push({ ...offer, button });
     }
-  } else if (recording?.price) {
+  } else if (
+    recording?.price &&
+    !excludedStore(recording.price.url) &&
+    // An anonymous legacy amount cannot safely replace an excluded store's quote.
+    (!recording.offers?.length || isOfferUrl(recording.price.url))
+  ) {
     const { line, button } = quote(recording.price, undefined, compact);
     lines.push(line);
     quotes.push({ ...recording.price, button });
@@ -241,12 +258,13 @@ export function storeAccess(
       custom_id: "wish:" + suits.wishlistId,
     });
   }
-  if (isDiscoverUrl(recording?.discoverUrl)) {
+  if (isDiscoverUrl(recording?.discoverUrl) && !excludedStore(recording.discoverUrl)) {
     actions.push(linkButton(recording.discoverUrl, "Open in Discover"));
   }
   if (
     !compact &&
     isOfferUrl(recording?.sample) &&
+    !excludedStore(recording.sample) &&
     !audio.some(({ url }) => url === recording.sample)
   ) {
     const host = new URL(recording.sample).host;

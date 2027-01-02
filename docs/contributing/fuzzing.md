@@ -3722,6 +3722,13 @@ The tests and corpora live in `tools/catalog/` (see the
     most 1,600 characters with a word in it, a whole limit from 1 to 50)
     accepts exactly the same bodies, as a REST body and as a tool's
     arguments, and yields the same search.
+- **Work jackets** (`coverInPage` in `work-covers.ts`).
+  `work-covers.fuzz.test.ts` replays the abbreviated pages in
+  `corpus/work_covers/`, padding and sealing them before mutating bytes.
+  Reject damage, then recompute the digest and compare with a separate
+  scan for exactly one matching suffix and a positive signed cover ID.
+  `corpus/ol_dump/work-cover.txt` checks the public work input.
+
 - **Ranked queries and work projections** (`book-query.ts` and
   `book-evidence.ts`). The book REST route extends the basic search body
   with optional public fields. `book-query.fuzz.test.ts` replays and
@@ -3839,7 +3846,9 @@ The tests and corpora live in `tools/catalog/` (see the
   `podcast-artwork.test.ts` checks the feed address, redirects, image host
   and path rules and episode IDs with `corpus/podcast_feed/artwork.xml`.
   `podcast-reads.fuzz.test.ts` covers the public feed field in
-  `corpus/podcast_details/feed.json`.
+  `corpus/podcast_details/feed.json`. The RSS.com and Podigee seeds
+  also exercise artwork paths and publisher links. The Apple episode
+  seed checks exact show and track numbers in directory links.
   - Test and corpus: `podcast-feed.fuzz.test.ts`, `corpus/podcast_feed/`.
   - Oracle: feeds that a separate writer makes from known episodes and
     Podcasting 2.0 tags, with links to a hub and to themselves, in random
@@ -4445,14 +4454,19 @@ The tests and corpora live in `tools/discord/` (see the
   that only distinct episodes from the requested public show survive. The
   test checks the field bounds and reconstructs each public episode link
   from numeric IDs. `entities.json` checks a single decoding pass over
-  both titles and notes. No media or publisher URL is used.
+  both titles and notes. Episode selection checks the GUID or a unique
+  show, full title, publication time and duration match. Ambiguous and
+  stale matches cannot produce a track button.
 - **Public covers and offers** (`coverRedirect` and `parseOffer` in
   `public-media.ts`). They handle cover redirects and price replies from
-  Apple Books and Google Play.
+  Apple Books. The retired Google response is a rejection case.
   - Test and corpus: `public-media.fuzz.test.ts`, `corpus/media/`.
   - Oracle: a URL parser reconstructs each Internet Archive hop for the
     requested cover. Independent field maps and whole-cent arithmetic
     check the edition, format, store link and US price for a single match.
+- **Libro.fm downloads** (`libro.ts`). `libro.fuzz.test.ts` mutates
+  `corpus/libro/` and checks the exact ISBN, sale status, DRM declaration,
+  price comparisons and reconstructed product destination.
 - **Bookstore products** (`downpour.ts` and `thriftbooks.ts`). Only
   public edition identifiers may lead to direct store pages.
   - Tests and corpora include `downpour.fuzz.test.ts`, `corpus/downpour/`,
@@ -4486,6 +4500,11 @@ The tests and corpora live in `tools/discord/` (see the
   - Corpus: `corpus/application/`.
   - Oracle: an independent reading of the JSON. It is accepted exactly when
     it holds an id of 17 to 20 digits and a public key of 64 hex digits.
+
+- **Discord profile** (`bannerState` in `scripts/setup.ts`).
+  `parsers.fuzz.test.ts` mutates `corpus/bot_profile/` and checks
+  identity, the bot flag and the exact banner state. Only an explicit
+  null for the verified bot permits an upload.
 
 ### Search-words Worker
 
