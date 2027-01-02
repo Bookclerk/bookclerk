@@ -289,6 +289,10 @@ Global searches and recommendations share limits. A cold search may
 take up to 18.5 seconds. The bot allows 19 seconds in total for routing,
 limits and reads after deferring. If optional details or taste scores are
 late, the bot can still show the recommended titles and authors.
+With at least 11 seconds left after search and quota checks,
+recommendations allow up to seven seconds for editions after the
+three-second work lookup. A later start keeps the 3.2-second edition
+window. Both paths use the same sample and the same overall deadline.
 
 ### Recommendations from a catalog query
 
@@ -404,6 +408,14 @@ probes request `private:true`. The `/series` check resolves `Golden Son`
 and checks five separate cards for Red Rising in reading order. The
 runner shows the completed call times in order for this fixed fixture.
 Only the strongest work ID can be used for its initial metadata check.
+
+The series and six single-run recommendation checks log only times
+and counts for diagnosis. Compare `calls` with the length of
+`completedMs` to spot unfinished or blocked reads. `details` and
+`covers` count works and available covers before ranking. `complete`
+and `relevant` count visible cards with the required facts and evidence
+of the setting. Missing counts mean that stage did not produce a
+validated result. These checks never log titles, queries or identities.
 
 Five more controls run `snarky space travel`, `funny sci-fi`,
 `cult classic sci-fi`, `space opera` and `martian space opera` once each.

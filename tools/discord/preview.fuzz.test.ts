@@ -256,6 +256,11 @@ describe("ephemeral Discord preview", () => {
           blocked: false,
           meaning: false,
           calls: 1,
+          steps: [25],
+          details: bad ? "private body" : 8,
+          covers: bad ? -1 : 7,
+          complete: bad ? 6 : 5,
+          relevant: bad ? "private body" : 4,
           catalogMs: 25,
           ackMs: 4,
           totalMs: 80,
@@ -274,11 +279,22 @@ describe("ephemeral Discord preview", () => {
     assert.equal(initial.length, CASES.length - PODCAST_CASES.length);
     assert.ok(initial.every((line) => !PODCAST_CASES.some((name) => line.includes(name))));
     assert.ok(logs.some((line) => line.includes('"misses":5')));
+    const example = (kind: string) => logs.find((line) => line.includes(`"name":"${kind}"`))!;
+    assert.match(
+      example("opera"),
+      /"completedMs":\[25\],"details":8,"covers":7,"complete":5,"relevant":4/,
+    );
+    assert.doesNotMatch(
+      example("linked"),
+      /"completedMs"|"details"|"covers"|"complete"|"relevant"/,
+    );
+    logs.length = 0;
     assert.equal(await replaySearch(KEY, send(true), log), false);
     for (const name of ["title", "theme", "series"])
       assert.ok(
         logs.some((line) => line.includes(`"name":"${name}"`) && line.includes('"failures":5')),
       );
+    assert.doesNotMatch(example("opera"), /"details"|"covers"|"complete"|"relevant"/);
     assert.doesNotMatch(logs.join(""), /private body|127\.0\.0\.1|a{64}/);
   });
 
@@ -489,8 +505,13 @@ describe("ephemeral Discord preview", () => {
         const books = vi.fn(service.books);
         const got = await probe(name, { ...SERVICE, search, books });
         assert.deepEqual([got.ok, got.meaning, got.calls, got.blocked], [true, true, 2, false]);
+        assert.deepEqual([got.steps?.length, got.details, got.covers], [2, 8, 8]);
+        if (name === "opera" || name === "martian")
+          assert.deepEqual([got.complete, got.relevant], [5, 5]);
         assert.deepEqual(search.mock.calls, [[theme, 25, { recommend: true }]]);
-        assert.deepEqual(books.mock.calls, [[IDEAS.slice(1, 9).map((b) => b.id), true]]);
+        assert.deepEqual(books.mock.calls, [
+          [IDEAS.slice(1, 9).map((b) => b.id), true, "recommend"],
+        ]);
       }
       assert.equal(network.mock.calls.length, 0);
     } finally {
@@ -507,7 +528,7 @@ describe("ephemeral Discord preview", () => {
       ["red rising", 25, { recommend: true }],
       ["novels similar to red rising by pierce brown", 25, { recommend: true }],
     ]);
-    assert.deepEqual(books.mock.calls, [[IDEAS.slice(0, 5).map((b) => b.id), true]]);
+    assert.deepEqual(books.mock.calls, [[IDEAS.slice(0, 5).map((b) => b.id), true, "recommend"]]);
     const other = { ...IDEAS[0], score: 1, title: "Red Rising", authors: ["Wrong Author"] };
     const rejected = await probe("related", {
       ...fixture,
@@ -522,7 +543,11 @@ describe("ephemeral Discord preview", () => {
     const broad = themes(
       SPACE.map((row) => ({ ...row, description: row.description.replace("Mars", "Venus") })),
     );
-    assert.equal((await probe("martian", broad)).ok, false);
+    const wrongSetting = await probe("martian", broad);
+    assert.deepEqual(
+      [wrongSetting.ok, wrongSetting.complete, wrongSetting.relevant],
+      [false, 5, 0],
+    );
   });
 
   it("blocks missing recommendation intent, a different query and enrichment outside the shortlist", async () => {

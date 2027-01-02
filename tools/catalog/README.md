@@ -664,7 +664,14 @@ matches. A work with no title or author of its own can display those of
 a confirmed edition.
 
 For book details, `CatalogBooks` samples up to 12 confirmed editions per
-work and 30 per reply. For the cover, prefer a matching edition with
+work and 30 per reply. For a ranked list, the catalog starts each
+work’s first edition as soon as that work arrives. It requests the
+remaining editions in rounds so each title gets a turn before any
+title gets another. Completion order never breaks a tie. Only the
+private service binding can request the longer recommendation window.
+It waits up to seven seconds for missing editions after the work phase,
+using the same reads as the usual 3.2-second list lookup.
+For the cover, prefer a matching edition with
 links to multiple bibliographic catalogs, then a paginated edition
 with an ISBN. An image ID can still refer to a placeholder.
 When the sample has more than one eligible print

@@ -1028,6 +1028,7 @@ describe("getBooks", () => {
         return readBlock(path, ...args);
       },
     };
+    const starts = vi.spyOn(bookFiles.footers, "get");
     const list = await getBooks([...requests, requests[0]!], bookFiles, true);
     assert.ok(list.ok);
     assert.deepEqual(
@@ -1038,12 +1039,93 @@ describe("getBooks", () => {
       read.map((s) => s.size),
       [1, 10, 10, 9],
     );
+    // First choices follow work arrival. All later rounds follow request
+    // order, including the two remaining slots in the final round.
+    const order = starts.mock.calls.flatMap(([path]) => owners.get(path) ?? []);
+    assert.deepEqual(order.slice(0, 4).sort(), [0, 1, 2, 3]);
+    assert.deepEqual(order.slice(4), [...Array.from({ length: 8 }, () => [1, 2, 3]).flat(), 1, 2]);
+    starts.mockRestore();
     for (const set of read) set.clear();
     await getBooks([requests[1]!], bookFiles);
     assert.deepEqual(
       read.map((s) => s.size),
       [0, 12, 0, 0],
     );
+  });
+
+  it("overlaps only guaranteed editions, reuses failures and ignores late works", async () => {
+    const work = (n: number, keys: number[], title = "Clock") =>
+      isolated(n, [
+        record(n, RECORD_KINDS.work, { title, authors: [], subjects: [] }),
+        ...keys.map((key) => record(n, RECORD_KINDS.editionOf, LINK_NAME, key)),
+      ]);
+    const jacket = (n: number, owner: number) =>
+      isolated(n, [edition(n, { work: id("work", owner), media: "print", covers: [n] })]);
+    const late = work(4, [26]);
+    const preferred = jacket(21, 1);
+    const failed = jacket(24, 3);
+    const records = [
+      work(1, [21, 22]),
+      work(2, [21, 23]), // A duplicate link cannot lend the first work's jacket.
+      work(3, [24, 25]),
+      late,
+      work(5, [27], ""),
+      preferred,
+      jacket(22, 1),
+      jacket(23, 2),
+      failed,
+      jacket(25, 3),
+      jacket(26, 4),
+      jacket(27, 5),
+    ];
+    const waits = new Map([
+      [late.path, 4000],
+      [preferred.path, 4500],
+    ]);
+    const bookFiles: BookFiles = {
+      ...live(),
+      manifest: { ...manifest, records },
+      readBlock: async (path, ...args) => {
+        if (path === failed.path) throw new Error("Edition unavailable");
+        const delay = waits.get(path);
+        if (delay) {
+          waits.delete(path);
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+        return readBlock(path, ...args);
+      },
+    };
+    const starts = vi.spyOn(bookFiles.footers, "get");
+    const editions = () => starts.mock.calls.slice(5).map(([path]) => path);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const list = getBooks(
+        [1, 2, 3, 4, 5, 1].map((n) => id("work", n)),
+        bookFiles,
+        true,
+      );
+      await vi.advanceTimersByTimeAsync(2999);
+      assert.deepEqual(editions().sort(), [preferred.path, failed.path].sort());
+      await vi.advanceTimersByTimeAsync(2);
+      const expected = records
+        .slice(5, 10)
+        .map((file) => file.path)
+        .sort();
+      assert.deepEqual(editions().sort(), expected);
+      // The first choice finishes last, after the 3 s work window but
+      // within the following 3.2 s for editions. It still wins the tie.
+      await vi.advanceTimersByTimeAsync(3200);
+      const reply = await list;
+      assert.ok(reply.ok);
+      assert.deepEqual(
+        reply.value.map((book) => book.coverId),
+        [21, 23, 25],
+      );
+      assert.deepEqual(editions().sort(), expected);
+    } finally {
+      starts.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("retains completed list results when another work fails and one edition stalls", async () => {
@@ -1063,26 +1145,48 @@ describe("getBooks", () => {
     );
     const fast = isolated(21, [edition(21, { media: "print", covers: [42] })]);
     const slow = isolated(22, [edition(22, { media: "audio" })]);
+    let delayed: Promise<void> | undefined;
     const bookFiles: BookFiles = {
       ...live(),
       manifest: { ...manifest, records: [...first, ...broken, fast, slow] },
       readBlock: async (path, ...args) => {
         if (path === broken[0]?.path) throw new Error("Unavailable");
-        if (path === slow.path) await new Promise((resolve) => setTimeout(resolve, 5000));
+        if (path === slow.path)
+          await (delayed ??= new Promise<void>((resolve) => setTimeout(resolve, 5000)));
         return readBlock(path, ...args);
       },
     };
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const list = getBooks([id("work", 1), id("work", 2)], bookFiles, true);
+      const ids = [id("work", 1), id("work", 2)];
+      const list = getBooks(ids, bookFiles, true);
+      const recommendations = getBooks(ids, bookFiles, true, "recommend");
+      const stuck = getBooks(
+        ids,
+        {
+          ...bookFiles,
+          footers: live().footers,
+          readBlock: (path, ...args) =>
+            path === slow.path ? new Promise<never>(() => {}) : bookFiles.readBlock(path, ...args),
+        },
+        true,
+        "recommend",
+      );
       await vi.advanceTimersByTimeAsync(3201);
       const reply = await list;
       assert.ok(reply.ok);
       assert.equal(reply.value.length, 1);
       assert.equal(reply.value[0]?.coverId, 42);
       assert.deepEqual(reply.value[0]?.editions, [{ format: "print" }]);
-      await vi.advanceTimersByTimeAsync(5000);
+      await vi.advanceTimersByTimeAsync(3800);
+      const longer = await recommendations;
+      assert.ok(longer.ok);
+      assert.deepEqual(longer.value[0]?.editions?.map(({ format }) => format).sort(), [
+        "audio",
+        "print",
+      ]);
       assert.deepEqual(reply.value[0]?.editions, [{ format: "print" }]);
+      assert.deepEqual(await stuck, reply);
     } finally {
       vi.useRealTimers();
     }

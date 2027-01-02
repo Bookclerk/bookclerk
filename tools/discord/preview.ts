@@ -7,6 +7,7 @@ import {
   MAX_BOOKS,
   SUGGESTIONS,
   readBooks,
+  readDetails,
   readFound,
   type FoundBook,
   type CatalogBooks,
@@ -17,7 +18,7 @@ import type { Env } from "./env.ts";
 import { isWorkId } from "./interactions.ts";
 import type { Asked } from "./library.ts";
 import { isObject } from "./library-key.ts";
-import { CASES, type Observation, type ReplayCase } from "./preview-cases.ts";
+import { CASES, shelfProbe, type Observation, type ReplayCase } from "./preview-cases.ts";
 import { editAnswer, listen } from "./preview-discord.ts";
 import { booksMessage, CLUB_TEXT, EPHEMERAL, TEXT, type Message } from "./render.ts";
 import { plain } from "./render-parts.ts";
@@ -286,7 +287,11 @@ class Trace {
   works: readonly string[] = [];
   /** Title of the strongest hit before optional enrichment. */
   title: string | undefined;
-  /** Completed service calls in order for the fixed four-stage series fixture, in ms. */
+  /** Sizes of the last verified detail response, absent on a timeout. */
+  batch?: { details: number; covers: number };
+  /** Evidence from the final visible cards, absent when the menu or actions were rejected. */
+  cards?: { complete: number; relevant: number };
+  /** Completed service calls in order for fixed public shelf fixtures, in ms. */
   steps: number[] = [];
   /** First public result set for a two-step search. */
   seed: readonly FoundBook[] = [];
@@ -439,6 +444,13 @@ class Trace {
             )
               this.found = 1;
           }
+        } else if (method === "books" && shelfProbe(name)) {
+          const data = readDetails(reply);
+          if (data)
+            this.batch = {
+              details: data.size,
+              covers: [...data.values()].filter((book) => book.cover).length,
+            };
         } else if (method !== "books" && name !== "series-book") {
           const books = readBooks(reply);
           if (
@@ -456,7 +468,7 @@ class Trace {
       } finally {
         const elapsed = Date.now() - at;
         this.catalogMs += elapsed;
-        if (name === "series-book") this.steps.push(elapsed);
+        if (shelfProbe(name)) this.steps.push(elapsed);
         this.active = undefined;
       }
     };
@@ -502,13 +514,18 @@ class Trace {
         const permitted = this.calls === 1 && isWorkId(query) && query === this.seed[0]?.work;
         return call("find", permitted ? INPUT[name] : "", () => real.find(query));
       },
-      books: (ids, list) => {
+      books: (ids, list, purpose) => {
         const permitted =
           list === true &&
+          (purpose === undefined || (purpose === "recommend" && recommendation(name))) &&
           ids.length === this.works.length &&
           ids.length <= MAX_BOOKS &&
           this.works.every((work, i) => isWorkId(work) && work === ids[i]);
-        return call("books", permitted ? INPUT[name] : "", () => real.books(this.works, list));
+        return call("books", permitted ? INPUT[name] : "", () =>
+          purpose === "recommend"
+            ? real.books(this.works, list, "recommend")
+            : real.books(this.works, list),
+        );
       },
     };
   }
@@ -565,7 +582,9 @@ class Trace {
  * cover files. These title and byline controls only apply to the fixed
  * science fiction replays. They are never part of recommendation ranking.
  */
-function matchesIdeas(reply: Message, works: readonly string[], kind: ReplayCase): boolean {
+function matchesIdeas(reply: Message, trace: Trace, kind: ReplayCase): boolean {
+  const works =
+    kind === "series-book" ? [...trace.works, ...trace.seed.map((book) => book.work)] : trace.works;
   const wire = wireMessage(reply);
   const panels = wire.components.filter((c) => c.type === 17);
   const last = wire.components.at(-1);
@@ -653,6 +672,7 @@ function matchesIdeas(reply: Message, works: readonly string[], kind: ReplayCase
         : /\b(?:science fiction|space opera|space|galax\w+|starship\w*|interstellar|galactic|planets?|aliens?|empire)\b/i;
     if (setting.test(evidence)) relevant++;
   }
+  trace.cards = { complete, relevant };
   if (kind === "opera" || kind === "martian") return complete === 5 && relevant >= 3;
   return complete > 0;
 }
@@ -845,22 +865,16 @@ function matches(
     case "timeout":
       return trace.calls === 1 && text === TEXT.searchUnavailable;
     case "series-book":
-      return (
-        trace.calls === 4 &&
-        matchesIdeas(reply, [...trace.works, ...trace.seed.map((book) => book.work)], name)
-      );
+      return trace.calls === 4 && matchesIdeas(reply, trace, name);
     case "related":
-      return trace.calls === 3 && matchesIdeas(reply, trace.works, name);
+      return trace.calls === 3 && matchesIdeas(reply, trace, name);
     case "opera":
     case "martian":
     case "cult":
     case "snarky":
     case "funny":
       return (
-        trace.meaning &&
-        trace.calls === 2 &&
-        trace.found >= 5 &&
-        matchesIdeas(reply, trace.works, name)
+        trace.meaning && trace.calls === 2 && trace.found >= 5 && matchesIdeas(reply, trace, name)
       );
     case "recommend":
       return (
@@ -968,7 +982,7 @@ async function replay(name: ReplayCase, catalog: CatalogBooks): Promise<Response
           blocked: trace.blocked,
           meaning: trace.meaning,
           calls: trace.calls,
-          ...(name === "series-book" ? { steps: trace.steps } : {}),
+          ...(shelfProbe(name) ? { steps: trace.steps, ...trace.batch, ...trace.cards } : {}),
           catalogMs: trace.catalogMs + (trace.active === undefined ? 0 : Date.now() - trace.active),
           ackMs,
           totalMs: Date.now() - start,

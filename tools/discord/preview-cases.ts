@@ -57,6 +57,11 @@ export const CASES = [...PUBLIC_CASES, ...PODCAST_CASES, ...CONTROLS] as const;
 /** One fixed synthetic interaction. */
 export type ReplayCase = (typeof CASES)[number];
 
+/** Only single-run fixtures with a fixed, public book selection may report enrichment counts. */
+export function shelfProbe(name: ReplayCase): boolean {
+  return ["series-book", "related", "cult", "opera", "martian", "snarky", "funny"].includes(name);
+}
+
 /** Numeric observations returned to the runner, never responses or identities. */
 export interface Observation {
   /** Whether the expected route, privacy checks and rendered answer matched. */
@@ -71,8 +76,16 @@ export interface Observation {
   readonly meaning: boolean;
   /** Number of attempted catalog calls. */
   readonly calls: number;
-  /** Completed read timings, in order, for the series fixture only. */
+  /** Completed read timings in order, only for the fixed shelf probes. */
   readonly steps?: readonly number[];
+  /** Unique public works returned in the detail batch, absent when the call never completed. */
+  readonly details?: number;
+  /** Those works with a recognized cover, before ranking the five displayed cards. */
+  readonly covers?: number;
+  /** Actionable cards passing cover, format and summary checks in a verified menu. */
+  readonly complete?: number;
+  /** Verified cards with text evidence for the requested setting. */
+  readonly relevant?: number;
   /** Time awaiting the catalog service, milliseconds. */
   readonly catalogMs: number;
   /** Time to produce the initial reply in the preview isolate. */
