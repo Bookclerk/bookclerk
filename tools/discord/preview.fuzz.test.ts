@@ -509,7 +509,9 @@ describe("ephemeral Discord preview", () => {
         if (name === "opera" || name === "martian")
           assert.deepEqual([got.complete, got.relevant], [5, 5]);
         assert.deepEqual(search.mock.calls, [[theme, 25, { recommend: true }]]);
-        assert.deepEqual(books.mock.calls, [[IDEAS.slice(1, 9).map((b) => b.id), true]]);
+        assert.deepEqual(books.mock.calls, [
+          [IDEAS.slice(1, 9).map((b) => b.id), true, "recommend"],
+        ]);
       }
       assert.equal(network.mock.calls.length, 0);
     } finally {
@@ -526,7 +528,7 @@ describe("ephemeral Discord preview", () => {
       ["red rising", 25, { recommend: true }],
       ["novels similar to red rising by pierce brown", 25, { recommend: true }],
     ]);
-    assert.deepEqual(books.mock.calls, [[IDEAS.slice(0, 5).map((b) => b.id), true]]);
+    assert.deepEqual(books.mock.calls, [[IDEAS.slice(0, 5).map((b) => b.id), true, "recommend"]]);
     const other = { ...IDEAS[0], score: 1, title: "Red Rising", authors: ["Wrong Author"] };
     const rejected = await probe("related", {
       ...fixture,

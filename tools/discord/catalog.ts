@@ -52,6 +52,9 @@ const SEARCH_WAIT_MS = 18_500;
 /** Identifier and detail lookups retain the shorter limit, in milliseconds. */
 const LOOKUP_MS = 8000;
 
+/** Work and edition reads may take three and seven seconds, plus one for the binding. */
+const RECOMMEND_DETAILS_MS = 11_000;
+
 /** As how many questions a search counts, for all it reads. */
 const SEARCH_COST = 5;
 
@@ -88,9 +91,10 @@ export interface CatalogBooks {
    *
    * @param ids - Work ids, at most 25.
    * @param list - Request only metadata for already named ranked results.
+   * @param purpose - Allow extra time for editions when the deferred command has enough left.
    * @returns A reply for {@link readDetails}.
    */
-  books(ids: readonly string[], list?: boolean): Promise<unknown>;
+  books(ids: readonly string[], list?: boolean, purpose?: "recommend"): Promise<unknown>;
   /**
    * Books about something, by words and by meaning.
    *
@@ -680,6 +684,7 @@ export async function workMetadata(env: Env, clubs: Clubs, work: string, deadlin
  * @param clubs - Counts the day's questions.
  * @param works - Work ids, at most {@link MAX_BOOKS}.
  * @param deadline - Last instant for all reads, Unix milliseconds.
+ * @param purpose - Recommendations may use more of the original read budget for editions.
  * @returns The details by work id; without the books it could not read.
  */
 export async function bookDetails(
@@ -687,13 +692,18 @@ export async function bookDetails(
   clubs: Clubs,
   works: readonly string[],
   deadline: number,
+  purpose?: "recommend",
 ): Promise<ReadonlyMap<string, BookDetails>> {
   const catalog = env.CATALOG;
   if (catalog === undefined || works.length === 0) return new Map();
   if (!(await before(deadline, () => clubs.countCall(DAILY_BROWSING)))) return new Map();
-  return (
-    readDetails(await before(deadline, () => catalog.books(works, true), LOOKUP_MS)) ?? new Map()
+  const extend = purpose === "recommend" && deadline - Date.now() >= RECOMMEND_DETAILS_MS;
+  const reply = await before(
+    deadline,
+    () => (extend ? catalog.books(works, true, "recommend") : catalog.books(works, true)),
+    extend ? RECOMMEND_DETAILS_MS : LOOKUP_MS,
   );
+  return readDetails(reply) ?? new Map();
 }
 
 /**

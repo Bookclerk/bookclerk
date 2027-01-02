@@ -2625,11 +2625,12 @@ export class CatalogBooks extends WorkerEntrypoint<Env> {
    *
    * @param ids - Work ids, at most 25.
    * @param list - Whether titles and authors were already read by search.
+   * @param purpose - Allow the longer edition window for recommendations with time left.
    * @returns The books found, in the order asked for.
    */
-  books(ids: readonly string[], list = false): Promise<BookReply<Book[]>> {
+  books(ids: readonly string[], list = false, purpose?: "recommend"): Promise<BookReply<Book[]>> {
     return withBookFiles(deployedDeps(this.env, this.ctx), (files) =>
-      getBooks(ids, files, list === true),
+      getBooks(ids, files, list === true, purpose),
     );
   }
 }

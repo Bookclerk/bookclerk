@@ -289,6 +289,10 @@ Global searches and recommendations share limits. A cold search may
 take up to 18.5 seconds. The bot allows 19 seconds in total for routing,
 limits and reads after deferring. If optional details or taste scores are
 late, the bot can still show the recommended titles and authors.
+With at least 11 seconds left after search and quota checks,
+recommendations allow up to seven seconds for editions after the
+three-second work lookup. A later start keeps the 3.2-second edition
+window. Both paths use the same sample and the same overall deadline.
 
 ### Recommendations from a catalog query
 

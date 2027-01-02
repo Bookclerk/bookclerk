@@ -514,13 +514,18 @@ class Trace {
         const permitted = this.calls === 1 && isWorkId(query) && query === this.seed[0]?.work;
         return call("find", permitted ? INPUT[name] : "", () => real.find(query));
       },
-      books: (ids, list) => {
+      books: (ids, list, purpose) => {
         const permitted =
           list === true &&
+          (purpose === undefined || (purpose === "recommend" && recommendation(name))) &&
           ids.length === this.works.length &&
           ids.length <= MAX_BOOKS &&
           this.works.every((work, i) => isWorkId(work) && work === ids[i]);
-        return call("books", permitted ? INPUT[name] : "", () => real.books(this.works, list));
+        return call("books", permitted ? INPUT[name] : "", () =>
+          purpose === "recommend"
+            ? real.books(this.works, list, "recommend")
+            : real.books(this.works, list),
+        );
       },
     };
   }

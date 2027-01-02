@@ -185,7 +185,9 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
       : found;
   const asked = [candidates.map((book) => book.work), club.slice(0, MAX_BOOKS)];
   const [theirs, ours] = await Promise.all(
-    asked.map((works) => bookDetails(env, clubs, works, deadline).catch(() => undefined)),
+    asked.map((works) =>
+      bookDetails(env, clubs, works, deadline, "recommend").catch(() => undefined),
+    ),
   );
   const details = new Map([...(theirs ?? []), ...(ours ?? [])]);
   const scored = themeScores(idea, candidates, details, match, theme);

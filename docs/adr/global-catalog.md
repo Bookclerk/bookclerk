@@ -677,7 +677,10 @@ ranked list has at most 25 works, so the first edition of each can
 start as the work arrives. The batch reuses those reads and issues
 the rest in rounds. Closing the work list prevents further launches
 from late records. A slow optional read leaves the facts already
-collected available to the caller.
+collected available to the caller. For a recommendation with at least
+11 seconds left, the bot can request a seven-second edition window
+instead of 3.2 seconds. The work phase still has three seconds and
+both phases finish as soon as their reads complete.
 The work's own series and description take precedence. To fill gaps,
 prefer editions matching its title and original language, using the
 languages of matching untranslated editions when the original language

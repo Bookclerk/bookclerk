@@ -1145,26 +1145,48 @@ describe("getBooks", () => {
     );
     const fast = isolated(21, [edition(21, { media: "print", covers: [42] })]);
     const slow = isolated(22, [edition(22, { media: "audio" })]);
+    let delayed: Promise<void> | undefined;
     const bookFiles: BookFiles = {
       ...live(),
       manifest: { ...manifest, records: [...first, ...broken, fast, slow] },
       readBlock: async (path, ...args) => {
         if (path === broken[0]?.path) throw new Error("Unavailable");
-        if (path === slow.path) await new Promise((resolve) => setTimeout(resolve, 5000));
+        if (path === slow.path)
+          await (delayed ??= new Promise<void>((resolve) => setTimeout(resolve, 5000)));
         return readBlock(path, ...args);
       },
     };
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const list = getBooks([id("work", 1), id("work", 2)], bookFiles, true);
+      const ids = [id("work", 1), id("work", 2)];
+      const list = getBooks(ids, bookFiles, true);
+      const recommendations = getBooks(ids, bookFiles, true, "recommend");
+      const stuck = getBooks(
+        ids,
+        {
+          ...bookFiles,
+          footers: live().footers,
+          readBlock: (path, ...args) =>
+            path === slow.path ? new Promise<never>(() => {}) : bookFiles.readBlock(path, ...args),
+        },
+        true,
+        "recommend",
+      );
       await vi.advanceTimersByTimeAsync(3201);
       const reply = await list;
       assert.ok(reply.ok);
       assert.equal(reply.value.length, 1);
       assert.equal(reply.value[0]?.coverId, 42);
       assert.deepEqual(reply.value[0]?.editions, [{ format: "print" }]);
-      await vi.advanceTimersByTimeAsync(5000);
+      await vi.advanceTimersByTimeAsync(3800);
+      const longer = await recommendations;
+      assert.ok(longer.ok);
+      assert.deepEqual(longer.value[0]?.editions?.map(({ format }) => format).sort(), [
+        "audio",
+        "print",
+      ]);
       assert.deepEqual(reply.value[0]?.editions, [{ format: "print" }]);
+      assert.deepEqual(await stuck, reply);
     } finally {
       vi.useRealTimers();
     }

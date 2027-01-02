@@ -446,6 +446,7 @@ export async function findBooks(text: string, files: BookFiles): Promise<BookRep
  * @param ids - Work ids in text form, at most MAX_BOOKS.
  * @param files - The live files.
  * @param list - Only supply display facts, skipping names for ranked lists.
+ * @param purpose - A deferred recommendation can allow longer for the same edition sample.
  * @returns The books found, in the order asked for, or `invalid` when an
  *   id is not a work's or there are too many.
  */
@@ -453,6 +454,7 @@ export async function getBooks(
   ids: readonly string[],
   files: BookFiles,
   list = false,
+  purpose?: "recommend",
 ): Promise<BookReply<Book[]>> {
   if (ids.length > MAX_BOOKS) return { ok: false, reason: "invalid" };
   const works: CatalogId[] = [];
@@ -461,7 +463,10 @@ export async function getBooks(
     if (id?.kind !== "work") return { ok: false, reason: "invalid" };
     works.push(id);
   }
-  return { ok: true, value: await readBooks(works, files, true, list) };
+  // The bot opts in only with 11 s left. Allow 3 s for works, 7 s for
+  // editions and leave 1 s for the manifests and binding round trip.
+  const editionWait = !list ? 4500 : purpose === "recommend" ? 7000 : 3200;
+  return { ok: true, value: await readBooks(works, files, true, list, editionWait) };
 }
 
 /**
@@ -898,6 +903,7 @@ function presentation(
  * @param files - The live files.
  * @param details - Include a bounded selection of confirmed editions.
  * @param list - Omit author reads for enrichment of an already named list.
+ * @param editionWait - Maximum time for the selected editions after work selection, in milliseconds.
  * @returns The books with a title, in order.
  */
 async function readBooks(
@@ -905,6 +911,7 @@ async function readBooks(
   files: BookFiles,
   details = false,
   list = false,
+  editionWait = 4500,
 ): Promise<Book[]> {
   // Search already supplied the names. Keep partial facts when one remote
   // block stalls instead of stripping metadata from every visible book.
@@ -956,7 +963,7 @@ async function readBooks(
           files,
         ),
     details
-      ? recordsById(batch, files, { wait: list ? 3200 : 4500, started })
+      ? recordsById(batch, files, { wait: editionWait, started })
       : new Map<string, RecordAnswer>(),
   ]);
   return works.map(({ id, record, data }, index) => {
