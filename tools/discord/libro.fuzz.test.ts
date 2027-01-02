@@ -165,10 +165,17 @@ it("keeps the public destination independent of reader details and trusted priva
     const deadline = Date.now() + 5000;
     const shared = await withStores({}, book, facts, deadline, "public");
     assert.deepEqual(shared?.offers, []);
-    const card = JSON.stringify(publicBook({ book, details: shared }, true));
+    const message = publicBook({ book, details: shared }, true);
+    const links = message.components.flatMap((row) =>
+      row.components.flatMap((button) => ("url" in button ? [button] : [])),
+    );
+    const card = JSON.stringify(message);
     assert.match(card, /Libro\.fm · DRM-free.*Audible.*Ebook · Apple Books/);
-    assert.ok(card.includes(PRODUCT));
-    assert.ok(card.includes("https://books.apple.com/us/book/id650564636"));
+    assert.equal(links.find((link) => link.label.endsWith("Libro.fm · DRM-free"))?.url, PRODUCT);
+    assert.equal(
+      links.find((link) => link.label === "Ebook · Apple Books")?.url,
+      "https://books.apple.com/us/book/id650564636",
+    );
     assert.doesNotMatch(card, /US\$|32\.54|5\.99|google/i);
     const sent = requests.filter(([url]) => url.startsWith("https://libro.fm/"));
     assert.deepEqual(
