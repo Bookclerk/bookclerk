@@ -3,7 +3,7 @@
 CI checks every web page Bookclerk ships for layout changes and
 accessibility problems: the web app's pages and components, the website
 (`tools/site`) and the diagnostics collector's pages
-(`tools/diagnostics-collector`). CI opens every Storybook story, every web
+(`tools/diagnostics-collector`). It also checks the bot's Discord replies. CI opens every Storybook story, every web
 app page and every Worker page in a browser, checks it with axe-core, and
 compares a screenshot with an approved baseline image. It also fails when a
 web app component never appears in any of them.
@@ -76,6 +76,43 @@ effect on the site's pages.
 A new collector page template gets a sample render in `visual/serve.ts`
 and an entry in `visual/pages.ts`. A new website page gets an entry in
 `audit/pages.ts`. A new building block gets a `VISUAL_COMPONENTS` entry.
+
+## Discord replies
+
+`ui/visual/discord.spec.ts` runs the bot's response builders against
+synthetic data. It checks the resulting messages, menus, forms, polls
+and autocomplete suggestions on desktop and phone in both themes.
+Screenshots group related cases under `discord--<group>--<theme>.png`.
+The small heading above each message identifies the case and the
+intended audience. It isn't part of the Discord response.
+
+The gallery is an offline simulation. Menus and disclosures are open
+to expose their contents. Cover art uses generated tiles. The radar
+charts use the same PNG renderer as the bot. No links or secrets are
+needed. The browser rejects external requests. Discord controls its
+own fonts, line wrapping, permissions and delivery. Keep the signed
+interaction tests for those message and permission decisions.
+
+Run `npm run test:discord` from `ui/` to check just these pictures.
+For a first local recording, append `-- --update-snapshots=all`.
+The shortcut uses the normal Playwright projects and needs no web
+servers. Local recordings do not approve a CI baseline.
+
+Add scenarios under `tools/discord/test-support/gallery-*.ts`. Use
+the production builder and a unique case ID. A command needs at least
+one reply. Include both audiences when it accepts `private`. Fixed
+notices in `TEXT` and `CLUB_TEXT` are included automatically. For a
+new layout, extend `discord-render.ts` to handle its component types.
+The checks reject unknown shapes, missing commands, duplicate IDs,
+empty replies, horizontal overflow and accessibility violations.
+
+The Node fixture process checks V8 function coverage while generating
+the gallery. A new exported response builder in `render.ts` or a
+`render-*.ts` module needs a sample that calls it. The same applies
+to the listed podcast, wire and radar entry points. Explicit cases
+in `gallery.test.ts` guard important variants within one builder.
+This checks representative states. Variable content and every possible
+combination of options still need focused tests and fuzzing.
 
 ## Web app pages
 

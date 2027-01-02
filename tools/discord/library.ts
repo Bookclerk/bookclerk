@@ -467,8 +467,7 @@ export class LibrarySocket extends DurableObject<Env> {
     const { question, user } = waiting;
     // The patron authorized the write before dispatch. A later unlink
     // doesn't undo it. Confirm only that save, with no account or book data.
-    if (question.kind === "wish" && answer.kind === "done")
-      return message("✓ Saved to your wishlist.");
+    if (question.kind === "wish" && answer.kind === "done") return message(TEXT.wishSaved);
     const routing = this.#routing();
     const linked = needsLink(question);
     const name = linked
@@ -482,8 +481,7 @@ export class LibrarySocket extends DurableObject<Env> {
       // The library's list is the authority: it no longer knows this person.
       if (answer.reason === "not_linked")
         await routing.dropLink(user, id, waiting.asked, waiting.agreement);
-      if (question.kind === "wish" && answer.reason === "expired")
-        return message("This selection expired. Check pricing again to get a new button.");
+      if (question.kind === "wish" && answer.reason === "expired") return message(TEXT.wishExpired);
       return waiting.shared ? message(TEXT.sharedUnavailable) : refusedMessage(answer.reason);
     }
     switch (question.kind) {

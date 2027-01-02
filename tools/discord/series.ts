@@ -363,13 +363,13 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
       return seriesResults(label, seriesMenu(books), 0, books.slice(0, SERIES_PAGE));
     }
   }
-  if (!entries[0]) return message("I couldn’t find a matching series or book.");
+  if (!entries[0]) return message(TEXT.noSeries);
   const { book, details } = entries[0];
   const fallback = publicBook(
     { book, details: await withStores(env, book, details, deadline, "public") },
     cards,
   );
-  return { ...fallback, content: "I couldn’t confirm a series. Here’s the closest book." };
+  return { ...fallback, content: TEXT.seriesFallback };
 }
 
 /**

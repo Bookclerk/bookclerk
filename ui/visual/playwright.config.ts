@@ -4,7 +4,8 @@
  *
  * Every story in the static Storybook build (stories.spec.ts), every page of
  * the web app's production build (app.spec.ts) and every page of the website
- * and the diagnostics collector (workers.spec.ts) is opened at
+ * and the diagnostics collector (workers.spec.ts), plus the Discord reply
+ * gallery (discord.spec.ts), are opened at
  * each viewport project below, in light and dark, checked with axe-core and
  * compared with a baseline screenshot. Baselines do not live in this repository: CI checks
  * them out of the baselines repository into `VISUAL_BASELINES_DIR`. See
