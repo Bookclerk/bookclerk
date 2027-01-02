@@ -4625,8 +4625,9 @@ inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts`,
   listed one, and a sign-in start is always counted.
 - **Visitor cookies** (`readSessionToken`, `cookiesForContainer`). Corpus
   `cookie/`. Oracle: the session cookie is found exactly when a separate
-  walk finds a well-formed `__Host-demo`, and no `__Host-` or `__Secure-`
-  cookie is forwarded.
+  walk finds a well-formed `__Host-demo` (22 base64url characters with or
+  without the `v2.` namespace prefix), and no `__Host-` or `__Secure-` cookie
+  is forwarded.
 - **Sign-in page routing** (`signInPageToken`, `loadsDocument`,
   `routedSession`). A store's sign-in page sends its requests without the
   demo's cookies, so its path's token picks the session, and the

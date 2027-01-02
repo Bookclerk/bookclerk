@@ -1,8 +1,7 @@
 // Admission and bookkeeping in the demo's D1 database (migrations/): how
 // many sessions run at once, the daily visitor-hour budget, per-address
-// rates, and store sign-in attempts. D1 has no interactive transactions, so
-// two admissions racing for the last slot can both pass; the container
-// class's max_instances in wrangler.toml is the hard cap behind this one.
+// rates, and store sign-in attempts. D1 serializes the admission batch so
+// simultaneous requests cannot reserve the same slot or visitor-seconds.
 
 import type { Env } from "./env.ts";
 
@@ -150,31 +149,45 @@ export async function admit(
   if ((await bump(db, s.ipHash, "session", hour)) > limits.sessionsPerHour) {
     return { ok: false, reason: "rate" };
   }
-  const live = await db
-    .prepare("SELECT COUNT(*) AS n FROM sessions WHERE ended_at IS NULL AND ends_at > ?")
-    .bind(s.now)
-    .first();
-  const running = Number(live?.n ?? Infinity);
-  if (running >= limits.maxLive) return { ok: false, reason: "busy" };
-  const reserved = await db
-    .prepare(
-      `INSERT INTO budget (day, reserved) SELECT ?1, ?2 WHERE ?2 <= ?3
-       ON CONFLICT (day) DO UPDATE SET reserved = reserved + ?2 WHERE reserved + ?2 <= ?3
-       RETURNING reserved`,
-    )
-    .bind(utcDay(s.now), limits.sessionSeconds, limits.dailyBudgetSeconds)
-    .first();
-  if (!reserved) return { ok: false, reason: "budget" };
   const endsAt = s.now + limits.sessionSeconds;
-  // A fresh random ID per run for usage tracking (src/usage.ts), separate
-  // from the session id so the dashboard learns nothing about the visitor.
+  const day = utcDay(s.now);
   const runId = crypto.randomUUID();
-  await db
-    .prepare(
-      "INSERT INTO sessions (id, ip_hash, started_at, ends_at, version, run_id) VALUES (?, ?, ?, ?, ?, ?)",
-    )
-    .bind(s.id, s.ipHash, s.now, endsAt, s.version, runId)
-    .run();
+  // Count, conditionally insert and charge only the inserted run in one
+  // transaction. Durable Object scheduling has no per-application VM cap.
+  const live = "SELECT COUNT(*) AS n FROM sessions WHERE ended_at IS NULL AND ends_at > ?";
+  const [count, inserted] = await db.batch<{ n?: number; id?: string }>([
+    db.prepare(live).bind(s.now),
+    db
+      .prepare(
+        `INSERT INTO sessions (id, ip_hash, started_at, ends_at, version, run_id)
+      SELECT ?, ?, ?, ?, ?, ? WHERE (${live}) < ?
+      AND COALESCE((SELECT reserved FROM budget WHERE day = ?), 0) + ? <= ?
+      RETURNING id`,
+      )
+      .bind(
+        s.id,
+        s.ipHash,
+        s.now,
+        endsAt,
+        s.version,
+        runId,
+        s.now,
+        limits.maxLive,
+        day,
+        limits.sessionSeconds,
+        limits.dailyBudgetSeconds,
+      ),
+    db
+      .prepare(
+        `INSERT INTO budget (day, reserved)
+      SELECT ?, ? WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ? AND run_id = ?)
+      ON CONFLICT(day) DO UPDATE SET reserved = reserved + excluded.reserved`,
+      )
+      .bind(day, limits.sessionSeconds, s.id, runId),
+  ]);
+  const running = Number(count?.results[0]?.n ?? Infinity);
+  if (!inserted?.results.length)
+    return { ok: false, reason: running >= limits.maxLive ? "busy" : "budget" };
   return { ok: true, endsAt, runId, live: running + 1 };
 }
 

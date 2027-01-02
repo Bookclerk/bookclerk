@@ -528,7 +528,7 @@ describe("demo input boundaries", () => {
   it("session cookie reader takes only a well-formed __Host-demo value", () => {
     fuzz(
       "cookie",
-      [";", "=", " ", "__Host-demo=", "__host-demo=", "A", "-", "_", "+", "/", "\t", "é"],
+      [";", "=", " ", "__Host-demo=", "v2.", "__host-demo=", "A", "-", "_", "+", "/", "\t", "é"],
       (input, label) => {
         let expected: string | null = null;
         if (input.length <= 8192) {
@@ -537,7 +537,8 @@ describe("demo input boundaries", () => {
             if (i <= 0) continue;
             if (part.slice(0, i).trim() !== "__Host-demo") continue;
             const v = part.slice(i + 1).trim();
-            if (v.length === 22 && [...v].every((c) => /[A-Za-z0-9_-]/.test(c))) {
+            const raw = v.startsWith("v2.") ? v.slice(3) : v;
+            if (raw.length === 22 && [...raw].every((c) => /[A-Za-z0-9_-]/.test(c))) {
               expected = v;
               break;
             }

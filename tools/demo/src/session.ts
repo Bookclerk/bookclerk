@@ -11,7 +11,7 @@
 // empty library that knows nothing of the visitor. The object also pushes the session's
 // status to the visitor's open pages over WebSockets (live.ts).
 
-import { Container } from "@cloudflare/containers";
+import { DurableObject } from "cloudflare:workers";
 import type { Env, PortalHandoff, SessionApi } from "./env.ts";
 import { finish, recordStartup } from "./limits.ts";
 import { timed } from "./timing.ts";
@@ -91,14 +91,150 @@ type SessionSecrets = Pick<VisitorSessions, "portalSession"> &
   // Absent on sessions opened before the Worker kept one of its own.
   Partial<Pick<VisitorSessions, "storeSession">>;
 
-/** A visitor's container and the object that owns it. */
-export class DemoSession extends Container<Env> implements SessionApi {
-  /** bookclerkd's port. */
-  override defaultPort = PORT;
-  /** Idle time before onActivityExpired ends the session. */
-  override sleepAfter = "10m";
-  /** Store traffic leaves the VM directly; the jail applies each plugin's grants. */
-  override enableInternet = true;
+/** Ten idle minutes. Status sockets and status polling do not renew this timer. */
+const IDLE = 600_000;
+
+/** A single visitor's session under Durable Object scheduling. */
+export class VisitorSession extends DurableObject<Env> implements SessionApi {
+  /**
+   * Keep watching a VM across object eviction.
+   *
+   * @param ctx - Runtime state and attached container.
+   * @param env - Worker bindings.
+   */
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    if (ctx.container?.running) this.watch();
+  }
+
+  /** Reattach after object eviction. A stopped VM cannot be replaced in this session. */
+  private watch(): void {
+    const vm = this.ctx.container;
+    if (!vm) return;
+    void vm
+      .monitor()
+      .then(
+        () => this.onStop(),
+        (error: unknown) => this.onError(error),
+      )
+      .catch(() => {
+        /* The persistent alarm also checks the VM. */
+      });
+  }
+
+  /**
+   * Start once. The session's health poll handles port readiness.
+   *
+   * @param env - Per-session variables for bookclerkd.
+   */
+  private async launch(env: Record<string, string>): Promise<void> {
+    const vm = this.ctx.container;
+    if (!vm || vm.running) throw new Error("No fresh container available");
+    vm.start({
+      ...this.resources(vm),
+      enableInternet: true,
+      env,
+    });
+    this.watch();
+    // Backstop if the object cannot deliver its scheduled cleanup.
+    await vm.setInactivityTimeout(15 * 60_000);
+  }
+
+  /**
+   * Select the image prepared by Wrangler for this Worker version.
+   *
+   * @param vm - Container attached to this object.
+   * @returns The image digest and public demo size.
+   */
+  protected resources(vm: Container): ContainerStartupOptions {
+    const image = vm.images.base;
+    if (!image) throw new Error("Missing demo image");
+    return { image, instance: "basic" };
+  }
+
+  /**
+   * Proxy to the original VM. A request must never start an empty replacement.
+   *
+   * @param input - Browser request or internal URL.
+   * @param init - Options for an internal request.
+   * @returns The VM's response.
+   */
+  private async containerFetch(input: Request | string, init?: RequestInit): Promise<Response> {
+    const vm = this.ctx.container;
+    if (!vm?.running) throw new Error("Container unavailable");
+    const request = typeof input === "string" ? new Request(input, init) : input;
+    return vm.getTcpPort(PORT).fetch(request.url.replace(/^https:/, "http:"), request);
+  }
+
+  /** Update durable activity time. Only the next alarm needs to recompute its deadline. */
+  private async touch(): Promise<void> {
+    await this.ctx.storage.put("lastActivity", Date.now());
+  }
+
+  /**
+   * Persist the next teardown attempt across object eviction.
+   *
+   * @param attempt - Failed attempts so far.
+   * @param delay - Seconds until the next attempt.
+   */
+  private async retryLater(attempt: number, delay: number): Promise<void> {
+    await this.ctx.storage.put("retry", attempt);
+    await this.ctx.storage.setAlarm(Date.now() + delay * 1000);
+  }
+
+  /** Terminate the ephemeral disk and cancel the watchdog once confirmed. */
+  private async destroy(): Promise<void> {
+    if (this.ctx.container?.running) await this.ctx.container.destroy();
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.delete("retry");
+  }
+
+  /** Single persistent timer for startup, idle, absolute expiry and cleanup retries. */
+  override async alarm(): Promise<void> {
+    const db = this.ctx.storage;
+    const retry = await db.get<number>("retry");
+    if (retry !== undefined) return this.retryDestroy(retry);
+    const meta = await this.meta();
+    if (!meta) return;
+    if (meta.state === "ending") return this.close("stopped", { revoked: 0, failed: 0 });
+    if (meta.state === "ended" || meta.state === "failed") return this.retryDestroy(0);
+    const stop = meta.endsAt * 1000;
+    if (Date.now() >= stop) {
+      await this.end("time");
+      return;
+    }
+    if (meta.state === "starting") {
+      if (await db.get("bootStarted")) {
+        await this.end("failed");
+        return;
+      }
+      await db.put("bootStarted", true);
+      await db.setAlarm(Math.min(stop, Date.now() + 240_000));
+      await this.boot();
+      return;
+    }
+    if (!this.ctx.container?.running) return this.lost();
+    // The previous scheduler kept activity in memory. Give a running
+    // session its first durable timer once, still bounded by the hard stop.
+    const last = await db.get<number>("lastActivity");
+    if (last === undefined) return this.readyTimer(meta.endsAt);
+    const idle = last + IDLE;
+    if (Date.now() >= idle) {
+      await this.end("idle");
+      return;
+    }
+    await db.setAlarm(Math.min(stop, idle));
+  }
+
+  /**
+   * Arm the idle timer when the visitor's copy is ready.
+   *
+   * @param stop - Absolute expiry in Unix seconds.
+   */
+  private async readyTimer(stop: number): Promise<void> {
+    await this.touch();
+    await this.ctx.storage.setAlarm(Math.min(stop * 1000, Date.now() + IDLE));
+  }
 
   /**
    * Reads the session's metadata.
@@ -219,8 +355,7 @@ export class DemoSession extends Container<Env> implements SessionApi {
   }): Promise<void> {
     if (await this.meta()) return;
     await this.ctx.storage.put("meta", { ...params, state: "starting", openedAt: Date.now() });
-    await this.schedule(1, "boot");
-    await this.schedule(new Date(params.endsAt * 1000), "expire");
+    await this.ctx.storage.setAlarm(Date.now());
   }
 
   /**
@@ -246,21 +381,15 @@ export class DemoSession extends Container<Env> implements SessionApi {
       // Host env only: never argv, never forwarded to a plugin guest. The
       // public origin is the demo's own: bookclerkd checks browsers' Origin
       // against it and builds sign-in callbacks from it.
-      await this.startAndWaitForPorts({
-        ports: PORT,
-        startOptions: {
-          envVars: {
-            BOOKCLERK_OPERATOR_TOKEN: operatorToken,
-            BOOKCLERK_AUTH_PASSWORD: randomHex(32),
-            BOOKCLERK_INTEGRATIONS_PUBLIC_ORIGIN: meta.origin,
-            // Problem reports, so the project hears about the demo's bugs.
-            ...diagnosticsEnv(this.env),
-          },
-        },
-        cancellationOptions: { portReadyTimeoutMS: BOOT_TIMEOUT_MS },
+      await this.launch({
+        BOOKCLERK_OPERATOR_TOKEN: operatorToken,
+        BOOKCLERK_AUTH_PASSWORD: randomHex(32),
+        BOOKCLERK_INTEGRATIONS_PUBLIC_ORIGIN: meta.origin,
+        // Problem reports, so the project hears about the demo's bugs.
+        ...diagnosticsEnv(this.env),
       });
       const call: ContainerCall = (path, init) =>
-        this.containerFetch(`http://container${path}`, init, PORT);
+        this.containerFetch(`http://container${path}`, init);
       if (await this.stillStarting()) {
         await waitForHealth(call, { timeoutMs: BOOT_TIMEOUT_MS, intervalMs: 1000 });
       }
@@ -282,6 +411,7 @@ export class DemoSession extends Container<Env> implements SessionApi {
       // The operator token is not kept: from here on bookclerkd sees only
       // the visitor's own sessions.
       await this.ctx.storage.put<SessionSecrets>("secrets", sessions);
+      await this.readyTimer(meta.endsAt);
       await this.setState("ready");
       if (meta.openedAt !== undefined) {
         // Only feeds the pages' estimate: a failure here must not reach the
@@ -352,7 +482,7 @@ export class DemoSession extends Container<Env> implements SessionApi {
     if (this.vmRunning()) {
       try {
         value = await liveVisitorSession(
-          (path, init) => this.containerFetch(`http://container${path}`, init, PORT),
+          (path, init) => this.containerFetch(`http://container${path}`, init),
           value,
         );
       } catch (err) {
@@ -397,10 +527,9 @@ export class DemoSession extends Container<Env> implements SessionApi {
     let state = meta?.state;
     switch (forwarding(state, secrets !== undefined, this.vmRunning())) {
       case "forward":
-        // containerFetch would start a new VM if this one stopped meanwhile;
-        // that race is as short as the check above.
+        await this.touch();
         return timed("container", async () => {
-          const answer = await this.containerFetch(request, PORT);
+          const answer = await this.containerFetch(request);
           await this.followSession(answer.headers.getSetCookie());
           return answer;
         });
@@ -455,14 +584,14 @@ export class DemoSession extends Container<Env> implements SessionApi {
       return { revoked: 0, failed: 0 };
     }
     const wasReady = meta.state === "ready";
+    await this.ctx.storage.setAlarm(Date.now() + 60_000);
     await this.setState("ending");
     let result = { revoked: 0, failed: 0 };
     const secrets = await this.ctx.storage.get<SessionSecrets>("secrets");
-    // Only a running VM can sign the stores out: asking a stopped one
-    // would start a new, empty VM just to be refused.
+    // Only the original running VM can sign the stores out.
     if (wasReady && secrets && this.vmRunning()) {
       const call: ContainerCall = (path, init) =>
-        this.containerFetch(`http://container${path}`, init, PORT);
+        this.containerFetch(`http://container${path}`, init);
       result = await signOutStores(
         call,
         secrets.storeSession ?? secrets.portalSession,
@@ -511,19 +640,8 @@ export class DemoSession extends Container<Env> implements SessionApi {
     } catch (err) {
       const id = (await this.meta())?.id;
       console.error(`demo session ${id} destroy attempt ${attempt + 1} failed: ${String(err)}`);
-      if (attempt + 1 < DESTROY_ATTEMPTS)
-        await this.schedule(DESTROY_RETRY_SECONDS, "retryDestroy", attempt + 1);
+      if (attempt + 1 < DESTROY_ATTEMPTS) await this.retryLater(attempt + 1, DESTROY_RETRY_SECONDS);
     }
-  }
-
-  /** The hard stop, scheduled by {@link open}. */
-  async expire(): Promise<void> {
-    await this.end("time");
-  }
-
-  /** Ten minutes without a request: end the session rather than just sleep. */
-  override async onActivityExpired(): Promise<void> {
-    await this.end("idle");
   }
 
   /**
@@ -531,7 +649,7 @@ export class DemoSession extends Container<Env> implements SessionApi {
    * stopping it), the stores cannot be signed out any more; record it.
    *
    */
-  override async onStop(): Promise<void> {
+  async onStop(): Promise<void> {
     await this.lost();
   }
 
@@ -542,7 +660,7 @@ export class DemoSession extends Container<Env> implements SessionApi {
    *
    * @param error - What the runtime reported.
    */
-  override async onError(error: unknown): Promise<void> {
+  async onError(error: unknown): Promise<void> {
     const meta = await this.meta();
     console.error(`demo session ${meta?.id} container error: ${String(error)}`);
     if (meta?.state === "ready" && !this.vmRunning()) await this.lost();
@@ -568,5 +686,13 @@ export class DemoSession extends Container<Env> implements SessionApi {
       });
       await reportRun(this.env, stopEvent(ended, now, "stopped"));
     }
+  }
+}
+
+/** Drains sessions already admitted in the original namespace during cutover. */
+export class DemoSession extends VisitorSession {
+  /** Existing VMs inherit the original application's image and size. */
+  protected override resources(): ContainerStartupOptions {
+    return {};
   }
 }
