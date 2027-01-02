@@ -1,0 +1,23 @@
+{
+  "resultCount": 2,
+  "results": [
+    {
+      "wrapperType": "audiobook",
+      "collectionName": "Neuromancer",
+      "artistName": "William Gibson",
+      "collectionId": 11,
+      "collectionPrice": 11.99,
+      "currency": "USD",
+      "country": "USA"
+    },
+    {
+      "wrapperType": "audiobook",
+      "collectionName": "NEUROMANCER (Unabridged)",
+      "artistName": "William Gibson",
+      "collectionId": 12,
+      "collectionPrice": 16.99,
+      "currency": "USD",
+      "country": "USA"
+    }
+  ]
+}

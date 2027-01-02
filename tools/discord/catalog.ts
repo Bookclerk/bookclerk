@@ -145,6 +145,8 @@ export interface BookDetails {
   readonly printIsbns?: readonly string[];
   /** Audio alternatives for public store links only, never used to identify an owned copy. */
   readonly audioIsbns?: readonly string[];
+  /** Compatible ebook editions for storefront comparisons only. */
+  readonly ebookIsbns?: readonly string[];
   /** Store destinations resolved from this work's public identifiers. */
   readonly stores?: {
     /** Confirmed DRM-free audiobook download. */
@@ -153,6 +155,8 @@ export interface BookDetails {
     readonly downpour?: string;
     /** Apple Books ebook identified by the edition ISBN. */
     readonly appleEbook?: string;
+    /** Apple Books audiobook verified against the public work and author. */
+    readonly appleAudio?: string;
     /** Lowest verified new print item. */
     readonly thriftBooks?: string;
   };
@@ -366,7 +370,7 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
           ...identifier(part, "isbn", /^[0-9]{13}$/),
         });
       }
-    const identifiers = (field: "printIsbns" | "audioIsbns", cap: number) => {
+    const identifiers = (field: "printIsbns" | "audioIsbns" | "ebookIsbns", cap: number) => {
       const list = entry[field];
       if (!Array.isArray(list)) return [];
       return [
@@ -379,6 +383,7 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
     };
     const printIsbns = identifiers("printIsbns", 6);
     const audioIsbns = identifiers("audioIsbns", 3);
+    const ebookIsbns = identifiers("ebookIsbns", 3);
     const formats = editions.map((e) => e.format);
     if (entry["audio"] === true && !formats.includes("audio")) formats.unshift("audio");
     const extra = entry["unspecified"];
@@ -402,6 +407,7 @@ export function readDetails(reply: unknown): Map<string, BookDetails> | undefine
     details.set(entry["id"], {
       ...(formats.includes("print") && printIsbns.length ? { printIsbns } : {}),
       ...(formats.includes("audio") && audioIsbns.length ? { audioIsbns } : {}),
+      ...(formats.includes("ebook") && ebookIsbns.length ? { ebookIsbns } : {}),
       ...(formats.length ? { formats } : {}),
       ...(unspecified ? { unspecified } : {}),
       ...(editions.length ? { editions } : {}),

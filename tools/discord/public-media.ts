@@ -4,7 +4,7 @@
 import type { BookDetails } from "./catalog.ts";
 import type { Format } from "./frames.ts";
 import { isObject } from "./library-key.ts";
-import { applePage, editionOf, validIsbn } from "./storefronts.ts";
+import { applePage, validIsbn, workIsbns } from "./storefronts.ts";
 
 /**
  * Copies a bounded stream, including chunked or decompressed bodies.
@@ -212,8 +212,9 @@ async function readOffer(isbn: string, format: Format): Promise<Offer | undefine
   const target = "https://itunes.apple.com/lookup?isbn=" + isbn + "&country=us&limit=2";
   try {
     const response = await fetch(target, {
-      redirect: "error",
-      signal: AbortSignal.timeout(1300),
+      redirect: "manual",
+      signal: AbortSignal.timeout(900),
+      cf: { cacheEverything: true, cacheTtlByStatus: { "200": 300, "300-599": 0 } },
     });
     if (response.status !== 200) {
       await response.body?.cancel();
@@ -244,18 +245,27 @@ export async function publicOffers(
 }
 
 /**
- * Price at most one public recording and one ebook concurrently. Each
- * must have its own exact ISBN. Print is handled separately.
+ * Compare compatible editions in the US storefront, keeping the catalog's
+ * preferred edition on a price tie. Never mix media or borrow identifiers
+ * from the reader's linked library.
  *
  * @param details - Fresh public facts for an unheld work.
+ * @param audioFallback - Optional verified public work lookup after all recording ISBNs miss.
+ * @param lookup - Optional per-ISBN deadline wrapper for interactive requests.
  * @returns Available quotes in audio, then ebook order.
  */
-export async function publicOffersForWork(details: BookDetails | undefined): Promise<Offer[]> {
-  const recording = editionOf(details, "audio").isbn;
-  const ebook = editionOf(details, "ebook").isbn;
-  const [audioOffers, ebookOffers] = await Promise.all([
-    publicOffers("audio", recording),
-    publicOffers("ebook", ebook),
-  ]);
-  return [...audioOffers, ...ebookOffers];
+export async function publicOffersForWork(
+  details: BookDetails | undefined,
+  audioFallback?: () => Promise<Offer | undefined>,
+  lookup: typeof publicOffers = publicOffers,
+): Promise<Offer[]> {
+  const cheapest = async (format: "audio" | "ebook") => {
+    const replies = await Promise.all(workIsbns(details, format).map((id) => lookup(format, id)));
+    // All Apple quote labels here are US dollars with exactly two decimal places.
+    const cents = (offer: Offer) => Number(offer.price.replace(/\D/g, ""));
+    const best = replies.flat().sort((a, b) => cents(a) - cents(b))[0];
+    return best ?? (format === "audio" ? audioFallback?.() : undefined);
+  };
+  const prices = await Promise.all([cheapest("audio"), cheapest("ebook")]);
+  return prices.filter((price) => price !== undefined);
 }

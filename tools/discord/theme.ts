@@ -184,42 +184,63 @@ function presentation(facts: BookDetails | undefined, synopsisWeight = 0.08) {
  * praise another work or the author instead. Use one vote per book, never
  * one per award, edition or week on a list.
  */
-function readerSignals(facts: BookDetails): number {
-  const recognized = facts.genres.some((label) =>
-    /^(?:award:[^=]+=(?:novel|\d{4})|nyt:[^=]+=\d{4}-\d{2}-\d{2}|(?:hugo|nebula) award winner|new york times bestseller)$/i.test(
-      label,
-    ),
+function readerSignals(facts: BookDetails, reception?: Theme["reception"]): number {
+  const listed = facts.genres.some((label) =>
+    /^(?:nyt:[^=]+=\d{4}-\d{2}-\d{2}|new york times bestseller)$/i.test(label),
+  );
+  const awarded = facts.genres.some((label) =>
+    /^(?:award:[^=]+=(?:novel|\d{4})|(?:hugo|nebula) award winner)$/i.test(label),
   );
   const series = [...(facts.display?.seriesParts ?? []), ...(facts.seriesParts ?? [])];
   const position = series.find(({ place }) => place)?.place?.replace(/^#/, "");
   const volume = Number(position);
   const start = volume === 1 ? 0.055 : volume > 1 ? -0.09 : 0;
+  // A prize is evidence of recognition, not sales. A list entry alone
+  // should never elevate a record with no usable synopsis.
+  const recognized = listed || (reception !== "sales" && awarded);
+  if (reception) return start + (recognized && synopsis(facts) ? 0.14 : 0);
   return start + (recognized ? 0.065 : 0);
 }
 
-/** Compare plural topics with the same nouns in a synopsis without requiring a dictionary. */
-function topicWord(word: string): string {
-  return word.replace(/^([a-z]{3,}[^s])s$/, "$1");
+/** A shared comparison for reader recollections and imperfect catalog blurbs. */
+function topicWords(text: string): string[] {
+  return titleKey(
+    text
+      .normalize("NFKD")
+      .replace(/\p{M}/gu, "")
+      .replace(/['’]s\b/gi, ""),
+  ).words.map((word) =>
+    word
+      .replace(/^([a-z]{3,})ies$/, "$1y")
+      .replace(/^([a-z]{3,}[^s])s$/, "$1")
+      .replace(/^([a-z]{4,})(?:ing|ed)$/, "$1"),
+  );
 }
 
+/** Ignore framing words which would otherwise look like corroborating plot clues. */
+const COMMON = new Set(
+  topicWords(
+    "the and are was were has had have having does did about with from into for his her him she " +
+      "its they them their our you your can could would should this that these those but not out how " +
+      "when where what who which while after before over through there will some then like look looking " +
+      "read remember think find book novel story title author",
+  ),
+);
+
 /**
- * Keep the catalog's query and candidates intact for unfamiliar descriptions.
- * Only give distinct topic words a vote, never operators, known names or IDs.
+ * Keep questions, contractions and punctuation. Never treat search syntax,
+ * resolved identifiers, or a literal name among the results as a plot.
  */
-function topics(request: string, books: readonly FoundBook[]): string[] {
-  if (!/^[\p{L}\p{M} ]+$/u.test(request) || /\b(?:AND|OR|NOT)\b/.test(request)) return [];
-  const { words, title } = titleKey(request);
+function topics(request: string, books: readonly FoundBook[]): Set<string> | undefined {
+  const plain = request.normalize("NFKC");
+  if (/["()|&]|(?:^|\s)(?:-\S|[a-zA-Z_]+:\S)|\b(?:AND|OR|NOT)\b/.test(plain)) return;
   const terms = new Set(
-    words
-      .filter(
-        (word) =>
-          word.length > 2 &&
-          !/^(?:the|and|with|for|from|about|that|books?|novels?|stor(?:y|ies))$/.test(word),
-      )
-      .map(topicWord),
+    topicWords(plain).filter(
+      (word) => word.length >= 3 && /\p{L}/u.test(word) && !COMMON.has(word),
+    ),
   );
-  if (terms.size < 2) return [];
-  const name = title.replace(/^the /, "");
+  if (terms.size < 2) return;
+  const name = titleKey(plain).title.replace(/^the /, "");
   const exact = (label: string) => titleKey(label).title.replace(/^the /, "") === name;
   if (
     books.some(
@@ -230,26 +251,53 @@ function topics(request: string, books: readonly FoundBook[]): string[] {
         book.authorNames?.some(exact),
     )
   )
-    return [];
-  return [...terms];
+    return;
+  return terms;
+}
+
+/** Number of consecutive words in a short passage, including stop words. */
+const PASSAGE_WORDS = 48;
+
+/**
+ * Count distinct clues in a synopsis. A cluster in a single passage helps
+ * distinguish a plot from scattered references in a long jacket description.
+ * Multiple occurrences of a word never increase its weight.
+ */
+function evidence(terms: ReadonlySet<string>, words: readonly string[]): number {
+  const seen = new Set<string>();
+  const passage = new Map<string, number>();
+  let together = 0;
+  for (const [index, word] of words.entries()) {
+    if (terms.has(word)) {
+      seen.add(word);
+      passage.set(word, index);
+    }
+    const leaving = words[index - PASSAGE_WORDS];
+    if (leaving && passage.get(leaving) === index - PASSAGE_WORDS) passage.delete(leaving);
+    together = Math.max(together, passage.size);
+  }
+  return (seen.size + together) / (2 * terms.size);
 }
 
 /**
- * A repeated keyword in a title, credit or catalog heading should not bury
- * a lower-ranked work whose synopsis actually connects several topics.
- * Keep the hybrid score dominant and give no credit for the author's name.
+ * Preserve the catalog's hybrid order for paraphrases. Reward clues in the
+ * synopsis more than a title or catalog label. Sales, awards and publication
+ * order cannot identify a forgotten book.
  */
-function topicScore(terms: readonly string[], book: FoundBook, facts?: BookDetails): number {
-  if (!facts) return 0.55 * book.score;
-  const evidence = [book.title, facts.series, ...facts.genres, facts.description].join(" ");
-  const words = new Set(titleKey(evidence).words.map(topicWord));
-  const coverage = terms.filter((word) => words.has(word)).length / terms.length;
-  const score =
-    0.55 * book.score +
-    0.14 * coverage +
-    presentation(facts, 0.2) +
-    (coverage && synopsis(facts) ? 0.5 * readerSignals(facts) : 0);
-  return Math.min(1, score);
+function topicScore(terms: ReadonlySet<string>, book: FoundBook, facts?: BookDetails): number {
+  const score = 0.55 * book.score;
+  if (!facts) return score;
+  // Study notes and guides often retell the exact plot. Retain them for
+  // readers asking about the adaptation, or a fiction work with mixed tags.
+  const guide =
+    facts.genres.some((tag) =>
+      /^(?:study guides?|history and criticism|motion pictures?|films?)$/i.test(tag),
+    ) &&
+    !facts.genres.some((tag) => /\bfiction\b/i.test(tag)) &&
+    !["study", "guide", "criticism", "film", "movie", "cinema"].some((word) => terms.has(word));
+  const plot = evidence(terms, topicWords(facts.description));
+  const labels = evidence(terms, topicWords([book.title, facts.series, ...facts.genres].join(" ")));
+  return score + (guide ? 0.07 : 0.2) * plot + 0.035 * labels + presentation(facts, 0.145);
 }
 
 /**
@@ -265,7 +313,7 @@ export function themeScores(
   request?: string,
 ): FoundBook[] {
   const results: FoundBook[] = [];
-  const terms = !theme && !match && request && details.size ? topics(request, books) : [];
+  const terms = !theme && !match && request && details.size ? topics(request, books) : undefined;
   for (const book of books) {
     const facts = details.get(book.work);
     const description = facts?.description ?? "";
@@ -288,7 +336,7 @@ export function themeScores(
       continue;
     }
     if (!theme) {
-      const score = terms.length
+      const score = terms
         ? topicScore(terms, book, facts)
         : 0.85 * book.score + presentation(facts);
       results.push({ ...book, score });
@@ -319,12 +367,12 @@ export function themeScores(
     // Never trade a synopsis for a page count just because a title ranked highly.
     const thin = !description || DIMENSIONS.test(description);
     const score =
-      0.4 * book.score +
+      (theme.reception ? 0.3 : 0.4) * book.score +
       0.18 * hits +
       (following ? 0.04 : 0) +
       (paired ? 0.04 : 0) +
       (thin ? 0 : presentation(facts)) +
-      (hits === 2 && !thin ? readerSignals(facts) : 0);
+      (hits === 2 && !thin ? readerSignals(facts, theme.reception) : 0);
     results.push({ ...book, score: Math.max(0, Math.min(score, 1)) });
   }
   if (!theme) return results;

@@ -48,6 +48,7 @@ export async function recentEpisodes(): Promise<never[]> {
 
 export {
   blocked as announceNomination,
+  blocked as privateFollowup,
   blocked as answeredMessage,
   blocked as postMessage,
   blocked as readTally,

@@ -559,6 +559,15 @@ describe("searching the global catalog", () => {
     const options = scope === undefined ? { query } : { query, scope };
     const first = await type("book", { ...options, private: true }, MEMBER, env);
     assert.deepEqual(first, { type: 5, data: { flags: 64 } });
+    // Only Lamp has a confirmed audio format. A private query can produce
+    // this one public catalog lookup, never a search for what the user typed.
+    if (JSON.stringify(discord.at(-1)?.body).includes("Lamp")) {
+      assert.deepEqual(discord.shift(), {
+        line: "GET https://itunes.apple.com/search?term=Lamp+A.+Writer&media=audiobook&entity=audiobook&country=us&limit=10",
+        authorization: null,
+        body: {},
+      });
+    }
     assert.equal(discord.length, 1);
     const edit = discord.shift();
     assert.equal(

@@ -16,6 +16,7 @@ import {
   rowCode,
   type Identifier,
 } from "./identifiers.ts";
+import { WORK_SAMPLE as PER_WORK } from "./work-editions.ts";
 import { lookupIdentifiers } from "./claim-files.ts";
 import { bookDisplay, type BookDisplay } from "./book-display.ts";
 import { formatId, parseId, type CatalogId } from "./ids.ts";
@@ -55,14 +56,12 @@ export const MAX_AUTHORS = 4;
 /** Editions read side by side when an identifier has many. */
 const EDITIONS_AT_ONCE = 25;
 
-/** Maximum number of editions sampled from a single work. */
-const PER_WORK = 12;
 /** Share this many edition reads across all the works in a reply. */
 const EDITION_BUDGET = 30;
 /** Maximum distinct print ISBNs sent for comparison, including the representative. */
 const PRINT_ISBNS = 6;
-/** Maximum distinct audiobook ISBNs for a store lookup, including the representative. */
-const AUDIO_ISBNS = 3;
+/** Maximum distinct ISBNs per digital format for a store lookup, including the representative. */
+const DIGITAL_ISBNS = 3;
 
 /** Titles read for each suggestion asked for, since copies of one book fold together. */
 const TITLES_PER_SUGGESTION = 2;
@@ -99,6 +98,8 @@ export interface Book extends BookLine {
   readonly printIsbns?: readonly string[];
   /** Up to three audiobook ISBNs for store searches, never aliases for the selected ASIN. */
   readonly audioIsbns?: readonly string[];
+  /** Up to three compatible electronic editions of this work. */
+  readonly ebookIsbns?: readonly string[];
   /** A confirmed edition without a media type. Its ISBN is for search alone. */
   readonly unspecified?: { readonly isbn: string; readonly imprint: string };
   /** Narrators credited on the chosen audio edition. */
@@ -148,6 +149,8 @@ export interface BookFiles {
   readonly contributed?: readonly NameFile[];
   /** Reads file blocks. */
   readonly readBlock: BlockReader;
+  /** A bounded sample selected across all editions of a large work. */
+  readonly priority?: (work: CatalogId) => Promise<readonly string[]>;
   /** Optional public work jackets for the live snapshot. */
   readonly cover?: (id: CatalogId) => Promise<number | undefined>;
   /** Footer cache. */
@@ -511,10 +514,22 @@ function audioIdentifiers(record: RecordAnswer): Pick<Book, "asin" | "isbn"> {
  * Read a bounded sample of editions, including the most useful audio link.
  * A single detail may spend more reads. A list spends at most 30 in total.
  */
-function editionKeys(work: RecordAnswer, limit: number): CatalogId[] {
+function editionKeys(
+  work: RecordAnswer,
+  limit: number,
+  hints: readonly string[] = [],
+): CatalogId[] {
   const audio = work.audio ?? [];
   const preferred = audio.find((a) => a.identifiers.some(([k]) => k === "asin")) ?? audio[0];
-  const ids = [...new Set([...(preferred ? [preferred.id] : []), ...(work.editions ?? [])])];
+  const linked = work.editions ?? [];
+  const first = preferred ? [preferred.id] : linked.slice(0, 1);
+  const ids = [
+    ...new Set([
+      ...first,
+      ...hints.slice(0, limit - 1).filter((k) => linked.includes(k)),
+      ...linked,
+    ]),
+  ];
   return ids.slice(0, limit).flatMap((value) => {
     const id = parseId(value);
     return id?.kind === "edition" ? [id] : [];
@@ -665,16 +680,16 @@ function editionIsbns(identifiers: readonly [string, string][]): string[] {
 }
 
 /**
- * Compare recordings only when the selected edition itself has an ISBN.
+ * Compare digital editions only when the selected edition itself has an ISBN.
  * A missing language can coexist with one known language, as when a CD and
  * a download share a title. Never assume which translation the reader wants.
  *
- * @param primary - The selected recording's ISBN, if known.
- * @param candidates - Distinct ISBNs of confirmed audio editions with the full title and their language codes.
+ * @param primary - The selected edition's ISBN, if known.
+ * @param candidates - Distinct ISBNs of confirmed editions in one format with the full title and their language codes.
  * @param excluded - Identifiers also seen on a conflicting translation.
  * @returns The primary and compatible alternatives, or no list.
  */
-function audioChoices(
+function digitalChoices(
   primary: string | undefined,
   candidates: ReadonlyMap<string, string | undefined>,
   excluded: ReadonlySet<string>,
@@ -687,7 +702,7 @@ function audioChoices(
     if (isbn === primary || excluded.has(isbn) || (language && other && language !== other))
       continue;
     choices.push(isbn);
-    if (choices.length === AUDIO_ISBNS) break;
+    if (choices.length === DIGITAL_ISBNS) break;
   }
   return choices;
 }
@@ -696,6 +711,8 @@ function audioChoices(
 interface PrintChoice {
   /** Normalized ISBN-13, including its check digit. */
   readonly isbn: string;
+  /** Language of this ISBN when the catalog establishes it. */
+  readonly code: string | undefined;
   /** Source edition supplying the publication details. */
   readonly edition: EditionData;
   /** Display imprint for that edition alone. */
@@ -732,7 +749,12 @@ function printChoices(choices: PrintChoice[]): PrintChoice[] {
   };
   choices.sort((a, b) => b.priority - a.priority || rank(b) - rank(a));
   const unique = new Map<string, PrintChoice>();
+  // Binding comparisons are meaningful only within a language. If the
+  // preferred edition is undetermined, avoid mixing multiple translations.
+  const codes = new Set(choices.map((choice) => choice.code).filter(Boolean));
+  const language = choices[0]?.code;
   for (const choice of choices) {
+    if (choice.code && (language ? choice.code !== language : codes.size > 1)) continue;
     if (!unique.has(choice.isbn)) unique.set(choice.isbn, choice);
     if (unique.size === PRINT_ISBNS) break;
   }
@@ -774,6 +796,7 @@ function presentation(
   let numbered: ReturnType<typeof subtitleNumber>;
   let unspecified: Book["unspecified"];
   const print: PrintChoice[] = [];
+  const ebooks = new Map<string, string | undefined>();
   const recordings = new Map<string, string | undefined>();
   const fullTitle = title.trim().toLowerCase();
   // A translated edition can reappear under the same ISBN without a language.
@@ -837,7 +860,7 @@ function presentation(
     const imprint = imprintOf(entry, ed, language, format === "audio");
     if (format === "print") {
       const isbns = editionIsbns(ed.identifiers ?? []);
-      for (const isbn of isbns) print.push({ isbn, edition: ed, imprint, priority });
+      for (const isbn of isbns) print.push({ isbn, edition: ed, imprint, priority, code });
       // Preserve the format order and an ASIN-only fallback. Choose the
       // actual print representative after seeing all the binding evidence.
       put(
@@ -849,15 +872,15 @@ function presentation(
     }
     const identifiers = [...(ed.identifiers ?? []), ...(link?.identifiers ?? [])];
     if (
-      format === "audio" &&
       !translated &&
       fullTitle &&
       (entry.resolved?.title?.value ?? ed.title ?? "").trim().toLowerCase() === fullTitle
     ) {
+      const digital = format === "audio" ? recordings : ebooks;
       for (const isbn of editionIsbns(identifiers)) {
-        const seen = recordings.get(isbn);
+        const seen = digital.get(isbn);
         if (seen && code && seen !== code) excluded.add(isbn);
-        recordings.set(isbn, seen ?? code);
+        digital.set(isbn, seen ?? code);
       }
     }
     if (!put(format, identifiers, imprint) || format !== "audio") continue;
@@ -885,7 +908,8 @@ function presentation(
       record.audio.find((a) => a.identifiers.some(([k]) => k === "asin")) ?? record.audio[0]!;
     put("audio", audio.identifiers);
   }
-  const audioIsbns = audioChoices(formats.get("audio")?.isbn, recordings, excluded);
+  const ebookIsbns = digitalChoices(formats.get("ebook")?.isbn, ebooks, excluded);
+  const audioIsbns = digitalChoices(formats.get("audio")?.isbn, recordings, excluded);
   if (numbered) {
     const key = seriesKey(numbered.name);
     const matching = positions.get(key);
@@ -906,6 +930,7 @@ function presentation(
     ...(series.length ? { series } : {}),
     ...(formats.size ? { editions: [...formats.values()] } : unspecified ? { unspecified } : {}),
     ...(ranked.length > 1 ? { printIsbns: ranked.map(({ isbn }) => isbn) } : {}),
+    ...(ebookIsbns.length > 1 ? { ebookIsbns } : {}),
     ...(audioIsbns.length > 1 ? { audioIsbns } : {}),
     ...(coverId ? { coverId } : {}),
     ...(minutes ? { minutes } : {}),
@@ -940,6 +965,7 @@ async function readBooks(
   // Search already supplied the names. Keep partial facts when one remote
   // block stalls instead of stripping metadata from every visible book.
   const jackets = new Map<string, Promise<number | undefined>>();
+  let priority: Promise<readonly string[] | undefined> | undefined;
   const choices = new Map<string, CatalogId[]>();
   const started = new Map<string, Promise<RecordAnswer | undefined>>();
   const records = await recordsById(ids, files, {
@@ -953,6 +979,8 @@ async function readBooks(
           id,
           inTime(files.cover(work), remaining(1250)).catch(() => undefined),
         );
+      if (files.priority && ids.length === 1 && (record.editions?.length ?? 0) > PER_WORK)
+        priority = inTime(files.priority(work), remaining(950)).catch(() => undefined);
       const keys = editionKeys(record, PER_WORK);
       choices.set(id, keys);
       // Even a full list (25 works) has 30 slots, so every first choice
@@ -972,6 +1000,11 @@ async function readBooks(
     const data = workData(record);
     return record === undefined || data === undefined ? [] : [{ id, record, data }];
   });
+  // Hints change only the tail. The first edition may already be in flight.
+  if (priority && works[0]) {
+    const hints = await priority;
+    if (hints?.length) choices.set(works[0].id, editionKeys(works[0].record, PER_WORK, hints));
+  }
   // Share the same 30 reads. Reassign unused slots from small works to
   // earlier results with more editions, taking one from each work per round.
   const options = works.map(({ id }) => choices.get(id) ?? []);

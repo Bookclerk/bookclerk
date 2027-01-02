@@ -45,6 +45,9 @@ const RADAR_LIMIT = 6;
 /** Longest title, name or series sent, in UTF-16 code units. */
 const MAX_WORDS = 200;
 
+/** Longest plot description accepted by the Discord bot, in UTF-16 code units. */
+const MAX_QUERY = 500;
+
 /** Most authors or narrators sent of a book. */
 const MAX_NAMES = 5;
 
@@ -316,7 +319,7 @@ async function search(
 ): Promise<Answer> {
   const books = desk.library?.books;
   if (books === undefined) return refused("failed");
-  const words = oneLine(question.query, MAX_WORDS);
+  const words = oneLine(question.query, MAX_QUERY);
   if (words === "") return { kind: "books", books: [], more: 0 };
   const page = await books.search({ query: words, forPatron: patron, limit: MAX_FOUND });
   // The ranked titles remain useful even when detail controls are unavailable.

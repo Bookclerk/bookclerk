@@ -27,7 +27,7 @@ import { GLOBAL_QUERY_REQUIRED, libraryRecommendations, recommendTheme } from ".
 import { onSuits, privateBook } from "./tastes.ts";
 import { allowed, type Env } from "./env.ts";
 import type { CodeKind } from "./frames.ts";
-import { MAX_QUERY, type Button, type Command, type Origin } from "./interactions.ts";
+import { queryLimit, type Button, type Command, type Origin } from "./interactions.ts";
 import { sha256 } from "./library-key.ts";
 import type { Asked, Exchange, LibrarySocket } from "./library.ts";
 import {
@@ -172,10 +172,10 @@ function prompt(form: Extract<Button, { name: "form" }>["form"]): FirstAnswer {
         ];
   const [title, label] = (
     {
-      book: ["Share a book", "Title, author or identifier (public)"],
+      book: ["Share a book", "Title, author, ID or plot (public)"],
       series: ["Share a series", "Series name or book (public)"],
       podcasts: ["Find a podcast", "Show or topic (shared in servers)"],
-      recommend: ["Recommend books", "Title, author or idea (public in a server)"],
+      recommend: ["Recommend books", "Book, topic or plot (public in a server)"],
     } as const
   )[form];
   return {
@@ -190,9 +190,9 @@ function prompt(form: Extract<Button, { name: "form" }>["form"]): FirstAnswer {
           component: {
             type: 4,
             custom_id: "query",
-            style: 1,
+            style: form === "book" || form === "recommend" ? 2 : 1,
             min_length: 1,
-            max_length: MAX_QUERY,
+            max_length: queryLimit(form),
             required: true,
           },
         },

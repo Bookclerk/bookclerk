@@ -3728,6 +3728,12 @@ The tests and corpora live in `tools/catalog/` (see the
   Reject damage, then recompute the digest and compare with a separate
   scan for exactly one matching suffix and a positive signed cover ID.
   `corpus/ol_dump/work-cover.txt` checks the public work input.
+- **Edition read priorities** (`prioritiesInPage` in `work-editions.ts`).
+  `work-editions.fuzz.test.ts` replays pages from `corpus/work_editions/`.
+  A changed byte invalidates the page. After resealing the page, an
+  independent scan checks the version, prefix, row count and complete
+  work ID. Only one matching row with one to eleven distinct edition IDs
+  can change the read order. The reader still checks each live work link.
 
 - **Ranked queries and work projections** (`book-query.ts` and
   `book-evidence.ts`). The book REST route extends the basic search body
@@ -3738,7 +3744,9 @@ The tests and corpora live in `tools/catalog/` (see the
   also replay the same expected hits in `corpus/book_query/shared.tsv`.
   `recommendation.ts` reads an optional binding argument. Mutations of
   `corpus/book_query/recommendation.tsv` check that only the exact opt-in
-  can expand a recognized query. Other text and filters survive unchanged.
+  can expand a recognized query. Replay the expected expansion in the
+  optional third column and check that mutated popularity requests stay
+  a single free-text search. Other text and filters survive unchanged.
   `corpus/search_request/recommend.json` keeps that flag off the public route.
 - **Search manifests** (`parseSearchManifest` in `search-files.ts`). It reads
   `search/manifest.json`, which an operator publishes from a build that ran
@@ -4424,7 +4432,8 @@ The tests and corpora live in `tools/discord/` (see the
     `display.json` covers the optional paired series and genre lists.
     Independently check both raw and preferred series names, positions and
     list lengths. `credits.json` checks complete names with embedded commas
-    and the three-author limit.
+    and the three-author limit. `ebook.json` checks alternate ebook ISBNs,
+    including duplicates, bad check digits and a work with no ebook format.
   - Oracle: an independent choice of the entries with a work id, a title and
     a score from 0 to 1, in the same order. Every kept text is one bounded
     line.
@@ -4464,6 +4473,12 @@ The tests and corpora live in `tools/discord/` (see the
   - Oracle: a URL parser reconstructs each Internet Archive hop for the
     requested cover. Independent field maps and whole-cent arithmetic
     check the edition, format, store link and US price for a single match.
+- **Apple Books recording search** (`parseAppleWork` in `apple-work.ts`).
+  `apple-work.fuzz.test.ts` mutates `corpus/apple_work/`. An independent
+  check matches the full catalog title and byline against the responses.
+  Only one US recording may match. The test verifies the USD price in
+  whole cents and rebuilds the product link from the numeric ID, ignoring
+  the provider's URL. Translations and ambiguous recordings are regression cases.
 - **Libro.fm downloads** (`libro.ts`). `libro.fuzz.test.ts` mutates
   `corpus/libro/` and checks the exact ISBN, sale status, DRM declaration,
   price comparisons and reconstructed product destination.

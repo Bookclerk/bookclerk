@@ -303,6 +303,30 @@ describe("private work offers", () => {
     assert.match(linked.content, /95%.*\n.*Shop.*Member/);
   });
 
+  it("keeps verified downloads in a linked full card when prices are absent, never on the receipt", () => {
+    const personal = { library: "Mine", suits: { held: false } };
+    const libro = "https://libro.fm/audiobooks/9781470380281";
+    const details = {
+      ...RED_RISING,
+      audioIsbns: ["9781470380281"],
+      stores: { libro },
+    };
+    assert.deepEqual(buttons(storeAccess(details, personal)), [
+      [["Audio · Libro.fm · DRM-free", libro]],
+    ]);
+    assert.deepEqual(buttons(storeAccess({ ...details, audioIsbns: [] }, personal)), []);
+    assert.deepEqual(buttons(storeAccess(details, personal, true)), []);
+    assert.deepEqual(
+      buttons(
+        storeAccess(details, {
+          library: "Mine",
+          suits: { held: false, price: { currency: "USD", amount: 199 } },
+        }),
+      ),
+      [],
+    );
+  });
+
   it("links the lowest price per format and omits searches for a linked patron", () => {
     const regular = { ...MEMBER, audience: "public" as const, amount: 899 };
     const access = storeAccess(quoted, {

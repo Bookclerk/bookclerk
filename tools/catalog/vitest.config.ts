@@ -40,6 +40,8 @@ if (CRONS === undefined) throw new Error("wrangler.toml has no crons");
 const NODE_TESTS = [
   "field-pack.test.ts",
   "cover-pack.test.ts",
+  "edition-order.test.ts",
+  "plot-pack.test.ts",
   "genre-data.test.ts",
   "unified-search.test.ts",
   "routed-pack.test.ts",

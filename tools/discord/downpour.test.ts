@@ -46,7 +46,7 @@ describe("direct Downpour pages", () => {
       ],
     );
     for (const [, init] of calls) {
-      assert.equal(init.redirect, "error");
+      assert.equal(init.redirect, "manual");
       assert.equal(init.headers, undefined);
       assert.equal(init.body, undefined);
       assert.ok(init.signal);

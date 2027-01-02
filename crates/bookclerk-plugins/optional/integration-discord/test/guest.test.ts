@@ -346,6 +346,15 @@ each("searches as the patron, and shows the first matches", async (w) => {
   assert.equal(w.calls.length, count);
 });
 
+each("keeps a full plot description in a linked patron's search", async (w) => {
+  await guest.start(w.state, w.ctx);
+  w.links.set(ID.user, "7");
+  const query = "A crew searches for a vanished island. ".repeat(13).slice(0, 489) + "final clue.";
+  assert.equal(query.length, 500);
+  await ask(w, { kind: "search", query: query + " excess text" });
+  assert.deepEqual(w.calls[0], ["search", { query, forPatron: "7", limit: 50 }]);
+});
+
 each("opens only a private search's first confirmed holding", async (w) => {
   await guest.start(w.state, w.ctx);
   w.links.set(ID.user, "7");

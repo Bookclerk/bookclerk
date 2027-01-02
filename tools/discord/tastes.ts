@@ -274,7 +274,9 @@ export async function privateBook(
     env.LIBRARIES.getByName(library.id).exchange(user, question, wait, library.agreement),
   ).catch(() => "offline" as const);
   if (typeof answer === "string" || answer.kind !== "suits") return render(personal);
-  const priced = answer.held ? details : await withStores(env, book, details, deadline, "prices");
+  const priced = answer.held
+    ? details
+    : await withStores(env, book, details, deadline, compact ? "prices" : "private");
   if (
     (await before(
       deadline,

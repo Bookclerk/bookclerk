@@ -22,6 +22,8 @@ import {
   searchFields,
 } from "./field-search.ts";
 import { fieldLanguage, languageOfTag } from "./languages.ts";
+import { combinePlots } from "./plot-search.ts";
+import { inTime } from "./book-reads.ts";
 import { copyKey } from "./search-files.ts";
 import { changedRows, type FieldRelease } from "./field-updates.ts";
 import {
@@ -43,6 +45,8 @@ export interface BookSources {
   read: RangeReader;
   /** Compute only the free text of one arm. */
   vector: (text: string) => Promise<SearchVector | undefined>;
+  /** Optional synopsis vectors from exactly this immutable release. */
+  plot?: (query: SearchVector, read: RangeReader) => Promise<FoundBook[]>;
   /** Existing hybrid retrieval, absent while the search generation is being built. */
   retrieve:
     | ((
@@ -220,7 +224,8 @@ export async function unifiedSearch(
   if (!fields && !retrieve) return undefined;
   // Keep ordinary searches, structured conditions and field-only deployments literal.
   // A recommendation still takes just one trip through the same retrieval plan.
-  const query = bookQuery(!filters.length && retrieve ? recommendationText(text, options) : text);
+  const phrase = !filters.length && retrieve ? recommendationText(text, options) : text;
+  const query = bookQuery(phrase);
   // A run longer than a dictionary word can still be compared by meaning.
   // It has no metadata anchors, but must consult the same change file.
   const semanticOnly = !query.arms.length;
@@ -373,24 +378,36 @@ export async function unifiedSearch(
     !filters.length &&
     !exact;
   const primary = !simple && fields && !semanticOnly ? primaryPages() : undefined;
+  let vector: Promise<SearchVector | undefined> | undefined;
+  const embedding = () =>
+    (vector ??= query.meaning ? sources.vector(query.meaning) : Promise.resolve(undefined));
   const rankedBooks = async () => {
     if (!runRanking) return undefined;
     if (siblings) {
       await primary;
       if (completeSeries) return undefined;
     }
-    return runRanking(
-      lexical,
-      wanted,
-      query.meaning ? sources.vector(query.meaning) : Promise.resolve(undefined),
-      shared,
-    );
+    return runRanking(lexical, wanted, embedding(), shared);
   };
-  const [started, hybrid, changes] = await Promise.all([
+  const [started, rankedPage, changes, plots] = await Promise.all([
     primary,
     rankedBooks(),
     release ? changedRows("work", release, read) : undefined,
+    sources.plot &&
+    simple &&
+    !release &&
+    runRanking &&
+    phrase === text &&
+    (only?.words.length ?? 0) >= 6
+      ? embedding().then((v) =>
+          v ? inTime(sources.plot!(v, shared), 2600).catch(() => undefined) : undefined,
+        )
+      : undefined,
   ]);
+  const hybrid =
+    rankedPage && plots?.length
+      ? { ...rankedPage, books: combinePlots(rankedPage.books, plots, limit) }
+      : rankedPage;
   const existing = new Map(
     hybrid?.books.filter((book) => !changes?.has(book.id)).map((book) => [book.id, book]),
   );

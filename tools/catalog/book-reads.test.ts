@@ -25,6 +25,7 @@ import { LINK_NAME, RECORD_KINDS, recordKey, type RecordKindCode } from "./recor
 import { BLOCK, FooterCache, indexPath, MANIFEST_KEY, type Manifest } from "./storage.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 import { CatalogBooks, withBookFiles, type Env } from "./worker.ts";
+import { editionPriorities, PRIORITY_GENERATION } from "./work-editions.ts";
 
 const generation = "g-books";
 const files = new Map<string, Uint8Array>();
@@ -827,6 +828,57 @@ describe("getBooks", () => {
     assert.deepEqual(asin.editions, [{ format: "audio", asin: "B00AAAAAA1" }]);
   });
 
+  it("compares only compatible full-title ebook ISBNs, preserving the displayed edition", async () => {
+    const primary = "9781101146460";
+    const second = "9780345539793";
+    const third = "9780441172719";
+    const ebook = (n: number, isbn: string, fields: Record<string, unknown> = {}) =>
+      edition(n, { media: "ebook", identifiers: [["isbn", isbn]], ...fields });
+    const result = await oneBook("Clock", [
+      ebook(21, primary, { languages: ["eng"], publishers: ["Digital Press"] }),
+      ebook(22, "9780345539809", { title: "Clock: Part 2" }),
+      ebook(23, "9780606394604", { translatedFrom: ["eng"] }),
+      ebook(24, "9780306406157", { languages: ["ger"] }),
+      ebook(25, "9780345539780"),
+      ebook(26, primary),
+      ebook(27, second, { languages: ["eng"] }),
+      ebook(28, third),
+      ebook(29, "9780671461492"),
+      edition(30, { media: "audio", identifiers: [["isbn", "9781470380281"]] }),
+    ]);
+    assert.deepEqual(result.ebookIsbns, [primary, second, third]);
+    assert.deepEqual(
+      result.editions?.find((e) => e.format === "ebook"),
+      { format: "ebook", isbn: primary, imprint: "Digital Press · English" },
+    );
+    assert.equal(result.audioIsbns, undefined);
+    const editions = [
+      ebook(22, second, { languages: ["ger"] }),
+      ebook(23, third, { languages: ["eng"] }),
+    ];
+    assert.equal((await oneBook("Clock", [ebook(21, primary), ...editions])).ebookIsbns, undefined);
+    const asin = edition(21, { media: "ebook", identifiers: [["asin", "B00AAAAAA1"]] });
+    assert.equal((await oneBook("Clock", [asin, ...editions])).ebookIsbns, undefined);
+  });
+
+  it("does not compare prices across print languages even when both covers use the same title", async () => {
+    const first = "9780345539809";
+    const second = "9780345539786";
+    const books = [
+      edition(22, { media: "print", languages: ["ger"], identifiers: [["isbn", "9780606394604"]] }),
+      edition(23, { media: "print", languages: ["eng"], identifiers: [["isbn", second]] }),
+    ];
+    const preferred = { media: "print", binding: "paperback", identifiers: [["isbn", first]] };
+    const english = await oneBook("Clock", [
+      edition(21, { ...preferred, languages: ["eng"] }),
+      ...books,
+    ]);
+    assert.deepEqual(english.printIsbns, [first, second]);
+    const unknown = await oneBook("Clock", [edition(21, preferred), ...books]);
+    assert.equal(unknown.editions?.[0]?.isbn, first);
+    assert.equal(unknown.printIsbns, undefined);
+  });
+
   it("keeps an untyped edition separate from audio, print and ebook IDs", async () => {
     const title = "Red Rising";
     const row = edition(21, {
@@ -1056,6 +1108,115 @@ describe("getBooks", () => {
     assert.ok(file);
     return file;
   }
+
+  it("reads late ebooks without replacing the first choice, trusting foreign IDs or exceeding twelve reads", async () => {
+    const work = id("work", 1);
+    const keys = Array.from({ length: 15 }, (_, index) => 6 + index);
+    const ebook = "9781101146460";
+    // Edition 20 was reassigned to another work and 21 has no forward link.
+    const owners = new Map<string, number>();
+    const parts = [...keys, 21].map((n) => {
+      const fields =
+        n === 18
+          ? { media: "audio", recording: { seconds: 660, narrators: [{ name: "The Reader" }] } }
+          : n >= 19
+            ? {
+                media: "ebook",
+                work: n === 20 ? id("work", 2) : work,
+                identifiers: [["isbn", n === 19 ? ebook : "9780345539793"]],
+              }
+            : { media: "print" };
+      const part = isolated(n, [edition(n, fields)]);
+      owners.set(part.path, n);
+      return part;
+    });
+    for (const audio of [false, true]) {
+      const main = isolated(1, [
+        record(1, RECORD_KINDS.work, { title: "Clock", authors: [], subjects: [] }),
+        ...keys.map((n) => record(1, RECORD_KINDS.editionOf, LINK_NAME, n)),
+        ...(audio
+          ? [record(1, RECORD_KINDS.audioEdition, { audio: [["asin", "B00AAAAAA1"]] }, 18)]
+          : []),
+      ]);
+      const priority = vi.fn(async () => [21, 20, 19, 19, 6].map((n) => id("edition", n)));
+      const inputs: BookFiles = {
+        ...live(),
+        manifest: { ...manifest, records: [main, ...parts] },
+        priority,
+      };
+      const starts = vi.spyOn(inputs.footers, "get");
+      const reply = await getBooks([work], inputs, true);
+      const order = starts.mock.calls.flatMap(([path]) => owners.get(path) ?? []);
+      starts.mockRestore();
+      assert.deepEqual(priority.mock.calls, [[{ kind: "work", bytes: bytes(1) }]]);
+      assert.equal(order.length, 12);
+      assert.equal(new Set(order).size, 12);
+      assert.deepEqual(order.slice(0, 3), [audio ? 18 : 6, 20, 19]);
+      assert.ok(!order.includes(21));
+      assert.ok(reply.ok && reply.value[0]);
+      const book = reply.value[0];
+      assert.deepEqual(
+        book.editions?.find((e) => e.format === "ebook"),
+        { format: "ebook", isbn: ebook },
+      );
+      assert.equal(book.ebookIsbns, undefined);
+      if (audio) {
+        assert.deepEqual(book.editions?.[0], { format: "audio", asin: "B00AAAAAA1" });
+        assert.equal(book.minutes, 11);
+      } else assert.equal(book.editions?.[0]?.format, "print");
+    }
+  });
+
+  it("falls back to the original sample when priorities are absent, damaged, unavailable or stale", async () => {
+    const keys = Array.from({ length: 13 }, (_, i) => i + 6);
+    const records = store(
+      "records",
+      [
+        record(1, RECORD_KINDS.work, { title: "Clock", authors: [], subjects: [] }),
+        ...keys.map((n) => record(1, RECORD_KINDS.editionOf, LINK_NAME, n)),
+        ...keys.map((n) => edition(n, { media: n === 18 ? "ebook" : "print", covers: [n] })),
+      ],
+      79,
+    );
+    const input: BookFiles = { ...live(), manifest: { ...manifest, records } };
+    const ids = [id("work", 1)];
+    const baseline = await getBooks(ids, input);
+    assert.ok(baseline.ok && baseline.value[0]);
+    assert.deepEqual(baseline.value[0].editions, [{ format: "print" }]);
+    assert.equal(baseline.value[0].coverId, 6);
+    const damaged = async (key: CatalogId) =>
+      editionPriorities(async () => new Uint8Array(4096), key);
+    for (const priority of [
+      async () => [],
+      damaged,
+      async () => {
+        throw Error("offline");
+      },
+      async () => [id("edition", 23)],
+    ]) {
+      const read = vi.fn(priority);
+      assert.deepEqual(await getBooks(ids, { ...input, priority: read }), baseline);
+      assert.equal(read.mock.calls.length, 1);
+    }
+    vi.useFakeTimers();
+    try {
+      const priority = vi.fn(() => new Promise<string[]>(() => {}));
+      const stalled = getBooks(ids, { ...input, priority });
+      await vi.advanceTimersByTimeAsync(951);
+      assert.equal(priority.mock.calls.length, 1);
+      assert.deepEqual(await stalled, baseline);
+    } finally {
+      vi.useRealTimers();
+    }
+    const read = vi.fn(async () => [id("edition", 18)]);
+    const result = await getBooks(ids, { ...input, priority: read });
+    assert.ok(result.ok);
+    assert.deepEqual(result.value[0]?.editions, [{ format: "print" }, { format: "ebook" }]);
+    read.mockClear();
+    await getBooks([...ids, id("work", 2)], { ...input, priority: read });
+    await getBooks(ids, { ...live(), priority: read });
+    assert.equal(read.mock.calls.length, 0);
+  });
 
   it("shares 30 edition reads round-robin and reassigns slots from short works", async () => {
     const requests = [1, 2, 3, 4].map((n) => id("work", n));
@@ -1338,6 +1499,25 @@ describe("the entrypoint", () => {
     const deps = { bucket: memoryBucket(objects), readBlock, now: () => 20_000 };
     const got = await withBookFiles(deps, (live) => getBooks([id("work", 1)], live));
     assert.deepEqual(got, { ok: true, value: [whole] });
+  });
+
+  it("exposes the optional edition range only on its matching catalog generation", async () => {
+    const readRange = vi.fn(async () => new Uint8Array(4096));
+    for (const [at, snapshot] of [PRIORITY_GENERATION, generation].entries()) {
+      const body = JSON.stringify({
+        version: 1,
+        generation: snapshot,
+        indexSizes: manifest.indexSizes,
+      });
+      const bucket = memoryBucket(new Map([[MANIFEST_KEY, new TextEncoder().encode(body)]]));
+      const deps = { bucket, readRange, readBlock, now: () => 30_000 + at * 10_000 };
+      const got = await withBookFiles(deps, async ({ priority }) => {
+        if (priority) await priority({ kind: "work", bytes: bytes(1) });
+        return { ok: true, value: !!priority };
+      });
+      assert.deepEqual(got, { ok: true, value: at === 0 });
+    }
+    assert.equal(readRange.mock.calls.length, 1);
   });
 
   it("refuses malformed bucket settings on every method", async () => {

@@ -273,7 +273,8 @@ describe("interaction", () => {
     const box = input[0];
     if (at(box, "custom_id") !== "query" || at(box, "type") !== 4) return undefined;
     const raw = at(box, "value");
-    if (typeof raw !== "string" || raw.length > 100 || !raw.trim()) return undefined;
+    const max = prompt === "prompt:book" || prompt === "prompt:recommend" ? 500 : 100;
+    if (typeof raw !== "string" || raw.length > max || !raw.trim()) return undefined;
     const query = raw.trim();
     const kind = selected(1, "kind");
     if (rows.length === 2 && typeof kind !== "string") return undefined;
@@ -467,7 +468,8 @@ describe("interaction", () => {
       return undefined;
     const command = { name, ...(flag ? { private: true } : {}) };
     if (onlyList) return { command };
-    const query = optionOracle(data, "query")?.substring(0, 100);
+    const max = name === "book" || name === "recommend" ? 500 : 100;
+    const query = optionOracle(data, "query")?.substring(0, max);
     if (!query && (name !== "recommend" || keys.includes("query"))) return undefined;
     const scope = at(entryOracle(data, "scope"), "value");
     const collection = at(entryOracle(data, "kind"), "value");
@@ -1410,6 +1412,7 @@ describe("the catalog's themes", () => {
         for (const [kind, max] of [
           ["print", 6],
           ["audio", 3],
+          ["ebook", 3],
         ] as const) {
           const list = at(from, kind + "Isbns");
           const valid =
@@ -1427,9 +1430,7 @@ describe("the catalog's themes", () => {
                   return (10 - (sum % 10)) % 10 === Number(code[12]);
                 })
               : [];
-          assert.deepEqual((kind === "audio" ? one.audioIsbns : one.printIsbns) ?? [], [
-            ...new Set(valid),
-          ]);
+          assert.deepEqual(one[`${kind}Isbns`] ?? [], [...new Set(valid)]);
         }
         const reference = at(at(from, "unspecified"), "isbn");
         assert.equal(

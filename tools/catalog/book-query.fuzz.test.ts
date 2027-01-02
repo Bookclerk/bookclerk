@@ -15,7 +15,7 @@ it("accepts recommendation intent only in a separate explicit service argument",
   const fragments = ["true", "false", "null", '"recommend"', '"private"', "[]", "{}", "1", '"'];
   for (let i = 0; i < 1500; i++) {
     const random = rng(i);
-    const [raw, text] = (corpus[i] ?? choose(random, corpus)).split("\t");
+    const [raw, text, expanded] = (corpus[i] ?? choose(random, corpus)).split("\t");
     assert.ok(raw && text);
     const candidate = i < corpus.length ? raw : mutate(random, raw, fragments);
     let options: unknown;
@@ -28,16 +28,33 @@ it("accepts recommendation intent only in a separate explicit service argument",
     const expected = JSON.stringify(options) === '{"recommend":true}';
     assert.equal(recommendationText(fixture, options), expected ? expansion : fixture);
     if (i < corpus.length)
-      assert.equal(
-        recommendationText(text, options),
-        expected && text === fixture ? expansion : text,
-      );
+      assert.equal(recommendationText(text, options), expected && expanded ? expanded : text);
     const condition = choose(random, ['"', " -audio", " title:x", " NOT poetry", " OR fiction"]);
     const qualified = mutate(random, text, fragments) + condition;
     assert.equal(recommendationText(qualified, { recommend: true }), qualified);
   }
   assert.equal(recommendationText(fixture, Object.create({ recommend: true })), fixture);
   assert.equal(parseBookRequest(JSON.stringify({ text: fixture, recommend: true })).ok, false);
+});
+
+it("keeps every expanded subject a single free-text search and preserves embedded operators", () => {
+  const operators = ['"phrase"', "author:X", "OR", "AND", "NOT", "-audio", "||", "&&", "(a|b)"];
+  for (let i = 0; i < 1000; i++) {
+    const random = rng(i);
+    const topic = mutate(random, "ocean", [...operators, " ", "(", ".*", "?", "[", "\\"]);
+    const text = "best seller " + topic + " thriller";
+    const search = recommendationText(text, { recommend: true });
+    assert.equal(recommendationText(text, undefined), text);
+    if (text !== search) {
+      const query = bookQuery(search);
+      assert.equal(query.meaning, search);
+      assert.equal(query.arms.length, 1);
+      assert.deepEqual(query.arms[0]?.required, []);
+      assert.deepEqual(query.arms[0]?.excluded, []);
+    }
+    const guarded = "popular " + topic + " " + choose(random, operators) + " mystery";
+    assert.equal(recommendationText(guarded, { recommend: true }), guarded);
+  }
 });
 
 it("never accepts an unknown search option, misroutes a predicate or exceeds query limits", () => {

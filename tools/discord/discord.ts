@@ -7,6 +7,7 @@ import { coverFile, coverSource } from "./public-media.ts";
 import { isSnowflake } from "./interactions.ts";
 import { isObject } from "./library-key.ts";
 import type { Message } from "./render.ts";
+import { EPHEMERAL } from "./render-parts.ts";
 
 /** Discord's API. */
 export const API = "https://discord.com/api/v10";
@@ -254,6 +255,15 @@ function webhookPath(application: string, token: string): string {
 /** The private or public destination fixed by the first interaction response. */
 function answerPath(application: string, token: string): string {
   return webhookPath(application, token) + "/messages/@original";
+}
+
+/** Report a failed private navigation without overwriting the usable original card. */
+export function privateFollowup(
+  application: string,
+  token: string,
+  notice: Message,
+): Promise<Outcome> {
+  return call("POST", webhookPath(application, token), { ...notice, flags: EPHEMERAL });
 }
 
 /**

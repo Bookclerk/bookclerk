@@ -25,10 +25,12 @@ import {
 import {
   editionOf,
   excludedStore,
+  hasFormat,
   isbnSearch,
   pricedPage,
   storeLookups,
   validIsbn,
+  workIsbns,
 } from "./storefronts.ts";
 
 export { editionOf, validIsbn };
@@ -142,29 +144,39 @@ interface Choice {
  * @param details - Public work metadata, absent on local selections.
  * @param format - Medium for this group of prices.
  * @param personal - Library quotes, or undefined for a public-only lookup.
+ * @param compact - A price-only follow-up must omit unpriced links.
  * @returns Store buttons, with search fallbacks only for public prices.
  */
 function destinations(
   details: BookDetails | undefined,
   format: Format,
   personal?: readonly Choice[],
+  compact = false,
 ): LinkComponent[] {
   const choices = [...(personal ?? [])];
-  if (editionOf(details, format).isbn) {
-    for (const offer of details?.offers ?? []) {
-      if (offer.format !== format) continue;
-      const page = pricedPage(offer);
-      if (!page) continue;
-      // pricedPage accepts only US dollar amounts with exactly two decimals.
-      choices.push({
-        amount: Number(page.price.replace(/\D/g, "")),
-        currency: "USD",
-        button: linkButton(page.url, LABELS[format] + " · " + page.store + " · " + page.price),
-      });
-    }
+  const byIsbn = workIsbns(details, format).length > 0;
+  for (const offer of details?.offers ?? []) {
+    if (offer.format !== format) continue;
+    if (
+      !byIsbn &&
+      !(
+        format === "audio" &&
+        hasFormat(details, format) &&
+        details?.stores?.appleAudio === offer.url
+      )
+    )
+      continue;
+    const page = pricedPage(offer);
+    if (!page) continue;
+    // pricedPage accepts only US dollar amounts with exactly two decimals.
+    choices.push({
+      amount: Number(page.price.replace(/\D/g, "")),
+      currency: "USD",
+      button: linkButton(page.url, LABELS[format] + " · " + page.store + " · " + page.price),
+    });
   }
-  if (!personal && !choices.length && details)
-    return storeLookups(details, format).map((page) =>
+  if (!compact && !choices.length && details)
+    return storeLookups(details, format, !!personal).map((page) =>
       linkButton(page.url, LABELS[format] + " · " + page.label),
     );
   const best = choices.flatMap(({ button, amount, currency }) => {
@@ -246,9 +258,9 @@ export function storeAccess(
   }
 
   const pricedOnly = !!suits || compact;
-  const audio = destinations(details, "audio", pricedOnly ? quotes : undefined);
-  const ebooks = destinations(details, "ebook", pricedOnly ? [] : undefined);
-  const print = destinations(details, "print", pricedOnly ? [] : undefined);
+  const audio = destinations(details, "audio", pricedOnly ? quotes : undefined, compact);
+  const ebooks = destinations(details, "ebook", pricedOnly ? [] : undefined, compact);
+  const print = destinations(details, "print", pricedOnly ? [] : undefined, compact);
   const actions: (ButtonComponent | LinkComponent)[] = [];
   if (suits?.wishlistId && !suits.held) {
     actions.push({

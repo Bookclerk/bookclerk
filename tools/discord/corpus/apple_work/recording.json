@@ -1,0 +1,24 @@
+{
+  "resultCount": 2,
+  "results": [
+    {
+      "wrapperType": "audiobook",
+      "collectionName": "Neuromancer: Neuromancer 1",
+      "artistName": "William Gibson, Reinhard Heinz - Übersetzer & Peter Robert - Übersetzer",
+      "collectionId": 1597275597,
+      "collectionPrice": 11.99,
+      "currency": "USD",
+      "country": "USA"
+    },
+    {
+      "wrapperType": "audiobook",
+      "collectionName": "Neuromancer (Unabridged)",
+      "artistName": "William Gibson",
+      "collectionId": 1423809017,
+      "collectionPrice": 16.99,
+      "currency": "USD",
+      "country": "USA",
+      "collectionViewUrl": "https://untrusted.example/avoid"
+    }
+  ]
+}

@@ -109,6 +109,10 @@ describe("Discord visual coverage", () => {
     assert.ok(get("series-library-private").private);
     assert.ok(get("recommend-global-empty").private);
     assert.match(JSON.stringify(get("book-catalog").payload), /libro\.fm\/audiobooks/);
+    const stores = JSON.stringify(get("book-work-stores").payload);
+    assert.match(stores, /books\.apple\.com\/us\/audiobook\/id12345/);
+    assert.match(stores, /books\.apple\.com\/us\/book\/id23145/);
+    assert.doesNotMatch(stores, /\$[0-9]/);
     assert.ok(get("book-pricing-member").radar);
     assert.match(JSON.stringify(get("nominations-long").payload), /and \d+ more/);
     assert.match(JSON.stringify(get("book-pricing-no-link").payload), /JPY/);

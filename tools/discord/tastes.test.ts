@@ -344,6 +344,84 @@ describe("how one book suits a person", () => {
     ]);
   });
 
+  it("uses all confirmed Neuromancer formats for private prices, but only the requested recording for the member check", async () => {
+    const row = {
+      id: "W7Q6Q4RCW21YM7KJ0GPY1AJNMT1",
+      title: "Neuromancer",
+      authors: ["William Gibson"],
+      audio: true,
+      editions: [
+        { format: "audio", isbn: "9780307969941" },
+        { format: "print", isbn: "9780441569564" },
+        { format: "ebook", isbn: "9781101146460" },
+      ],
+      audioIsbns: ["9780307969941", "9781004055050", "9781570420597"],
+      ebookIsbns: ["9781101146460"],
+    };
+    const env = withCatalog({
+      CATALOG: {
+        ...CATALOG,
+        books: async (ids) => ({ ok: true, value: ids.includes(row.id) ? [row] : [] }),
+      },
+    });
+    const menu = { custom_id: "suits", values: [row.id] };
+    const search =
+      "https://itunes.apple.com/search?term=Neuromancer+William+Gibson&media=audiobook&entity=audiobook&country=us&limit=10";
+    const lookup = (isbn: string) =>
+      "https://itunes.apple.com/lookup?isbn=" + isbn + "&country=us&limit=2";
+    discord = fakeDiscord((line) => {
+      const url = line.split(" ")[1];
+      if (url === search) return new Response(seed("apple_work", "recording.json"));
+      if (url === lookup("9781101146460"))
+        return Response.json({
+          resultCount: 1,
+          results: [{ kind: "ebook", trackId: 357924113, currency: "USD", price: 2.99 }],
+        });
+      if (url?.startsWith("https://itunes.apple.com/lookup?"))
+        return Response.json({ resultCount: 0, results: [] });
+      if (url?.startsWith("https://")) return new Response(null, { status: 404 });
+      return new Response("{}");
+    });
+    assert.deepEqual(await interact(3, menu, {}, env), { type: 5, data: { flags: 64 } });
+    const audio = "https://books.apple.com/us/audiobook/id1423809017";
+    const ebook = "https://books.apple.com/us/book/id357924113";
+    assert.deepEqual(buttonUrls(discord.at(-1)), [audio, ebook]);
+    const text = JSON.stringify(discord.at(-1)?.body);
+    assert.match(text, /Audio · Apple Books · US\$16\.99/);
+    assert.match(text, /Ebook · Apple Books · US\$2\.99/);
+    assert.deepEqual(
+      discord
+        .filter((c) => c.line.includes("https://itunes.apple.com/"))
+        .map((c) => c.line.split(" ")[1]),
+      [...row.audioIsbns.map(lookup), lookup("9781101146460"), search],
+    );
+    const library = await (await FakeLibrary.register()).connect();
+    await link(routing, ID.user, library.id);
+    const member = "https://shop.example/recording";
+    const answering = library.answer({
+      kind: "suits",
+      held: false,
+      price: { amount: 899, currency: "USD", url: member },
+    });
+    assert.deepEqual(await interact(3, menu, {}, env), { type: 5, data: { flags: 64 } });
+    const { question } = await answering;
+    assert.ok(question.kind === "suits");
+    assert.equal(question.book.isbn, row.audioIsbns[0]);
+    assert.deepEqual(buttonUrls(discord.at(-1)), [member, ebook]);
+    for (const call of discord.filter((c) => c.line.includes("https://"))) {
+      assert.equal(call.authorization, null);
+      assert.deepEqual(call.body, {});
+      assert.ok(!call.line.includes(ID.user) && !call.line.includes(library.id));
+      assert.doesNotMatch(call.line, /Maple|shop\.example|recording/);
+    }
+    discord.length = 0;
+    const owned = library.answer({ kind: "suits", held: true });
+    await interact(3, menu, {}, env);
+    await owned;
+    assert.ok(discord.every((c) => !c.line.includes("https://")));
+    assert.match(JSON.stringify(discord.at(-1)?.body), /In your library/);
+  });
+
   it("only combines audio identifiers when a single edition supplies both", async () => {
     const library = await (await FakeLibrary.register()).connect();
     await link(routing, ID.user, library.id);

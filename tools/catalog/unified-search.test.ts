@@ -1094,3 +1094,47 @@ it("joins nearby evidence ranges, skips intervening rows and validates every req
   assert.equal(proofs, 1);
   for (damage of ["id", "short"]) await assert.rejects(run(), /invalid work evidence/);
 });
+
+it("shares one query embedding with synopsis retrieval for unstructured plots only", async () => {
+  const story = "three strangers enter a flooded valley carrying a mysterious box";
+  const book = { id: id(3), title: "Clock Tower", authors: ["Mary Smith"], score: 0.5 };
+  const alternative = { ...book, id: id(4), title: "Lost Valley", score: 0.7 };
+  const vector = { revision: REVISION, vector: vectorOf({ 0: 1 }) };
+  let embeds = 0,
+    plots = 0;
+  const access: BookSources = {
+    ...source(new Map()),
+    fields: undefined,
+    vector: async () => {
+      embeds++;
+      return vector;
+    },
+    retrieve: async (_text, _limit, embedding) => ({ books: [book], meaning: !!(await embedding) }),
+    plot: async (v) => {
+      assert.equal(v, vector);
+      plots++;
+      return [alternative];
+    },
+  };
+  const result = await unifiedSearch(story, 2, [], access);
+  assert.deepEqual(result?.books, [alternative, book]);
+  assert.equal(embeds, 1);
+  assert.equal(plots, 1);
+  for (const query of [
+    "Clock Tower",
+    "science fiction",
+    "9780345539786",
+    "a sentence with many words OR a different one",
+  ])
+    await unifiedSearch(query, 2, [], access);
+  await unifiedSearch(story, 2, ["language\0eng"], access);
+  await unifiedSearch("funny sci-fi", 2, [], access, { recommend: true });
+  assert.equal(plots, 1);
+  const original = await unifiedSearch(story, 2, [], {
+    ...access,
+    plot: async () => {
+      throw Error("unavailable");
+    },
+  });
+  assert.deepEqual(original?.books, [book]);
+});

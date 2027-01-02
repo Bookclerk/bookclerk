@@ -83,7 +83,7 @@ async function lookup(isbn: string, signal: AbortSignal) {
         Accept: "application/json",
         "X-LibroFm-AppVer": APP_VERSION,
       },
-      redirect: "error",
+      redirect: "manual",
       signal,
       cf: { cacheEverything: true, cacheTtlByStatus: { "200": 600, "300-599": 0 } },
     });

@@ -684,6 +684,10 @@ Among comparable matches, an unambiguous paperback comes first and a
 library binding comes last. For older imports, a specialist library
 imprint can lower an edition's rank.
 
+On a single work with more than 12 linked editions, look up the
+[edition priorities](#work-editions-for-store-lookups) alongside the
+jacket. An ebook can supply up to three matching identifiers in
+`ebookIsbns`, with the selected edition first.
 When the selected recording has an ISBN, `audioIsbns` can list up to
 three distinct audiobook ISBNs, including that one first. Alternatives
 must match the full title and have no language conflict. They may
@@ -742,6 +746,58 @@ it also reads neighboring evidence together, allowing gaps up to 4 KiB,
 64 KiB extra overall and at most 256 KiB per range. Only bytes left in
 the existing budget can fill gaps. Each requested slice must still name
 the expected work. Neither gaps nor internal references reach the caller.
+
+### Search by plot
+
+A person who remembers a story can describe it without a title, author
+or special syntax. For plain prose of at least six words, reuse the one
+query embedding to compare against descriptions alone. The ordinary
+index also considers titles and subjects. Keeping both indexes preserves
+literal lookups and works that lack useful descriptions. Exact title
+results take precedence. Explicit constraints, alternatives, identifiers,
+pending field updates and rewritten recommendation phrases bypass this
+channel. The optional index has a 2.6-second deadline once the vector
+arrives. A missing index or incompatible model leaves the usual ranking
+available.
+
+Build from the same ordered `search.jsonl` as ranked search. Include
+titled, credited works with at least 50 characters of cleaned synopsis.
+Each vector combines the document's chunks using the same embedding model
+as the existing work vectors. Omit title, author and genre prefixes.
+The following commands assume the external embedding job has written
+little-endian binary16 vectors to `plots.f16` and matching lower-case hex
+IDs to `plots.ids`, one per line.
+
+```sh
+node scripts/export-plots.ts search.jsonl > texts.jsonl
+# Encode texts.jsonl with the pinned document encoder before continuing.
+node --max-old-space-size=5000 scripts/build-plots.ts search.jsonl plots counts.tsv plots.bin
+```
+
+The counts file is an aggregate of Open Library's public reading log and
+ratings exports. The tab-separated header starts with `workKey`, `want`,
+`reading`, `read`, `ratings` and includes `catalogHex` for the corresponding
+work. Count shelf entries and rating submissions, ignoring stopped reads
+and star values. Store a single byte proportional to the logarithm of
+one plus the sum, capped at 2,500. This describes public activity.
+It is neither a quality rating nor a sales count. The build takes no
+private library data or Discord events.
+
+Upload to `search/plots/v1/<sha256>.bin` in the private catalog bucket.
+Verify the entire object by SHA-256 before rotating the layout, model
+revision, public work fields and routing pin together in
+`plot-search.ts` and `worker.ts`. Run the
+[paired retrieval check](scripts/plot-eval.md) on both familiar and
+low-activity descriptions before release.
+
+The binary contains the cluster directory, a contiguous sample of
+4,096 active works and all rows in semantic order. A query can read up
+to five additional partitions totalling at most 2,400 rows. Compare
+cosine similarity first and ignore poor matches before applying a bounded
+activity bonus. Retrieve up to six neighbors from the full index plus
+five from the sample. Reward agreement with regular retrieval and
+deduplicate before trimming the page. Scores are ranking signals and
+do not measure the probability of an identification.
 
 ### Building and selecting sharded book search
 
@@ -1140,6 +1196,23 @@ nonempty fallback can supply the menu after a transient storage failure
 or in the final 1.5 seconds of the 17-second budget. These responses
 set `meaning: false`. An empty fallback never cuts short a search
 by meaning alone. Invalid index data still fails the request.
+
+### Work editions for store lookups
+
+Use the same 1,024 joined work and edition partitions used to build
+the public fields. Run `node scripts/build-edition-order.ts joined order.bin`.
+Check the output, upload it to `editions/v1/<sha256>.bin` in the private
+bucket and verify its complete SHA-256 on readback. Pin its key and
+base generation together in `work-editions.ts`.
+
+The November 30 build read 42,133,417 works. It retained 166,186 edition
+IDs for 36,763 works in 64 MiB. It checks the work link, title, original
+language when available and ISBN, then takes turns across ebook, print
+and audio. Each 4 KiB page has its own digest. A single-work detail read
+keeps its first edition and tries up to eleven of the suggested IDs.
+Only links that are still confirmed on the work and edition can supply
+identifiers. A missing, late or damaged page falls back to catalog order.
+No prices are stored here.
 
 ### Work covers for book cards
 

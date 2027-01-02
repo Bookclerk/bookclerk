@@ -196,9 +196,11 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
       : undefined;
   // The ranked shelf already has titles and authors. Losing an optional
   // lookup should only cost its descriptions or its ranking adjustment.
+  // Sales and plot evidence can sit farther down the same results page.
+  // Keep that full batch within the existing metadata read budget.
   const candidates = match
     ? relatedBooks(match, [...found, ...(related ?? [])], club)
-    : idea
+    : idea && !idea.reception
       ? shortlist(found, club)
       : found;
   const asked = [candidates.map((book) => book.work), club.slice(0, MAX_BOOKS)];
