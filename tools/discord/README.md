@@ -316,6 +316,10 @@ Ambiguous results use the full detail batch. The probe costs
 one daily lookup. It reuses author names from search and allows up to
 four seconds for a cold work record. Time beyond the first two seconds
 comes only from the budget above eight seconds for the remaining reads.
+For a confirmed member, a cold series lookup can use spare time beyond
+the usual ten seconds while reserving five seconds for details. With
+at least three but less than eight seconds left, the lookup can use
+up to a third of that time.
 If a numbered edition changes the series, the bot can make one
 corrective field lookup under the same quota and deadline.
 

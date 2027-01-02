@@ -418,13 +418,17 @@ async function answer(context: Context, origin: Origin, query: string): Promise<
       regular ?? (choice && remaining >= 3000 ? now + Math.floor(remaining / 3) : undefined);
     if (!until || name.length < 2 || name.length > 120 || name.split(" ").length > 12)
       return undefined;
+    // A confirmed member needs the literal series lookup to find its siblings.
+    // Let a cold lookup use spare time beyond the related-title cap, leaving
+    // five seconds for the detail batch. Keep the existing short-window rule.
+    const fieldDeadline = siblings && regular !== undefined ? deadline - 5000 : until;
     return searchTheme(
       env,
       clubs,
       user.id,
       server?.guild,
       'series:"' + name + '"',
-      until,
+      fieldDeadline,
       siblings || !regular ? "siblings" : "rank",
     ).catch(() => undefined);
   };

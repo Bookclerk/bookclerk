@@ -81,11 +81,20 @@ async function optionalPlots(
   vector: SearchVector,
   shared: RangeReader,
 ) {
+  // A single stalled range must not discard other partitions. Stop
+  // waiting for bytes just before the outer limit, leaving time to merge.
+  const until = Date.now() + 2500;
   let done = false;
-  const read = together(async (...args) => {
-    if (done) throw Error("Plot search ended");
+  const load = together(async (...args) => {
+    if (done || Date.now() >= until) throw Error("Plot search ended");
     return shared(...args);
   }, 3);
+  const read: RangeReader = async (...args) => {
+    const left = until - Date.now();
+    const bytes = left > 0 ? await inTime(load(...args), left) : undefined;
+    if (!bytes) throw Error("Plot range timed out");
+    return bytes;
+  };
   try {
     return await inTime(plot(vector, read), 2600);
   } catch {
@@ -414,6 +423,7 @@ export async function unifiedSearch(
     rankedBooks(),
     release ? changedRows("work", release, read) : undefined,
     sources.plot &&
+    options?.related !== true &&
     simple &&
     !release &&
     runRanking &&

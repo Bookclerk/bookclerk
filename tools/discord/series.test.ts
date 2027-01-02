@@ -429,6 +429,54 @@ describe("one public series and private work details", () => {
     ]);
   });
 
+  it("gives a cold sibling lookup spare time only after confirming the member", async () => {
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const anchor = work(2, "Golden Son", "Red Rising", "2");
+    const other = work(8, "The Golden Son", "Other Series", "7", "Someone Else");
+    for (const [confirmed, initialMs, expectedMs] of [
+      [true, 141, 13_846], // The first two reads in the cold replay took 141 and 13 ms.
+      [false, 141, 10_000], // A related-title search keeps its normal cap.
+      [true, 5987, 8000], // The detail reserve comes from the original 19 seconds.
+      [true, 10_987, 3000], // Eight seconds is the shortest regular window.
+      [true, 11_187, 2600], // Just below it the one-third cap takes precedence.
+      [true, 12_987, 2000], // A short window still gives one third to the field.
+    ] as const) {
+      const { binding, books, search } = catalog([anchor, other], [first]);
+      const find = async () => {
+        now += 13;
+        return { ok: true, value: confirmed ? [anchor] : [] };
+      };
+      let fieldTimer = -1;
+      search
+        .mockImplementationOnce(async () => {
+          now += initialMs;
+          return { ok: true, value: { books: [anchor, other] } };
+        })
+        .mockImplementationOnce(async () => {
+          // before() arms the read timeout as soon as this promise is returned.
+          fieldTimer = timers.mock.calls.length;
+          now += expectedMs - 1;
+          return { ok: true, value: { books: [first] } };
+        });
+      const env = testEnv({ CATALOG: { ...binding, find } });
+      await type("series", { query: anchor.title }, {}, env);
+      assert.equal(timers.mock.calls[fieldTimer]?.[1], expectedMs);
+      assert.deepEqual(search.mock.calls[1], [
+        'series:"red rising"',
+        25,
+        ...(confirmed ? [{ siblings: true }] : []),
+      ]);
+      if (confirmed) {
+        // The binding keeps one second of the remaining window for transport.
+        const budget = GLOBAL_MS - initialMs - 13 - (expectedMs - 1) - 1000;
+        assert.deepEqual(books.mock.calls, [[[anchor.id, first.id], true, "series", budget]]);
+      }
+      assert.deepEqual(sections(edited()).titles, ["Book 1 · Red Rising", "Book 2 · Golden Son"]);
+    }
+  });
+
   it("gets the full sequence even when a cold first volume shares the series name", async () => {
     const clock = Date.now.bind(Date);
     let elapsed = 0;

@@ -497,19 +497,24 @@ class Trace {
       search: (query, n, options) => {
         const recommend = recommendation(name);
         const field = seriesProbe(name) && this.calls === 2;
+        const expansion = name === "related" && this.calls === 1;
         const allowed =
           n === (recommend || field ? MAX_BOOKS : SUGGESTIONS) &&
-          (recommend
-            ? options && "recommend" in options && options.recommend === true
-            : field
-              ? options && "siblings" in options && options.siblings === true
-              : options === undefined);
+          (expansion
+            ? options && "related" in options && options.related === true
+            : recommend
+              ? options && "recommend" in options && options.recommend === true
+              : field
+                ? options && "siblings" in options && options.siblings === true
+                : options === undefined);
         return call("search", allowed ? query : "", () =>
-          recommend
-            ? real.search(query, n, { recommend: true })
-            : field
-              ? real.search(query, n, { siblings: true })
-              : real.search(query, n),
+          expansion
+            ? real.search(query, n, { related: true })
+            : recommend
+              ? real.search(query, n, { recommend: true })
+              : field
+                ? real.search(query, n, { siblings: true })
+                : real.search(query, n),
         );
       },
       suggest: (query, n) =>

@@ -755,8 +755,8 @@ query embedding to compare against descriptions alone. The ordinary
 index also considers titles and subjects. Keeping both indexes preserves
 literal lookups and works that lack useful descriptions. Exact title
 results take precedence. Explicit constraints, alternatives, identifiers,
-pending field updates and rewritten recommendation phrases bypass this
-channel. The optional index has a 2.6-second deadline once the vector
+pending field updates, rewritten recommendation phrases and internal
+title-and-author expansions bypass this channel. The optional index has a 2.6-second deadline once the vector
 arrives. A missing index or incompatible model leaves the usual ranking
 available.
 
@@ -793,8 +793,10 @@ low-activity descriptions before release.
 The binary contains the cluster directory, a contiguous sample of
 4,096 active works and all rows in semantic order. A query can read up
 to five additional partitions totalling at most 2,400 rows. The optional
-lookup can use three of the six shared read slots. After 2.6 seconds
-it stops starting queued reads and regular search continues. Compare
+lookup can use three of the six shared read slots. A valid directory
+is required. Keep complete ranges that arrive within 2.5 seconds,
+including the independent sample when a partition times out. Leave
+the final 100 ms of the 2.6-second budget for merging. Compare
 cosine similarity first and ignore poor matches before applying a bounded
 activity bonus. Retrieve up to six neighbors from the full index plus
 five from the sample. Reward agreement with regular retrieval and
@@ -1212,6 +1214,9 @@ IDs for 36,763 works in 64 MiB. It checks the work link, title, original
 language when available and ISBN, then takes turns across ebook, print
 and audio. Each 4 KiB page has its own digest. A single-work detail read
 keeps its first edition and tries up to eleven of the suggested IDs.
+For a large work, start the first edition and author reads while waiting
+for that page. The page may use at most two seconds and half the remaining
+edition budget. Time beyond 950 ms comes out of the remaining edition reads.
 Only links that are still confirmed on the work and edition can supply
 identifiers. A missing, late or damaged page falls back to catalog order.
 No prices are stored here.

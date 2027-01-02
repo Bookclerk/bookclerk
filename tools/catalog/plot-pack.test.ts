@@ -1,6 +1,8 @@
 /** Exercise the real export, binary rows and reader with a synthetic model. */
 import assert from "node:assert/strict";
-import { it } from "vitest";
+import { it, vi } from "vitest";
+import { FieldMaps } from "./field-search.ts";
+import { unifiedSearch } from "./unified-search.ts";
 import { plotDocument, plotReach } from "./scripts/plot-pack.ts";
 import { combinePlots, searchPlots, type PlotLayout } from "./plot-search.ts";
 import { SearchRows, writeCenters, writeSearchRow, rowBytes } from "./search-files.ts";
@@ -89,6 +91,48 @@ it("finds a low-activity paraphrase, keeps the stronger work first and collapses
   assert.equal(merged.length, 2);
   assert(merged[0]!.score > lead!.score);
   assert.equal(combinePlots([], found, 1).length, 1);
+});
+
+it("keeps completed plot evidence when the sample or a partition misses the deadline", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const { layout, vector, read, bytes } = fixture();
+    const start = bytes.length - 5 * rowBytes(2);
+    const story = "strangers trapped inside a floating house chase an escaping bird";
+    const ordinary = { id: "ordinary", title: "Literal", authors: ["Name"], score: 0.1 };
+    for (const [stalled, titles] of [
+      [
+        [0, 4],
+        ["Row 2", "Literal"],
+      ],
+      [
+        [2, 4],
+        ["Row 1", "Literal"],
+      ],
+      [[4], ["Row 2", "Row 1", "Literal"]],
+      [[0, 2, 4], ["Literal"]],
+    ] as const) {
+      const pending = unifiedSearch(story, 4, [], {
+        fields: undefined,
+        maps: new FieldMaps(),
+        vector: async () => vector,
+        read: async (...args) => {
+          if (stalled.some((first) => args[1] === start + first * rowBytes(2)))
+            return new Promise<Uint8Array>(() => {});
+          return read(...args);
+        },
+        retrieve: async () => ({ meaning: true, books: [ordinary] }),
+        plot: (query, range) => searchPlots(query, range, layout),
+      });
+      await vi.advanceTimersByTimeAsync(2600);
+      assert.deepEqual(
+        (await pending)?.books.map((book) => book.title),
+        titles,
+      );
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("uses whole-title keys when the visible prefixes end before a multibyte character", async () => {
