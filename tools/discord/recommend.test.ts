@@ -169,7 +169,7 @@ describe("short reader themes", () => {
       assert.deepEqual(search.mock.calls.at(-1), [
         "novels similar to orbit by ada writer",
         25,
-        { recommend: true },
+        { related: true },
       ]);
       assert.match(JSON.stringify(calls.at(-1)?.body), /An expensive orbit/);
     }
@@ -619,7 +619,7 @@ describe("short reader themes", () => {
     assert.deepEqual(first, { type: 5, data: { flags: 0 } });
     assert.deepEqual(search.mock.calls, [
       ["red rising", 25, { recommend: true }],
-      [match.query, 25, { recommend: true }],
+      [match.query, 25, { related: true }],
     ]);
     assert.deepEqual(books.mock.calls, [
       [[originals[0]!.work, ...sequels.toReversed().map((b) => b.work)], true, "recommend", 10_000],

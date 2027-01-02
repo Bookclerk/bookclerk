@@ -1167,6 +1167,119 @@ describe("getBooks", () => {
     }
   });
 
+  it("overlaps a cold priority page with the guaranteed recording and authors, then starts hinted formats first", async () => {
+    const keys = Array.from({ length: 15 }, (_, i) => i + 6);
+    const main = isolated(1, [
+      record(1, RECORD_KINDS.work, { title: "Clock", authors: [id("person", 2)], subjects: [] }),
+      record(1, RECORD_KINDS.audioEdition, { audio: [["isbn", "9780307969941"]] }, 6),
+      ...keys.map((n) => record(1, RECORD_KINDS.editionOf, LINK_NAME, n)),
+    ]);
+    const author = isolated(2, [
+      record(2, RECORD_KINDS.person, { name: "A. Writer", alternateNames: [] }),
+    ]);
+    const audio = isolated(6, [
+      edition(6, { media: "audio", recording: { seconds: 120, narrators: [] } }),
+    ]);
+    const ebook = isolated(19, [
+      edition(19, { media: "ebook", identifiers: [["isbn", "9781101146460"]] }),
+    ]);
+    const print = isolated(20, [
+      edition(20, { media: "print", identifiers: [["isbn", "9780441569564"]] }),
+    ]);
+    const records = [
+      main,
+      author,
+      audio,
+      ...keys.slice(1, -2).map((n) => isolated(n, [edition(n, {})])),
+      ebook,
+      print,
+    ];
+    const priority = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1400));
+      return [19, 20, 6].map((n) => id("edition", n));
+    });
+    const delays = new Set([author.path, audio.path]);
+    const files: BookFiles = {
+      ...live(),
+      priority,
+      manifest: { ...manifest, records },
+      readBlock: async (path, ...args) => {
+        if (delays.delete(path)) await new Promise((resolve) => setTimeout(resolve, 2000));
+        return readBlock(path, ...args);
+      },
+    };
+    const starts = vi.spyOn(files.footers, "get");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const pending = getBooks([id("work", 1)], files);
+      await vi.advanceTimersByTimeAsync(1);
+      assert.equal(priority.mock.calls.length, 1);
+      assert.deepEqual(
+        starts.mock.calls.map(([path]) => path).sort(),
+        [main.path, author.path, audio.path].sort(),
+      );
+      await vi.advanceTimersByTimeAsync(1400);
+      // Neither the author nor recording has finished. Both new formats should already be in flight.
+      assert.deepEqual(
+        starts.mock.calls.slice(3, 5).map(([path]) => path),
+        [ebook.path, print.path],
+      );
+      await vi.advanceTimersByTimeAsync(600);
+      const reply = await pending;
+      assert.ok(reply.ok && reply.value[0]);
+      assert.deepEqual(reply.value[0].authors, ["A. Writer"]);
+      assert.equal(reply.value[0].minutes, 2);
+      assert.deepEqual(reply.value[0].editions, [
+        { format: "audio", isbn: "9780307969941" },
+        { format: "ebook", isbn: "9781101146460" },
+        { format: "print", isbn: "9780441569564" },
+      ]);
+      assert.equal(starts.mock.calls.length, 14); // Work, author and twelve editions.
+    } finally {
+      starts.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("charges cold hints and stalled tail reads against the existing single-work window", async () => {
+    const keys = Array.from({ length: 13 }, (_, i) => i + 6);
+    const main = isolated(1, [
+      record(1, RECORD_KINDS.work, { title: "Clock", authors: [], subjects: [] }),
+      ...keys.map((n) => record(1, RECORD_KINDS.editionOf, LINK_NAME, n)),
+    ]);
+    const records = [
+      main,
+      ...keys.map((n) => isolated(n, [edition(n, { media: "print", covers: [n] })])),
+    ];
+    const priority = vi.fn(() => new Promise<string[]>(() => {}));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      for (const [list, limit] of [
+        [false, 5450],
+        [true, 4150],
+      ] as const) {
+        const files: BookFiles = {
+          ...live(),
+          priority,
+          manifest: { ...manifest, records },
+          readBlock: (path, ...args) =>
+            path === records[2]?.path ? new Promise(() => {}) : readBlock(path, ...args),
+        };
+        const done = vi.fn();
+        const pending = getBooks([id("work", 1)], files, list);
+        void pending.then(done);
+        await vi.advanceTimersByTimeAsync(limit + 1);
+        assert.equal(done.mock.calls.length, 1);
+        const reply = await pending;
+        assert.ok(reply.ok);
+        assert.equal(reply.value[0]?.coverId, 6);
+      }
+      assert.equal(priority.mock.calls.length, 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("falls back to the original sample when priorities are absent, damaged, unavailable or stale", async () => {
     const keys = Array.from({ length: 13 }, (_, i) => i + 6);
     const records = store(
@@ -1202,7 +1315,7 @@ describe("getBooks", () => {
     try {
       const priority = vi.fn(() => new Promise<string[]>(() => {}));
       const stalled = getBooks(ids, { ...input, priority });
-      await vi.advanceTimersByTimeAsync(951);
+      await vi.advanceTimersByTimeAsync(2001);
       assert.equal(priority.mock.calls.length, 1);
       assert.deepEqual(await stalled, baseline);
     } finally {

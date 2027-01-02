@@ -1179,6 +1179,15 @@ it("shares one query embedding with synopsis retrieval for unstructured plots on
   await unifiedSearch(story, 2, ["language\0eng"], access);
   await unifiedSearch("funny sci-fi", 2, [], access, { recommend: true });
   assert.equal(plots, 1);
+  // The intent comes from the caller. A reader typing exactly the same
+  // words still gets the full description search.
+  const expanded = "novels similar to the sunken towers by mary smith";
+  const byCredit = await unifiedSearch(expanded, 2, [], access, { related: true });
+  assert.deepEqual(byCredit?.books, [book]);
+  assert.equal(plots, 1);
+  const byReader = await unifiedSearch(expanded, 2, [], access, { recommend: true });
+  assert.deepEqual(byReader?.books, [alternative, book]);
+  assert.equal(plots, 2);
   const original = await unifiedSearch(story, 2, [], {
     ...access,
     plot: async () => {

@@ -113,7 +113,8 @@ export interface CatalogBooks {
   search(
     text: string,
     limit: number,
-    options?: { readonly recommend: true } | { readonly siblings: true },
+    options?:
+      { readonly recommend: true } | { readonly siblings: true } | { readonly related: true },
   ): Promise<unknown>;
 }
 
@@ -640,7 +641,7 @@ export async function searchCatalog(
  * @param guild - The server that asks, if one does.
  * @param text - What about.
  * @param deadline - Last instant for all reads, Unix milliseconds.
- * @param intent - Expand a plain request, rank a field or list known siblings.
+ * @param intent - Expand a plain request, follow a title and author, rank a field or list known siblings.
  * @returns The books, the best first, or undefined when the catalog could not
  *   be asked.
  */
@@ -651,7 +652,7 @@ export async function searchTheme(
   guild: string | undefined,
   text: string,
   deadline: number,
-  intent: "recommend" | "rank" | "siblings" = "recommend",
+  intent: "recommend" | "rank" | "siblings" | "related" = "recommend",
 ): Promise<readonly FoundBook[] | undefined> {
   const catalog = env.CATALOG;
   if (catalog === undefined) return undefined;
@@ -673,7 +674,11 @@ export async function searchTheme(
           : catalog.search(
               text,
               MAX_BOOKS,
-              intent === "recommend" ? { recommend: true } : { siblings: true },
+              intent === "recommend"
+                ? { recommend: true }
+                : intent === "related"
+                  ? { related: true }
+                  : { siblings: true },
             ),
       SEARCH_WAIT_MS,
     ),

@@ -192,7 +192,9 @@ async function answer(context: Context, origin: Origin, theme: string): Promise<
   const until = relatedDeadline(Date.now(), deadline);
   const related =
     match && until !== undefined
-      ? await searchTheme(env, clubs, user.id, guild, match.query, until).catch(() => undefined)
+      ? await searchTheme(env, clubs, user.id, guild, match.query, until, "related").catch(
+          () => undefined,
+        )
       : undefined;
   // The ranked shelf already has titles and authors. Losing an optional
   // lookup should only cost its descriptions or its ranking adjustment.

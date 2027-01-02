@@ -58,6 +58,10 @@ const EDITIONS_AT_ONCE = 25;
 
 /** Share this many edition reads across all the works in a reply. */
 const EDITION_BUDGET = 30;
+/** Part of the single-work window set aside for an optional edition page. */
+const PRIORITY_MS = 950;
+/** A cold page can borrow time from edition reads while the first choice is in flight. */
+const COLD_PRIORITY_MS = 2000;
 /** Maximum distinct print ISBNs sent for comparison, including the representative. */
 const PRINT_ISBNS = 6;
 /** Maximum distinct ISBNs per digital format for a store lookup, including the representative. */
@@ -966,6 +970,7 @@ async function readBooks(
   // block stalls instead of stripping metadata from every visible book.
   const jackets = new Map<string, Promise<number | undefined>>();
   let priority: Promise<readonly string[] | undefined> | undefined;
+  let editionDeadline = deadline;
   const choices = new Map<string, CatalogId[]>();
   const started = new Map<string, Promise<RecordAnswer | undefined>>();
   const prefetched = new Map<string, RecordAnswer>();
@@ -981,16 +986,21 @@ async function readBooks(
           inTime(files.cover(work), remaining(1250)).catch(() => undefined),
         );
       if (files.priority && ids.length === 1 && (record.editions?.length ?? 0) > PER_WORK) {
-        // Leave at least half the remaining budget for catalog-order edition reads.
-        const wait = Math.min(950, Math.floor(remaining(editionWait) / 2));
-        if (wait > 0) priority = inTime(files.priority(work), wait).catch(() => undefined);
+        // Keep at least half the remaining budget for catalog-order reads.
+        // Any time beyond the normal hint allowance comes out of the edition
+        // window, with the caller's earlier deadline still taking precedence.
+        const wait = Math.min(COLD_PRIORITY_MS, Math.floor(remaining(editionWait) / 2));
+        if (wait > 0) {
+          editionDeadline = Math.min(deadline ?? Infinity, Date.now() + PRIORITY_MS + editionWait);
+          priority = inTime(files.priority(work), wait).catch(() => undefined);
+        }
       }
       const keys = editionKeys(record, PER_WORK);
       choices.set(id, keys);
-      // Even a full list (25 works) has 30 slots, so every first choice
-      // can run while the other works load. Observe failures immediately.
+      // The first choice survives any hints, even on a single full detail.
+      // A list has at most 25 works and 30 slots, so every first choice fits.
       const first = keys[0];
-      if (!list || !first || ids.length > EDITION_BUDGET) return;
+      if ((!list && !priority) || !first || ids.length > EDITION_BUDGET) return;
       const key = formatId(first);
       if (!started.has(key))
         started.set(
@@ -1011,27 +1021,37 @@ async function readBooks(
     const data = workData(record);
     return record === undefined || data === undefined ? [] : [{ id, record, data }];
   });
-  // Hints change only the tail. The first edition may already be in flight.
-  if (priority && works[0]) {
-    const hints = await priority;
-    if (hints?.length) choices.set(works[0].id, editionKeys(works[0].record, PER_WORK, hints));
-  }
-  // Share the same 30 reads. Reassign unused slots from small works to
-  // earlier results with more editions, taking one from each work per round.
-  const options = works.map(({ id }) => choices.get(id) ?? []);
-  const samples = options.map((): CatalogId[] => []);
-  const batch: CatalogId[] = [];
-  for (let i = 0; i < PER_WORK && batch.length < EDITION_BUDGET; i++) {
-    for (const [index, keys] of options.entries()) {
-      const key = keys[i];
-      if (key) {
-        samples[index]!.push(key);
-        batch.push(key);
-        if (batch.length === EDITION_BUDGET) break;
+  const samples = works.map((): CatalogId[] => []);
+  // Fetch authors concurrently with the priority page. The moment it
+  // resolves, issue the hinted reads in format order without waiting for
+  // either the authors or the guaranteed first edition.
+  const readEditions = async () => {
+    if (!details) return new Map<string, RecordAnswer>();
+    // Hints change only the tail. The first edition may already be in flight.
+    if (priority && works[0]) {
+      const hints = await priority;
+      if (hints?.length) choices.set(works[0].id, editionKeys(works[0].record, PER_WORK, hints));
+    }
+    // Share the same 30 reads. Reassign unused slots from small works to
+    // earlier results with more editions, taking one from each work per round.
+    const options = works.map(({ id }) => choices.get(id) ?? []);
+    const batch: CatalogId[] = [];
+    for (let i = 0; i < PER_WORK && batch.length < EDITION_BUDGET; i++) {
+      for (const [index, keys] of options.entries()) {
+        const key = keys[i];
+        if (key) {
+          samples[index]!.push(key);
+          batch.push(key);
+          if (batch.length === EDITION_BUDGET) break;
+        }
       }
     }
-  }
-  const wait = details ? remaining(editionWait) : 0;
+    const wait =
+      editionDeadline === undefined
+        ? editionWait
+        : Math.min(editionWait, editionDeadline - Date.now());
+    return wait > 0 ? recordsById(batch, files, { wait, started }) : new Map(prefetched);
+  };
   const [names, editions] = await Promise.all([
     list
       ? new Map<string, string>()
@@ -1039,7 +1059,7 @@ async function readBooks(
           works.map((w) => w.data),
           files,
         ),
-    wait > 0 ? recordsById(batch, files, { wait, started }) : new Map(prefetched),
+    readEditions(),
   ]);
   return Promise.all(
     works.map(async ({ id, record, data }, index) => {

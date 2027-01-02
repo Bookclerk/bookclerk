@@ -595,7 +595,7 @@ describe("ephemeral Discord preview", () => {
     assert.equal((await probe("related", { ...fixture, search, books })).ok, true);
     assert.deepEqual(search.mock.calls, [
       ["red rising", 25, { recommend: true }],
-      ["novels similar to red rising by pierce brown", 25, { recommend: true }],
+      ["novels similar to red rising by pierce brown", 25, { related: true }],
     ]);
     assert.deepEqual(books.mock.calls, [
       [IDEAS.slice(0, 5).map((b) => b.id), true, "recommend", 10_000],

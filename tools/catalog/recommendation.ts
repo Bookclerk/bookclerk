@@ -4,6 +4,8 @@ export interface BookSearchOptions {
   readonly recommend?: boolean;
   /** Allow a complete, short series posting to supply siblings in any order. */
   readonly siblings?: boolean;
+  /** Follow a confirmed title and author without treating their names as a plot. */
+  readonly related?: boolean;
 }
 
 /**

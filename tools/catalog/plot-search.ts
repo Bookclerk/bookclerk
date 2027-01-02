@@ -105,8 +105,10 @@ export async function searchPlots(
     return new SearchRows(first, bytes, dims);
   };
   const partitions = async () => {
-    const directory = readCenters(await read(path, 0, start, size), meta);
-    if (!directory) return [];
+    const header = await read(path, 0, start, size);
+    if (header.length !== start) throw Error("Incomplete synopsis directory");
+    const directory = readCenters(header, meta);
+    if (!directory) return undefined;
     const { starts, centers, centerUnits } = directory;
     const scores = closenessTo(query.vector, centers, centerUnits);
     const best = Array.from(scores.keys())
@@ -124,12 +126,22 @@ export async function searchPlots(
       left -= count;
       if (pages.length === 5 || !left) break;
     }
-    return Promise.all(pages);
+    // Preserve cluster order for equal scores, regardless of read order.
+    return (await Promise.allSettled(pages)).flatMap((page) =>
+      page.status === "fulfilled" ? [page.value] : [],
+    );
   };
-  const [sample, clusters] = await Promise.all([rows(0, head), partitions()]);
-  if (!clusters.length) return [];
+  const [sample, clusters] = await Promise.all([
+    rows(0, head).catch(() => undefined),
+    partitions(),
+  ]);
+  // A valid directory is mandatory even for the independent sample.
+  if (!clusters) return [];
   const result = new Map<string, FoundBook>();
-  for (const book of [...nearest(clusters, query.vector, 6), ...nearest([sample], query.vector, 5)])
+  for (const book of [
+    ...nearest(clusters, query.vector, 6),
+    ...nearest(sample ? [sample] : [], query.vector, 5),
+  ])
     result.set(book.id, book);
   return [...result.values()];
 }
